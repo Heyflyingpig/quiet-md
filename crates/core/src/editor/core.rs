@@ -5,6 +5,7 @@
 //! the selection valid and records undo snapshots.
 
 use crate::model::*;
+use super::json::{self, JsonFormat, JsonFormatError};
 use std::cell::{Cell, RefCell};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::ops::Range;
@@ -693,6 +694,70 @@ impl Core {
             out.push_str(&t.slice(a.min(b)..b).plain_text());
         }
         out
+    }
+
+    /// Reformat selected JSON in one undo step, keeping the result selected.
+    /// In paragraphs, line breaks stay inside the replacement paragraph so
+    /// Markdown can read the indentation back as text.
+    pub fn format_json_selection(&mut self, format: JsonFormat) -> Result<bool, JsonFormatError> {
+        let (start, end) = self.ordered();
+        let source = self.json_source(start, end).ok_or(JsonFormatError::Selection)?;
+        let replacement = json::format(&source, format)?;
+        if source.text == replacement.text { return Ok(false); }
+
+        let backward = self.sel.head == start;
+        self.checkpoint(EditKind::Other);
+        self.break_coalescing();
+        self.pending_marks = None;
+        self.typed_in_equation = None;
+        let start = if start.block == end.block {
+            self.text_mut(start.block).unwrap().replace(start.offset..end.offset, &replacement);
+            start
+        } else {
+            let start = self.delete_selection_inner();
+            self.text_mut(start.block).unwrap().replace(start.offset..start.offset, &replacement);
+            start
+        };
+        let end = Pos::new(start.block, start.offset + replacement.len());
+        self.sel = if backward { Selection { anchor: end, head: start } } else { Selection { anchor: start, head: end } };
+        Ok(true)
+    }
+
+    /// Keep paragraph boundaries as whitespace. Check the actual blocks and
+    /// runs before deleting a range: a clipboard copy can skip atomic blocks
+    /// and turn inline objects into plain text.
+    fn json_source(&self, start: Pos, end: Pos) -> Option<RichText> {
+        if start == end || self.in_block_mode() || self.cell_sel.is_some() { return None; }
+        let (a, b) = (self.path(start.block)?, self.path(end.block)?);
+        let (siblings, first) = siblings_at(&self.doc.blocks, &a)?;
+        let (end_siblings, last) = siblings_at(&self.doc.blocks, &b)?;
+        if !std::ptr::eq(siblings, end_siblings) { return None; }
+        let blocks = siblings.get(first..=last)?;
+        let single = blocks.len() == 1;
+        let mut out = RichText::default();
+        for block in blocks {
+            if !matches!(block.kind, BlockKind::Text) && !(single && matches!(block.kind, BlockKind::Code { .. })) { return None; }
+            if !single && !block.children.is_empty() { return None; }
+            let lo = if block.id == start.block { start.offset } else { 0 };
+            let hi = if block.id == end.block { end.offset } else { block.text.len() };
+            block.text.text.get(lo..hi)?;
+            let part = block.text.slice(lo..hi);
+            // A bare address can pick up a link on Markdown paste or reopen.
+            // Its visible JSON characters still spell the address itself.
+            for (range, marks) in part.spans() {
+                if *marks == Marks::default() { continue; }
+                let link = marks.link.as_deref()?;
+                let label = &part.text[range];
+                if *marks != (Marks { link: Some(link.to_string()), ..Marks::default() })
+                    || crate::paste::bare_url(label) != Some(label.len())
+                    || (link != label && !(label.starts_with("www.") && link.strip_prefix("https://") == Some(label))) {
+                    return None;
+                }
+            }
+            if block.id != start.block { out.push("\n", Marks::default()); }
+            out.append(&part);
+        }
+        Some(out)
     }
 
     /// What ⌘C copies: the text for the clipboard and the blocks (for the

@@ -4,6 +4,7 @@
 //! Deterministic: a failure prints its seed and step for replay.
 
 use super::core::*;
+use super::json::JsonFormat;
 use super::table_ops::{CellSel, CellSelKind};
 use crate::docxml::{parse, serialize};
 use crate::model::*;
@@ -39,6 +40,8 @@ b</code></pre></td></tr></tbody></table>
 <sub-page-list/>
 <datatable src=".assets/3f2a.sqlite" table="任务" view="表格" height="420"/>
 <okr id="1"><p>未知</p></okr>
+<p>{ "z": [</p>
+<p>1, 2] }</p>
 <p></p>
 "#;
 
@@ -149,7 +152,7 @@ fn step(c: &mut Core, rng: &mut Rng, vim: &mut super::vim::VimState, base: &mut 
     }
     let us = c.units();
     let any = |rng: &mut Rng| rng.pick(&us).id;
-    match rng.below(33) {
+    match rng.below(34) {
         0..=2 => {
             let s = *rng.pick(TEXTS);
             c.insert_text(s);
@@ -348,6 +351,18 @@ fn step(c: &mut Core, rng: &mut Rng, vim: &mut super::vim::VimState, base: &mut 
             } else { let mut d = c.doc.clone(); d.blocks.push(crate::model::Block::text(rng.pick(TEXTS))); d };
             c.take_revision(next);
             "take_revision".into()
+        }
+        33 => {
+            // Sometimes select the seed's entire JSON value so the fuzzer
+            // reaches the cross-paragraph edit as well as rejecting other ranges.
+            if rng.chance(70) && let Some(pair) = c.doc.blocks.windows(2).find(|p| p[0].text.text == "{ \"z\": [" && p[1].text.text == "1, 2] }") {
+                let start = Pos::new(pair[0].id, 0);
+                let end = Pos::new(pair[1].id, pair[1].text.len());
+                c.cell_sel = None;
+                c.sel = Selection { anchor: end, head: start };
+            }
+            let format = *rng.pick(&[JsonFormat::Pretty, JsonFormat::Compact]);
+            format!("format_json_selection({format:?}) = {:?}", c.format_json_selection(format))
         }
         _ => {
             c.trailing_line();

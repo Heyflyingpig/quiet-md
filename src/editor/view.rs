@@ -11,6 +11,7 @@ use crate::theme;
 use crate::input::{TextField, TextFieldEvent, clamp_range, from16, live_marked, to16};
 use crate::model::*;
 use crate::store::PageWidth;
+use fdl_core::editor::json::{JsonFormat, JsonFormatError};
 use gpui::*;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -2377,6 +2378,23 @@ impl Editor {
         self.changed_preserving_viewport(window, cx);
     }
 
+    /// Apply either JSON command to the editor's text selection.
+    fn format_json(&mut self, format: JsonFormat, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.guard(window, cx) || self.read_only || self.marked.is_some() { return; }
+        use crate::editor_ui::ToastKind;
+        use crate::settings::tr;
+        match self.core.format_json_selection(format) {
+            Ok(true) => self.changed(window, cx),
+            Ok(false) => {},
+            Err(JsonFormatError::Selection) => self.toast_kind(ToastKind::Info,
+                tr("请选中正文或同一代码块中的纯文本 JSON", "Select plain-text JSON in the document body or within one code block"), cx),
+            Err(JsonFormatError::Syntax(e)) => self.toast_kind(ToastKind::Error, &crate::localized_format!(
+                "JSON 格式有误（选区内第 {} 行，第 {} 列）", "Invalid JSON (line {}, column {} in the selection)", e.line(), e.column().max(1)), cx),
+            Err(JsonFormatError::OutputTooLarge) => self.toast_kind(ToastKind::Error,
+                tr("格式化后的 JSON 缩进过多", "The formatted JSON would contain too much indentation"), cx),
+        }
+    }
+
     fn on_copy(&mut self, _: &k::Copy, window: &mut Window, cx: &mut Context<Self>) {
         if !self.guard(window, cx) {
             return;
@@ -2797,6 +2815,8 @@ impl Editor {
             .on_action(guard(cx, Self::on_copy))
             .on_action(guard(cx, Self::on_copy_markdown))
             .on_action(guard(cx, Self::on_space_cjk))
+            .on_action(guard(cx, |e, _: &k::FormatJson, w, cx| e.format_json(JsonFormat::Pretty, w, cx)))
+            .on_action(guard(cx, |e, _: &k::CompactJson, w, cx| e.format_json(JsonFormat::Compact, w, cx)))
             .on_action(guard(cx, Self::on_cut))
             .on_action(guard(cx, Self::on_paste))
             .on_action(guard(cx, Self::on_paste_plain))

@@ -108,6 +108,8 @@ fn menu_bar(markdown: bool) -> Vec<Menu> {
                     MenuItem::os_action(tr("全选", "Select All"), k::SelectAll, OsAction::SelectAll),
                     MenuItem::separator(),
                     MenuItem::action(tr("整理本文空格", "Add Spaces Between Chinese and English"), k::SpaceCjk),
+                    MenuItem::action(tr("格式化 JSON", "Format JSON"), k::FormatJson),
+                    MenuItem::action(tr("压缩 JSON", "Compact JSON"), k::CompactJson),
                 ]
             },
             disabled: false,

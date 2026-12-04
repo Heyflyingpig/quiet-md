@@ -2956,6 +2956,9 @@ extern "C" fn handle_key_event(
                     .as_ref()
                     .is_some_and(|key_char| key_char.chars().all(|c| !c.is_control()))
                 && !key_down_event.keystroke.modifiers.control
+                // quiet.md: let Option shortcuts match before an idle IME inserts text.
+                // Unbound Option keys still fall through to the input context below.
+                && !key_down_event.keystroke.modifiers.alt
                 && !key_down_event.keystroke.modifiers.function
                 && !key_down_event.keystroke.modifiers.platform
                 && unsafe { is_ime_input_source_active() }
