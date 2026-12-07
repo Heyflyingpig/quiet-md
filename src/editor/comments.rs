@@ -571,7 +571,7 @@ impl Editor {
             let first = ids[0].clone();
             div().id(SharedString::from(format!("cm-mark-{first}"))).absolute().left(px(x)).top(px(y + 1.)).h(px(18.)).min_w(px(22.)).px(px(5.))
                 .flex().items_center().justify_center().gap(px(2.)).rounded(px(4.)).rounded_bl(px(1.))
-                .bg(crate::theme::Theme::comment_line()).text_size(px(11.)).font_weight(FontWeight::MEDIUM).text_color(crate::theme::rgbaf(0, 0, 0, 0.85))
+                .bg(crate::editor_theme::Theme::comment_line()).text_size(px(11.)).font_weight(FontWeight::MEDIUM).text_color({ let l = crate::editor_theme::Theme::comment_line(); if l.l > 0.6 && l.h > 0.1 && l.h < 0.2 { crate::theme::rgbaf(0, 0, 0, 0.85) } else { gpui::white() } })
                 .cursor_pointer().hover(|s| s.opacity(0.85))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |e, _, _, cx| e.show_comment(&first, cx)))
@@ -606,7 +606,7 @@ impl Editor {
             let Some(r) = self.block_rect(s.block) else { continue };
             let o = self.rel(r.origin);
             out.push(div().absolute().left(px(x)).top(o.y).w(px(3.)).h(r.size.height).rounded(px(1.5))
-                .bg(if active { crate::theme::Theme::comment_line() } else { crate::theme::Theme::comment_bg_active() }).into_any_element());
+                .bg(if active { crate::editor_theme::Theme::comment_line() } else { crate::editor_theme::Theme::comment_bg_active() }).into_any_element());
         }
         out
     }
@@ -787,7 +787,7 @@ impl Editor {
             let mine = who.iter().any(|w| *w == author());
             let (t2, r2, e2) = (tid.clone(), rid.clone(), emoji.clone());
             chips = chips.child(div().id(SharedString::from(format!("cm-re-{}-{emoji}", r.id))).h(px(22.)).px(px(6.)).flex().items_center().gap(px(4.)).rounded(px(11.))
-                .bg(if mine { crate::theme::Theme::comment_bg() } else { color::muted() }).text_size(px(12.)).text_color(color::muted_foreground()).cursor_pointer()
+                .bg(if mine { crate::editor_theme::Theme::comment_bg() } else { color::muted() }).text_size(px(12.)).text_color(color::muted_foreground()).cursor_pointer()
                 .hover(|s| s.bg(color::accent()))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |e, _, window, cx| e.react(&t2, &r2, &e2, window, cx)))
@@ -1163,9 +1163,12 @@ fn card(id: impl Into<ElementId>, active: bool) -> Stateful<Div> {
     let r = crate::design::R - 4.;
     div().id(id).relative().flex().flex_col().gap(px(10.)).px(px(12.)).pt(px(14.)).pb(px(12.)).rounded(px(r))
         .text_color(color::foreground()).cursor_default()
-        // the edge stays when picked, unseen, for the card to keep its height
+        // the edge stays when picked, unseen, for the card to keep its height; the bar lies over it,
+        // flush with the card's outer edge and corners
         .border_1().map(|d| if active { d.bg(color::popover()).border_color(gpui::transparent_black()).shadow(crate::design::shadow::popover()) } else { d.bg(color::background()).border_color(color::border()) })
-        .when(active, |d| d.child(div().absolute().top_0().left_0().right_0().h(px(4.)).rounded_t(px(r)).bg(crate::theme::Theme::comment_line())))
+        .when(active, |d| d.child(div().absolute().top(px(-1.)).left(px(-1.)).right(px(-1.)).h(px(4.)).overflow_hidden()
+            // as round as the card: a block its corners' height, cut to the bar (a 4-high box can't hold an r radius)
+            .child(div().h(px(2. * r)).rounded_t(px(r)).bg(crate::editor_theme::Theme::comment_line()))))
 }
 
 /// The box a comment or reply is typed in: a line high, growing with what is typed.

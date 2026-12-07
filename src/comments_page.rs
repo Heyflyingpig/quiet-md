@@ -159,7 +159,7 @@ impl Workspace {
             .cursor_pointer().hover(|s| s.bg(color::accent()))
             .on_click(cx.listener(move |w, _, window, cx| w.pick_comment(&doc_id, &tid, window, cx)))
             .child(div().flex().items_center().gap(px(6.)).min_w_0().text_size(px(12.)).text_color(color::muted_foreground())
-                .child(div().flex_none().w(px(2.)).h(px(14.)).rounded(px(1.)).bg(if gone || r.whole { color::border() } else { crate::theme::Theme::comment_line() }))
+                .child(div().flex_none().w(px(2.)).h(px(14.)).rounded(px(1.)).bg(if gone || r.whole { color::border() } else { crate::editor_theme::Theme::comment_line() }))
                 .when_some(label, |d, l| d.child(div().flex_none().px(px(4.)).rounded(px(3.)).bg(color::muted()).child(l)))
                 .when(!r.quote.is_empty() && !r.whole, |d| d.child(div().min_w_0().flex_1().overflow_hidden().text_ellipsis().whitespace_nowrap().when(gone, |d| d.line_through()).child(r.quote.clone())))
                 .when(r.solved, |d| d.child(div().flex_none().ml_auto().child(tr("已解决", "Resolved")))))
