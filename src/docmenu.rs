@@ -31,7 +31,7 @@ thread_local! {
 /// 窗口保持在最前 switches: the user's order, 2026-11-25; 打字机模式 and 专注模式, a document's only, after 阅读模式),
 /// then what is done to it.
 #[derive(Clone, Copy, PartialEq)]
-enum Item { Width, Read, Typewriter, Focus, Refs, OnTop, Find, IndentAll, Move, Pin, Child, Window, Copy, Download, CopyMd, CopyPath, CopyRel, Print, Info, History, Comments, Delete, Shortcuts, Rule, FeishuOpen, FeishuSync }
+enum Item { Width, Read, Typewriter, Focus, Refs, OnTop, Find, IndentAll, Move, Pin, Child, Window, Copy, Download, CopyMd, CopyPath, CopyRel, Print, Info, History, Comments, Delete, Shortcuts, Rule }
 
 /// The page open: a document, one with a 画板 opened in its place, a 画板 file, a 数据库 file.
 #[derive(Clone, Copy, PartialEq)]
@@ -305,12 +305,7 @@ impl Workspace {
         // 新建子文档 (#357): under a document of the library.
         // not on iOS: child pages stay low-key there (the sheet below leaves it out too)
         let child = matches!(page, Page::Doc | Page::Board) && !cfg!(mobile) && self.takes_children(&id);
-        let mut list = items(page, child);
-        // linked to Feishu (a folder synced with it, or 从飞书链接新建): 在飞书中打开, 立即同步, before 文档信息
-        let feishu = entry.and_then(|e| e.meta.feishu.clone()).filter(|l| !l.url.is_empty() || !l.obj.is_empty());
-        if feishu.is_some() && let Some(at) = list.iter().position(|i| *i == Item::Info) { list.splice(at..at, [Item::FeishuOpen, Item::FeishuSync, Item::Rule]); }
-        let feishu_url = feishu.map(|l| l.url).unwrap_or_default();
-        let feishu_doc = (self.store.top_of(&id).unwrap_or_default(), id.clone());
+        let list = items(page, child);
         let child_id = id.clone();
         let window_id = id.clone();
         // → opens a row's submenu from the keyboard, as the pointer resting on it does
@@ -418,12 +413,6 @@ impl Workspace {
                             ed.update(cx, |e, cx| e.indent_all_paragraphs(window, cx));
                         }
                     })).into_any_element(),
-                Item::FeishuOpen => { let url = feishu_url.clone(); menu_item("dm-feishu-open", "ft-link", crate::settings::tr("在飞书中打开", "Open in Feishu"), false, false)
-                    .on_hover(hover_sub(None))
-                    .on_click(cx.listener(move |w, _, _, cx| { w.close_doc_menu(cx); if !url.is_empty() { cx.open_url(&url) } })).into_any_element() }
-                Item::FeishuSync => { let (top, doc) = feishu_doc.clone(); menu_item("dm-feishu-sync", "cloud", crate::settings::tr("立即同步", "Sync Now"), false, false)
-                    .on_hover(hover_sub(None))
-                    .on_click(cx.listener(move |w, _, _, cx| { w.close_doc_menu(cx); w.flush(cx); crate::feishu::Feishu::sync_doc(&top, &doc, cx); })).into_any_element() }
                 Item::Info => menu_item("dm-info", "info", crate::settings::text("文档信息"), false, false)
                     .on_hover(hover_sub(None))
                     .on_click(cx.listener(|w, _, window, cx| w.open_doc_info(window, cx))).into_any_element(),

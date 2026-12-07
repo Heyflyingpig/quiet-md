@@ -93,20 +93,13 @@ fn field<T: PartialEq + Clone>(b: &T, o: &T, t: &T, c: Conflict, regions: &mut V
     o.clone()
 }
 
-/// For each block of `base`, its counterpart in `side`, aligned as a merge aligns them
-/// (Feishu's diff, `remote::feishu::engine`, finds what a side kept, edited and dropped so).
-pub(crate) fn pair(base: &[Block], side: &[Block]) -> Vec<Option<usize>> {
-    let (bk, sk): (Vec<String>, Vec<String>) = (base.iter().map(key).collect(), side.iter().map(key).collect());
-    align(base, side, &bk, &sk)
-}
-
 /// A block's content without its ids: what it would be written as.
-pub(crate) fn key(b: &Block) -> String {
+fn key(b: &Block) -> String {
     serialize(&Document { blocks: vec![b.clone()], ..Default::default() })
 }
 
 /// The block without its children: its own text, kind and attributes.
-pub(crate) fn head(b: &Block) -> String {
+fn head(b: &Block) -> String {
     let mut h = b.clone();
     h.children.clear();
     key(&h)

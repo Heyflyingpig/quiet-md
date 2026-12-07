@@ -483,7 +483,7 @@ impl R<'_> {
             BlockKind::Table(t) => self.table(b, t, env.root, env.width, cx),
             BlockKind::Grid => self.grid(b, env, cx),
             BlockKind::Column { .. } => self.blocks(&b.children, env, cx).into_any_element(),
-            BlockKind::Raw { tag, .. } => if let Some(card) = crate::feishu::ui::raw_card(b.id.0, tag, self.ed.feishu_url.clone()) { card } else { div()
+            BlockKind::Raw { tag, .. } => div()
                 .px(px(12.))
                 .py(px(8.))
                 .rounded(px(5.))
@@ -492,7 +492,7 @@ impl R<'_> {
                 .line_height(px(20.))
                 .text_color(Theme::text_caption())
                 .child(crate::localized_format!("<{tag}> 本地版暂不支持编辑，已原样保留", "<{tag}> Editing is not supported; original content is preserved"))
-                .into_any_element() },
+                .into_any_element(),
         };
         let atomic_sel = !self.ghost
             && !b.kind.has_text()
@@ -1793,7 +1793,11 @@ impl Editor {
         self.hover_clipped = self
             .hover
             .and_then(|id| self.block_bounds.borrow().get(&id).copied())
-            .is_some_and(|b| b.top() < viewport.top() || b.top() + px(26.) > viewport.bottom());
+            .is_some_and(|b| {
+                // under the floating outline: the handle would be drawn over the panel
+                let reach = Bounds::from_corners(point(b.left() - px(60.), b.top()), point(b.left(), b.top() + px(26.)));
+                b.top() < viewport.top() || b.top() + px(26.) > viewport.bottom() || self.cat_rect.get().is_some_and(|c| c.intersects(&reach))
+            });
         self.code_rows = code_rows(&self.cache.borrow());
         // Sets the margins `sync_items` keys on.
         self.update_catalogue(window, cx);
@@ -2099,6 +2103,9 @@ impl Editor {
                     .cursor(CursorStyle::IBeam)
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
                     .on_mouse_down(MouseButton::Right, cx.listener(Self::on_right_click))
+                    // Off the page (the sidebar, the 评论 pane, out of the window): no move
+                    // reaches the editor, so the handle would stay where the pointer last was.
+                    .on_hover(cx.listener(|ed, on: &bool, window, cx| if !*on { ed.hover_left(window.mouse_position(), cx) }))
                     .on_drag_move(cx.listener(Self::file_drag_move))
                     .on_drop(cx.listener(Self::drop_files))
                     .child(list(self.list.clone(), cx.processor(Self::render_item)).size_full()),
@@ -2343,7 +2350,7 @@ pub(super) fn block_feishu(&self, b: &Block, siblings: &[Block], idx: usize, env
             BlockKind::Table(t) => self.table(b, t, env.root, env.width, cx),
             BlockKind::Grid => self.grid(b, env, cx),
             BlockKind::Column { .. } => self.blocks(&b.children, env, cx).into_any_element(),
-            BlockKind::Raw { tag, .. } => if let Some(card) = crate::feishu::ui::raw_card(b.id.0, tag, self.ed.feishu_url.clone()) { card } else { div()
+            BlockKind::Raw { tag, .. } => div()
                 .px(px(12.))
                 .py(px(8.))
                 .rounded(px(8.))
@@ -2352,7 +2359,7 @@ pub(super) fn block_feishu(&self, b: &Block, siblings: &[Block], idx: usize, env
                 .line_height(px(22.))
                 .text_color(Theme::text_caption())
                 .child(crate::localized_format!("<{tag}> 本地版暂不支持编辑，已原样保留", "<{tag}> Editing is not supported; original content is preserved"))
-                .into_any_element() },
+                .into_any_element(),
         };
         let atomic_sel = !self.ghost
             && !b.kind.has_text()

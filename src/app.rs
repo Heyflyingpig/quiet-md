@@ -298,6 +298,7 @@ pub fn quit(cx: &mut App) {
         .map(|w| w.update(cx, |ws, _, cx| { ws.save_tabs(); ws.save_before(cx, |_, _, cx| cx.defer(quit)) }).unwrap_or(false))
         .fold(true, |ready, saved| ready & saved);
     if ready {
+        crate::usage::quitting();
         cx.quit();
     }
 }
@@ -452,7 +453,7 @@ pub struct Workspace {
     /// 设置 › 快速笔记's 子文件夹 and 名称格式, saved as they are typed.
     pub quick_path_field: Entity<TextField>,
     pub quick_name_field: Entity<TextField>,
-    /// 设置 › 同步 › 网络代理, saved as typed once it reads as a proxy's address.
+    /// 设置 › 网络与隐私 › 网络代理, saved as typed once it reads as a proxy's address.
     pub sync_proxy_field: Entity<TextField>,
     /// 设置 › 编辑 › 评论署名.
     pub comment_author_field: Entity<TextField>,
@@ -542,8 +543,6 @@ pub struct Workspace {
     pub timeline: crate::timeline::State,
     /// 用邮箱登录 under way (`cloud::ui::email`).
     pub email_login: Option<crate::cloud::ui::email::EmailLogin>,
-    /// Feishu's dialogs (`feishu::ui`).
-    pub feishu: crate::feishu::ui::State,
     /// 版本历史 drawer, open for `HistoryView::id`.
     pub history: Option<crate::history::HistoryView>,
     /// A snapshot is on screen: the editor state to put back, and which one.
@@ -883,7 +882,6 @@ impl Workspace {
             comments_page: None,
             timeline: Default::default(),
             email_login: None,
-            feishu: Default::default(),
             history: None,
             preview: None,
             version_rename: None,
@@ -2635,7 +2633,6 @@ impl Render for Workspace {
         let (sidebar, drawer_el) = if drawer { (None, sidebar.map(|s| self.render_drawer(s, window, cx))) } else { (sidebar, None) };
         let mut row_menu = self.render_row_menu(window, cx);
         row_menu.extend(self.render_cloud_pop(cx));
-        row_menu.extend(self.render_feishu(window, cx));
         if cx.has_global::<crate::cloud::Cloud>() { self.sync_conflicts(cx); }
         let phone_held = self.render_phone_held(window, cx);
         let resize = (self.sidebar_open && !drawer).then(|| self.render_resize_handle(window, cx));

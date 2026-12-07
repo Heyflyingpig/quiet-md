@@ -366,15 +366,6 @@ impl Workspace {
                 }.child(crate::design::MenuSeparator::new());
             }
         }
-        // Feishu: 与飞书同步… (the add-sync dialog with this folder picked), or its settings once it syncs.
-        if crate::feishu::Feishu::available(cx) && !cfg!(mobile) {
-            let (k, on) = (key.to_string(), crate::feishu::Feishu::view(cx).conn(key).is_some_and(|c| !c.place.is_empty()));
-            menu = menu.child(row("rr-feishu", "cloud", if on { tr("飞书同步设置…", "Feishu Sync Settings…") } else { tr("与飞书同步…", "Sync with Feishu…") }).on_click(cx.listener(move |w, _, window, cx| {
-                w.row_menu = None;
-                if on { w.open_settings(crate::settings::Page::Sync, cx) } else { w.open_feishu_add(Some(k.clone()), window, cx) }
-                cx.notify();
-            }))).child(crate::design::MenuSeparator::new());
-        }
         // A phone's synced folder leaves only by 从云端删除 (above): out of the sidebar alone it would be a copy nothing syncs.
         let held = crate::cloud::sync_first() && cx.try_global::<crate::cloud::Cloud>().is_some_and(|_| crate::cloud::Cloud::folder(key, cx).is_some());
         menu = menu.when(!held, |menu| menu.child(row("rr-remove", "x", tr("从侧栏移除", "Remove from sidebar")).on_click(cx.listener(move |w, _, _, cx| {

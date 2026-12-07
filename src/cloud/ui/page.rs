@@ -110,14 +110,14 @@ pub fn signed_out(error: Option<&str>, on: &OnAct) -> Card {
 }
 
 /// `unreachable:google:…` / `unreachable:quiet:…` (`cloud::auth`): which server couldn't be reached
-/// and what to try (`field`: the page has 网络代理 below), then what was said (`oauth2.googleapis.com: http://127.0.0.1:7890: …`).
+/// and what to try (`field`: 网络代理 is under 设置 › 网络与隐私), then what was said (`oauth2.googleapis.com: http://127.0.0.1:7890: …`).
 pub fn unreachable_text(e: &str, field: bool) -> Option<String> {
     let rest = e.strip_prefix("unreachable:")?;
     let (who, said) = rest.split_once(':').unwrap_or((rest, ""));
     let text = match (who == "google", field) {
-        (true, true) => tr("连不上 Google 的登录服务器。浏览器能打开 Google 而 Quiet 不行，多半是代理只对浏览器生效：请在下方「网络代理」填代理软件的地址（如 127.0.0.1:7890），或打开代理软件的 TUN 模式，再登录一次。", "Couldn’t reach Google’s sign-in servers. If your browser can open Google but Quiet can’t, your proxy probably applies to the browser only: enter your proxy app’s address under Proxy below (such as 127.0.0.1:7890), or turn on its TUN mode, then sign in again."),
+        (true, true) => tr("连不上 Google 的登录服务器。浏览器能打开 Google 而 Quiet 不行，多半是代理只对浏览器生效：请在 设置 › 网络与隐私 ›「网络代理」填代理软件的地址（如 127.0.0.1:7890），或打开代理软件的 TUN 模式，再登录一次。", "Couldn’t reach Google’s sign-in servers. If your browser can open Google but Quiet can’t, your proxy probably applies to the browser only: enter your proxy app’s address under Settings › Network & Privacy › Proxy (such as 127.0.0.1:7890), or turn on its TUN mode, then sign in again."),
         (true, false) => tr("连不上 Google 的登录服务器。如果用了代理，请打开代理软件的 TUN 模式，再登录一次。", "Couldn’t reach Google’s sign-in servers. If you use a proxy, turn on its TUN mode, then sign in again."),
-        (false, true) => tr("连不上 Quiet 的服务器（api.quiet.md）。请检查网络；如果用了代理，请在下方「网络代理」填代理软件的地址（如 127.0.0.1:7890），或打开代理软件的 TUN 模式，再试一次。", "Couldn’t reach Quiet’s server (api.quiet.md). Check your connection; if you use a proxy, enter your proxy app’s address under Proxy below (such as 127.0.0.1:7890), or turn on its TUN mode, then try again."),
+        (false, true) => tr("连不上 Quiet 的服务器（api.quiet.md）。请检查网络；如果用了代理，请在 设置 › 网络与隐私 ›「网络代理」填代理软件的地址（如 127.0.0.1:7890），或打开代理软件的 TUN 模式，再试一次。", "Couldn’t reach Quiet’s server (api.quiet.md). Check your connection; if you use a proxy, enter your proxy app’s address under Settings › Network & Privacy › Proxy (such as 127.0.0.1:7890), or turn on its TUN mode, then try again."),
         (false, false) => tr("连不上 Quiet 的服务器（api.quiet.md）。请检查网络；如果用了代理，请打开代理软件的 TUN 模式，再试一次。", "Couldn’t reach Quiet’s server (api.quiet.md). Check your connection; if you use a proxy, turn on its TUN mode, then try again."),
     };
     Some(if said.trim().is_empty() { text.to_string() } else { format!("{text}\n{}", said.trim()) })
@@ -431,15 +431,13 @@ impl Workspace {
             let tops = self.store.top_folders();
             for (f, t) in s.folders.iter_mut().zip(&tops) { (f.key, f.name) = (t.0.clone(), t.1.clone()); }
             if l.rows.len() > s.folders.len() { s.folders.extend(tops[s.folders.len()..].iter().map(|t| FolderSync { key: t.0.clone(), name: t.1.clone(), library: None, state: SyncState::Off, conflicts: 0 })); }
-            let feishu = self.feishu_section(cx);
-            return page(&s, &on, local, None).children(feishu).child(self.proxy_group(cx)).into_any_element();
+            return page(&s, &on, local, None).into_any_element();
         }
         // Text boxes to connect (and, in the app, deploy) with.
         let own = Cloud::status(cx);
         let wants = super::own::choosing(own) || own.server.as_ref().is_some_and(|_| !matches!(own.account, AccountState::SignedIn { .. }));
         let inputs = wants.then(|| super::own::inputs(cx));
-        let feishu = self.feishu_section(cx);
-        page(Cloud::status(cx), &on, local, inputs).children(feishu).when(!web() && !cfg!(target_os = "ios"), |d| d.child(self.proxy_group(cx))).into_any_element()
+        page(Cloud::status(cx), &on, local, inputs).into_any_element()
     }
 
     /// 网络代理 typed: kept, and used from the next request on, once empty or an address.
@@ -454,9 +452,9 @@ impl Workspace {
         cx.notify();
     }
 
-    /// 网络代理: the proxy sync, signing in and downloads go through; empty follows the system's
+    /// 设置 › 网络与隐私 › 网络代理: the proxy sync, signing in, update checks, 飞书 and downloads go through; empty follows the system's
     /// (its PAC script too). Saved as typed once it reads as an address; red until then.
-    fn proxy_group(&self, cx: &mut Context<Self>) -> Div {
+    pub(crate) fn proxy_group(&self, cx: &mut Context<Self>) -> Div {
         let f = self.sync_proxy_field.read(cx);
         let text = f.text.trim().to_string();
         #[cfg(not(any(target_family = "wasm", target_os = "ios")))]
@@ -465,8 +463,8 @@ impl Workspace {
         let ok = true;
         let field = crate::design::Field::new("sync-proxy").sized(crate::design::FieldSize::Sm).invalid(!ok).w(px(200.))
             .child(div().flex_1().min_w_0().child(self.sync_proxy_field.clone()));
-        group("sync-network", Some(tr("网络", "Network")), vec![div().w_full().child(Item::new(tr("网络代理", "Proxy").to_string())
-            .description(Some(tr("留空则跟随系统代理（包括 PAC 自动配置）。登录或同步连不上时，填代理软件的地址，如 127.0.0.1:7890 或 socks5://127.0.0.1:7891，或者打开代理软件的 TUN 模式。", "Empty follows the system’s proxy, automatic (PAC) setups included. If signing in or syncing can’t connect, enter your proxy app’s address, such as 127.0.0.1:7890 or socks5://127.0.0.1:7891, or turn on its TUN mode.").to_string()))
+        group("privacy-proxy", None, vec![div().w_full().child(Item::new(tr("网络代理", "Proxy").to_string())
+            .description(Some(tr("留空则跟随系统代理。连不上时填代理地址，如 127.0.0.1:7890。", "Empty follows the system proxy. Can’t connect? Enter your proxy’s address, like 127.0.0.1:7890.").to_string()))
             .child(field)).into_any_element()])
     }
 }

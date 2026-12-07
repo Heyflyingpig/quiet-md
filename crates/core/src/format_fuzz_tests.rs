@@ -208,7 +208,7 @@ impl Gen<'_> {
 }
 
 /// A random document that keeps the model's invariants (the edit fuzzer's checks).
-pub(crate) fn random_doc(rng: &mut Rng) -> Document {
+fn random_doc(rng: &mut Rng) -> Document {
     let title = rich(rng, false);
     let mut title = RichText::plain(title.plain_text().replace(['\n', '\u{FFFC}'], ""));
     if rng.chance(20) { title = RichText::default() }

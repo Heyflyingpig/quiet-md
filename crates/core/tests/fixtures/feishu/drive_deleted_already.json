@@ -1,8 +1,0 @@
-{
- "code": 1061007,
- "msg": "file has been delete.",
- "error": {
-  "log_id": "2026120602060129BBFBAAF3AD109574CB",
-  "troubleshooter": "排查建议查看(Troubleshooting suggestions): https://open.feishu.cn/search?from=openapi&log_id=2026120602060129BBFBAAF3AD109574CB&code=1061007&method_id=7028392869364285442"
- }
-}

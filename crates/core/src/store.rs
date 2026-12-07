@@ -25,7 +25,7 @@ pub use shape::FolderShape;
 use layout::{parent_rel, base_name, stem_of, join_rel};
 #[path = "migrate.rs"] mod migrate;
 #[path = "meta.rs"] mod meta;
-pub use meta::{Device, DeviceInfo, device, set_device_name, feishu_connection, feishu_connection_at, feishu_connections, save_feishu_connection, save_feishu_connection_at, origins};
+pub use meta::{Device, DeviceInfo, device, set_device_name, origins};
 pub use migrate::{MigrationState, ConsentReason, DeviceHint, MigrationReport, RestoreReport, SyncService, sync_of, sync_drive, set_ubiquity_probe};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -102,9 +102,6 @@ pub struct Meta {
     /// the block as `folds` knows it (`markdown::code_captions`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub code_captions: Vec<(String, String)>,
-    /// Its Feishu document or node (feishu-sync.md §4.6), shared with the other devices.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub feishu: Option<crate::remote::feishu::state::PageLink>,
     /// A Markdown file, edited as Markdown.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub markdown: bool,
@@ -183,7 +180,7 @@ impl Default for Meta {
             folder: None, top_order: None, created: 0, modified: 0, pinned: false, pin_order: None, pinned_at: 0, opened: 0,
             width: PageWidth::default(), catalogue_closed: true,
             parent: None, order: 0, starred: 0, reading: false,
-            info: InfoRow::default(), refs_hidden: false, kept: false, table_widths: vec![], table_nowrap: vec![], folds: vec![], wraps: vec![], code_captions: vec![], feishu: None,
+            info: InfoRow::default(), refs_hidden: false, kept: false, table_widths: vec![], table_nowrap: vec![], folds: vec![], wraps: vec![], code_captions: vec![],
             markdown: false, path: None, name: None, rel: String::new(), kind: DocKind::Doc,
         }
     }
@@ -731,8 +728,6 @@ struct Attached {
     wraps: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     code_captions: Vec<(String, String)>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    feishu: Option<crate::remote::feishu::state::PageLink>,
 }
 
 type DiskIndex = BTreeMap<String, Attached>;
@@ -740,13 +735,13 @@ type DiskIndex = BTreeMap<String, Attached>;
 impl Attached {
     fn of(id: &str, m: &Meta) -> Self {
         Attached { id: id.to_string(), created: m.created, modified: m.modified, pinned: m.pinned, starred: 0, pin_order: m.pin_order.clone(), pinned_at: m.pinned_at, order: m.order, top_order: m.top_order,
-            width: m.width, catalogue_closed: m.catalogue_closed, reading: m.reading, info: m.info, refs_hidden: m.refs_hidden, kept: m.kept, table_widths: m.table_widths.clone(), table_nowrap: m.table_nowrap.clone(), folds: m.folds.clone(), wraps: m.wraps.clone(), code_captions: m.code_captions.clone(), feishu: m.feishu.clone() }
+            width: m.width, catalogue_closed: m.catalogue_closed, reading: m.reading, info: m.info, refs_hidden: m.refs_hidden, kept: m.kept, table_widths: m.table_widths.clone(), table_nowrap: m.table_nowrap.clone(), folds: m.folds.clone(), wraps: m.wraps.clone(), code_captions: m.code_captions.clone() }
     }
     /// `starred` is read (`take_star`), and `of` writes it no more: saving drops it from the disk.
     fn meta(&self) -> Meta {
         Meta { created: self.created, modified: self.modified, pinned: self.pinned || self.starred > 0, pin_order: self.pin_order.clone(),
             pinned_at: if self.pinned_at > 0 || self.pinned { self.pinned_at } else { self.starred }, order: self.order, top_order: self.top_order,
-            width: self.width, catalogue_closed: self.catalogue_closed, reading: self.reading, info: self.info, refs_hidden: self.refs_hidden, kept: self.kept, table_widths: self.table_widths.clone(), table_nowrap: self.table_nowrap.clone(), folds: self.folds.clone(), wraps: self.wraps.clone(), code_captions: self.code_captions.clone(), feishu: self.feishu.clone(), ..Default::default() }
+            width: self.width, catalogue_closed: self.catalogue_closed, reading: self.reading, info: self.info, refs_hidden: self.refs_hidden, kept: self.kept, table_widths: self.table_widths.clone(), table_nowrap: self.table_nowrap.clone(), folds: self.folds.clone(), wraps: self.wraps.clone(), code_captions: self.code_captions.clone(), ..Default::default() }
     }
 }
 
@@ -6362,6 +6357,31 @@ mod tests {
         assert!(a.lock_path() != was && a.lock_path().ends_with(format!("{}.lock", a.library_id())));
         a.create_from(&doc("丁")).unwrap();
         assert!(a.lock_path().fs_is_file());
+    }
+
+    #[test]
+    fn a_field_this_build_does_not_know_outlives_its_edits() {
+        // A page's `feishu` link, written by a build with Feishu sync on this same device (and on
+        // another): saves, renames, moves, pins and a reopen by a build without it leave it as it was.
+        let lib = Lib::new("unknown-field");
+        let mut s = lib.open();
+        let x = s.create_from(&doc("飞书页")).unwrap();
+        let link = serde_json::json!({ "node": "wikcnX", "obj": "doxcnX", "url": "https://x.feishu.cn/wiki/wikcnX" });
+        meta::commit(&lib.0, &device(), &Default::default(), vec![(x.clone(), "feishu".into(), link.clone()), ("_root".into(), "feishu".into(), link.clone())], &mut vec![]).unwrap();
+        meta::commit(&lib.0, &dev("bbbb"), &Default::default(), vec![(x.clone(), "feishu:other".into(), link.clone())], &mut vec![]).unwrap();
+        let mut s = lib.open();
+        let mut d = s.load(&x).unwrap();
+        d.title = crate::model::RichText::plain("改过的标题");
+        s.save(&x, &d).unwrap();
+        s.set_pinned(&x, true).unwrap();
+        let folder = s.create_folder("夹", None).unwrap();
+        s.move_in_tree(&x, Some(&folder), None).unwrap();
+        s.set_width(&x, PageWidth::Wide).unwrap();
+        drop(s);
+        let mut s = lib.open();
+        assert!(s.list().iter().any(|e| e.id == x && e.meta.pinned));
+        let m = meta::load(&lib.0, &device().id, &mut vec![]);
+        assert_eq!((m.get(&x, "feishu"), m.get("_root", "feishu"), m.get(&x, "feishu:other")), (Some(&link), Some(&link), Some(&link)));
     }
 
     #[test]

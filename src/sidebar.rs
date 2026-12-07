@@ -795,7 +795,6 @@ impl Workspace {
             let top = crate::shared_store::top_of_row(&e.id).map(str::to_string);
             let sync_tip = top.as_deref().and_then(|k| crate::cloud::Cloud::folder(k, cx)).and_then(crate::cloud::ui::sidebar::tip);
             let mark = top.as_deref().and_then(|k| self.cloud_mark(k, cx));
-            let feishu_mark = top.as_deref().and_then(|k| crate::feishu::ui::sidebar_mark(k, cx));
             // on its first download: the name shimmers as the page's skeleton cards do, until it is here
             let coming = top.as_deref().and_then(|k| crate::cloud::Cloud::folder(k, cx))
                 .is_some_and(|f| matches!(f.state, fdl_core::remote::cloud::status::SyncState::Syncing { phase: fdl_core::remote::cloud::status::Phase::FirstDownload, .. }));
@@ -817,7 +816,6 @@ impl Workspace {
                     }))
                     .child(icon(if open { "chevron-down" } else { "chevron-right" }, 12., Theme::sidebar_chevron())))
                 .children(mark)
-                .children(feishu_mark)
                 .into_any_element()
         } else { title };
         let renaming = self.rename.as_ref().is_some_and(|r| r.id == e.id);

@@ -487,11 +487,12 @@ impl Theme {
     /// Inline code chip: #F8F8F8 in a #E2E3E3 rim (measured).
     pub fn code_chip() -> Hsla { c(0xf8f8f8) }
 
-    /// 评论's marker (comments.md 5): 飞书's UD Y500 #FFC60A, faint under commented text, deeper
-    /// under the selected thread's, solid in the line beneath.
-    pub fn comment_bg() -> Hsla { ca(0xffc60a, if dark() { 0.16 } else { 0.2 }) }
-    pub fn comment_bg_active() -> Hsla { ca(0xffc60a, if dark() { 0.34 } else { 0.42 }) }
-    pub fn comment_line() -> Hsla { ca(0xffc60a, if dark() { 0.7 } else { 0.95 }) }
+    /// 评论's marker (comments.md 5): the selection's blue (B500), fainter than a selection under
+    /// commented text so the two stay apart, deeper under the selected thread's, solid in the line
+    /// beneath and the picked card's bar (blue chosen over 飞书's yellow, 12-08).
+    pub fn comment_bg() -> Hsla { ca(craft::B500, if dark() { 0.16 } else { 0.12 }) }
+    pub fn comment_bg_active() -> Hsla { ca(craft::B500, if dark() { 0.26 } else { 0.2 }) }
+    pub fn comment_line() -> Hsla { ca(craft::B500, if dark() { 0.8 } else { 0.9 }) }
     pub fn code_chip_border() -> Hsla { c(0xe2e3e3) }
     /// Code block surfaces.
     pub fn code_bg() -> Hsla { c(0xfbfbfb) }

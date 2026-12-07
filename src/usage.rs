@@ -9,7 +9,7 @@
 //! larger count of a day, so a day sent again only fills in; each day remembers what
 //! was accepted (`sent`) and is forgotten once it is over and all of it went out.
 //! Sending today too is what counts an install opened once and never again
-//! (docs/design/TELEMETRY.md, 第 3 节). Off with 设置 › 网络与隐私 › 匿名使用统计 (untouched,
+//! (docs/design/TELEMETRY.md, 批注 4b); quitting sends what is left without waiting. Off with 设置 › 网络与隐私 › 匿名使用统计 (untouched,
 //! it follows 自动检查更新), `DO_NOT_TRACK` or `QUIET_NO_TELEMETRY`; turning it
 //! off forgets the id and the days. Scripted, test and development runs never count.
 //! The `quiet` command line tool counts its own runs the same way (crates/cli/src/usage.rs).
@@ -106,26 +106,39 @@ fn sent(d: &Value) -> u64 { d.get("sent").and_then(Value::as_u64).unwrap_or(0) }
 /// One send at a time (the first open's and the timer's may meet).
 static SENDING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// Post every day with opens not yet accepted, today's so far included; remember what
-/// went out and forget the past days that are complete. Runs off the main thread.
+/// The days with opens the server has not accepted yet, today's so far included, and
+/// the report that carries them; None when there are none.
+fn pending() -> Option<(Value, Vec<(String, u64)>)> {
+    let v = read();
+    let (id, days) = (v.get("id")?.as_str()?, v.get("days")?.as_object()?);
+    let out: Vec<(String, u64)> = days.iter().filter_map(|(k, d)| { let n = d["opens"].as_u64()?; (n > sent(d)).then(|| (k.clone(), n)) }).collect();
+    if out.is_empty() { return None }
+    let body = json!({ "v": 1, "id": id, "version": env!("CARGO_PKG_VERSION"), "os": std::env::consts::OS, "arch": std::env::consts::ARCH,
+        "days": out.iter().map(|(k, n)| json!({ "day": k, "opens": n })).collect::<Vec<_>>() });
+    Some((body, out))
+}
+
+/// `curl` posting the report, started and fed; the caller waits for it or not.
+fn post(body: &Value) -> Option<std::process::Child> {
+    let testing = std::env::var_os("QUIET_TELEMETRY_URL").is_some();
+    let mut c = crate::update::curl_command(testing);
+    c.args(["--max-time", "20", "-X", "POST", "-H", "content-type: application/json", "--data-binary", "@-", &url()])
+        .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    let mut child = c.spawn().ok()?;
+    if let Some(mut stdin) = child.stdin.take() { use std::io::Write; let _ = stdin.write_all(body.to_string().as_bytes()); }
+    Some(child)
+}
+
+/// Post every day with opens not yet accepted; remember what went out and forget the
+/// past days that are complete. Runs off the main thread.
 fn send() {
     if !on() { return }
     let Ok(_one) = SENDING.try_lock() else { return };
-    let v = read();
-    let (Some(id), Some(days)) = (v.get("id").and_then(Value::as_str), v.get("days").and_then(Value::as_object)) else { return };
     let today = today();
-    let out: Vec<(String, u64)> = days.iter().filter_map(|(k, d)| { let n = d["opens"].as_u64()?; (n > sent(d)).then(|| (k.clone(), n)) }).collect();
-    if !out.is_empty() {
-        let body = json!({ "v": 1, "id": id, "version": env!("CARGO_PKG_VERSION"), "os": std::env::consts::OS, "arch": std::env::consts::ARCH,
-            "days": out.iter().map(|(k, n)| json!({ "day": k, "opens": n })).collect::<Vec<_>>() });
-        let testing = std::env::var_os("QUIET_TELEMETRY_URL").is_some();
-        let mut c = crate::update::curl_command(testing);
-        c.args(["--max-time", "20", "-X", "POST", "-H", "content-type: application/json", "--data-binary", "@-", &url()])
-            .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-        let Ok(mut child) = c.spawn() else { return };
-        if let Some(mut stdin) = child.stdin.take() { use std::io::Write; let _ = stdin.write_all(body.to_string().as_bytes()); }
-        if !child.wait().is_ok_and(|s| s.success()) { return }
-    }
+    let out = match pending() {
+        Some((body, out)) => { if !post(&body).is_some_and(|mut c| c.wait().is_ok_and(|s| s.success())) { return } out }
+        None => vec![],
+    };
     // Accepted: note what went out (opens counted meanwhile go next time); a past day all sent goes.
     let mut now = read();
     let Some(days) = now.get_mut("days").and_then(Value::as_object_mut) else { return };
@@ -133,6 +146,14 @@ fn send() {
     let before = days.len();
     days.retain(|k, d| k.as_str() >= today.as_str() || d["opens"].as_u64().is_some_and(|n| n > sent(d)));
     if !out.is_empty() || days.len() != before { write(&now); }
+}
+
+/// Quitting: what is not sent yet goes out without waiting, so quitting is no slower
+/// (curl finishes on its own). Nothing is marked sent: the next launch sends it again,
+/// which the server's larger-count rule makes harmless.
+pub fn quitting() {
+    if !on() { return }
+    if let Some((body, _)) = pending() { let _ = post(&body); }
 }
 
 /// Counts this launch; sends what grew a minute after launch, then every six hours.

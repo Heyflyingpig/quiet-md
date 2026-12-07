@@ -188,8 +188,6 @@
 | 设置 › 编辑 | 快速笔记存到哪个文件夹 | `quiet settings` 显示 | 部分（只读：它是应用的偏好，不在文档库里） |
 | 设置 › 同步 | 迁移旧版布局 | — | 只属于界面（要用户在应用里同意；CLI 打开旧布局时照样能读写） |
 | 设置 › 同步 | 登录、退出、设备列表、文件夹同步开关、立即同步、云端文件夹、版本历史、导出 | `quiet sync login\|logout\|devices\|status\|on\|off\|now\|list-remote\|clone\|history\|restore\|export` | 有 |
-| 设置 › 同步 › 飞书 | 连接飞书（扫码注册个人应用 / 自带应用）、断开、同步列表和状态、添加同步（含预览和损失清单）、立即同步、断开同步 | `quiet feishu login [--lark] [--app ID]\|logout\|whoami\|status\|spaces\|tree PLACE\|link FOLDER PLACE… [--dry-run]\|unlink\|sync [--all] [--watch]` | 有（账号和钥匙串与桌面共用 `remote::feishu::local`，连接存在顶层文件夹的 `_root`，页面走 `feishu_pages::StorePages`） |
-| 新建菜单 / 文档的 ⋯ | 从飞书链接新建、在飞书中打开 | `quiet feishu pull URL [FOLDER]`、`quiet feishu open DOC` | 有 |
 | 设置 › 关于 | 导入最新的开始指南 | `quiet guide import` | 有 |
 | 设置 › 其他 | 语言、主题、字体、动画、快捷键、检查更新、匿名统计 | `quiet telemetry` 管 CLI 自己的统计 | 只属于界面 |
 | 文件操作撤销 | ⌘Z 撤销移动、删除 | `--dry-run`、`untrash`、`history`/`restore` | 只属于界面（撤销栈在窗口里） |

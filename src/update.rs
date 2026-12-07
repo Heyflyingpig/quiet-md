@@ -767,7 +767,7 @@ fn curl_to(args: &[&str], stdout: &dyn Fn() -> Result<Stdio, String>) -> Result<
 /// `curl` as every download here runs it (fonts too: font_downloads):
 /// HTTPS only, redirects too, unless `testing` (a test server may be plain
 /// http); the proxy from the environment, as curl reads it, else the one
-/// Settings › Sync or the system names (a PAC script's too, `remote::proxy`).
+/// Settings › Network & Privacy or the system names (a PAC script's too, `remote::proxy`).
 pub(crate) fn curl_command(testing: bool) -> Command { curl_via(testing, curl_proxy().as_ref()) }
 
 fn curl_via(testing: bool, proxy: Option<&CurlProxy>) -> Command {

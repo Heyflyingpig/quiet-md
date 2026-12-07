@@ -53,7 +53,7 @@ pub enum CatMode {
     Pinned(f32),
     /// Only the 展开目录 button.
     Unpinned,
-    /// The margin can't hold the opened list: it floats over the text as a glass panel (飞书's narrow outline).
+    /// The margin can't hold the opened list: it floats over the text as an opaque panel (飞书's narrow outline).
     Forced,
 }
 
@@ -472,6 +472,9 @@ impl Editor {
     pub(super) fn set_cat_pinned(&mut self, pinned: bool, cx: &mut Context<Self>) {
 
         self.cat_pinned = pinned;
+        // The pointer is on the button: the block it last hovered loses its handle, which would
+        // otherwise sit on the panel that now opens over it.
+        self.hover = None;
         cx.emit(EditorEvent::Catalogue(pinned));
         cx.notify();
     }
@@ -502,6 +505,7 @@ impl Editor {
 
     pub(super) fn render_catalogue(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let mode = self.layout.cat;
+        self.cat_rect.set(None);
         if mode == CatMode::None {
             return None;
         }
@@ -553,7 +557,15 @@ impl Editor {
                 .when(list_w.is_none(), |d| d.w(px(42.)).h(px(PIN_H)).pt_0())
                 // Glass over the text: the popover's face, translucent, with its ring and drop, so
                 // the list reads as a layer above the page, not as text over text.
-                .when(floating, |d| d.bg(crate::design::alpha(crate::design::color::popover(), 0.95)).rounded(px(crate::design::R)).shadow(crate::design::shadow::popover()))
+                // Opaque (飞书's): text showing through at 5% read as text over text in the dark.
+                // The ring at least one device pixel, which 0.5pt is not on a 1x screen.
+                .when(floating, |d| {
+                    let mut sh = crate::design::shadow::popover();
+                    if let Some(r) = sh.first_mut() { r.spread_radius = r.spread_radius.max(px(1. / window.scale_factor())); }
+                    let rect = self.cat_rect.clone();
+                    d.bg(crate::design::color::popover()).rounded(px(crate::design::R)).shadow(sh)
+                        .child(canvas(move |b, _, _| rect.set(Some(b)), |_, _, _, _| {}).absolute().inset_0())
+                })
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .when(!compact, |d| d.child(pin))
                 .when(compact, |d| d.pt(px(8.)).bg(Theme::bg_body()).shadow(crate::design::shadow::popover()))

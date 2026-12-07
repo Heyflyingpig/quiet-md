@@ -309,6 +309,9 @@ pub struct Editor {
     pub(super) cat_width: (Option<(u64, &'static str)>, f32),
     /// The outline row with a formula under the pointer: its rich label takes the hover colour.
     pub(super) cat_hover: Option<BlockId>,
+    /// Where the outline floating over the text was drawn last frame (window coords): no block
+    /// handle shows under it, and the pointer over it hovers no block.
+    pub(super) cat_rect: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// Headings folded in the catalogue only.
     pub(super) cat_collapsed: std::collections::HashSet<BlockId>,
     pub(super) cat_active: Option<BlockId>,
@@ -384,8 +387,6 @@ pub struct Editor {
     /// Cloud sync's conflict bars over this document (`cloud::ui::conflict`), which show the other
     /// side, and where each sits as last placed (`cloud_place`).
     pub cloud_bars: Vec<crate::cloud::ui::conflict::Bar>,
-    /// The document's page on Feishu when it syncs with it: Feishu-only blocks offer to open it (`feishu::ui::raw_card`).
-    pub feishu_url: Option<String>,
     pub cloud_open: std::collections::HashSet<usize>,
     pub(super) cloud_place: CloudPlace,
     /// The 文档信息 row under the title.
@@ -651,6 +652,7 @@ impl Editor {
             cat_generation: None,
             cat_width: (None, 0.),
             cat_hover: None,
+            cat_rect: Rc::default(),
             cat_collapsed: Default::default(),
             cat_active: None,
             cat_shown_active: None,
@@ -688,7 +690,6 @@ impl Editor {
             history_drawer: false,
             diff_marks: None,
             cloud_bars: vec![],
-            feishu_url: None,
             cloud_open: Default::default(),
             cloud_place: Default::default(),
             info: Default::default(),
@@ -2429,7 +2430,9 @@ impl Editor {
         let internal = meta.and_then(|xml| docxml::parse(&xml).ok()).map(|d| keep(d.blocks)).filter(|b| !b.is_empty());
         let html = match &fake {
             Some(f) => f.html.clone(),
-            None if !plain && internal.is_none() && rich_target && !text.as_deref().is_some_and(crate::paste::has_math) => {
+            // Math in the text keeps the HTML out (chat apps' HTML drops it), not in a spreadsheet's cells.
+            None if !plain && internal.is_none() && rich_target
+                && (!text.as_deref().is_some_and(crate::paste::has_math) || text.as_deref().and_then(crate::paste::tsv_table).is_some()) => {
                 crate::clipboard::clipboard_html(item.as_ref())
             }
             None => None,
@@ -2439,6 +2442,7 @@ impl Editor {
             super::image::localize_pasted_images(&mut b);
             b
         });
+        let html = if plain || !rich_target { None } else { crate::paste::rich_paste(html, text.as_deref(), image.is_some()).map(keep).filter(|b| !b.is_empty()) };
         // HTML that only restates the text (a lone link to it, or the text
         // itself) pastes as text, so Markdown in it still converts.
         let restates = |b: &Vec<Block>| match (b.as_slice(), &text) {
@@ -2465,7 +2469,7 @@ impl Editor {
             let (files, target) = (files.to_vec(), self.caret_drop());
             self.slash = None;
             return self.insert_files(&files, target, window, cx);
-        } else if let Some(b) = html.filter(|b| !b.is_empty() && !restates(b) && !(image.is_some() && b.iter().all(|b| matches!(b.kind, BlockKind::Image { .. })))) {
+        } else if let Some(b) = html.filter(|b| !restates(b)) {
             let remote = super::image::pasted_remote(&b);
             self.core.paste_blocks(b);
             self.adopt_pasted(remote, cx);
@@ -3194,7 +3198,9 @@ impl Editor {
             }
         }
         let p = ev.position;
-        if self.typing {
+        // Typing hides the handle until the pointer reaches another block (飞书's:
+        // a nudge over the line being typed in leaves it hidden).
+        if self.typing && self.hover_target(p) != self.hover {
             self.typing = false;
             cx.notify();
         }
@@ -3213,9 +3219,33 @@ impl Editor {
         if ev.pressed_button.is_some() || matches!(self.menu, Some(Menu::Block { .. }) | Some(Menu::Add { .. })) {
             return;
         }
+        // Over the floating outline: no block under it is hovered (its handle would sit on the panel).
+        if self.cat_rect.get().is_some_and(|r| r.contains(&p)) {
+            if self.hover.take().is_some() { cx.notify(); }
+            return;
+        }
         let best = self.hover_target(p);
         if best.is_some() && best != self.hover {
             self.hover = best;
+            cx.notify();
+        } else if best.is_none() {
+            self.hover_left(p, cx);
+        }
+    }
+
+    /// The pointer is off every block's reach (the margins, the 评论 pane, out
+    /// of the page): the handle goes, as 飞书's does, unless the pointer is
+    /// crossing the gap to the next line or is on the handle itself.
+    pub(super) fn hover_left(&mut self, p: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(id) = self.hover else { return };
+        if self.dragging || self.block_drag.is_some() || matches!(self.menu, Some(Menu::Block { .. }) | Some(Menu::Add { .. })) {
+            return;
+        }
+        let near = self.block_bounds.borrow().get(&id).is_some_and(|b| {
+            Bounds::from_corners(point(b.left() - px(60.), b.top() - px(12.)), point(b.right(), b.bottom() + px(12.))).contains(&p)
+        }) || self.handle_rect(id, self.is_empty_line(id)).is_some_and(|r| r.dilate(px(4.)).contains(&p));
+        if !near {
+            self.hover = None;
             cx.notify();
         }
     }

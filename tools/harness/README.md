@@ -150,12 +150,6 @@ The harness runs on a computer someone may be using.
 - Do not use the `open` command. Use `pick a|b` when a script needs to select files.
 - Never use the real user library as `lib_dir`. If its contents are essential, make a read-only copy and keep user content out of committed artifacts.
 
-## Feishu sync
-
-- `python3 tools/harness/feishu_sync.py [work_dir]`: the settings section, add-sync dialog, conflict bar and disconnect against the in-memory Feishu (`QUIET_FEISHU_FAKE`); needs a `--features devtools` build, checks the files and the conflict record, and leaves ten screenshots in `work_dir`.
-- `python3 tools/harness/feishu_live.py [case…] [--keep] [--out file]`: end to end through `quiet feishu` against the real test tenant (the test app, folder and wiki space in docs/design/feishu-sync.md §8.2), each device in its own temporary `QUIET_MD_HOME`. Cases: `pull tree delete_folder drive images boards tables two_devices offline expired events`; prints 是/否 per item and deletes everything it made. Needs a release `quiet` and `~/.local/bin/feishu-test-token`; `events` reads the test app's secret from the keychain. Never point it at other Feishu content.
-- `python3 tools/perf/feishu_big.py seed|sync|clean STATE.json`: about 10,000 documents in the test wiki space, a first sync stopped and resumed, then a second sync; `QUIET_FEISHU_TRACE=1` makes `quiet` print one line per request (method, path, status, ms; never tokens or queries).
-
 ## Release self-test
 
 Shipped builds have no script driver, so a release is checked by scenarios compiled into the app (`src/selftest.rs`). `quiet_md --self-test <empty dir> [report.json]` takes no script and accepts no other input. It creates a library in `<dir>/文档库 Library` and starts the app twice from the same executable, with `QUIET_MD_HOME` set to that library. It never opens `~/Documents/Quiet.md`. Each launch goes through normal startup, including the GPU, window, fonts and assets, but skips onboarding, the global shortcut and focus stealing, as scripted runs do. It runs its scenarios in-process, then quits through the app's own quit path. Scenarios check library files and app state, not pixels, and between steps they wait on a condition instead of a fixed delay.

@@ -1641,7 +1641,8 @@ impl RichTextElement {
 
     fn paint_strikes(&self, layout: &TextLayout, window: &mut Window) {
         let font_h = self.spec.size * 1.3;
-        let (thickness, at) = if self.spec.strike_all { (1.6, 0.56) } else { (1., 0.5) };
+        // 飞书's line-through reads at a glance: about a tenth of the size (1.5 at 15), the done to-do's a touch heavier
+        let (thickness, at) = if self.spec.strike_all { (1.6f32.max(self.spec.size / 9.), 0.56) } else { ((self.spec.size / 10.).max(1.2), 0.5) };
         for (range, m) in self.text.spans() {
             if !(m.strike || self.spec.strike_all) || m.inline.is_some() {
                 continue;

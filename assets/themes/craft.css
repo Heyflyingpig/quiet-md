@@ -125,9 +125,9 @@
   --token-popover-bg: #fafafa;
   --token-spelling: #fb2c36;
   --token-grammar: #00c950;
-  --token-comment-bg: #ffc60a33;
-  --token-comment-bg-active: #ffc60a6b;
-  --token-comment-line: #ffc60af2;
+  --token-comment-bg: #3a85f71f;
+  --token-comment-bg-active: #3a85f733;
+  --token-comment-line: #3a85f7e6;
 }
 
 .page {

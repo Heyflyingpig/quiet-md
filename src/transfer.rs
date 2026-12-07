@@ -26,9 +26,9 @@ const MARKDOWN_EXTS: [&str; 4] = ["md", "markdown", "mark", "txt"];
 #[derive(Clone, Copy)]
 pub(crate) enum ImportKind { Markdown, Folder, SiYuan, DocxXml, Csv }
 
-/// What a 导入 row does: a kind of file to pick, the 从其他应用导入… panel, or 从飞书链接新建….
+/// What a 导入 row does: a kind of file to pick, or the 从其他应用导入… panel.
 #[derive(Clone, Copy)]
-pub(crate) enum ImportPick { Kind(ImportKind), Apps, Feishu }
+pub(crate) enum ImportPick { Kind(ImportKind), Apps }
 
 /// The 导入 rows, in order: id, glyph, label, a second line, what it does.
 pub(crate) fn import_list() -> Vec<(&'static str, &'static str, &'static str, Option<&'static str>, ImportPick)> {
@@ -41,9 +41,7 @@ pub(crate) fn import_list() -> Vec<(&'static str, &'static str, &'static str, Op
         ("import-apps", "import", tr("从其他应用导入…", "Import from Another App…"), None, ImportPick::Apps),
         ("import-xml", "doc", tr("导入 DocxXML…", "Import DocxXML…"), None, ImportPick::Kind(ImportKind::DocxXml)),
         ("import-csv", "table-import", tr("从 CSV 新建数据库…", "New Database from CSV…"), None, ImportPick::Kind(ImportKind::Csv)),
-        // a Feishu document, brought down and kept in sync (docs/design/feishu-sync.md §7)
-        ("import-feishu", "ft-link", tr("从飞书链接新建…", "New from Feishu Link…"), None, ImportPick::Feishu),
-    ].into_iter().filter(|r| !(cfg!(any(target_family = "wasm", mobile)) && matches!(r.4, ImportPick::Feishu))).collect()
+    ]
 }
 
 /// 导入文件夹 refuses folders with more documents than this.
@@ -831,7 +829,7 @@ impl Workspace {
     /// What a 导入 row does, into `parent` (from a click or the keyboard).
     pub(crate) fn run_import(&mut self, pick: ImportPick, parent: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         self.create_menu = None;
-        match pick { ImportPick::Kind(kind) => self.open_import_kind(kind, parent, window, cx), ImportPick::Apps => self.open_import_apps(parent, window, cx), ImportPick::Feishu => self.open_feishu_link(parent, window, cx) }
+        match pick { ImportPick::Kind(kind) => self.open_import_kind(kind, parent, window, cx), ImportPick::Apps => self.open_import_apps(parent, window, cx) }
     }
 
     /// 导入文件夹: pick a folder; it lands at the top of 我的文档 as a folder,

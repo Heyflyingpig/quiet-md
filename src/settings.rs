@@ -218,7 +218,7 @@ pub struct Preferences {
     /// 快速笔记 › 名称格式: the title a new quick note gets (`time::expand_date`); empty: untitled.
     #[serde(default)]
     pub quick_note_name: String,
-    /// 同步 › 网络代理: the proxy sync, its sign-in and downloads go through (`127.0.0.1:7890`,
+    /// 网络与隐私 › 网络代理: the proxy sync, its sign-in and downloads go through (`127.0.0.1:7890`,
     /// `socks5://…`); empty follows the system's (`remote::proxy`).
     #[serde(default)]
     pub sync_proxy: String,
@@ -1883,6 +1883,8 @@ impl Workspace {
                 Some(row(tr("匿名使用统计", "Anonymous usage statistics"), desc(tr("Quiet 和命令行工具 quiet 每天发送一次匿名的使用次数，例如应用打开了几次、各命令运行了几次。只有计数，不含任何个人信息、文档内容或文件名。", "Quiet and the quiet command line tool send anonymous usage counts once a day, such as how often the app was opened and each command ran. Only counts: no personal information, documents or file names.")),
                     switch("pref-usage-stats", p.usage_stats.unwrap_or(p.auto_update)).on_click(cx.listener(|w, _, _, cx| w.set_pref(|p| p.usage_stats = Some(!p.usage_stats.unwrap_or(p.auto_update)), cx)))).into_any_element()),
             ].into_iter().flatten().collect()))
+            // 网络代理: every request Quiet makes on its own goes through it (moved here from 同步, 2026-12-08)
+            .when(!cfg!(target_family = "wasm") && !cfg!(target_os = "ios"), |d| d.child(self.proxy_group(cx)))
             .into_any_element()
     }
 

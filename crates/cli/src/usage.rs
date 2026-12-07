@@ -25,7 +25,6 @@ const NAMES: &[&str] = &["ls", "find", "outline", "read", "blocks", "links", "pa
     "rename", "mv", "rm", "table", "table add", "table update", "table delete", "table import", "table field", "table view", "table new", "table rename", "table remove", "board", "board add", "board rm", "history", "restore", "trash",
     "untrash", "import", "run", "call", "skill", "help", "telemetry", "mcp", "folders", "folders add", "folders remove", "open", "pin", "unpin", "duplicate", "guide import",
     "sync", "sync login", "sync logout", "sync devices", "sync status", "sync check", "sync on", "sync off", "sync now", "sync list-remote", "sync clone", "sync history", "sync restore", "sync export",
-    "feishu", "feishu login", "feishu logout", "feishu whoami", "feishu spaces", "feishu tree", "feishu link", "feishu unlink", "feishu sync", "feishu status", "feishu pull", "feishu open",
     "folders rename", "folders order", "trash purge", "trash empty", "settings", "assets", "assets clean", "history save", "history label", "history delete", "history copy",
     "info", "props", "convert", "export", "replace-text", "tidy-spacing", "table duplicate", "table move", "board set", "board duplicate", "board front", "board back",
     "board forward", "board backward", "board group", "board ungroup", "board align", "board distribute", "board flip", "board lock", "board unlock", "batch"];
