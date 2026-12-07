@@ -128,6 +128,15 @@ También puedes descargarla desde [quiet.md](https://quiet.md/?lang=en). Todas l
 
 En el primer arranque, Quiet abre directamente una carpeta **Quiet Notes** en tus Documentos (o la carpeta `Quiet.md` que creó una versión anterior) con la guía **Getting started**: un recorrido de diez minutos por las funciones principales. Nunca sobrescribe las notas que ya tengas. Añade otras carpetas o trae notas de otras apps cuando quieras, desde el menú Archivo.
 
+## Sincroniza a través de tu propio servidor
+
+¿Prefieres no usar una cuenta de Quiet? Pon el servicio de sincronización de Quiet en tu propia cuenta de Cloudflare. El plan gratuito basta, no hace falta cuenta de Quiet ni inicio de sesión con Google, y tus archivos solo pasan por tu cuenta.
+
+1. En Quiet, en un ordenador, abre Ajustes › Sincronización › **Tu propio servidor** › Desplegar en Cloudflare. **Abrir Cloudflare** crea un token de API con los permisos ya puestos. Pégalo y elige **Desplegar**. Tarda unos 20 segundos y el ordenador queda conectado.
+2. Para un móvil, elige **Añadir dispositivo** en el ordenador y escanea el código QR con la cámara. En otro ordenador, pega en la misma página el enlace que da Añadir dispositivo.
+
+En China continental, `workers.dev` no es accesible: al desplegar, indica un nombre de host de un dominio que tengas en Cloudflare. Desde la línea de comandos: `quiet sync deploy --token-stdin < token.txt` y luego `quiet sync pair`. También hay un botón [Deploy to Cloudflare](https://deploy.workers.cloudflare.com/?url=https://github.com/s1dashu/quiet-md/tree/main/cloud/selfhost), y los detalles están en [cloud/selfhost](../../cloud/selfhost/README.md).
+
 ## Rendimiento
 
 Tiempo de procesamiento por fotograma a lo largo de 100 operaciones seguidas en un documento mixto de **1 millón de caracteres** y 549 capítulos:

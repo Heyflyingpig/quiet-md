@@ -1077,3 +1077,6 @@ fn toast_failed(title: &str, e: String) { MAKE_FAILED.with(|f| *f.borrow_mut() =
 
 /// Closes what the Sync page shows of a setup (a link shown, a failure).
 pub fn dismiss_setup(_cx: &mut App) { set_setup(None) }
+
+/// Deploying is the app's (Cloudflare's API takes no calls from a web page).
+pub fn await_token(_cx: &mut App) {}

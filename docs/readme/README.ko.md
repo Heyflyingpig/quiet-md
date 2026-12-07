@@ -128,6 +128,15 @@
 
 처음 실행하면 도큐멘트의 **Quiet Notes** 폴더(이전 버전이 만든 `Quiet.md` 폴더가 있으면 그 폴더)가 바로 열리고, 그 안에 **Getting started** 가이드가 들어 있습니다. 주요 기능을 10분 만에 둘러보는 안내입니다. 이미 있는 노트는 덮어쓰지 않습니다. 다른 폴더 추가나 다른 앱의 노트 가져오기는 언제든 파일 메뉴에서 할 수 있습니다.
 
+## 내 서버로 동기화하기
+
+Quiet 계정을 쓰고 싶지 않다면 Quiet의 동기화 서비스를 내 Cloudflare 계정에 배포할 수 있습니다. 무료 플랜으로 충분하고, Quiet 계정이나 Google 로그인이 필요 없으며, 파일은 내 계정만 거칩니다.
+
+1. 컴퓨터의 Quiet에서 설정 › 동기화 › **내 서버** › Cloudflare에 배포를 엽니다. **Cloudflare 열기**를 누르면 필요한 권한이 채워진 API 토큰 생성 페이지가 열립니다. 토큰을 붙여 넣고 **배포**를 누르면 20초쯤 뒤 이 컴퓨터가 연결됩니다.
+2. 휴대폰은 컴퓨터에서 **기기 추가**를 누르고 카메라로 QR 코드를 스캔합니다. 다른 컴퓨터는 기기 추가가 준 링크를 같은 페이지에 붙여 넣습니다.
+
+중국 본토에서는 `workers.dev`에 접속할 수 없으므로, 배포할 때 Cloudflare에 있는 도메인의 호스트 이름을 입력하세요. 명령줄에서는 `quiet sync deploy --token-stdin < token.txt` 다음에 `quiet sync pair`를 실행합니다. [Deploy to Cloudflare](https://deploy.workers.cloudflare.com/?url=https://github.com/s1dashu/quiet-md/tree/main/cloud/selfhost) 버튼으로도 배포할 수 있고, 자세한 내용은 [cloud/selfhost](../../cloud/selfhost/README.md)에 있습니다.
+
 ## 성능
 
 **100만 자**, 549개 장으로 이루어진 복합 문서에서 100번 연속으로 작업했을 때의 프레임 처리 시간입니다.

@@ -140,6 +140,8 @@ fn apply(e: Event, cx: &mut App) {
         }
         Event::Flush(ack) => { flush_windows(cx); let _ = ack.send(()); }
         Event::Server(info) => rt.server = Some(info),
+        // The country found once the token page was left (or the deploy begun) changes nothing.
+        Event::Setup(Some(Setup::Token { china })) => if matches!(rt.setup, Some(Setup::Token { .. })) { rt.setup = Some(Setup::Token { china }) },
         Event::Setup(s) => rt.setup = s,
         Event::Connected(base) => {
             rt.switch(&base);
@@ -747,6 +749,18 @@ pub fn use_own(cx: &mut App) {
         Some(b) => use_server(Some(&b), cx),
         None => setup(Some(Setup::Choose), cx),
     }
+}
+
+/// Cloudflare's token page opened (部署到 Cloudflare): waiting for the token. Whether this computer is in
+/// mainland China is looked up meanwhile (Cloudflare's trace), there a domain of one's own being needed.
+pub fn await_token(cx: &mut App) {
+    let Some(rt) = the(cx) else { return };
+    let (http, tx) = (rt.http_to("https://www.cloudflare.com"), rt.events.clone());
+    rt.setup = Some(Setup::Token { china: false });
+    runtime::background("cloud-country", move || {
+        if fdl_core::remote::cloud::deploy::country_here(&*http).as_deref() == Some("CN") { let _ = tx.send(Event::Setup(Some(Setup::Token { china: true }))); }
+    });
+    changed(cx)
 }
 
 /// A connection link from outside, to ask about (`Setup::Offer`).

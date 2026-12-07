@@ -237,11 +237,20 @@ impl<'a> Cloudflare<'a> {
 /// The free plan's space with room to spare, so nobody is billed by surprise (as the server's own default).
 pub fn default_quota(storage: &str) -> u64 { if storage == "r2" { 9 << 30 } else { 4 << 30 } }
 
-/// The region nearest this computer, from Cloudflare's trace (`loc=CN`); `weur` when it can't tell.
-pub fn region_here(http: &dyn Http) -> String {
-    let loc = http.send(Request { method: "GET".into(), url: "https://www.cloudflare.com/cdn-cgi/trace".into(), headers: vec![], body: None }).ok()
-        .and_then(|r| String::from_utf8(r.body).ok()).and_then(|t| t.lines().find_map(|l| l.strip_prefix("loc=").map(str::to_string)));
-    loc.map_or_else(|| "weur".into(), |c| region_of(&c).into())
+/// The country this computer seems to be in (ISO 3166 alpha-2), from Cloudflare's trace (`loc=CN`).
+pub fn country_here(http: &dyn Http) -> Option<String> {
+    http.send(Request { method: "GET".into(), url: "https://www.cloudflare.com/cdn-cgi/trace".into(), headers: vec![], body: None }).ok()
+        .and_then(|r| String::from_utf8(r.body).ok()).and_then(|t| t.lines().find_map(|l| l.strip_prefix("loc=").map(str::to_string)))
+}
+
+/// The region nearest this computer; `weur` when it can't tell.
+pub fn region_here(http: &dyn Http) -> String { country_here(http).map_or_else(|| "weur".into(), |c| region_of(&c).into()) }
+
+/// Whether `text` (what's on the clipboard) is shaped like a Cloudflare API token: one word of 40 or more
+/// letters, digits, `-` and `_`. Only a guess: deploying with it is what tells.
+pub fn looks_like_token(text: &str) -> bool {
+    let t = text.trim();
+    (40..=120).contains(&t.len()) && t.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') && t.bytes().any(|b| b.is_ascii_digit()) && t.bytes().any(|b| b.is_ascii_alphabetic())
 }
 
 /// The Durable Objects region for a country (ISO 3166 alpha-2).
@@ -477,6 +486,9 @@ mod tests {
         assert_eq!(worker_name("https://quiet-sync.han.workers.dev").as_deref(), Some("quiet-sync"));
         assert_eq!(worker_name("https://sync.example.com"), None);
         assert!(token_page().starts_with("https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys="));
+        // What the app picks up off the clipboard while Cloudflare's token page is open.
+        assert!(looks_like_token("  Yk3Qd9_aZ1x-Pq8wE2rT6uI0oP4sD7fG5hJ1kL9z\n"));
+        assert!(!looks_like_token("https://dash.cloudflare.com/profile/api-tokens") && !looks_like_token("hello world") && !looks_like_token(&"a".repeat(45)) && !looks_like_token("Yk3Qd9aZ1x"));
         let k = new_key();
         assert!(k.len() == 55 && k[3..].bytes().all(|c| c.is_ascii_lowercase() || (b'2'..=b'7').contains(&c)));
     }

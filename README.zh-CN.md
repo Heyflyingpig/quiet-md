@@ -128,6 +128,15 @@
 
 首次启动会直接打开「文稿」里的 **Quiet Notes** 文件夹（以前的版本建过 `Quiet.md` 文件夹的，就用它），里面放着一套「开始指南」，十分钟带你过一遍主要功能；已有的笔记不会被覆盖。别的文件夹、其他应用里的笔记，随时可以从「文件」菜单添加或导入。
 
+## 用自己的服务器同步
+
+不想用 Quiet 账号？可以把 Quiet 的同步服务部署到你自己的 Cloudflare 账号上。免费套餐就够用，不需要 Quiet 账号，也不用 Google 登录，文件只经过你自己的账号。
+
+1. 在电脑上的 Quiet 里打开 设置 › 同步 › **自己的服务器** › 部署到 Cloudflare。点「打开 Cloudflare」，在打开的页面里创建令牌，权限已经填好。把令牌粘贴回来，点「部署」，大约 20 秒，这台电脑就连上了。
+2. 手机：在电脑上点「添加设备」，用相机扫二维码。另一台电脑：把「添加设备」给的链接粘贴到同一个页面。
+
+在中国大陆使用，部署时要填一个你托管在 Cloudflare 上的域名下的地址，因为 `workers.dev` 在大陆访问不了。命令行可以用 `quiet sync deploy --token-stdin < token.txt`，再用 `quiet sync pair`。也可以用 [Deploy to Cloudflare](https://deploy.workers.cloudflare.com/?url=https://github.com/s1dashu/quiet-md/tree/main/cloud/selfhost) 按钮部署。详细说明见 [cloud/selfhost](cloud/selfhost/README.md)。
+
 ## 性能
 
 在一篇 **100 万字**、549 章的混合文档里连续操作 100 次，统计每帧处理耗时：

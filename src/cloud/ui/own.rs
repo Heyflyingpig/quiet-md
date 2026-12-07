@@ -1,7 +1,7 @@
 //! Settings › Sync with a server of one's own (docs/design/cloud-self-host.md §1): 「Quiet 账号 / 自己的
-//! 服务器」 at the top; picked and none connected, 连接已有的服务器 (a link pasted) and, on a computer,
-//! 部署到 Cloudflare (a token from the page Quiet fills in, an optional domain for mainland China,
-//! 部署, its steps); connected, the server — its address, version, storage, region, space — with
+//! 服务器」 at the top; picked and none connected, on a computer one button, 部署到 Cloudflare (the page
+//! Quiet fills in opens, the token copied there is taken off the clipboard, a domain asked for only in
+//! mainland China, then its steps), with 连接已有的服务器 (a link pasted) a link away; connected, the server — its address, version, storage, region, space — with
 //! 添加设备 (a one-time link and its QR code), 更换密钥, 升级服务器 and 断开连接, then the folders as
 //! with an account. Drawn from a [`CloudStatus`] alone (the text boxes come from the window).
 
@@ -13,12 +13,12 @@ use gpui::prelude::FluentBuilder;
 
 /// This computer's text boxes (`Workspace::own_inputs`); None in the 组件库 panel and where there is no
 /// keyboard to type a token with.
-pub struct Inputs { pub connect: AnyElement, pub token: AnyElement, pub domain: AnyElement }
+pub struct Inputs { pub connect: AnyElement, pub token: AnyElement, pub domain: AnyElement, pub connect_open: bool, pub domain_open: bool }
 
 /// Connecting to or deploying a server of one's own is under way or asked for, none connected yet.
 pub fn choosing(s: &CloudStatus) -> bool {
     // A link offered from outside is asked about whichever server this is.
-    matches!(s.setup, Some(Setup::Offer { .. })) || s.server.is_none() && matches!(s.setup, Some(Setup::Choose | Setup::Connecting | Setup::Deploying { .. } | Setup::Failed { .. }))
+    matches!(s.setup, Some(Setup::Offer { .. })) || s.server.is_none() && matches!(s.setup, Some(Setup::Choose | Setup::Token { .. } | Setup::Connecting | Setup::Deploying { .. } | Setup::Failed { .. }))
 }
 
 /// A link from outside, asked about: 「连接到 <host>？」 and 连接.
@@ -62,17 +62,17 @@ pub fn step_text(i: usize) -> &'static str {
     }
 }
 
-/// None connected: the introduction, 连接已有的服务器, then (a computer's app) 部署到 Cloudflare; the web
-/// client connects only (Cloudflare's API takes no calls from a web page).
+/// None connected. A computer's app: one card, 部署到 Cloudflare, with 已经有服务器？ opening the box for a
+/// link; once Cloudflare's token page is open, what to do there (the token is taken off the clipboard
+/// when Quiet comes back to the front: [`watch`]), a domain only where it's needed, then the deploy's
+/// progress. A phone and the web client connect only (Cloudflare's API takes no calls from them).
 pub fn setup(s: &CloudStatus, on: &OnAct, inputs: Option<Inputs>) -> Div {
     let g = geo();
     let busy = matches!(s.setup, Some(Setup::Connecting | Setup::Deploying { .. }));
-    let (connect, token, domain) = inputs.map_or((None, None, None), |i| (Some(i.connect), Some(i.token), Some(i.domain)));
-    let intro = Card::new("sync-own-intro").w_full().items_center().px(px(32.)).py(px(28.)).gap(px(10.))
-        .child(div().size(px(48.)).rounded_full().bg(color::muted()).flex().items_center().justify_center().child(icon("cloud", 22., color::foreground())))
-        .child(div().pt(px(4.)).text_size(px(16.)).line_height(px(24.)).font_weight(FontWeight::SEMIBOLD).text_color(color::foreground()).child(tr("用你自己的服务器同步", "Sync through a server of your own")))
-        .child(muted(tr("把 Quiet 的同步服务放进你自己的 Cloudflare 账号：免费套餐就够用，不需要 Quiet 账号，也不用 Google 登录。文件只经过你的账号，只有你连接的设备能用。", "Put Quiet’s sync service in your own Cloudflare account. The free plan is enough, with no Quiet account and no Google sign-in. Your files only pass through your account, and only the devices you connect can use it.")).max_w(px(440.)).text_center());
+    let (connect, token, domain, connect_open, domain_open) = inputs.map_or((None, None, None, false, false), |i| (Some(i.connect), Some(i.token), Some(i.domain), i.connect_open, i.domain_open));
     let failure = match &s.setup { Some(Setup::Failed { message }) => Some(Notice::new(message.clone()).title(tr("没能完成", "That didn’t work")).action(Button::outline("sync-own-dismiss").sized(ButtonSize::Sm).label(tr("知道了", "OK")).on_click(send(on, Act::DismissSetup)))), _ => None };
+    let offered = match &s.setup { Some(Setup::Offer { link }) => offer(link, on), _ => None };
+    let deploys = !phone_like() && !crate::cloud::web_client();
     let connect_row = div().w_full().px(px(g.item_px)).py(px(g.item_py)).flex().flex_col().gap(px(10.))
         .child(muted(if crate::cloud::web_client() { tr("粘贴部署时得到的连接链接，或者在已经连接的设备上点「添加设备」得到的链接。这个浏览器会直接和你的服务器同步，不经过 quiet.md；部署服务器要在 Quiet 应用里或者用命令行。", "Paste the connection link you got when deploying, or the one Add Device gives on a device that’s already connected. This browser then syncs straight with your server, not through quiet.md; deploy a server from the Quiet app or the command line.") } else if phone_like() { tr("在已经连接的电脑上点「添加设备」，用相机扫它显示的二维码；或者把连接链接粘贴到这里。", "On a computer that’s already connected, choose Add Device and scan its QR code with the Camera, or paste the connection link here.") } else { tr("粘贴部署时得到的连接链接，或者在已经连接的设备上点「添加设备」得到的链接。", "Paste the connection link you got when deploying, or the one Add Device gives on a device that’s already connected.") }))
         .child(div().w_full().flex().items_center().gap(px(8.))
@@ -80,36 +80,50 @@ pub fn setup(s: &CloudStatus, on: &OnAct, inputs: Option<Inputs>) -> Div {
             .child(Button::primary("sync-own-connect").sized(ButtonSize::Sm).label(tr("连接", "Connect")).disabled(busy)
                 .when(matches!(s.setup, Some(Setup::Connecting)), |b| b.label(tr("正在连接…", "Connecting…")))
                 .on_click(send(on, Act::Connect))));
-    let offered = match &s.setup { Some(Setup::Offer { link }) => offer(link, on), _ => None };
-    let mut body = div().w_full().flex().flex_col().gap(px(g.section_gap)).child(intro).children(offered).children(failure)
-        .child(group("sync-own-connect-group", Some(tr("连接已有的服务器", "Connect to a server you have")), vec![connect_row.into_any_element()]));
-    if !phone_like() && !crate::cloud::web_client() {
-        let deploying = match s.setup { Some(Setup::Deploying { step, of }) => Some((step, of)), _ => None };
-        let mut rows: Vec<AnyElement> = vec![
-            div().w_full().child(Item::new(tr("1. 创建 Cloudflare 令牌", "1. Make a Cloudflare token").to_string())
-                .description(Some(tr("在浏览器里打开 Cloudflare 的页面，权限已经填好，点「继续」再点「创建令牌」，复制得到的令牌。还没有账号的话先免费注册一个。", "This opens Cloudflare’s page in your browser with the permissions filled in: choose Continue, then Create Token, and copy the token. No account yet? Sign up for free first.")))
-                .child(Button::outline("sync-own-token-page").sized(ButtonSize::Sm).icon("globe").label(tr("打开 Cloudflare", "Open Cloudflare")).on_click(send(on, Act::OpenTokenPage)))).into_any_element(),
-        ];
-        if let (Some(token), Some(domain)) = (token, domain) {
-            rows.push(div().w_full().px(px(g.item_px)).py(px(g.item_py)).flex().flex_col().gap(px(10.))
-                .child(div().text_size(px(g.text)).line_height(px(g.text * 1.375)).text_color(color::foreground()).child(tr("2. 粘贴令牌，部署", "2. Paste the token and deploy")))
-                .child(token)
-                .child(muted(tr("在中国大陆使用：workers.dev 地址在大陆访问不了，填一个你在 Cloudflare 上的域名下的地址（比如 sync.example.com），部署时会一起配好。", "For mainland China, where workers.dev addresses can’t be reached: enter an address on a domain you have in Cloudflare (like sync.example.com) and it’s set up with the rest.")))
-                .child(domain)
-                .child(div().flex().items_center().gap(px(8.))
-                    .child(Button::primary("sync-own-deploy").sized(ButtonSize::Sm).label(tr("部署", "Deploy")).disabled(busy).on_click(send(on, Act::Deploy)))
-                    .child(muted(tr("大约一分钟。令牌只保存在这台电脑的钥匙串里，用来以后升级服务器。", "About a minute. The token is kept only in this computer’s keychain, for upgrading the server later.")).text_size(px(g.text_xs))))
-                .into_any_element());
-        }
-        if let Some((step, of)) = deploying {
-            rows.push(div().w_full().px(px(g.item_px)).py(px(g.item_py)).flex().flex_col().gap(px(10.))
-                .child(div().flex().items_center().gap(px(8.)).child(Spinner::new(14.).id("sync-own-deploy-spin")).child(text_sm(step_text(step)).text_color(color::foreground())))
-                .child(Progress::new((step as f32 + 0.5) / of.max(1) as f32).id("sync-own-deploy-progress"))
-                .into_any_element());
-        }
-        body = body.child(group("sync-own-deploy-group", Some(tr("部署到 Cloudflare", "Deploy to Cloudflare")), rows));
+    let connect_group = group("sync-own-connect-group", Some(tr("连接已有的服务器", "Connect to a server you have")), vec![connect_row.into_any_element()]);
+    let title = |t: &'static str| div().text_size(px(16.)).line_height(px(24.)).font_weight(FontWeight::SEMIBOLD).text_color(color::foreground()).child(t);
+    let body = div().w_full().flex().flex_col().gap(px(g.section_gap)).children(offered).children(failure);
+    if !deploys {
+        let intro = Card::new("sync-own-intro").w_full().items_center().px(px(32.)).py(px(24.)).gap(px(8.))
+            .child(title(tr("用你自己的服务器同步", "Sync through a server of your own")))
+            .child(muted(tr("服务器在你自己的 Cloudflare 账号里，文件只经过你的账号。", "The server is in your own Cloudflare account, and your files only pass through it.")).max_w(px(440.)).text_center());
+        return body.child(intro).child(connect_group);
     }
-    body
+    match s.setup {
+        Some(Setup::Deploying { step, of }) => body.child(Card::new("sync-own-deploying").w_full().px(px(g.item_px)).py(px(20.)).gap(px(12.))
+            .child(title(tr("正在部署到 Cloudflare", "Deploying to Cloudflare")))
+            .child(div().flex().items_center().gap(px(8.)).child(Spinner::new(14.).id("sync-own-deploy-spin")).child(text_sm(step_text(step)).text_color(color::foreground())))
+            .child(Progress::new((step as f32 + 0.5) / of.max(1) as f32).id("sync-own-deploy-progress"))
+            .child(muted(tr("大约一分钟，完成后这台电脑就连上了。", "About a minute; this computer is connected when it’s done.")).text_size(px(g.text_xs)))),
+        Some(Setup::Token { china }) => {
+            let wants_domain = china || domain_open;
+            let card = Card::new("sync-own-token").w_full().px(px(g.item_px)).py(px(20.)).gap(px(12.))
+                .child(div().flex().items_center().gap(px(8.)).child(Spinner::new(14.).id("sync-own-token-spin")).child(title(tr("等你复制令牌…", "Waiting for you to copy the token…"))))
+                .child(muted(tr("在打开的 Cloudflare 页面里点「继续」，再点「创建令牌」，然后点「复制」。回到 Quiet 就会自动开始部署。还没有 Cloudflare 账号的话，先免费注册一个。", "On the Cloudflare page that opened, choose Continue, then Create Token, then Copy. Deploying starts on its own when you come back to Quiet. No Cloudflare account yet? Sign up for free first.")))
+                .when(wants_domain, |c| c
+                    .child(muted(if china { tr("看起来你在中国大陆：workers.dev 地址在大陆访问不了。先填一个你在 Cloudflare 上的域名下的地址（比如 sync.example.com），再去复制令牌。", "It looks like you’re in mainland China, where workers.dev addresses can’t be reached. First enter an address on a domain you have in Cloudflare (like sync.example.com), then copy the token.") } else { tr("服务器会用这个地址，它的域名要在你的 Cloudflare 账号里。", "The server takes this address; its domain must be in your Cloudflare account.") }))
+                    .children(domain))
+                .when(!wants_domain, |c| c.child(div().child(Button::link("sync-own-show-domain").sized(ButtonSize::Sm).label(tr("使用自己的域名…", "Use a domain of your own…")).on_click(send(on, Act::ShowDomain)))))
+                .child(Separator::new())
+                .child(muted(tr("没有自动开始？把令牌粘贴到这里：", "Didn’t start on its own? Paste the token here:")).text_size(px(g.text_xs)))
+                .child(div().w_full().flex().items_center().gap(px(8.))
+                    .children(token.map(|t| div().flex_1().min_w_0().child(t)))
+                    .child(Button::primary("sync-own-deploy").sized(ButtonSize::Sm).label(tr("部署", "Deploy")).on_click(send(on, Act::Deploy))))
+                .child(div().flex().items_center().gap(px(8.))
+                    .child(Button::outline("sync-own-token-page").sized(ButtonSize::Sm).icon("globe").label(tr("重新打开 Cloudflare", "Open Cloudflare Again")).on_click(send(on, Act::OpenTokenPage)))
+                    .child(Button::outline("sync-own-token-cancel").sized(ButtonSize::Sm).label(tr("取消", "Cancel")).on_click(send(on, Act::DismissSetup))));
+            body.child(card)
+        }
+        _ => {
+            let start = Card::new("sync-own-intro").w_full().items_center().px(px(32.)).py(px(28.)).gap(px(10.))
+                .child(div().size(px(48.)).rounded_full().bg(color::muted()).flex().items_center().justify_center().child(icon("cloud", 22., color::foreground())))
+                .child(div().pt(px(4.)).child(title(tr("用你自己的服务器同步", "Sync through a server of your own"))))
+                .child(muted(tr("一键部署到你自己的 Cloudflare 账号，大约一分钟。免费套餐就够用，不需要 Quiet 账号，文件只经过你的账号。", "Deploy to your own Cloudflare account in about a minute. The free plan is enough, there’s no Quiet account, and your files only pass through your account.")).max_w(px(440.)).text_center())
+                .child(div().pt(px(6.)).child(Button::primary("sync-own-start").label(tr("部署到 Cloudflare", "Deploy to Cloudflare")).disabled(busy).on_click(send(on, Act::StartDeploy))))
+                .when(!connect_open && !matches!(s.setup, Some(Setup::Connecting)), |c| c.child(Button::link("sync-own-show-connect").sized(ButtonSize::Sm).label(tr("已经有服务器？连接它", "Have a server? Connect to it")).on_click(send(on, Act::ShowConnect))));
+            body.child(start).when(connect_open || matches!(s.setup, Some(Setup::Connecting)), |b| b.child(connect_group))
+        }
+    }
 }
 
 /// What the server is called here: its host (and port, for a local one).
@@ -233,7 +247,7 @@ pub fn inputs(cx: &mut Context<Workspace>) -> Inputs {
         let field = |placeholder: &'static str, mono: bool, cx: &mut Context<Workspace>| cx.new(|cx| { let mut f = crate::input::TextField::new(placeholder, cx); f.placeholder_color = color::muted_foreground(); f.mono = mono; f });
         let connect = field(tr("https://…/pair#…", "https://…/pair#…"), true, cx);
         let token = field(tr("Cloudflare API 令牌", "Cloudflare API token"), true, cx);
-        let domain = field(tr("可选：sync.example.com", "Optional: sync.example.com"), false, cx);
+        let domain = field(tr("sync.example.com", "sync.example.com"), false, cx);
         let submit = |act: Act| move |_: &mut Workspace, _: Entity<crate::input::TextField>, ev: &crate::input::TextFieldEvent, cx: &mut Context<Workspace>| {
             if *ev != crate::input::TextFieldEvent::Submit { return }
             match act {
@@ -246,5 +260,55 @@ pub fn inputs(cx: &mut Context<Workspace>) -> Inputs {
     }
     let b = cx.global::<Boxes>();
     let boxed = |id: &'static str, e: &Entity<crate::input::TextField>| crate::design::Field::new(id).w_full().child(div().flex_1().min_w_0().flex().child(e.clone())).into_any_element();
-    Inputs { connect: boxed("sync-own-connect-field", &b.connect), token: boxed("sync-own-token-field", &b.token), domain: boxed("sync-own-domain-field", &b.domain) }
+    let f = cx.try_global::<Flow>().cloned().unwrap_or_default();
+    Inputs { connect: boxed("sync-own-connect-field", &b.connect), token: boxed("sync-own-token-field", &b.token), domain: boxed("sync-own-domain-field", &b.domain), connect_open: f.connect_open, domain_open: f.domain_open }
+}
+
+// ---- what's open on the page, and the token taken off the clipboard
+
+/// 已经有服务器？ and 使用自己的域名… opened; the last clipboard text tried as a token (not tried twice).
+#[derive(Clone, Default)]
+pub struct Flow { pub connect_open: bool, pub domain_open: bool, tried: String }
+impl Global for Flow {}
+
+/// Opens the connect box or the domain box.
+pub fn open(i: Input, cx: &mut App) {
+    let mut f = cx.try_global::<Flow>().cloned().unwrap_or_default();
+    match i { Input::Connect => f.connect_open = true, Input::Domain => f.domain_open = true, Input::Token => {} }
+    cx.set_global(f)
+}
+
+/// The clipboard's text, once, when Quiet comes back to the front while Cloudflare's token page is out:
+/// a token there deploys (where a domain is wanted and none is typed yet, it waits in the token box).
+/// Stops when the setup moves on. Polls the active window, so nothing in the app's own focus handling changes.
+pub fn watch(cx: &mut App) {
+    cx.spawn(async move |cx| {
+        let mut front = true;
+        loop {
+            cx.background_executor().timer(std::time::Duration::from_millis(400)).await;
+            let go = cx.update(|cx| {
+                let Some(Setup::Token { china }) = Cloud::status(cx).setup.clone() else { return false };
+                let now = cx.active_window().is_some();
+                let back = now && !front;
+                front = now;
+                if !back { return true }
+                let Some(clip) = cx.read_from_clipboard().and_then(|c| c.text()) else { return true };
+                let clip = clip.trim().to_string();
+                let mut f = cx.try_global::<Flow>().cloned().unwrap_or_default();
+                if !fdl_core::remote::cloud::deploy::looks_like_token(&clip) || f.tried == clip { return true }
+                f.tried = clip.clone();
+                let wants_domain = china || f.domain_open;
+                cx.set_global(f);
+                let domain = text(Input::Domain, cx).trim().to_string();
+                if wants_domain && domain.is_empty() {
+                    if let Some(e) = cx.try_global::<Boxes>().map(|b| b.token.clone()) { e.update(cx, |t, cx| t.set_text(&clip, cx)) }
+                    return true
+                }
+                Cloud::deploy(&clip, Some(domain).filter(|d| !d.is_empty()), cx);
+                clear(Input::Token, cx);
+                false
+            });
+            if !go { break }
+        }
+    }).detach()
 }

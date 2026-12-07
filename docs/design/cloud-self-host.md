@@ -22,11 +22,12 @@
 
 页面顶部多一个分段选择：**Quiet 账号** / **自己的服务器**。各自的登录和同步状态分开存（`<数据目录>/cloud/<服务器主机名>/`，本来就是按服务器分开的），切换不丢；同一时刻只用一个（见 §7「为什么不同时用两个」）。
 
-「自己的服务器」未连接时：
+「自己的服务器」未连接时（2026-12-08 简化，`feat/cloud-selfhost`）：
 
-- 一句说明：「同步服务部署在你自己的 Cloudflare 账号上，数据只在那里，不需要 Quiet 账号。免费套餐就够用。」
-- **部署到 Cloudflare**（主按钮）→ 部署向导（§3.1）。
-- **连接已有的服务器**：一个输入框，粘贴连接链接（`https://…/pair#…`，或分别填地址和密钥），「连接」。
+- 一张卡片：标题「用你自己的服务器同步」、一句说明（一键部署到自己的 Cloudflare 账号，免费套餐够用，不要 Quiet 账号），主按钮 **部署到 Cloudflare**（§3.1），下面一个小链接「已经有服务器？连接它」。
+- 点了小链接（或正在连接）才展开 **连接已有的服务器**：一个输入框粘贴连接链接，「连接」。
+- 切到「自己的服务器」时剪贴板里正好是连接链接，直接问「连接到 <主机>？」，不用再粘贴。
+- 手机和网页端没有部署（Cloudflare 的 API 不接受它们的调用），只有说明和连接框。
 
 已连接时：
 
@@ -36,7 +37,7 @@
 - **添加设备**：生成一次性配对码（10 分钟、只能用一次），显示二维码和链接；手机扫码或在另一台电脑粘贴就连上，不用再输入服务器密钥。
 - **服务器**：版本、存储位置（Durable Objects / R2）、区域；「升级到 x.y.z」（服务器比应用旧时出现，§6）；「更换密钥…」（确认后旧链接立即失效，已连接的设备不受影响，新链接只显示一次）；页尾「断开连接」（这台设备不再同步，文件留在本机）。
 - 导出数据照旧（服务器端打包 zip）。没有「注销账号」（服务器是自己的，要删就到 Cloudflare 删 Worker）、没有登录方式。
-- 「连接已有的服务器」页上的文本框、部署用的令牌和域名框由窗口提供（`ui::own::inputs`），页面本身只由 `CloudStatus` 画（`server`、`setup` 两个字段），组件库里有「自己的服务器 / 部署中 / 已连接 / 添加设备」四种状态。
+- 「连接已有的服务器」页上的文本框、部署用的令牌和域名框由窗口提供（`ui::own::inputs`），页面本身只由 `CloudStatus` 画（`server`、`setup` 两个字段），组件库里有「自己的服务器 / 等令牌 / 部署中 / 已连接 / 添加设备」五种状态。
 
 ### 1.2 iPhone / iPad
 
@@ -120,12 +121,12 @@ pair_codes(hash TEXT PRIMARY KEY, created_at, expires_at, used_at, by_session)
 
 ### 3.1 在 Quiet 里一键部署（`fdl_core::remote::cloud::deploy`）
 
-向导三步：
+点「部署到 Cloudflare」后不再是多步向导（2026-12-08 简化）：
 
-1. **关联 Cloudflare 账号**：「打开 Cloudflare」打开预填好权限的令牌页
+1. **拿令牌**：应用打开预填好权限的令牌页
    `https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=[…]&name=Quiet%20Sync&accountId=*&zoneId=all`
-   （Workers Scripts 编辑、D1 编辑、Workers R2 Storage 编辑、Account Settings 读取、Workers Routes 编辑、Zone 读取）。用户点「继续 › 创建令牌」，复制，贴回 Quiet。令牌存在钥匙串里（服务 `md.quiet.cloud`、账户 `cloudflare@<服务器主机名>`，和会话同一个服务，预览版的固定签名已被放行，不会再弹窗），只用来升级。
-2. **选项**：界面上只问自定义域名（可选；在中国大陆使用必填，§4.2），其余取推荐值：名字 `quiet-sync`、账号取令牌能用的第一个、存储自动（账号开了 R2 用 R2，否则 Durable Objects）、区域自动（按这台电脑所在地，§4）。CLI 全部可调。
+   （Workers Scripts 编辑、D1 编辑、Workers R2 Storage 编辑、Account Settings 读取、Workers Routes 编辑、Zone 读取），设置页换成「等你复制令牌…」（`Setup::Token`）。用户点「继续 › 创建令牌 › 复制」，回到 Quiet：应用回到前台时读一次剪贴板（`ui::own::watch`，每 0.4 秒看一次有没有活动窗口），像 Cloudflare 令牌（40–120 位字母数字和 `-_`，`deploy::looks_like_token`）且没试过就直接部署。读不到时有个备用的令牌框和「部署」按钮，还有「重新打开 Cloudflare」「取消」。令牌存在钥匙串里（服务 `md.quiet.cloud`、账户 `cloudflare@<服务器主机名>`），只用来升级。
+2. **域名只在需要时问**：等令牌的同时查 `https://www.cloudflare.com/cdn-cgi/trace` 的 `loc`（`deploy::country_here`），在中国大陆（`CN`）就直接显示域名框和原因（workers.dev 在大陆访问不了，§4.2），这时剪贴板里的令牌先放进令牌框，等填了域名再部署；别处默认不问，「使用自己的域名…」可以展开。其余取推荐值：名字 `quiet-sync`、账号取令牌能用的第一个、存储自动（账号开了 R2 用 R2，否则 Durable Objects）、区域自动（同一个 `loc` 换算，§4）。CLI 全部可调。
 3. **部署**：进度条逐项走，实测 19 秒（§9）：
    1. 列出令牌能用的账号，取 workers.dev 子域名（没有就建一个 `quiet-<随机>`）；
    2. 建 D1 `quiet-sync`（`primary_location_hint` = 区域）；同名已存在就复用（重装、升级）；

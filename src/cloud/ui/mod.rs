@@ -93,8 +93,14 @@ pub enum Act {
     Connect,
     /// Connect with this link (one offered from outside, the person said yes).
     ConnectTo(String),
-    /// Cloudflare's page that makes a token with the permissions deploying needs.
+    /// 部署到 Cloudflare: its token page opened, the token then taken off the clipboard (own::watch).
+    StartDeploy,
+    /// Cloudflare's page that makes a token with the permissions deploying needs (opened again).
     OpenTokenPage,
+    /// 已经有服务器？: the box for a connection link.
+    ShowConnect,
+    /// 使用自己的域名…: the box for the server's address.
+    ShowDomain,
     /// Deploy with the token (and domain) in the boxes.
     Deploy,
     /// A one-time link and QR code for another device.
@@ -318,7 +324,23 @@ impl Workspace {
             Act::RemoveHere(key, name) => self.confirm = Some(crate::app::Confirm::RemoveFolder(key, name)),
             Act::Pause(key, paused) => Cloud::pause(&key, paused, cx),
             Act::UseOfficial => Cloud::use_official(cx),
-            Act::UseOwn => Cloud::use_own(cx),
+            Act::UseOwn => {
+                Cloud::use_own(cx);
+                // A connection link copied before choosing this is offered straight away.
+                if crate::cloud::selfhost_entries() && Cloud::status(cx).server.is_none() && let Some(t) = cx.read_from_clipboard().and_then(|c| c.text())
+                    && fdl_core::remote::cloud::local::Connection::parse(t.trim()).is_some() { Cloud::offer(t.trim(), cx) }
+            }
+            Act::ShowConnect => { own::open(own::Input::Connect, cx); cx.notify() }
+            Act::ShowDomain => { own::open(own::Input::Domain, cx); cx.notify() }
+            #[cfg(not(target_family = "wasm"))]
+            Act::StartDeploy => {
+                let url = fdl_core::remote::cloud::deploy::token_page();
+                if crate::devtools::scripted() { eprintln!("devtools: open {url}") } else { cx.open_url(&url) }
+                Cloud::await_token(cx);
+                own::watch(cx);
+            }
+            #[cfg(target_family = "wasm")]
+            Act::StartDeploy => {}
             Act::Connect => { let t = own::text(own::Input::Connect, cx); if !t.trim().is_empty() { Cloud::connect(&t, cx) } }
             Act::ConnectTo(link) => Cloud::connect(&link, cx),
             #[cfg(not(target_family = "wasm"))]

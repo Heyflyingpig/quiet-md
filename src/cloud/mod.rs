@@ -298,6 +298,11 @@ impl Cloud {
         Self::set(cx, |s| s.setup = Some(Setup::Offer { link: link.clone() }));
         real!(cx, backend::offer(link, cx));
     }
+    /// Cloudflare's token page opened: the Sync page waits for the token (`Setup::Token`).
+    pub fn await_token(cx: &mut App) {
+        if cx.global::<Cloud>().fake { Self::set(cx, |s| s.setup = Some(Setup::Token { china: false })); return }
+        real!(cx, backend::await_token(cx));
+    }
     /// Connects with a connection link (or address and key), as pasted.
     pub fn connect(text: &str, cx: &mut App) {
         if cx.global::<Cloud>().fake { Self::set(cx, |s| s.setup = Some(Setup::Connecting)); return }

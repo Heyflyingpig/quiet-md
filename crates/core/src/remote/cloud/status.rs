@@ -72,6 +72,10 @@ pub enum Setup {
     /// A connection link that came from outside (a QR code scanned, a `quietmd://` link): connect to
     /// its server? Asked, never done on its own.
     Offer { link: String },
+    /// Cloudflare's token page is open: waiting for the token copied there (the app takes it from the
+    /// clipboard when it comes back to the front, or it is pasted). `china`: this computer seems to be in
+    /// mainland China, where workers.dev can't be reached, so a domain of one's own is asked for.
+    Token { china: bool },
     /// Deploying to Cloudflare: the step under way ([`super::deploy::Step`] as its index), of `of`.
     Deploying { step: usize, of: usize },
     /// Connecting with a link (pairing).
