@@ -77,7 +77,7 @@ pub fn sync(g: &mut Gallery, _w: &mut Window, cx: &mut Cx) -> Div {
         let mut c = Card::new(id).w(px(640.));
         for (i, f) in list.iter().enumerate() { // in another sync service already: iCloud on, Dropbox off
             let drive = match f.key.as_str() { "a" => Some("icloud"), "i" => Some("dropbox"), _ => None };
-            c = c.child(page::folder_row(f, true, &on, None, drive)); if i + 1 < n { c = c.child(Separator::new()); } }
+            c = c.child(page::folder_row(f, true, &on, None, drive, false)); if i + 1 < n { c = c.child(Separator::new()); } }
         c
     };
     let attention: Vec<FolderSync> = reasons.into_iter().enumerate().map(|(i, r)| folder(&format!("r{i}"), "Quiet Notes", SyncState::Attention(r))).collect();

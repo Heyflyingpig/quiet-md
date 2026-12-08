@@ -829,31 +829,51 @@ pub fn turn_on(home: &Home, api: &Api, key: &str, path: &Path, name: &str, join:
 }
 
 /// The cloud folder (of `free`, none synced with here) that the folder at `path` is, if any — joined then,
-/// not uploaded as a second:
+/// not uploaded as a second ([`pair`] for one folder).
+pub fn recognize(api: &Api, path: &Path, name: &str, free: &[&Library]) -> Option<String> {
+    pair(api, &[(String::new(), path.to_path_buf(), name.to_string())], free).remove("")
+}
+
+/// Which of `free` (cloud folders none synced with here) each of `folders` (key, where, name; folders here
+/// not syncing) is, each cloud folder to one folder at most — the same folder whether or not it syncs yet, so
+/// 设置 › 同步 shows it once, and 同步 joins it:
 /// - one of the same name, the folder having nothing of its own yet (Quiet's `.quiet/` aside);
 /// - one whose marker (`.quiet/format.json`) has the folder's id: synced with it before, on this computer or
-///   another, whatever either is called now (the same name looked at first, then the rest, [`LOOK_AT`] at most);
+///   another, whatever either is called now (each cloud folder's tree read once, [`LOOK_AT`] at most, the
+///   folders' names first);
 /// - one of the same name that holds mostly the same files ([`alike`]): a copy, or the folder made again.
-pub fn recognize(api: &Api, path: &Path, name: &str, free: &[&Library]) -> Option<String> {
-    let files = crate::remote::engine::Dir(path.to_path_buf()).list().ok()?;
-    let own: Vec<&engine::Local> = files.iter().filter(|f| !f.path.starts_with(".quiet/")).collect();
-    let mut order: Vec<&Library> = free.iter().copied().filter(|l| l.name == name).collect();
-    if own.is_empty() && let Some(l) = order.first() { return Some(l.id.clone()) }
-    order.extend(free.iter().copied().filter(|l| l.name != name));
+pub fn pair(api: &Api, folders: &[(String, std::path::PathBuf, String)], free: &[&Library]) -> std::collections::HashMap<String, String> {
+    let mut out = std::collections::HashMap::new();
+    let mut taken: std::collections::HashSet<String> = Default::default();
     let id = |b: &[u8]| serde_json::from_slice::<serde_json::Value>(b).ok().and_then(|v| v.get("id")?.as_str().map(str::to_string)).filter(|s| !s.is_empty());
-    let here = crate::vfs::read(path.join(engine::FORMAT_FILE)).ok().and_then(|b| id(&b));
+    struct Here { key: String, path: std::path::PathBuf, name: String, files: Vec<engine::Local>, marker: Option<String> }
+    let mut here: Vec<Here> = folders.iter().filter_map(|(key, path, name)| {
+        let files: Vec<engine::Local> = crate::remote::engine::Dir(path.clone()).list().ok()?.into_iter().filter(|f| !f.path.starts_with(".quiet/")).collect();
+        Some(Here { key: key.clone(), path: path.clone(), name: name.clone(), files, marker: crate::vfs::read(path.join(engine::FORMAT_FILE)).ok().and_then(|b| id(&b)) })
+    }).collect();
+    // empty folders: the cloud's of their name
+    here.retain(|h| {
+        if !h.files.is_empty() { return true }
+        match free.iter().find(|l| l.name == h.name && !taken.contains(&l.id)) { Some(l) => { taken.insert(l.id.clone()); out.insert(h.key.clone(), l.id.clone()); false } None => true }
+    });
+    if here.is_empty() { return out }
+    let mut order: Vec<&Library> = free.iter().copied().filter(|l| !taken.contains(&l.id) && here.iter().any(|h| h.name == l.name)).collect();
+    order.extend(free.iter().copied().filter(|l| !taken.contains(&l.id) && !here.iter().any(|h| h.name == l.name)));
     let s = Session { base: api.base.clone(), token: api.token.clone().unwrap_or_default(), device_id: String::new(), device_name: String::new(), app: api.app.clone() };
     for l in order.into_iter().take(LOOK_AT) {
+        if here.is_empty() { break }
         let Some(head) = &l.head else { continue };
         let remote = QuietCloud::new(api.http.clone(), s.clone(), &l.id);
         let Ok(tree) = remote.tree(head) else { continue };
-        if here.is_some() && tree.iter().find(|e| e.path == engine::FORMAT_FILE).and_then(|e| remote.blob(&e.sha).ok()).and_then(|b| id(&b)) == here { return Some(l.id.clone()) }
-        if l.name == name && alike(path, &own, &tree) { return Some(l.id.clone()) }
+        let marker = tree.iter().find(|e| e.path == engine::FORMAT_FILE).and_then(|e| remote.blob(&e.sha).ok()).and_then(|b| id(&b));
+        let hit = here.iter().position(|h| h.marker.is_some() && h.marker == marker)
+            .or_else(|| here.iter().position(|h| h.name == l.name && alike(&h.path, &h.files.iter().collect::<Vec<_>>(), &tree)));
+        if let Some(i) = hit { let h = here.remove(i); out.insert(h.key, l.id.clone()); }
     }
-    None
+    out
 }
 
-/// How many cloud folders [`recognize`] looks into (a tree each).
+/// How many cloud folders [`pair`] looks into (a tree each).
 const LOOK_AT: usize = 12;
 
 /// Whether a folder and a cloud folder hold mostly the same files: the same path with the same contents for at

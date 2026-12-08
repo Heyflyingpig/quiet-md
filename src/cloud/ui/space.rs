@@ -28,6 +28,8 @@ pub enum Ask {
     /// 和云端那个分开: folder `key` (named `name`) stops syncing with the cloud folder it was put together with and
     /// goes up as a new one; the cloud's stays as it is.
     Separate { key: String, name: String },
+    /// 取消同步 folder `key` (named `name`): its files stay here, the cloud's copy stays there.
+    Unsync { key: String, name: String },
 }
 
 impl Ask {
@@ -71,6 +73,14 @@ impl Ask {
                 crate::localized_format!("和云端的「{}」分开？", "Separate from “{}” in the cloud?", name),
                 tr("这个文件夹会作为新文件夹重新上传，云端原来那个不变。之前合到一起的文件两边都留着，多余的可以自己删掉。", "This folder goes up to the cloud again as a new folder, and the one there stays as it is. Files put together before stay on both sides; delete any you don’t need.").to_string(),
                 tr("分开", "Separate"), false),
+            Ask::Unsync { name, .. } if crate::cloud::web_client() => (
+                crate::localized_format!("取消同步「{}」？", "Stop syncing “{}”?", name),
+                tr("这个浏览器里的副本会移除；云端的文件夹不受影响，以后可以再打开。", "The copy in this browser is removed; the folder in the cloud stays as it is, and you can open it again later.").to_string(),
+                tr("取消同步", "Stop Syncing"), false),
+            Ask::Unsync { name, .. } => (
+                crate::localized_format!("取消同步「{}」？", "Stop syncing “{}”?", name),
+                tr("这台电脑上的文件都保留，只是不再同步。云端那份也保留，会列在「云端还有…个文件夹」里，随时可以再同步回来，不用的话也可以从那里删掉。", "The files on this computer stay; they just stop syncing. The copy in the cloud stays too, listed under the cloud’s other folders: sync it again any time, or remove it there if you don’t need it.").to_string(),
+                tr("取消同步", "Stop Syncing"), false),
         }
     }
 
@@ -82,6 +92,7 @@ impl Ask {
             Ask::Purge { lib, .. } => Cloud::purge_library(&lib, cx),
             Ask::Remove { lib, .. } => Cloud::remove_library(&lib, cx),
             Ask::Separate { key, .. } => Cloud::separate(&key, cx),
+            Ask::Unsync { key, .. } => Cloud::set_folder(&key, false, cx),
         }
     }
 }

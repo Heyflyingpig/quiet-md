@@ -207,6 +207,7 @@ fn join_all(cx: &mut App) {
 pub fn rebuild(cx: &mut App) {
     let tops = cx.global::<crate::shared_store::SharedStore>().shown_tops();
     let conflicts = cx.global::<Cloud>().conflicts.clone();
+    let (pair_seen, pairs) = cx.global::<Cloud>().pairs.clone();
     let Some(rt) = the(cx) else { return };
     let c = rt.home.load();
     let account = match &c.user {
@@ -236,14 +237,37 @@ pub fn rebuild(cx: &mut App) {
         };
         FolderSync { key: key.clone(), name: name.clone(), library: link.map(|l| l.library.clone()).or(joining).or_else(|| linking.then(String::new)), state, conflicts: conflicts.get(key).copied().unwrap_or(0) }
     }).collect();
-    let elsewhere = if signed_in { rt.libraries.iter().filter(|l| !c.folders.iter().any(|x| x.library == l.id) && !rt.joining.iter().any(|(_, j)| *j == l.id)).cloned().collect() } else { vec![] };
+    let free: Vec<api::Library> = if signed_in { rt.libraries.iter().filter(|l| !c.folders.iter().any(|x| x.library == l.id) && !rt.joining.iter().any(|(_, j)| *j == l.id)).cloned().collect() } else { vec![] };
+    // the folders here not syncing, and the cloud's free ones they may be (one folder, shown once)
+    let unsynced: Vec<(String, PathBuf, String)> = tops.iter().filter(|(key, ..)| c.link(key).is_none() && !rt.linking.contains(key)).map(|(k, n, p, _)| (k.clone(), p.clone(), n.clone())).collect();
+    let seen = format!("{:?}{:?}", unsynced.iter().map(|u| &u.0).collect::<Vec<_>>(), free.iter().map(|l| (&l.id, &l.head)).collect::<Vec<_>>());
+    let paired: std::collections::BTreeMap<String, String> = pairs.into_iter().filter(|(k, l)| unsynced.iter().any(|u| &u.0 == k) && free.iter().any(|f| &f.id == l)).collect();
+    let elsewhere = free.iter().filter(|l| !paired.values().any(|p| *p == l.id)).cloned().collect();
+    let ask = (signed_in && seen != pair_seen && !unsynced.is_empty() && !free.is_empty() && !super::sync_first()).then(|| (rt.home.clone(), rt.http.clone(), rt.token.clone()));
     let sign_in_error = if signed_in { None } else { rt.sign_in_error.clone() };
     let devices = if signed_in { rt.sessions.clone() } else { vec![] };
     let (deleted, export) = if signed_in { (rt.deleted.clone(), rt.export.clone()) } else { (vec![], None) };
     let (sign_ins, adding) = if signed_in { (rt.sign_ins.clone(), rt.adding.as_ref().map(|(p, _)| p.clone())) } else { (vec![], None) };
     let space = if signed_in { rt.space.clone() } else { None };
-    let status = CloudStatus { account, usage: if signed_in { rt.usage } else { None }, folders, elsewhere, devices, sign_in_error, deleted, export, sign_ins, adding, space };
+    let status = CloudStatus { account, usage: if signed_in { rt.usage } else { None }, folders, elsewhere, paired, devices, sign_in_error, deleted, export, sign_ins, adding, space };
     if cx.global::<Cloud>().status != status { cx.update_global::<Cloud, _>(|c, _| c.status = status); }
+    // which cloud folder each folder here is, looked at off the main thread when either side changed
+    if let Some((home, http, Some(token))) = ask {
+        cx.update_global::<Cloud, _>(|c, _| c.pairs.0 = seen.clone());
+        cx.spawn(async move |cx| {
+            let found = cx.background_spawn(async move {
+                let mut api = home.api(http, local::platform());
+                api.token = Some(token);
+                local::pair(&api, &unsynced, &free.iter().collect::<Vec<_>>())
+            }).await;
+            cx.update(|cx| {
+                // still what it was asked for
+                if cx.global::<Cloud>().pairs.0 != seen { return }
+                cx.update_global::<Cloud, _>(|c, _| c.pairs.1 = found.into_iter().collect());
+                rebuild(cx);
+            });
+        }).detach();
+    }
 }
 
 fn changed(cx: &mut App) { rebuild(cx) }

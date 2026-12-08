@@ -65,6 +65,10 @@ pub struct Cloud {
     off: bool,
     /// Where 设置 › 同步 is: its home or one of its pages, and which of the home's folded rows are open.
     view: ui::page::View,
+    /// Folders here not syncing that are one of the cloud's (key → library, `local::pair`), and what they
+    /// were found from (asked again only when that changes).
+    #[cfg_attr(target_family = "wasm", allow(dead_code))]
+    pairs: (String, std::collections::BTreeMap<String, String>),
 }
 
 impl Global for Cloud {}
@@ -73,7 +77,7 @@ pub fn init(cx: &mut App) {
     let fake = std::env::var("QUIET_CLOUD_FAKE").ok();
     let status = fake.as_deref().map(fake_status).unwrap_or_default();
     let off = cfg!(target_family = "wasm") && !web_client();
-    cx.set_global(Cloud { status, fake: fake.is_some(), conflicts: HashMap::new(), off, view: Default::default() });
+    cx.set_global(Cloud { status, fake: fake.is_some(), conflicts: HashMap::new(), off, view: Default::default(), pairs: Default::default() });
     if fake.is_none() && !off { backend::init(cx) }
 }
 

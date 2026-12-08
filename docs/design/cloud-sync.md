@@ -445,6 +445,8 @@ App Store 审核 4.8：有 Google 登录的 iOS 应用必须同时提供 Sign in
 
 认错了可以挽回：已同步文件夹的 ⋯ 里有「和云端那个分开…」。确认后这个文件夹停止同步，再作为新库重新上传（`turn_on(Some(""))`），云端原来那个不动。之前合进来的文件两边都还在，多余的自己删。新建成「X (2)」的，以后不会自动并回去。
 
+同一套规则也用来显示（`local::pair`）：设置 › 同步里，没同步的本机文件夹和云端没人同步的库两两配对，每个库最多配一个文件夹，标记相同优先于内容相同。配上的只列一行（本机那行，状态「云端有，未同步」），点「同步」用 `turn_on(Some("+<库 id>"))` 直接接上并合并；「云端还有 N 个文件夹」只列没配上的。CLI 的 `quiet sync status` 暂不配对。
+
 ## 7. 桌面端界面（`src/cloud/ui`）
 
 - **状态模型**（运行时和界面之间的契约）：`CloudStatus { account: Option<Account>, folders: Vec<FolderSync { key, library_id, state: Synced{at} | Syncing{done, total} | Offline | Attention(Reason) | Paused }> }`。运行时改了状态就发事件，界面只读它。

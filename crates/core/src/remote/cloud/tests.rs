@@ -526,6 +526,7 @@ fn status_and_records_round_trip() {
             FolderSync { key: "k3".into(), name: "x".into(), library: None, state: SyncState::Off, conflicts: 0 },
         ],
         elsewhere: vec![],
+        paired: [("k3".to_string(), "lib4".to_string())].into(),
         devices: vec![],
         sign_in_error: None,
         deleted: vec![api::DeletedLibrary { library: api::Library { id: "lib3".into(), name: "old".into(), format: 6, head: None, created: 1, updated: 2, bytes: 3, files: 4 }, deleted: 5, purge_at: 6 }],

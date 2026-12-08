@@ -1139,3 +1139,32 @@ fn folders_alike_by_most_of_their_files() {
     assert!(!alike(&t, &own, &tree(6, 5)));
     assert!(alike(&t, &own, &tree(10, 6)));
 }
+
+/// 设置 › 同步 lists a folder here and the cloud's copy of it once (local::pair): the same marker → paired; no
+/// marker but mostly the same files → paired; another folder of the same name → not (shown in both places);
+/// each cloud folder to one folder here at most.
+#[test]
+fn folders_here_pair_with_the_clouds_copies() {
+    let cloud = Arc::new(FakeCloud::new());
+    let a = Pc::new(&cloud, "Mac");
+    a.write(".quiet/format.json", r#"{"format":6,"id":"f-1"}"#);
+    for i in 0..5 { a.write(&format!("n{i}.md"), &format!("note {i}")) }
+    let lib = a.on(None).library;
+    a.sync().unwrap();
+    let free = a.api().libraries().unwrap();
+    let free: Vec<&Library> = free.iter().collect();
+    let ask = |pc: &Pc| pair(&pc.api(), &[("k".into(), pc.root.clone(), "Notes".into())], &free).remove("k");
+    let same = Pc::new(&cloud, "Preview");
+    same.write(".quiet/format.json", r#"{"format":6,"id":"f-1"}"#);
+    same.write("only-here.md", "x");
+    assert_eq!(ask(&same), Some(lib.clone()));
+    let copy = Pc::new(&cloud, "Air");
+    for i in 0..5 { copy.write(&format!("n{i}.md"), &format!("note {i}")) }
+    assert_eq!(ask(&copy), Some(lib.clone()));
+    let other = Pc::new(&cloud, "PC");
+    for i in 0..5 { other.write(&format!("o{i}.md"), "x") }
+    assert_eq!(ask(&other), None);
+    // two folders here that both look like it: the one with its marker gets it, the other none
+    let two = pair(&a.api(), &[("copy".into(), copy.root.clone(), "Notes".into()), ("same".into(), same.root.clone(), "Notes".into())], &free);
+    assert_eq!((two.get("same"), two.get("copy")), (Some(&lib), None));
+}
