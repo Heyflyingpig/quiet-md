@@ -165,3 +165,40 @@ fn a_folder_stopped_in_the_middle_of_a_run_is_not_paused() {
     drop(rx);
     assert!(!home.load().link("k").unwrap().paused);
 }
+
+/// Quiet's own save goes up at once, not after the watcher's quiet spell, and the watcher's
+/// report of that same write doesn't sync it again; `watched` says when another device is there.
+#[test]
+fn a_save_in_quiet_is_pushed_at_once() {
+    let cloud = Arc::new(FakeCloud::new());
+    let home = Home::at(&temp("home"), "https://api.fake.test");
+    local::sign_in(&home, cloud.clone(), "fake:a@example.com", "macos").unwrap();
+    let root = temp("folder");
+    std::fs::write(root.join("a.md"), "one").unwrap();
+    let api = home.api(cloud.clone(), "macos");
+    local::turn_on(&home, &api, "k", &root, "Notes", None).unwrap();
+    let (rt, rx) = Runtime::with(home.clone(), cloud.clone());
+    let mut rt = rt;
+    rt.token = home.token();
+    rt.device = Some(Device { id: "d".into(), name: "Mac".into() });
+    rt.reconcile();
+    assert!(until(&rx, 20, synced), "synced at start");
+    std::thread::sleep(Duration::from_millis(300));
+    while rx.try_recv().is_ok() {}
+    let file = root.join("b.md");
+    std::fs::write(&file, "two").unwrap();
+    let t = Instant::now();
+    rt.saved(&file);
+    assert!(until(&rx, 5, synced));
+    assert!(t.elapsed() < QUIET, "pushed in {:?}", t.elapsed());
+    assert!(cloud.requests().iter().any(|(_, p)| p.ends_with("/commit")));
+    // The watcher's report of it comes and goes: nothing more is synced.
+    let n = cloud.requests().len();
+    std::thread::sleep(QUIET + Duration::from_millis(1000));
+    assert_eq!(cloud.requests().len(), n, "{:?}", &cloud.requests()[n..]);
+    // Sooner saves only while another device is there, and only for what is synced.
+    assert!(!rt.watched(&file));
+    rt.workers["k"].others.store(true, Ordering::SeqCst);
+    assert!(rt.watched(&file) && !rt.watched(&root.join(".quiet/x.json")) && !rt.watched(&temp("elsewhere").join("c.md")));
+    rt.stop_all();
+}

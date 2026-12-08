@@ -159,7 +159,7 @@ export interface Exports { exports: Export[] }
 export interface Shas { shas: string[] }
 export interface Missing { missing: string[] }
 export interface Status { ok: boolean; protocol: number; min_protocol: number; min_app: string | null; message: string | null }
-export type Live = { type: "head"; commit: string | null; seq: number } | { type: "ping" } | { type: "pong" };
+export type Live = { type: "head"; commit: string | null; seq: number } | { type: "ping" } | { type: "pong" } | { type: "peers"; devices: number };
 /**
  * A device that opens the live feed with `?caps=changes` gets another device's
  * head move as a binary message instead: `/changes`' answer from the head's
@@ -169,6 +169,13 @@ export type Live = { type: "head"; commit: string | null; seq: number } | { type
  */
 export interface Fed extends Changes { from: string | null }
 export const CAPS_CHANGES = "changes";
+/**
+ * With `?caps=peers` (beside `changes`: `?caps=changes,peers`) the feed also
+ * says how many other devices have the library's feed open, when it is opened
+ * and whenever one comes or goes: `{ type: "peers", devices }`. A device saves
+ * and pushes sooner while another is there to see it.
+ */
+export const CAPS_PEERS = "peers";
 
 /** A line of JSON, then objects in the batch framing: `/commit`'s body and `/changes`' answer. */
 export function encodeFramed(head: unknown, objects: [string, Kind, Uint8Array][]): Uint8Array {

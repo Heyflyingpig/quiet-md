@@ -35,6 +35,10 @@ const PING: Duration = Duration::from_secs(45);
 const FOCUS_PULL: Duration = Duration::from_secs(30);
 /// A file sync just wrote, reported by the watcher within this and still as sync left it, is sync's own write.
 const OWN_WRITE: Duration = Duration::from_secs(5);
+/// An edit session: within this of the last save in Quiet, the connection to the service is kept warm.
+const EDITING: Duration = Duration::from_secs(300);
+/// A request this often while editing keeps the connection (the HTTP client drops one idle 55 s): no new TLS handshake on the next push.
+const WARM: Duration = Duration::from_secs(30);
 /// What quitting waits for an upload under way.
 pub const QUIT_WAIT: Duration = Duration::from_secs(5);
 
@@ -71,13 +75,17 @@ pub enum Event {
     Flush(Sender<()>),
 }
 
-enum Cmd { Dirty(Vec<String>), Pull, Now, Pause(bool), Stop }
+/// `Saved`: Quiet itself saved these files: pushed at once, not after the watcher's quiet spell.
+enum Cmd { Dirty(Vec<String>), Saved(Vec<String>), Pull, Now, Pause(bool), Stop }
 
 struct Worker {
     tx: Sender<Cmd>,
     stop: Arc<AtomicBool>,
     busy: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
+    /// Another device has the library's live feed open (`Live::Peers`).
+    others: Arc<AtomicBool>,
+    path: PathBuf,
     _watcher: Option<notify::RecommendedWatcher>,
 }
 
@@ -180,6 +188,17 @@ impl Runtime {
         for (k, w) in &self.workers { if key.is_none_or(|x| x == k) { let _ = w.tx.send(cmd()); } }
     }
     pub fn sync_now(&self, key: Option<&str>) { self.send(key, || Cmd::Now) }
+
+    /// The synced folder `file` is in: its worker and the file's path in it.
+    fn holding(&self, file: &Path) -> Option<(&Worker, String)> {
+        self.workers.values().filter_map(|w| Some((w, file.strip_prefix(&w.path).ok()?.to_string_lossy().replace('\\', "/")))).find(|(_, rel)| !rel.is_empty() && engine::synced(rel))
+    }
+    /// Quiet saved `file`: pushed now if a synced folder holds it.
+    pub fn saved(&self, file: &Path) {
+        if let Some((w, rel)) = self.holding(file) && !w.paused.load(Ordering::SeqCst) { let _ = w.tx.send(Cmd::Saved(vec![rel])); }
+    }
+    /// Whether `file` is synced and another device is there to see an edit to it soon (the editor saves sooner then).
+    pub fn watched(&self, file: &Path) -> bool { self.holding(file).is_some_and(|(w, _)| w.others.load(Ordering::SeqCst) && !w.paused.load(Ordering::SeqCst)) }
     pub fn pull_all(&self) { self.send(None, || Cmd::Pull) }
     /// A window come forward: every folder pulls, at most every half minute. Each pull walks
     /// the whole folder and asks the service; switching windows back and forth asked it
@@ -275,17 +294,19 @@ impl Worker {
         let stop = Arc::new(AtomicBool::new(false));
         let busy = Arc::new(AtomicBool::new(false));
         let paused = Arc::new(AtomicBool::new(link.paused));
+        let others = Arc::new(AtomicBool::new(false));
+        let path = link.path.clone();
         let watcher = watch(&link.path, tx.clone());
         if watcher.is_none() { log(&format!("cloud: can't watch {}; syncing on the clock", link.path.display())) }
         {
-            let (ctx, lib, tx, stop) = (ctx.clone(), link.library.clone(), tx.clone(), stop.clone());
-            background("cloud-live", move || live_loop(&ctx, &lib, &tx, &stop));
+            let (ctx, lib, tx, stop, others) = (ctx.clone(), link.library.clone(), tx.clone(), stop.clone(), others.clone());
+            background("cloud-live", move || live_loop(&ctx, &lib, &tx, &stop, &others));
         }
         {
             let (busy, paused, stop) = (busy.clone(), paused.clone(), stop.clone());
             background("cloud-sync", move || sync_loop(ctx, link, rx, busy, paused, stop));
         }
-        Worker { tx, stop, busy, paused, _watcher: watcher }
+        Worker { tx, stop, busy, paused, others, path, _watcher: watcher }
     }
 }
 
@@ -315,7 +336,7 @@ fn watch(root: &Path, tx: Sender<Cmd>) -> Option<notify::RecommendedWatcher> {
 
 /// The live feed of `library`: a head moved elsewhere → pull. Reconnects with
 /// backoff (to 5 min) and pulls every minute while it can't.
-fn live_loop(ctx: &Ctx, library: &str, tx: &Sender<Cmd>, stop: &AtomicBool) {
+fn live_loop(ctx: &Ctx, library: &str, tx: &Sender<Cmd>, stop: &AtomicBool, others: &AtomicBool) {
     let mut backoff = Duration::from_secs(1);
     let app = local::app_header(local::platform());
     // Across reconnects: a feed that can't connect at all (a network that lets no WebSocket through)
@@ -330,6 +351,7 @@ fn live_loop(ctx: &Ctx, library: &str, tx: &Sender<Cmd>, stop: &AtomicBool) {
                     if stop.load(Ordering::SeqCst) { feed.close(); return }
                     match feed.read() {
                         Ok(Some(fdl_core::remote::cloud::api::Live::Head { .. })) => { let _ = tx.send(Cmd::Pull); }
+                        Ok(Some(fdl_core::remote::cloud::api::Live::Peers { devices })) => others.store(devices > 0, Ordering::SeqCst),
                         Ok(_) => {}
                         Err(_) => break,
                     }
@@ -340,7 +362,8 @@ fn live_loop(ctx: &Ctx, library: &str, tx: &Sender<Cmd>, stop: &AtomicBool) {
             Err(Error::Auth(_) | Error::NotFound(_) | Error::Upgrade) => return,
             Err(_) => {}
         }
-        // Down: poll the head meanwhile, and come back later.
+        // Down: nobody is known to be there; poll the head meanwhile, and come back later.
+        others.store(false, Ordering::SeqCst);
         let until = Instant::now() + backoff;
         while Instant::now() < until && !stop.load(Ordering::SeqCst) {
             std::thread::sleep(Duration::from_millis(250));
@@ -371,12 +394,17 @@ fn sync_loop(ctx: Ctx, link: Link, rx: Receiver<Cmd>, busy: Arc<AtomicBool>, pau
     // they stay so; an edit in those seconds (another app saving after a pull) is not.
     let mut own: HashMap<String, (Instant, Option<(std::time::SystemTime, u64)>)> = HashMap::new();
     let stamp = |p: &str| std::fs::metadata(link.path.join(p)).ok().and_then(|m| Some((m.modified().ok()?, m.len())));
+    // Quiet saved a file: push at once. One push at a time: saves meanwhile wait in the channel and go right after it.
+    let mut saved_now = false;
+    // The last save in Quiet, and the last request: the connection is kept warm while editing.
+    let (mut last_saved, mut warmed): (Option<Instant>, Instant) = (None, Instant::now());
     if paused.load(Ordering::SeqCst) { report(match state { SyncState::Paused { .. } => state.clone(), _ => SyncState::Paused { done: 0, total: 0 } }) }
     loop {
         if stop.load(Ordering::SeqCst) { return }
         let now = Instant::now();
-        let mut wake = [Some(scanned + FULL_SCAN), retry, last_change.map(|t| t + QUIET), first_change.map(|t| t + MOST)].into_iter().flatten().min().unwrap_or(now + FULL_SCAN);
-        if due { wake = now }
+        let editing = last_saved.is_some_and(|t| t.elapsed() < EDITING) && !paused.load(Ordering::SeqCst);
+        let mut wake = [Some(scanned + FULL_SCAN), retry, last_change.map(|t| t + QUIET), first_change.map(|t| t + MOST), editing.then_some(warmed + WARM)].into_iter().flatten().min().unwrap_or(now + FULL_SCAN);
+        if due || saved_now { wake = now }
         match rx.recv_timeout(wake.saturating_duration_since(now)) {
             Ok(Cmd::Stop) | Err(RecvTimeoutError::Disconnected) => return,
             Ok(Cmd::Dirty(paths)) => {
@@ -385,6 +413,15 @@ fn sync_loop(ctx: Ctx, link: Link, rx: Receiver<Cmd>, busy: Arc<AtomicBool>, pau
                 let t = Instant::now();
                 first_change.get_or_insert(t);
                 last_change = Some(t);
+            }
+            Ok(Cmd::Saved(paths)) => {
+                // The watcher's report of the same write is then this one's (its file as saved).
+                let t = Instant::now();
+                own.retain(|_, (w, _)| w.elapsed() < OWN_WRITE);
+                for p in paths { let st = stamp(&p); own.insert(p, (t, st)); }
+                first_change.get_or_insert(t);
+                last_change = Some(t);
+                (saved_now, last_saved) = (true, Some(t));
             }
             Ok(Cmd::Pull) => due = true,
             Ok(Cmd::Now) => { due = true; blocked = false; failures = 0 }
@@ -398,12 +435,18 @@ fn sync_loop(ctx: Ctx, link: Link, rx: Receiver<Cmd>, busy: Arc<AtomicBool>, pau
         if stop.load(Ordering::SeqCst) { return }
         let now = Instant::now();
         let settled = last_change.is_some_and(|t| now >= t + QUIET) || first_change.is_some_and(|t| now >= t + MOST);
-        let go = due || settled || retry.is_some_and(|t| now >= t) || now >= scanned + FULL_SCAN;
+        let go = due || saved_now || settled || retry.is_some_and(|t| now >= t) || now >= scanned + FULL_SCAN;
+        if !go && editing && now >= warmed + WARM && !blocked {
+            // A request that touches nothing but the edge (no session, no storage) keeps the connection.
+            let _ = ctx.http.send(fdl_core::remote::Request { method: "GET".into(), url: format!("{}/v1/status", ctx.home.base), headers: vec![], body: None });
+            warmed = Instant::now();
+            continue
+        }
         if !go || paused.load(Ordering::SeqCst) || (blocked && !due) { continue }
         let changed = first_change.is_some();
         // Only an edit here (no pull asked for): the head is taken to be where it was.
         let edit = changed && !due;
-        (due, first_change, last_change, retry) = (false, None, None, None);
+        (due, saved_now, first_change, last_change, retry) = (false, false, None, None, None);
         scanned = now;
         flush(&ctx.events);
         busy.store(true, Ordering::SeqCst);
@@ -422,6 +465,7 @@ fn sync_loop(ctx: Ctx, link: Link, rx: Receiver<Cmd>, busy: Arc<AtomicBool>, pau
         let sync = if edit { local::sync_edit } else { local::sync_folder };
         let r = sync(&Run { stop: Some(paused.clone()), ..ctx.run() }, &link, &|| paused.load(Ordering::SeqCst) || stop.load(Ordering::SeqCst), &progress);
         busy.store(false, Ordering::SeqCst);
+        warmed = Instant::now();
         if let Ok((_, o)) = &r {
             let t = Instant::now();
             for p in o.downloaded.iter().chain(&o.merged).chain(o.conflicts.iter().map(|c| &c.0)) { own.insert(p.clone(), (t, stamp(p))); }

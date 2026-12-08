@@ -21,6 +21,8 @@ use web_time::Instant;
 /// Autosave waits for this pause in editing, but never longer than
 /// SAVE_MAX_DELAY after the oldest change not yet on disk.
 const SAVE_DELAY: Duration = Duration::from_millis(500);
+/// While another device has the page's synced library open: sooner, so the edit reaches it in about a second.
+const SAVE_DELAY_WATCHED: Duration = Duration::from_millis(300);
 const SAVE_MAX_DELAY: Duration = Duration::from_secs(2);
 
 actions!(workspace, [NewDoc, OpenFile, OpenFolder, ImportDoc, ImportFolder, ImportFromApps, ToggleSidebar, RevealInSidebar, FocusSearch, FindInDoc, ReplaceInDoc, OpenSettings, OpenAbout, CheckForUpdates, CloseWindow, Quit,
@@ -1810,7 +1812,8 @@ impl Workspace {
         // typing would put the save off for as long as it lasts: the deadline
         // caps that at SAVE_MAX_DELAY after the oldest unsaved edit.
         let left = SAVE_MAX_DELAY.saturating_sub(self.dirty_since.map_or(Duration::ZERO, |t| t.elapsed()));
-        let delay = SAVE_DELAY.min(left);
+        let watched = self.current.as_ref().and_then(|id| self.store.file_path(id)).is_some_and(|p| crate::cloud::Cloud::watched(&p, cx));
+        let delay = if watched { SAVE_DELAY_WATCHED } else { SAVE_DELAY }.min(left);
         // Keep the list title live while typing; the body/snippet updates on save.
         if let (Some(id), Some(ed)) = (&self.current, &self.editor) {
             let title = ed.read(cx).core.doc.title.text.clone();
@@ -1976,6 +1979,8 @@ impl Workspace {
                 }
                 // The same file through a nested top-level folder: what was written is its baseline too.
                 self.store.saved(&id);
+                // A synced folder pushes it now, not after the watcher's quiet spell.
+                if let Some(p) = self.store.file_path(&id) { crate::cloud::Cloud::saved(&p, cx); }
                 // A mirrored edit was saved by this window. A sibling must not
                 // later write it a second time over a newer external edit.
                 if meta.markdown || self.store.nests() {

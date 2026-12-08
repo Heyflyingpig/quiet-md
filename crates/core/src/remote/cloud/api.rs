@@ -470,6 +470,7 @@ pub struct Changes { pub head: Head, pub to: Option<Sha>, pub changes: Option<Ve
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Fed { pub from: Option<Sha>, #[serde(flatten)] pub changes: Changes }
 pub const CAPS_CHANGES: &str = "changes";
+pub const CAPS_PEERS: &str = "peers";
 
 /// A file that differs: its blob id before and after (None: not there), the new side's size and chunk list.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -544,6 +545,8 @@ pub enum Live {
     Head { commit: Option<Sha>, seq: u64 },
     Ping,
     Pong,
+    /// How many other devices have the feed open (asked with [`CAPS_PEERS`]): when it opens and as they come and go.
+    Peers { devices: u32 },
 }
 
 // ------------------------------------------------------------ the batch download's framing

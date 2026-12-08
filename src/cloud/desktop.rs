@@ -420,6 +420,8 @@ pub fn pause(key: &str, paused: bool, cx: &mut App) {
     }
     changed(cx)
 }
+pub fn saved(file: &Path, cx: &mut App) { if let Some(rt) = the(cx) { rt.saved(file) } }
+pub fn watched(file: &Path, cx: &mut App) -> bool { the(cx).is_some_and(|rt| rt.watched(file)) }
 pub fn focused(cx: &mut App) { if let Some(rt) = the(cx) { rt.pull_on_focus(); rt.refresh_account(false) } }
 
 /// Brings cloud folder `library` to this computer at `into` in one step: the folder is made and listed in

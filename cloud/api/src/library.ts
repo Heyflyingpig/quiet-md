@@ -6,7 +6,7 @@
 // without walking the tree.
 
 import { DurableObject } from "cloudflare:workers";
-import { CAPS_CHANGES, P, type Fed, type Head, type Live, type LogEntry } from "../../shared/api";
+import { CAPS_CHANGES, CAPS_PEERS, P, type Fed, type Head, type Live, type LogEntry } from "../../shared/api";
 import type { Env } from "./env";
 import type { PathChange } from "./account";
 import { pull } from "./pull";
@@ -222,9 +222,10 @@ export class Library extends DurableObject<Env> {
     if (req.headers.get("Upgrade") !== "websocket") return new Response("expected a WebSocket", { status: 426 });
     const q = new URL(req.url).searchParams;
     const [client, server] = Object.values(new WebSocketPair());
-    const caps = (q.get("caps") ?? "").split(",").filter((c) => c === CAPS_CHANGES).map((c) => `caps:${c}`);
+    const caps = (q.get("caps") ?? "").split(",").filter((c) => c === CAPS_CHANGES || c === CAPS_PEERS).map((c) => `caps:${c}`);
     this.ctx.acceptWebSocket(server, [`device:${q.get("device") ?? ""}`, `session:${q.get("session") ?? ""}`, ...caps]);
     server.send(JSON.stringify({ type: "head", ...this.head() } satisfies Live));
+    this.peers();
     return new Response(null, { status: 101, webSocket: client });
   }
 
@@ -232,5 +233,17 @@ export class Library extends DurableObject<Env> {
     if (m === JSON.stringify({ type: "ping" })) ws.send(JSON.stringify({ type: "pong" }));
   }
 
-  async webSocketClose(ws: WebSocket, code: number) { try { ws.close(code, "bye"); } catch { /* already */ } }
+  async webSocketClose(ws: WebSocket, code: number) { try { ws.close(code, "bye"); } catch { /* already */ } this.peers(ws); }
+
+  /** Tells each feed that asked (`caps:peers`) how many other devices have one open (`gone`: closing, not counted). */
+  private peers(gone?: WebSocket) {
+    const open = this.ctx.getWebSockets().filter((ws) => ws !== gone && ws.readyState !== WebSocket.CLOSING && ws.readyState !== WebSocket.CLOSED);
+    const device = (ws: WebSocket) => this.ctx.getTags(ws).find((t) => t.startsWith("device:")) ?? "";
+    const all = new Set(open.map(device));
+    for (const ws of open) {
+      if (!this.ctx.getTags(ws).includes(`caps:${CAPS_PEERS}`)) continue;
+      const devices = all.size - (all.has(device(ws)) ? 1 : 0);
+      try { ws.send(JSON.stringify({ type: "peers", devices } satisfies Live)); } catch { /* closing */ }
+    }
+  }
 }

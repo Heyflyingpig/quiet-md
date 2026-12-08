@@ -177,6 +177,36 @@ describe("push in one request", () => {
   });
 });
 
+describe("who else is on the feed", () => {
+  it("tells a feed that asks how many other devices are there, as they come and go", async () => {
+    const mac = await device("peers@example.com", "mac"), pc = await device("peers@example.com", "pc");
+    const lib = await newLibrary(mac);
+    const open = async (t: string, caps: string) => {
+      const r = await SELF.fetch(`https://api.test/v1/libraries/${lib}/live${caps}`, { headers: { Upgrade: "websocket", Authorization: `Bearer ${t}`, [P.headers.protocol]: "1" } });
+      const ws = r.webSocket!;
+      const peers: number[] = [];
+      ws.addEventListener("message", (e) => { const m = JSON.parse(e.data as string); if (m.type === "peers") peers.push(m.devices); });
+      ws.accept();
+      return { ws, peers };
+    };
+    const m = await open(mac, "?caps=changes,peers");
+    await eventually(async () => m.peers.length, (n) => n === 1);
+    expect(m.peers).toEqual([0]);
+    // The same device twice is still one; an old feed (no caps) is told nothing.
+    const m2 = await open(mac, "");
+    await eventually(async () => m.peers.length, (n) => n === 2);
+    expect(m.peers[1]).toBe(0);
+    expect(m2.peers).toEqual([]);
+    const p = await open(pc, "?caps=peers");
+    await eventually(async () => p.peers.length + m.peers.length, (n) => n === 4);
+    expect([m.peers[2], p.peers[0]]).toEqual([1, 1]);
+    p.ws.close();
+    await eventually(async () => m.peers.length, (n) => n >= 4);
+    expect(m.peers.at(-1)).toBe(0);
+    m.ws.close(); m2.ws.close();
+  });
+});
+
 describe("pull in one request", () => {
   it("lists the changes with the small contents inline, and the head", async () => {
     const t = await signIn("pull@example.com");

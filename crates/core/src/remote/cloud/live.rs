@@ -27,8 +27,8 @@ pub fn connect(base: &str, token: &str, app: &str, library: &str) -> Result<Feed
     let tls = scheme == "https";
     let hostport = rest.split('/').next().unwrap_or(rest);
     let addr = if hostport.contains(':') { hostport.to_string() } else { format!("{hostport}:{}", if tls { 443 } else { 80 }) };
-    // Heads come with their changes, for a pull without a request ([`api::Fed`]).
-    let url = format!("{}://{rest}/v1/libraries/{library}/live?caps={}", if tls { "wss" } else { "ws" }, api::CAPS_CHANGES);
+    // Heads come with their changes, for a pull without a request ([`api::Fed`]); and who else is there.
+    let url = format!("{}://{rest}/v1/libraries/{library}/live?caps={},{}", if tls { "wss" } else { "ws" }, api::CAPS_CHANGES, api::CAPS_PEERS);
     let mut req = url.as_str().into_client_request().map_err(|e| Error::Other(e.to_string()))?;
     let h = req.headers_mut();
     let val = |s: &str| s.parse().map_err(|_| Error::Other("bad header".into()));
@@ -213,7 +213,7 @@ mod tests {
         while got.len() < 2 { if let Some(m) = feed.read().unwrap() { got.push(m) } }
         assert_eq!(got, [Live::Head { commit: None, seq: 0 }, Live::Head { commit: Some("c".repeat(40)), seq: 7 }]);
         feed.close();
-        assert_eq!(server.join().unwrap(), format!("/v1/libraries/{lib}/live?caps=changes"));
+        assert_eq!(server.join().unwrap(), format!("/v1/libraries/{lib}/live?caps=changes,peers"));
     }
 
     #[test]
