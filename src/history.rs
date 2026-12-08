@@ -534,7 +534,7 @@ impl Workspace {
                     let n = if member { 1 } else { run(i) };
                     let head = rounds[i].clone().filter(|_| n > 1);
                     let open = head.as_ref().is_some_and(|b| h.expanded.contains(b));
-                    let text = match &head { Some(_) => crate::localized_format!("{}的一轮 · {} 次保存", "{}’s round · {} saves", who.split(" · ").next().unwrap_or(&who), n), None => who };
+                    let text = match &head { Some(_) => crate::localized_format!("{} 的一轮 · {} 次保存", "{}’s round · {} saves", who.split(" · ").next().unwrap_or(&who), n), None => who };
                     let toggle = head.clone();
                     rows.push(
                         div().id(("history-row", i)).flex_none().mx(px(dmenu::PAD)).h(px(36.)).px(px(8.)).when(member, |d| d.pl(px(24.)))
@@ -797,7 +797,7 @@ impl Workspace {
                 w.close_history(cx);
                 if let Some(ed) = w.editor.clone() { ed.update(cx, |e, cx| { e.core.replace_document(doc); e.changed(window, cx); }); }
                 let who = author.map(|a| writers_named(&a.0)).unwrap_or_default();
-                let msg = if round { crate::localized_format!("已撤回{}的这一轮", "Undid {}’s round", who.split(" · ").next().unwrap_or(&who)) } else { crate::settings::tr("已撤回这次改动", "Undid this change").to_string() };
+                let msg = if round { crate::localized_format!("已撤回 {} 的这一轮", "Undid {}’s round", who.split(" · ").next().unwrap_or(&who)) } else { crate::settings::tr("已撤回这次改动", "Undid this change").to_string() };
                 w.show_toast_kind(crate::editor_ui::ToastKind::Success, &msg, cx);
             });
         }).detach();
