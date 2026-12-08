@@ -45,6 +45,7 @@ export function jobTables(sql: SqlStorage) {
     CREATE TABLE IF NOT EXISTS gc_live (lib TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY (lib, path));
     CREATE TABLE IF NOT EXISTS gc_expired (lib TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY (lib, path));
     CREATE TABLE IF NOT EXISTS gc_libs (lib TEXT PRIMARY KEY, seq INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS gc_forget (lib TEXT NOT NULL, path TEXT NOT NULL, sha TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (lib, path, sha));
     CREATE TABLE IF NOT EXISTS ex_todo (id INTEGER PRIMARY KEY, a TEXT, b TEXT NOT NULL, prefix TEXT NOT NULL, hist INTEGER NOT NULL, time INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS ex_files (n INTEGER PRIMARY KEY, path TEXT NOT NULL, sha TEXT NOT NULL, size INTEGER NOT NULL, chunks TEXT,
       time INTEGER NOT NULL, crc INTEGER NOT NULL DEFAULT 0, off INTEGER NOT NULL DEFAULT 0);
@@ -193,6 +194,8 @@ function markOld(a: Account, sha: string, lib: string, path: string, epoch: numb
             continue;
           }
         }
+        // A version whose history was cleared by file (ops.clearHistory): kept only if something else reaches it.
+        if (it.kind !== "dir" && lib && a.sql.exec("SELECT 1 FROM gc_forget WHERE lib = ? AND path = ? AND sha = ?", lib, p, it.sha).toArray().length) continue;
         const [s, k] = stored(it);
         if (k === "blob") leaf(s); else push(s, p);
         if (it.chunks) leaf(it.sha);
@@ -243,6 +246,8 @@ async function finishGc(a: Account, user: string, s: any): Promise<Step> {
     a.set("gc_epoch", s.epoch);
     a.set("gc_full", t);
     a.sql.exec(CLEAR_GC);
+    // Versions passed over since a day: swept by now (or still reached elsewhere, and kept).
+    a.sql.exec("DELETE FROM gc_forget WHERE at < ?", s.started - DAY);
   }
   await a.x.DB.prepare("UPDATE users SET gc_at = ? WHERE id = ?").bind(t, user).run();
   // Something let go of while this ran: once more, now; or once what was too young to take isn't.

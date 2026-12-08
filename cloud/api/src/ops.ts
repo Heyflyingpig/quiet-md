@@ -3,7 +3,7 @@
 // user id of its own cookie session. Every query is scoped by that user id.
 
 import { revoke } from "./apple";
-import { P, type Amount, type AppleSignIn, type DeletedLibrary, type LibrarySpace, type Space, type Export, type LinkSignIn, type Library as LibraryBody, type Me, type Revoked, type Session, type EmailSent, type SignInMethod, type SignedIn, type Status } from "../../shared/api";
+import { P, type Amount, type AppleSignIn, type DeletedLibrary, type LibrarySpace, type Space, type SpaceFiles, type SpaceView, type SpaceType, type SpaceSort, type ClearHistory, type Export, type LinkSignIn, type Library as LibraryBody, type Me, type Revoked, type Session, type EmailSent, type SignInMethod, type SignedIn, type Status } from "../../shared/api";
 import { link, signInAppleWith, signInEmailWith, signInWith, signInsOf, unlink } from "./auth";
 import * as email from "./email";
 import type { Env } from "./env";
@@ -73,26 +73,69 @@ const KIND = `CASE WHEN path LIKE '.quiet/trash/%' THEN 'trash' WHEN path LIKE '
   WHEN path LIKE '.assets/%' OR path LIKE '%/.assets/%' OR ${["png", "jpg", "jpeg", "gif", "webp", "bmp", "pdf"].map((e) => `lower(path) LIKE '%.${e}'`).join(" OR ")} THEN 'attachments' ELSE 'documents' END`;
 /** The largest files and kept versions a folder lists. */
 const LARGEST = 20;
+const ext = (es: string[]) => es.map((e) => `lower(path) LIKE '%.${e}'`).join(" OR ");
+const IN_ASSETS = "(path LIKE '.assets/%' OR path LIKE '%/.assets/%')";
+/** A file as people sort them (docs/design/cloud-space.md): the document kinds Quiet opens (`shown::LIBRARY_FILES`, 数据表 apart), pictures, the rest. */
+const TYPE = `CASE WHEN path LIKE '.quiet/trash/%' THEN 'trash' WHEN path LIKE '.quiet/%' THEN 'internal'
+  WHEN lower(path) LIKE '%.sqlite' THEN 'tables'
+  WHEN ${ext(["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "heic", "avif", "tif", "tiff"])} THEN 'pictures'
+  WHEN NOT ${IN_ASSETS} AND (${ext(["xml", "md", "markdown", "mdown", "excalidraw"])}) THEN 'documents' ELSE 'files' END`;
+/** A row of the history index that an older version only is (later rows at its path, or a removal). */
+const SUPERSEDED = "(f.sha IS NULL OR EXISTS (SELECT 1 FROM file_versions g WHERE g.library_id = f.library_id AND g.path = f.path AND g.seq > f.seq))";
+const USER_PATH = "path NOT LIKE '.quiet/%'";
+/** `.quiet/`'s own files (索引和设置): metadata, comments, the format; not its 回收站, which holds pages. */
+const INTERNAL = "(path LIKE '.quiet/%' AND path NOT LIKE '.quiet/trash/%')";
+
+/**
+ * What clearing the history up to seq `b` (the last commit it removes; `r` the first it keeps) would free, about:
+ * the versions of rows up to `b` that the first commit kept no longer has (`SUPERSEDED` up to `r`), less those a row kept names.
+ */
+function ageQuery(db: D1Database, id: string, b: number, r: number) {
+  return db.prepare(`WITH gone AS (SELECT f.sha, f.size FROM file_versions f WHERE f.library_id = ?1 AND f.seq <= ?2 AND f.sha IS NOT NULL
+      AND EXISTS (SELECT 1 FROM file_versions g WHERE g.library_id = ?1 AND g.path = f.path AND g.seq > f.seq AND g.seq <= ?3)),
+    stay AS (SELECT f.sha FROM file_versions f WHERE f.library_id = ?1 AND f.sha IS NOT NULL AND (f.seq > ?2
+      OR NOT EXISTS (SELECT 1 FROM file_versions g WHERE g.library_id = ?1 AND g.path = f.path AND g.seq > f.seq AND g.seq <= ?3)))
+    SELECT COALESCE(SUM(size), 0) AS bytes FROM (SELECT sha, MAX(size) AS size FROM gone WHERE sha NOT IN (SELECT sha FROM stay) GROUP BY sha)`).bind(id, b, r);
+}
 
 async function librarySpace(env: Env, l: { id: string; name: string; deleted_at: number | null }): Promise<LibrarySpace> {
-  const db = env.DB;
-  const [kinds, largest, hist, histTotal] = await db.batch([
+  const db = env.DB, t = now();
+  // Where clearing the history older than a week, a month, three months would cut the log (the server's clock, as clearing does).
+  const cuts = l.deleted_at === null ? await env.LIBRARY.get(env.LIBRARY.idFromName(l.id)).cuts([t - 7 * DAY, t - 30 * DAY, t - 90 * DAY]) : [];
+  const age = (i: number) => cuts[i] && cuts[i].b > 0 ? ageQuery(db, l.id, cuts[i].b, cuts[i].r) : db.prepare("SELECT 0 AS bytes");
+  const [kinds, largest, hist, histTotal, types, gone, internal, dups, d7, d30, d90] = await db.batch([
     db.prepare(`${LAST} SELECT ${KIND} AS kind, COUNT(*) AS files, COALESCE(SUM(size), 0) AS bytes FROM last WHERE sha IS NOT NULL GROUP BY kind`).bind(l.id),
     db.prepare(`${LAST} SELECT path, size FROM last WHERE sha IS NOT NULL ORDER BY size DESC LIMIT ${LARGEST}`).bind(l.id),
     db.prepare(`${OLD} SELECT old.path AS path, COUNT(*) AS versions, SUM(old.size) AS bytes, COALESCE((SELECT last.sha IS NULL FROM last WHERE last.path = old.path), 1) AS deleted
       FROM old GROUP BY old.path ORDER BY bytes DESC LIMIT ${LARGEST}`).bind(l.id),
     db.prepare(`${OLD} SELECT COALESCE(SUM(size), 0) AS bytes, (SELECT COUNT(DISTINCT path) FROM old) AS files FROM (SELECT sha, MAX(size) AS size FROM old GROUP BY sha)`).bind(l.id),
+    db.prepare(`${LAST} SELECT ${TYPE} AS type, COUNT(*) AS files, COALESCE(SUM(size), 0) AS bytes FROM last WHERE sha IS NOT NULL GROUP BY type`).bind(l.id),
+    db.prepare(`${OLD} SELECT COALESCE(SUM(size), 0) AS bytes, (SELECT COUNT(DISTINCT path) FROM old WHERE path IN (SELECT path FROM last WHERE sha IS NULL)) AS files
+      FROM (SELECT sha, MAX(size) AS size FROM old WHERE path IN (SELECT path FROM last WHERE sha IS NULL) GROUP BY sha)`).bind(l.id),
+    db.prepare(`${OLD} SELECT COALESCE(SUM(size), 0) AS bytes, (SELECT COUNT(DISTINCT path) FROM old WHERE ${INTERNAL}) AS files FROM (SELECT sha, MAX(size) AS size FROM old WHERE ${INTERNAL} GROUP BY sha)`).bind(l.id),
+    db.prepare(`${LAST} SELECT COUNT(*) AS groups, COALESCE(SUM(n), 0) AS files, COALESCE(SUM(size * (n - 1)), 0) AS bytes
+      FROM (SELECT sha, COUNT(*) AS n, MAX(size) AS size FROM last WHERE sha IS NOT NULL AND ${USER_PATH} AND size > 0 GROUP BY sha HAVING COUNT(*) > 1)`).bind(l.id),
+    age(0), age(1), age(2),
   ]);
   const zero = (): Amount => ({ bytes: 0, files: 0 });
   const k = { documents: zero(), attachments: zero(), trash: zero(), other: zero() };
   for (const r of kinds.results as any[]) k[r.kind as keyof typeof k] = { bytes: r.bytes, files: r.files };
+  const ty = { documents: zero(), pictures: zero(), files: zero(), tables: zero(), internal: zero(), trash: zero() };
+  for (const r of types.results as any[]) ty[r.type as keyof typeof ty] = { bytes: r.bytes, files: r.files };
   const current = Object.values(k).reduce((a, b) => ({ bytes: a.bytes + b.bytes, files: a.files + b.files }), zero());
   const h = (histTotal.results as any[])[0] ?? { bytes: 0, files: 0 };
+  const g = (gone.results as any[])[0] ?? { bytes: 0, files: 0 };
+  const d = (dups.results as any[])[0] ?? { groups: 0, files: 0, bytes: 0 };
+  const hi = (internal.results as any[])[0] ?? { bytes: 0, files: 0 };
+  const freed = (r: D1Result) => ((r.results as any[])[0]?.bytes as number) ?? 0;
   return {
     id: l.id, name: l.name, deleted: l.deleted_at ?? null, current, kinds: k,
     history: { bytes: h.bytes ?? 0, files: h.files ?? 0 },
     largest: (largest.results as any[]).map((r) => ({ path: r.path, size: r.size })),
     largest_history: (hist.results as any[]).map((r) => ({ path: r.path, bytes: r.bytes, versions: r.versions, deleted: !!r.deleted })),
+    types: ty, history_deleted: { bytes: g.bytes ?? 0, files: g.files ?? 0 }, history_internal: { bytes: hi.bytes ?? 0, files: hi.files ?? 0 },
+    history_age: { d7: freed(d7), d30: freed(d30), d90: freed(d90) },
+    duplicates: { groups: d.groups ?? 0, files: d.files ?? 0, bytes: d.bytes ?? 0 },
   };
 }
 
@@ -104,18 +147,91 @@ export async function space(env: Env, user: string): Promise<Space> {
   return { usage: await account(env, user).usage(), libraries: all.filter((l) => l.deleted === null), deleted: all.filter((l) => l.deleted !== null) };
 }
 
+const VIEWS: SpaceView[] = ["files", "history", "duplicates"];
+const TYPES: SpaceType[] = ["all", "documents", "pictures", "files", "tables"];
+const SORTS: SpaceSort[] = ["size", "name", "time", "versions"];
+
 /**
- * 清除历史版本 for a folder: only its current files stay, and the space the rest held is
- * freed within minutes (a collection that removes what was let go of at once).
+ * 云端空间's list of one folder (`GET /v1/libraries/:id/space/files`): its current files, what its history holds by file
+ * (deleted files too), or its duplicates (current files sharing contents, a group after another, the largest first);
+ * of one type, sorted, a page at a time. `.quiet/` is never listed (the page shows it as one row).
  */
-export async function clearHistory(env: Env, user: string, id: string): Promise<Space> {
-  const lib = await env.LIBRARY.get(env.LIBRARY.idFromName(id)).clearHistory(user);
-  if (lib.head) {
-    // The index keeps each path's latest version, if the file is still there.
-    await env.DB.batch([
-      env.DB.prepare("DELETE FROM file_versions AS f WHERE library_id = ?1 AND EXISTS (SELECT 1 FROM file_versions g WHERE g.library_id = ?1 AND g.path = f.path AND g.seq > f.seq)").bind(id),
-      env.DB.prepare("DELETE FROM file_versions WHERE library_id = ? AND sha IS NULL").bind(id),
-      env.DB.prepare("INSERT INTO audit (user_id, kind, detail, time) VALUES (?, 'clear_history', ?, ?)").bind(user, id, now()),
+export async function spaceFiles(env: Env, id: string, q: URLSearchParams): Promise<SpaceFiles> {
+  const pick = <T extends string>(v: string | null, all: T[]): T => (all.includes(v as T) ? (v as T) : all[0]);
+  const view = pick(q.get("view"), VIEWS), type = pick(q.get("type"), TYPES), sort = pick(q.get("sort"), SORTS);
+  const offset = Math.max(0, Math.floor(Number(q.get("offset")) || 0)), limit = Math.min(200, Math.max(1, Math.floor(Number(q.get("limit")) || 50)));
+  const typed = type === "all" ? "" : `AND (${TYPE}) = '${type}'`;
+  // Per path: its latest row, how many older versions there are, and what only they hold.
+  const base = `${LAST}, cur AS (SELECT sha FROM last WHERE sha IS NOT NULL),
+    olds AS (SELECT path, COUNT(DISTINCT sha) AS versions, SUM(size) AS bytes FROM (SELECT DISTINCT path, sha, size FROM file_versions WHERE library_id = ?1 AND sha IS NOT NULL AND sha NOT IN (SELECT sha FROM cur)) GROUP BY path),
+    lastgood AS (SELECT f.path, f.size, f.sha FROM file_versions f JOIN (SELECT path, MAX(seq) AS seq FROM file_versions WHERE library_id = ?1 AND sha IS NOT NULL GROUP BY path) m ON m.path = f.path AND m.seq = f.seq WHERE f.library_id = ?1),
+    copies AS (SELECT sha, COUNT(*) AS n FROM last WHERE sha IS NOT NULL AND ${USER_PATH} GROUP BY sha),
+    rows AS (SELECT last.path AS path, CASE WHEN last.sha IS NULL THEN COALESCE(lastgood.size, 0) ELSE last.size END AS size, COALESCE(last.sha, lastgood.sha) AS sha,
+      (SELECT time FROM file_versions WHERE library_id = ?1 AND path = last.path AND seq = last.seq) AS time,
+      COALESCE(olds.versions, 0) AS versions, COALESCE(olds.bytes, 0) AS history_bytes, last.sha IS NULL AS deleted, COALESCE(copies.n, 0) AS copies
+      FROM last LEFT JOIN olds ON olds.path = last.path LEFT JOIN lastgood ON lastgood.path = last.path LEFT JOIN copies ON copies.sha = last.sha WHERE ${USER_PATH.replace("path", "last.path")})`;
+  // A file deleted whose contents live on (renamed, moved) holds nothing of its own: not listed.
+  const where = view === "files" ? "NOT deleted" : view === "history" ? "history_bytes > 0" : "NOT deleted AND copies > 1 AND size > 0";
+  const order = view === "duplicates"
+    ? "size * copies DESC, sha, path"
+    : { size: view === "history" ? "history_bytes DESC, path" : "size DESC, path", name: "path COLLATE NOCASE", time: "time DESC, path", versions: "versions DESC, history_bytes DESC, path" }[sort];
+  const db = env.DB;
+  const [count, items] = await db.batch([
+    db.prepare(`${base} SELECT COUNT(*) AS n FROM rows WHERE (${where}) ${typed}`).bind(id),
+    db.prepare(`${base} SELECT * FROM rows WHERE (${where}) ${typed} ORDER BY ${order} LIMIT ?2 OFFSET ?3`).bind(id, limit, offset),
+  ]);
+  return {
+    total: ((count.results as any[])[0]?.n as number) ?? 0,
+    items: (items.results as any[]).map((r) => ({ path: r.path, size: r.size ?? 0, sha: r.sha ?? null, time: r.time ?? 0, versions: r.versions ?? 0, history_bytes: r.history_bytes ?? 0, deleted: !!r.deleted, copies: r.copies ?? 0, group: view === "duplicates" ? r.sha : null })),
+  };
+}
+
+/** At most this many files' history cleared at once by name. */
+const CLEAR_PATHS = 1000;
+
+/**
+ * 清除历史版本 for a folder (docs/design/cloud-space.md §2): all of it (only its current files stay), the history older
+ * than `before`, or by file — `paths`, every file no longer there (`deleted`), `.quiet/`'s own (`internal`). What
+ * the rest held is freed within minutes (a collection that removes what was let go of at once).
+ */
+export async function clearHistory(env: Env, user: string, id: string, b: ClearHistory = {}): Promise<Space> {
+  const db = env.DB;
+  const audit = (detail: string) => db.prepare("INSERT INTO audit (user_id, kind, detail, time) VALUES (?, 'clear_history', ?, ?)").bind(user, detail, now());
+  // Anything not understood is refused rather than read as "all of it".
+  if (typeof b !== "object" || b === null || (b.paths !== undefined && !Array.isArray(b.paths)) || (b.deleted !== undefined && typeof b.deleted !== "boolean") || (b.internal !== undefined && typeof b.internal !== "boolean")) fail("bad_request", "paths, deleted, internal or before");
+  const byFile = Array.isArray(b.paths) || b.deleted === true || b.internal === true;
+  if (byFile && b.before !== undefined) fail("bad_request", "before, or by file: not both");
+  if (byFile) {
+    const paths = Array.isArray(b.paths) ? b.paths : [];
+    if (paths.length > CLEAR_PATHS || !paths.every((p) => typeof p === "string" && p.length > 0 && p.length <= 4096)) fail("bad_request", `paths: up to ${CLEAR_PATHS}`);
+    // Which paths, as a condition on `f`: named, no longer there, or `.quiet/`'s own (its 回收站 aside, which holds pages).
+    const conds: { sql: string; args: unknown[] }[] = [];
+    for (let i = 0; i < paths.length; i += 90) { const part = paths.slice(i, i + 90); conds.push({ sql: `f.path IN (${part.map(() => "?").join(",")})`, args: part }); }
+    if (b.deleted) conds.push({ sql: "f.path IN (SELECT path FROM (SELECT path, sha, MAX(seq) FROM file_versions WHERE library_id = ?1 GROUP BY path) WHERE sha IS NULL)", args: [] });
+    if (b.internal) conds.push({ sql: INTERNAL.replaceAll("path", "f.path"), args: [] });
+    // The versions the collection is to pass over from older commits, then the index rows that were only they.
+    const forget: { path: string; sha: string }[] = [];
+    for (const c of conds) {
+      const rows = await db.prepare(`SELECT DISTINCT f.path, f.sha FROM file_versions f WHERE f.library_id = ?1 AND f.sha IS NOT NULL AND ${SUPERSEDED} AND ${c.sql}`).bind(id, ...c.args).all<{ path: string; sha: string }>();
+      forget.push(...rows.results);
+    }
+    const acct = account(env, user);
+    for (let i = 0; i < forget.length; i += 5000) await acct.forget(id, forget.slice(i, i + 5000));
+    await db.batch([...conds.map((c) => db.prepare(`DELETE FROM file_versions AS f WHERE f.library_id = ?1 AND ${SUPERSEDED} AND ${c.sql}`).bind(id, ...c.args)), audit(`${id} files`)]);
+    await acct.scheduleGc(user, 0, true, true);
+    return space(env, user);
+  }
+  if (b.before !== undefined && !(typeof b.before === "number" && Number.isFinite(b.before))) fail("bad_request", "before");
+  const lib = await env.LIBRARY.get(env.LIBRARY.idFromName(id)).clearHistory(user, b.before);
+  if (lib.head && lib.removed.length) {
+    // The index keeps what the commits left still have: a row up to the last removed one goes when it was replaced
+    // by the first commit kept (or removed); the rest of a file's rows stay.
+    const last = Math.max(...lib.removed);
+    await db.batch([
+      db.prepare("DELETE FROM file_versions AS f WHERE f.library_id = ?1 AND f.seq <= ?2 AND (f.sha IS NULL OR EXISTS (SELECT 1 FROM file_versions g WHERE g.library_id = ?1 AND g.path = f.path AND g.seq > f.seq AND g.seq <= ?3))").bind(id, last, lib.kept),
+      // A removal with nothing left before it says nothing.
+      db.prepare("DELETE FROM file_versions AS f WHERE f.library_id = ?1 AND f.sha IS NULL AND NOT EXISTS (SELECT 1 FROM file_versions g WHERE g.library_id = ?1 AND g.path = f.path AND g.seq < f.seq AND g.sha IS NOT NULL)").bind(id),
+      audit(b.before === undefined ? id : `${id} before ${b.before}`),
     ]);
   }
   await account(env, user).scheduleGc(user, 0, true, true);

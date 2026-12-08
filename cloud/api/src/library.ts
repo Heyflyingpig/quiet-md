@@ -154,16 +154,31 @@ export class Library extends DurableObject<Env> {
   }
 
   /**
-   * 清除历史版本: every commit but the head leaves the log, so only the head's files are kept
-   * (the next collection removes the rest). The seqs removed, for the history index.
+   * 清除历史版本: every commit but the head leaves the log (`before`: only those that came before then, on the
+   * server's clock), so only the files those left have are kept (the next collection removes the rest). The
+   * seqs removed, and the first seq kept after them, for the history index.
    */
-  clearHistory(user: string): { head: string | null; removed: number[] } {
-    if (this.gone || !this.owns(user)) return { head: null, removed: [] };
+  clearHistory(user: string, before?: number): { head: string | null; removed: number[]; kept: number } {
+    if (this.gone || !this.owns(user)) return { head: null, removed: [], kept: 0 };
     const top = this.sql.exec("SELECT seq, commit_sha FROM log ORDER BY seq DESC LIMIT 1").toArray()[0];
-    if (!top) return { head: null, removed: [] };
-    const removed = this.sql.exec("SELECT seq FROM log WHERE seq < ?", top.seq).toArray().map((r) => r.seq as number);
-    this.sql.exec("DELETE FROM log WHERE seq < ?", top.seq);
-    return { head: top.commit_sha as string, removed };
+    if (!top) return { head: null, removed: [], kept: 0 };
+    const cut = before ?? Number.MAX_SAFE_INTEGER;
+    const removed = this.sql.exec("SELECT seq FROM log WHERE seq < ? AND at < ?", top.seq, cut).toArray().map((r) => r.seq as number);
+    this.sql.exec("DELETE FROM log WHERE seq < ? AND at < ?", top.seq, cut);
+    const last = removed.length ? Math.max(...removed) : 0;
+    const kept = (this.sql.exec("SELECT MIN(seq) AS s FROM log WHERE seq > ?", last).one().s as number | null) ?? (top.seq as number);
+    return { head: top.commit_sha as string, removed, kept };
+  }
+
+  /** For each time, where clearing the history before it would cut: the last seq it removes (0: none) and the first it keeps. */
+  cuts(times: number[]): { b: number; r: number }[] {
+    if (this.gone) return times.map(() => ({ b: 0, r: 0 }));
+    const top = (this.sql.exec("SELECT MAX(seq) AS s FROM log").one().s as number | null) ?? 0;
+    return times.map((t) => {
+      const b = (this.sql.exec("SELECT MAX(seq) AS s FROM log WHERE seq < ? AND at < ?", top, t).one().s as number | null) ?? 0;
+      const r = (this.sql.exec("SELECT MIN(seq) AS s FROM log WHERE seq > ?", b).one().s as number | null) ?? top;
+      return { b, r };
+    });
   }
 
   /** Removes everything: the library was deleted for good, or its account was. */

@@ -53,7 +53,33 @@ export interface LibrarySpace {
   current: Amount; kinds: { documents: Amount; attachments: Amount; trash: Amount; other: Amount };
   history: Amount; largest: { path: string; size: number }[];
   largest_history: { path: string; bytes: number; versions: number; deleted: boolean }[];
+  /** Current files as people sort them (docs/design/cloud-space.md §2); `internal`: `.quiet/` but its 回收站. */
+  types: SpaceTypes;
+  /** What only the history of files no longer there holds. */
+  history_deleted: Amount;
+  /** What only the history of `.quiet/`'s own files holds (索引和设置, shown as one). */
+  history_internal: Amount;
+  /** About what clearing the history older than 7, 30 and 90 days frees (bytes). */
+  history_age: { d7: number; d30: number; d90: number };
+  /** Current files whose contents another current file has too: groups, files, and the bytes of the copies past the first (the cloud keeps one). */
+  duplicates: { groups: number; files: number; bytes: number };
 }
+export interface SpaceTypes { documents: Amount; pictures: Amount; files: Amount; tables: Amount; internal: Amount; trash: Amount }
+/** What `GET /v1/libraries/:id/space/files` lists: a folder's current files, what its history holds by file, or its duplicates. */
+export type SpaceView = "files" | "history" | "duplicates";
+export type SpaceType = "all" | "documents" | "pictures" | "files" | "tables";
+export type SpaceSort = "size" | "name" | "time" | "versions";
+/**
+ * One row: `size` its current size (history: the latest version's), `time` when it last changed, `versions` the older versions
+ * kept, `history_bytes` what only they hold, `deleted` no longer there, `copies` how many current files have its contents, `group` (duplicates) their sha.
+ */
+export interface SpaceFile { path: string; size: number; sha: string | null; time: number; versions: number; history_bytes: number; deleted: boolean; copies: number; group: string | null }
+export interface SpaceFiles { total: number; items: SpaceFile[] }
+/**
+ * `POST /v1/libraries/:id/history/clear`'s body: nothing clears all of it; `before` (ms) the history older than that;
+ * `paths` those files' older versions; `deleted` every file no longer there; `internal` `.quiet/`'s own (索引和设置).
+ */
+export interface ClearHistory { before?: number; paths?: string[]; deleted?: boolean; internal?: boolean }
 /** One way to sign in to the account (`Me.sign_ins`): the provider and the address it gave (Apple's may be its relay). */
 /** Why adding a way to sign in was refused (`forbidden`'s message), which the clients tell apart. */
 export const LINK_IN_USE = "it signs in to another Quiet account that has folders";

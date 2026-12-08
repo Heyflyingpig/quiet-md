@@ -361,6 +361,13 @@ export class Account extends DurableObject<Env> {
     await this.schedule();
   }
 
+  /** Versions of files in library `lib` whose history was cleared by file: collections pass over them in older commits. */
+  forget(lib: string, entries: { path: string; sha: string }[]) {
+    if (this.gone) return;
+    const t = Date.now();
+    for (const e of entries) this.sql.exec("INSERT OR REPLACE INTO gc_forget (lib, path, sha, at) VALUES (?, ?, ?, ?)", lib, e.path, e.sha, t);
+  }
+
   /** Deleting the account (§5.5): everything else stops; idempotent. */
   async startPurge(user: string) {
     if (this.gone) return;

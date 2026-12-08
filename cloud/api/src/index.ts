@@ -6,7 +6,7 @@
 // accounts' Durable Objects; the `Internal` entrypoint serves the web Worker.
 
 import { WorkerEntrypoint } from "cloudflare:workers";
-import { P, decodeBatch, decodeFramed, encodeBatch, encodeFramed, type Changes, type ChangesFrom, type DeleteAccount, type Head, type HistoryOf, type LinkSignIn, type MoveHead, type NewExport, type NewLibrary, type Push, type RenameLibrary, type Restore, type Shas } from "../../shared/api";
+import { P, decodeBatch, decodeFramed, encodeBatch, encodeFramed, type Changes, type ChangesFrom, type DeleteAccount, type Head, type HistoryOf, type LinkSignIn, type MoveHead, type NewExport, type NewLibrary, type Push, type RenameLibrary, type Restore, type Shas, type ClearHistory } from "../../shared/api";
 import { isKind, isSha, objectSha, type Kind } from "../../shared/objects";
 import { authenticate, emailStart, link, signIn, signInApple, signInEmail, unlink, type Who } from "./auth";
 import type { Env } from "./env";
@@ -143,6 +143,13 @@ async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Res
   return fail("not_found", `no route ${m} ${url.pathname}`);
 }
 
+/** A body some callers leave out (older apps' 清除历史版本): empty is `{}`. */
+async function optionalBody<T extends object>(req: Request): Promise<T> {
+  const text = await req.text();
+  if (!text.trim()) return {} as T;
+  try { return JSON.parse(text) as T; } catch { return fail("bad_request", "the body isn't JSON"); }
+}
+
 function checkShas(shas: unknown): string[] {
   if (!Array.isArray(shas) || shas.length > P.max_shas_per_request || !shas.every(isSha)) fail("bad_request", `shas: up to ${P.max_shas_per_request} ids`);
   return shas as string[];
@@ -165,7 +172,8 @@ async function inLibrary(req: Request, env: Env, ctx: ExecutionContext, who: Who
     return json(ops.library({ ...row, name }));
   }
   if (m === "DELETE" && r === "") { await ops.deleteLibrary(env, who.user, id); return json({}); }
-  if (m === "POST" && r === "history/clear") return json(await ops.clearHistory(env, who.user, id));
+  if (m === "POST" && r === "history/clear") return json(await ops.clearHistory(env, who.user, id, await optionalBody<ClearHistory>(req)));
+  if (m === "GET" && r === "space/files") return json(await ops.spaceFiles(env, id, url.searchParams));
   if (m === "GET" && r === "head") return json(await lib.head());
   if (m === "POST" && r === "head") {
     const b = await body<MoveHead>(req);
