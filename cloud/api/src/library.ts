@@ -10,6 +10,7 @@ import { CAPS_CHANGES, CAPS_PEERS, P, type Fed, type Head, type Live, type LogEn
 import type { Env } from "./env";
 import type { PathChange } from "./account";
 import { pull } from "./pull";
+import * as versions from "./versions";
 
 export type Moved =
   | { ok: true; head: Head; entry: LogEntry; changes: PathChange[]; bytes: number; files: number }
@@ -60,8 +61,32 @@ export class Library extends DurableObject<Env> {
     const cols = new Set(this.sql.exec("PRAGMA table_info(log)").toArray().map((r) => r.name as string));
     if (!cols.has("bytes")) this.sql.exec("ALTER TABLE log ADD COLUMN bytes INTEGER NOT NULL DEFAULT 0; ALTER TABLE log ADD COLUMN files INTEGER NOT NULL DEFAULT 0;");
     this.sql.exec("CREATE INDEX IF NOT EXISTS log_commit ON log(commit_sha)");
+    versions.create(this.sql);
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair(JSON.stringify({ type: "ping" }), JSON.stringify({ type: "pong" })));
   }
+
+  /**
+   * The history index came here from D1 (versions.ts): once per library, its rows there are copied in before anything
+   * reads or writes it, with no other call in between. `lib` is this library's id, which a Durable Object doesn't know.
+   */
+  private async ready(lib: string) {
+    if (this.indexed || this.gone) return;
+    if (this.get("versions") === 1) { this.indexed = true; return; }
+    await this.ctx.blockConcurrencyWhile(async () => {
+      if (this.get("versions") === 1) return;
+      let after: [string, number] = ["", -1];
+      for (;;) {
+        const rows = (await this.env.DB.prepare("SELECT path, seq, commit_sha, sha, size, time, device_name FROM file_versions WHERE library_id = ? AND (path, seq) > (?, ?) ORDER BY path, seq LIMIT 5000")
+          .bind(lib, after[0], after[1]).all<any>()).results;
+        for (const r of rows) this.sql.exec("INSERT OR IGNORE INTO file_versions (path, seq, commit_sha, sha, size, time, device_name) VALUES (?, ?, ?, ?, ?, ?, ?)", r.path, r.seq, r.commit_sha, r.sha, r.size, r.time, r.device_name);
+        if (rows.length < 5000) break;
+        after = [rows[rows.length - 1].path, rows[rows.length - 1].seq];
+      }
+      this.set("versions", 1);
+    });
+    this.indexed = true;
+  }
+  private indexed = false;
 
   private get(k: string): any { return this.sql.exec("SELECT v FROM meta WHERE k = ?", k).toArray()[0]?.v ?? null; }
   private set(k: string, v: unknown) { this.sql.exec("INSERT OR REPLACE INTO meta (k, v) VALUES (?, ?)", k, v); }
@@ -79,8 +104,9 @@ export class Library extends DurableObject<Env> {
   }
 
   /** Moves the head from `expect` to `commit` once the account confirms the commit is whole. */
-  async move(user: string, expect: string | null, commit: string, device: string): Promise<Moved> {
+  async move(lib: string, user: string, expect: string | null, commit: string, device: string): Promise<Moved> {
     if (this.gone) return { ok: false, code: "not_found", message: "no such library" };
+    await this.ready(lib);
     if (!this.owns(user)) return { ok: false, code: "bad_object", message: "not this account's library" };
     if (this.get("user") === null) this.set("user", user);
     const head = this.head();
@@ -103,6 +129,7 @@ export class Library extends DurableObject<Env> {
     const seq = now.seq + 1;
     this.sql.exec("INSERT INTO log (seq, commit_sha, parent, time, device_name, message, device, at, bytes, files) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       seq, commit, v.parent, v.time, v.device_name, v.message, device, Date.now(), bytes, files);
+    versions.record(this.sql, seq, commit, v.time, v.device_name, v.changes);
     const moved: Head = { commit, seq };
     const msg = JSON.stringify({ type: "head", ...moved } satisfies Live), fed: WebSocket[] = [];
     for (const ws of this.ctx.getWebSockets()) {
@@ -131,7 +158,7 @@ export class Library extends DurableObject<Env> {
    * head whose tree is that commit's, so history is never rewritten. Only a
    * commit in this library's log can be restored.
    */
-  async restore(user: string, commit: string, device: string, deviceName: string): Promise<Moved | { ok: true; head: Head; unchanged: true }> {
+  async restore(lib: string, user: string, commit: string, device: string, deviceName: string): Promise<Moved | { ok: true; head: Head; unchanged: true }> {
     if (this.gone || this.get("user") === null || !this.owns(user)) return { ok: false, code: "not_found", message: "no such library" };
     if (!this.sql.exec("SELECT 1 FROM log WHERE commit_sha = ? LIMIT 1", commit).toArray().length)
       return { ok: false, code: "not_found", message: "that version isn't in this library's history" };
@@ -140,7 +167,7 @@ export class Library extends DurableObject<Env> {
     const made = await account.restoreCommit(commit, head.commit, device, deviceName);
     if (!made.ok) return { ok: false, code: made.code, message: made.message };
     if (made.sha === null) return { ok: true, head, unchanged: true };
-    return this.move(user, head.commit, made.sha, device);
+    return this.move(lib, user, head.commit, made.sha, device);
   }
 
   log(before: number, limit: number): LogEntry[] {
@@ -156,14 +183,16 @@ export class Library extends DurableObject<Env> {
   }
 
   /** Applies the retention rule and lists what is left, for garbage collection. */
-  thin(user: string, now: number, since = now): Thinned {
+  async thin(lib: string, user: string, now: number, since = now): Promise<Thinned> {
     if (this.gone || !this.owns(user)) return { head: null, retained: [], recent: [], seq: 0, removed: [] };
+    await this.ready(lib);
     const rows = this.sql.exec("SELECT seq, at FROM log ORDER BY seq DESC").toArray() as { seq: number; at: number }[];
     const { drop } = thin(rows, now);
     for (let i = 0; i < drop.length; i += 90) {
       const part = drop.slice(i, i + 90);
       this.sql.exec(`DELETE FROM log WHERE seq IN (${part.map(() => "?").join(",")})`, ...part);
     }
+    versions.dropSeqs(this.sql, drop);
     const left = this.sql.exec("SELECT seq, commit_sha, at FROM log ORDER BY seq DESC").toArray();
     const retained = left.map((r) => r.commit_sha as string);
     const before = left.findIndex((r) => (r.at as number) < since);
@@ -176,8 +205,9 @@ export class Library extends DurableObject<Env> {
    * server's clock), so only the files those left have are kept (the next collection removes the rest). The
    * seqs removed, and the first seq kept after them, for the history index.
    */
-  clearHistory(user: string, before?: number): { head: string | null; removed: number[]; kept: number } {
+  async clearHistory(lib: string, user: string, before?: number): Promise<{ head: string | null; removed: number[]; kept: number }> {
     if (this.gone || !this.owns(user)) return { head: null, removed: [], kept: 0 };
+    await this.ready(lib);
     const top = this.sql.exec("SELECT seq, commit_sha FROM log ORDER BY seq DESC LIMIT 1").toArray()[0];
     if (!top) return { head: null, removed: [], kept: 0 };
     const cut = before ?? Number.MAX_SAFE_INTEGER;
@@ -185,6 +215,7 @@ export class Library extends DurableObject<Env> {
     this.sql.exec("DELETE FROM log WHERE seq < ? AND at < ?", top.seq, cut);
     const last = removed.length ? Math.max(...removed) : 0;
     const kept = (this.sql.exec("SELECT MIN(seq) AS s FROM log WHERE seq > ?", last).one().s as number | null) ?? (top.seq as number);
+    if (removed.length) versions.cleared(this.sql, last, kept);
     return { head: top.commit_sha as string, removed, kept };
   }
 
@@ -197,6 +228,42 @@ export class Library extends DurableObject<Env> {
       const r = (this.sql.exec("SELECT MIN(seq) AS s FROM log WHERE seq > ?", b).one().s as number | null) ?? top;
       return { b, r };
     });
+  }
+
+  /** A file's versions, newest first (`POST …/history`). */
+  async history(lib: string, user: string, path: string) {
+    if (this.gone || !this.owns(user)) return [];
+    await this.ready(lib);
+    return versions.history(this.sql, path);
+  }
+
+  /** 云端空间's figures for this folder; for one deleted (`deleted`), no figures for clearing by age. */
+  async space(lib: string, user: string, deleted: boolean) {
+    await this.ready(lib);
+    if (!this.owns(user)) return versions.space(this.sql, []);
+    const t = Date.now();
+    return versions.space(this.sql, deleted ? [] : this.cuts([t - 7 * DAY, t - 30 * DAY, t - 90 * DAY]));
+  }
+
+  /** 云端空间's list of this folder's files, history or duplicates. */
+  async files(lib: string, user: string, q: Record<string, string | null>) {
+    await this.ready(lib);
+    if (!this.owns(user)) return { total: 0, items: [] };
+    return versions.files(this.sql, q);
+  }
+
+  /** 清除历史版本 by file: what the collection is to pass over (versions.clearFiles). */
+  async clearFiles(lib: string, user: string, b: { paths: string[]; deleted: boolean; internal: boolean }) {
+    if (this.gone || !this.owns(user)) return [];
+    await this.ready(lib);
+    return versions.clearFiles(this.sql, b);
+  }
+
+  /** Files whose space a collection let go of (versions.expire). */
+  async expire(lib: string, user: string, paths: { path: string; seq: number }[]) {
+    if (this.gone || !this.owns(user)) return;
+    await this.ready(lib);
+    versions.expire(this.sql, paths);
   }
 
   /** Removes everything: the library was deleted for good, or its account was. */

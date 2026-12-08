@@ -74,21 +74,16 @@ async function gc(a: Account, user: string, s: any): Promise<Step> {
     }
     case "thin": {
       const part: string[] = s.libs.slice(s.i, s.i + 6);
-      const stmts: D1PreparedStatement[] = [];
       for (const id of part) {
-        const r = await env.LIBRARY.get(env.LIBRARY.idFromName(id)).thin(user, s.started, s.started - KEEP_DELETED);
+        // Thinning drops the history index's rows of the commits it removes too (versions.ts).
+        const r = await env.LIBRARY.get(env.LIBRARY.idFromName(id)).thin(id, user, s.started, s.started - KEEP_DELETED);
         if (r.head) a.sql.exec("INSERT OR IGNORE INTO gc_todo (sha) VALUES (?)", r.head);
         // The recent commits first, noting every path they have; then the older ones, which keep a
         // file only at a path some recent one has: one deleted before that is left out (KEEP_DELETED).
         const recent = new Set(r.recent);
         for (const c of r.retained) a.sql.exec("INSERT OR IGNORE INTO gc_hist (sha, lib, path, old) VALUES (?, ?, '', ?)", c, id, recent.has(c) ? 0 : 1);
         a.sql.exec("INSERT OR REPLACE INTO gc_libs (lib, seq) VALUES (?, ?)", id, r.seq);
-        for (let i = 0; i < r.removed.length; i += 90) {
-          const seqs = r.removed.slice(i, i + 90);
-          stmts.push(env.DB.prepare(`DELETE FROM file_versions WHERE library_id = ? AND seq IN (${inList(seqs.length)})`).bind(id, ...seqs));
-        }
       }
-      for (let i = 0; i < stmts.length; i += 50) await env.DB.batch(stmts.slice(i, i + 50));
       const i = s.i + part.length;
       return { state: i >= s.libs.length ? { ...s, i, phase: "mark", cur: 1 } : { ...s, i } };
     }
@@ -148,7 +143,7 @@ async function gc(a: Account, user: string, s: any): Promise<Step> {
           // Let go of but too young to take this time: once more when it isn't.
           if (s.release && a.sql.exec("SELECT COUNT(*) AS n FROM objects WHERE epoch IS NOT NULL AND epoch != ? AND created >= ?", s.epoch, released).one().n)
             a.set("release_due", s.started + RELEASE_GRACE + 60_000);
-          await forgetExpired(a);
+          await forgetExpired(a, user);
           return finishGc(a, user, s);
         }
       }
@@ -209,12 +204,12 @@ function markOld(a: Account, sha: string, lib: string, path: string, epoch: numb
 }
 
 /** The index forgets the files whose space this run let go of: their history is over. */
-async function forgetExpired(a: Account) {
+async function forgetExpired(a: Account, user: string) {
   // Up to the head the run began from: a file made again at the path since keeps its new history.
-  const rows = a.sql.exec("SELECT e.lib, e.path, l.seq FROM gc_expired e JOIN gc_libs l ON l.lib = e.lib").toArray();
-  const del = a.x.DB.prepare("DELETE FROM file_versions WHERE library_id = ? AND path = ? AND seq <= ?");
-  const stmts = rows.map((r) => del.bind(r.lib, r.path, r.seq));
-  for (let i = 0; i < stmts.length; i += 50) await a.x.DB.batch(stmts.slice(i, i + 50));
+  const rows = a.sql.exec("SELECT e.lib, e.path, l.seq FROM gc_expired e JOIN gc_libs l ON l.lib = e.lib ORDER BY e.lib").toArray();
+  const by = new Map<string, { path: string; seq: number }[]>();
+  for (const r of rows) { const l = r.lib as string; if (!by.has(l)) by.set(l, []); by.get(l)!.push({ path: r.path as string, seq: r.seq as number }); }
+  for (const [lib, paths] of by) for (let i = 0; i < paths.length; i += 2000) await a.x.LIBRARY.get(a.x.LIBRARY.idFromName(lib)).expire(lib, user, paths.slice(i, i + 2000));
 }
 
 /** Marks one object and queues what it points at; returns the work it took. */
@@ -463,6 +458,7 @@ async function dropLibrary(a: Account, user: string, id: string): Promise<boolea
   const env = a.x;
   await env.LIBRARY.get(env.LIBRARY.idFromName(id)).purge(user);
   for (let k = 0; k < 4; k++) {
+    // The history index's rows from before it moved into the library's Durable Object (versions.ts).
     const r = await env.DB.prepare("DELETE FROM file_versions WHERE rowid IN (SELECT rowid FROM file_versions WHERE library_id = ? LIMIT 5000)").bind(id).run();
     if ((r.meta.changes ?? 0) < 5000) {
       await env.DB.prepare("DELETE FROM libraries WHERE id = ? AND user_id = ?").bind(id, user).run();

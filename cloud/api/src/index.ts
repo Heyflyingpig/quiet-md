@@ -175,12 +175,12 @@ async function inLibrary(req: Request, env: Env, ctx: ExecutionContext, who: Who
   }
   if (m === "DELETE" && r === "") { await ops.deleteLibrary(env, who.user, id); return json({}); }
   if (m === "POST" && r === "history/clear") return json(await ops.clearHistory(env, who.user, id, await optionalBody<ClearHistory>(req)));
-  if (m === "GET" && r === "space/files") return json(await ops.spaceFiles(env, id, url.searchParams));
+  if (m === "GET" && r === "space/files") return json(await ops.spaceFiles(env, who.user, id, url.searchParams));
   if (m === "GET" && r === "head") return json(await lib.head());
   if (m === "POST" && r === "head") {
     const b = await body<MoveHead>(req);
     if (!isSha(b.commit) || !(b.expect === null || isSha(b.expect))) fail("bad_request", "expect and commit");
-    return moved(env, ctx, id, await lib.move(who.user, b.expect, b.commit, who.device));
+    return moved(env, ctx, id, await lib.move(id, who.user, b.expect, b.commit, who.device));
   }
   // A push in one request: the objects, then the head moved as above.
   if (m === "POST" && r === "commit") {
@@ -189,7 +189,7 @@ async function inLibrary(req: Request, env: Env, ctx: ExecutionContext, who: Who
     try { [push, objs] = decodeFramed<Push>(bytes); } catch { return fail("bad_request", "bad framing"); }
     if (!push || !isSha(push.commit) || !(push.expect === null || isSha(push.expect))) fail("bad_request", "expect and commit");
     await store(env, who, account, objs, bytes.length);
-    return moved(env, ctx, id, await lib.move(who.user, push.expect, push.commit, who.device));
+    return moved(env, ctx, id, await lib.move(id, who.user, push.expect, push.commit, who.device));
   }
   if (m === "POST" && r === "changes") {
     const b = await body<ChangesFrom>(req);
@@ -200,7 +200,7 @@ async function inLibrary(req: Request, env: Env, ctx: ExecutionContext, who: Who
   if (m === "POST" && r === "restore") {
     const b = await body<Restore>(req);
     if (!isSha(b.commit)) fail("bad_request", "commit");
-    const res = await lib.restore(who.user, b.commit, who.device, who.device_name || "Quiet");
+    const res = await lib.restore(id, who.user, b.commit, who.device, who.device_name || "Quiet");
     if (res.ok && "unchanged" in res) return json(res.head);
     if (res.ok) ctx.waitUntil(env.DB.prepare("INSERT INTO audit (user_id, kind, detail, time) VALUES (?, 'restore', ?, ?)").bind(who.user, id, now()).run());
     return moved(env, ctx, id, res as Moved);
@@ -215,8 +215,7 @@ async function inLibrary(req: Request, env: Env, ctx: ExecutionContext, who: Who
   if (m === "POST" && r === "history") {
     const path = (await body<HistoryOf>(req)).path;
     if (typeof path !== "string" || !path || path.length > 4096) fail("bad_request", "path");
-    const rows = await env.DB.prepare("SELECT commit_sha, sha, size, time, device_name FROM file_versions WHERE library_id = ? AND path = ? ORDER BY seq DESC LIMIT 500").bind(id, path).all<any>();
-    return json({ versions: rows.results.map((v) => ({ commit: v.commit_sha, sha: v.sha, size: v.size, time: v.time, device_name: v.device_name })) });
+    return json({ versions: await lib.history(id, who.user, path) });
   }
   if (m === "GET" && r === "live") {
     if (req.headers.get("Upgrade") !== "websocket") fail("bad_request", "expected a WebSocket");
@@ -236,13 +235,11 @@ function moved(env: Env, ctx: ExecutionContext, id: string, res: Moved): Respons
   return json(ok.head);
 }
 
+/** The libraries row catches up (the history index is written with the log, in the library's Durable Object: versions.ts). */
 async function index(env: Env, lib: string, m: Extract<Moved, { ok: true }>) {
-  const { head, entry } = m;
-  const ins = env.DB.prepare("INSERT OR IGNORE INTO file_versions (library_id, path, seq, commit_sha, sha, size, time, device_name) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
-  const stmts = m.changes.map((c) => ins.bind(lib, c.path, head.seq, head.commit, c.sha, c.size, entry.time, entry.device_name));
+  const { head } = m;
   // Only forward: a slower index of an older move never overwrites a newer one.
-  stmts.push(env.DB.prepare("UPDATE libraries SET head = ?, seq = ?, bytes = ?, files = ?, updated_at = ? WHERE id = ? AND seq < ?").bind(head.commit, head.seq, m.bytes, m.files, now(), lib, head.seq));
-  for (let i = 0; i < stmts.length; i += 100) await env.DB.batch(stmts.slice(i, i + 100));
+  await env.DB.prepare("UPDATE libraries SET head = ?, seq = ?, bytes = ?, files = ?, updated_at = ? WHERE id = ? AND seq < ?").bind(head.commit, head.seq, m.bytes, m.files, now(), lib, head.seq).run();
 }
 
 async function putObject(req: Request, env: Env, who: Who, account: AccountStub, sha: string): Promise<Response> {

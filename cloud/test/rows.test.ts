@@ -20,7 +20,7 @@ function counted(o: any, tally: Map<string, number>) {
 }
 
 describe("rows written", () => {
-  it("a one-file edit, as the app pushes it (missing, upload, head), writes at most 15 rows in the objects", async () => {
+  it("a one-file edit, as the app pushes it (missing, upload, head), writes at most 16 rows in the objects, the history index's included (in D1 only the libraries row)", async () => {
     const t = await signIn("rows@example.com");
     const user = await userOf(t);
     const lib = await newLibrary(t);
@@ -41,6 +41,6 @@ describe("rows written", () => {
     const per = [...tally.values()].reduce((a, b) => a + b, 0) / n;
     // Three new objects (a row and two index entries each), marking them committed, the log's row
     // and its index: 14. The rate limit and the collection's flag write once, not per request.
-    expect(per, JSON.stringify([...tally])).toBeLessThanOrEqual(15);
+    expect(per, JSON.stringify([...tally])).toBeLessThanOrEqual(16);
   });
 });
