@@ -153,6 +153,12 @@ impl CloudHistory {
     pub fn blob(&self, sha: &str) -> Result<Option<Vec<u8>>> { Ok(self.blobs(&[sha.to_string()])?.remove(sha)) }
 }
 
+impl crate::history_ops::Past for CloudHistory {
+    fn changed(&self, a: Option<&str>, b: &str) -> Result<Vec<String>> { CloudHistory::changed(self, a, b) }
+    fn blob_at(&self, commit: &str, path: &str) -> Result<Option<String>> { CloudHistory::blob_at(self, commit, path) }
+    fn versions(&self, path: &str) -> Result<Vec<super::api::FileVersion>> { self.api.history(&self.library, path).map_err(err) }
+}
+
 /// Who wrote a commit, from its first `Quiet-By: <author>\t<path>\t…` line; empty when it has none.
 pub fn by(message: &str) -> String {
     message.lines().find_map(|l| l.strip_prefix("Quiet-By: ")).map(|r| r.split('\t').next().unwrap_or("").trim().to_string()).unwrap_or_default()

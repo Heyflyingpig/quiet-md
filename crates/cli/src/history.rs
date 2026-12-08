@@ -151,12 +151,22 @@ pub fn export_git(a: &Args, out: &mut String) -> R<()> {
     Ok(())
 }
 
-// ------------------------------------------------------------ log, show, diff, restore --at
-// docs/design/history-and-sync.md §4, on a synced folder's cloud history for now.
+// ------------------------------------------------------------ log, show, diff, blame, revert, restore --at
+// docs/design/history-and-sync.md §4: the work is fdl_core::history_ops's (the 版本历史 drawer's too); here
+// the arguments, the printing and the sync after a change. A synced folder's cloud history for now.
 
-use fdl_core::file_diff::{FileDiff, Status, file_diff};
+use fdl_core::file_diff::{FileDiff, Status};
 use fdl_core::git_export::Commit;
+use fdl_core::history_ops::{self as ops, Hist, Problem, Undo, under};
 use fdl_core::remote::cloud::local::Link;
+
+/// history_ops' error as the CLI says it: its code and hint, else an I/O failure.
+fn said(e: anyhow::Error) -> crate::fail::Fail {
+    match e.downcast_ref::<Problem>() {
+        Some(p) => { let f = fail(p.code, p.message.clone()); match &p.hint { Some(h) => f.hint(h.clone()), None => f } }
+        None => io(e),
+    }
+}
 
 /// A synced folder and a path in it ("" for all of it): `FOLDER[/path]`, a path on disk, or
 /// `--in FOLDER` (the only synced folder without either).
@@ -179,106 +189,50 @@ fn locate(home: &Home, spec: Option<&str>, only: Option<&str>) -> R<(Link, Strin
     let (f, rest) = spec.split_once('/').unwrap_or((spec, ""));
     let l = named(f).or_else(|| only.and_then(named)).ok_or_else(|| fail("not_found", format!("{spec:?} isn't in a synced folder")).hint("write it as FOLDER/path, or give its path on disk"))?;
     let rest = if named(f).is_some() { rest.to_string() } else { spec.to_string() };
-    let rest = rest.trim_end_matches('/').to_string();
-    // Extension optional, as elsewhere; a file gone since keeps the name given.
-    let rest = if rest.is_empty() || l.path.join(&rest).exists() { rest } else { ["xml", "md", "excalidraw", "sqlite"].iter().map(|e| format!("{rest}.{e}")).find(|r| l.path.join(r).exists()).unwrap_or(rest) };
+    let rest = ops::with_ext(&l.path, rest.trim_end_matches('/'));
     Ok((l, rest))
 }
 
-/// `p` is `rel` or inside it; `rel` without its extension names a page removed since too.
-fn under(p: &str, rel: &str) -> bool { rel.is_empty() || p == rel || p.strip_prefix(rel).is_some_and(|r| r.starts_with('/') || [".xml", ".md", ".excalidraw", ".sqlite"].contains(&r)) }
-
 /// Quiet's own files (`.quiet/`: who pinned what, when a page was made) are left out unless --all.
-fn shown(a: &Args, p: &str, rel: &str) -> bool { under(p, rel) && (a.has("all") || !p.starts_with(".quiet/")) }
+fn keeper<'a>(a: &'a Args, rel: &'a str) -> impl Fn(&str) -> bool + 'a { move |p: &str| under(p, rel) && (a.has("all") || !p.starts_with(".quiet/")) }
 
-/// A time: `2h`, `30m`, `3d`, `1w` ago, `yesterday`/`昨天`, `15:00` today, or a date (`2026-12-08 15:00`). Milliseconds.
-fn when(s: &str) -> R<u64> {
-    let now = fdl_core::time::now_ms();
-    let s = s.trim();
-    let unit = |u: &str| match u { "s" => Some(1_000), "m" | "min" => Some(60_000), "h" => Some(3_600_000), "d" => Some(86_400_000), "w" => Some(7 * 86_400_000), _ => None };
-    let digits = s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());
-    if digits > 0 && let (Ok(n), Some(u)) = (s[..digits].parse::<u64>(), unit(s[digits..].trim().trim_end_matches(" ago"))) { return Ok(now.saturating_sub(n * u)) }
-    if matches!(s, "yesterday" | "昨天") { return Ok(now - 86_400_000) }
-    if let Some((h, m)) = s.split_once(':') && let (Ok(h), Ok(m)) = (h.parse::<u32>(), m.parse::<u32>()) && h < 24 && m < 60 {
-        let (y, mo, d, _, _) = fdl_core::time::civil(now / 1000);
-        return Ok(fdl_core::time::local_to_unix(y, mo, d, h, m) as u64 * 1000)
-    }
-    fdl_core::time::parse_date(s).map(|t| t * 1000).ok_or_else(|| fail("bad_args", format!("not a time: {s:?}")).hint("2h, 3d, yesterday, 15:00 or 2026-12-08 15:00"))
-}
+fn when(s: &str) -> R<u64> { ops::when(s).ok_or_else(|| fail("bad_args", format!("not a time: {s:?}")).hint("2h, 3d, yesterday, 15:00 or 2026-12-08 15:00")) }
 
-struct Hist { src: CloudHistory, link: Link, commits: Vec<Commit> }
-
-fn open(home: &Home, link: Link) -> R<Hist> {
+fn open(home: &Home, link: &Link) -> R<Hist> {
     let r = run(home)?;
     let src = CloudHistory::new(&r, api(home), &link.library, Some(link.path.clone()));
-    let commits = src.commits().map_err(io)?;
-    if commits.is_empty() { return Err(fail("no_history", format!("{} has no history in the cloud yet", name_of(&link.path)))) }
-    Ok(Hist { src, link, commits })
+    Hist::open(Box::new(src), link.path.clone()).map_err(|e| match e.downcast_ref::<Problem>() {
+        Some(p) if p.code == "no_history" => fail("no_history", format!("{} has no history in the cloud yet", name_of(&link.path))),
+        _ => said(e),
+    })
 }
 
-impl Hist {
-    /// A commit: an id or its start, `@0` the newest, `@1` the one before …, or a time (the last one by then).
-    fn find(&self, r: &str) -> R<usize> {
-        if let Some(n) = r.strip_prefix('@').and_then(|n| n.parse::<usize>().ok()) {
-            return self.commits.len().checked_sub(n + 1).ok_or_else(|| fail("not_found", format!("the history has {} changes", self.commits.len())))
-        }
-        if r.len() >= 4 && r.chars().all(|c| c.is_ascii_hexdigit()) {
-            let hits: Vec<usize> = (0..self.commits.len()).filter(|&i| self.commits[i].id.starts_with(r)).collect();
-            match hits.len() { 1 => return Ok(hits[0]), 0 => {} _ => return Err(fail("ambiguous", format!("{r} starts more than one change")).hint("give more of it")) }
-        }
-        let t = when(r).map_err(|_| fail("not_found", format!("no change {r:?}")).hint("an id from `quiet log`, @1 for the one before the last, or a time"))?;
-        self.at(t)
-    }
-
-    /// The last commit made by `t`.
-    fn at(&self, t: u64) -> R<usize> {
-        self.commits.iter().rposition(|c| c.time_ms <= t).ok_or_else(|| fail("not_found", format!("the history starts later ({})", crate::sync::fmt_time(self.commits[0].time_ms))))
-    }
-
-    fn parent(&self, i: usize) -> Option<&str> { i.checked_sub(1).map(|p| self.commits[p].id.as_str()) }
-
-    fn changed(&self, i: usize) -> R<Vec<String>> { self.src.changed(self.parent(i), &self.commits[i].id).map_err(io) }
-
-    fn bytes(&self, commit: Option<&str>, path: &str) -> R<Option<Vec<u8>>> {
-        let Some(c) = commit else { return Ok(None) };
-        match self.src.blob_at(c, path).map_err(io)? { Some(sha) => self.src.blob(&sha).map_err(io), None => Ok(None) }
-    }
+fn find(h: &Hist, r: &str) -> R<usize> {
+    h.find(r).map_err(|e| match e.downcast_ref::<Problem>() {
+        Some(p) if p.message == "the history starts later" => fail("not_found", format!("the history starts later ({})", crate::sync::fmt_time(h.commits[0].time_ms))),
+        _ => said(e),
+    })
 }
-
-fn first_line(m: &str) -> &str { m.lines().find(|l| !l.trim().is_empty()).unwrap_or("") }
 
 fn commit_json(c: &Commit, files: &[String]) -> Value {
     let by: Vec<Value> = fdl_core::writers::parse(&c.message).into_iter().map(|(who, batch, paths)| json!({ "who": who, "batch": batch, "paths": paths })).collect();
-    json!({ "commit": c.id, "time": c.time_ms, "device": c.device_name, "by": by, "message": first_line(&c.message), "files": files })
-}
-
-fn who_line(c: &Commit) -> String {
-    let mut who: Vec<String> = fdl_core::writers::parse(&c.message).into_iter().map(|l| l.0).collect();
-    who.dedup();
-    if who.is_empty() { c.device_name.clone() } else { format!("{} · {}", who.join("、"), c.device_name) }
+    json!({ "commit": c.id, "time": c.time_ms, "device": c.device_name, "by": by, "message": ops::first_line(&c.message), "files": files })
 }
 
 /// `quiet log [PATH] [--in FOLDER] [--by WHO] [--since TIME] [--limit N]`.
 pub fn log(a: &Args, out: &mut String) -> R<()> {
     let home = Home::new();
     let (link, rel) = locate(&home, a.pos.first().map(String::as_str), a.get("in"))?;
-    let h = open(&home, link)?;
+    let h = open(&home, &link)?;
     let limit = a.get("limit").and_then(|n| n.parse().ok()).unwrap_or(20usize);
     let since = a.get("since").map(when).transpose()?;
     let by = a.get("by").map(str::to_lowercase);
-    let mut list = vec![];
-    for i in (0..h.commits.len()).rev() {
-        let c = &h.commits[i];
-        if since.is_some_and(|s| c.time_ms < s) || list.len() >= limit { break }
-        if let Some(b) = &by && !who_line(c).to_lowercase().contains(b.as_str()) { continue }
-        let files: Vec<String> = h.changed(i)?.into_iter().filter(|p| shown(a, p, &rel)).collect();
-        if files.is_empty() && !rel.is_empty() { continue }
-        list.push((c, files));
-    }
-    if a.has("json") { *out += &format!("{}\n", json!(list.iter().map(|(c, f)| commit_json(c, f)).collect::<Vec<_>>())); return Ok(()) }
+    let list = h.log(&keeper(a, &rel), limit, since, by.as_deref(), rel.is_empty()).map_err(said)?;
+    if a.has("json") { *out += &format!("{}\n", json!(list.iter().map(|(i, f)| commit_json(&h.commits[*i], f)).collect::<Vec<_>>())); return Ok(()) }
     if list.is_empty() { *out += "no changes\n"; }
-    for (c, files) in &list {
-        *out += &format!("{}  {}  {}  {}\n", &c.id[..12], crate::sync::fmt_time(c.time_ms), who_line(c), first_line(&c.message));
+    for (i, files) in &list {
+        let c = &h.commits[*i];
+        *out += &format!("{}  {}  {}  {}\n", &c.id[..12], crate::sync::fmt_time(c.time_ms), ops::who(c), ops::first_line(&c.message));
         for f in files.iter().take(8) { *out += &format!("    {f}\n"); }
         if files.len() > 8 { *out += &format!("    … {} more\n", files.len() - 8); }
     }
@@ -306,45 +260,37 @@ pub fn show(a: &Args, out: &mut String) -> R<()> {
     let home = Home::new();
     let which = a.pos.first().ok_or_else(|| fail("usage", "quiet show CHANGE [PATH]").hint("CHANGE: an id from `quiet log`, @0 for the last"))?;
     let (link, rel) = locate(&home, a.pos.get(1).map(String::as_str), a.get("in"))?;
-    let h = open(&home, link)?;
-    let i = h.find(which)?;
+    let h = open(&home, &link)?;
+    let i = find(&h, which)?;
     let c = &h.commits[i];
-    let files: Vec<String> = h.changed(i)?.into_iter().filter(|p| shown(a, p, &rel)).collect();
-    let mut diffs = vec![];
-    for f in &files { diffs.push(file_diff(f, h.bytes(h.parent(i), f)?.as_deref(), h.bytes(Some(&c.id), f)?.as_deref())); }
+    let (files, diffs) = h.show(i, &keeper(a, &rel)).map_err(said)?;
     if a.has("json") { let mut v = commit_json(c, &files); v["diff"] = json!(diffs); *out += &format!("{v}\n"); return Ok(()) }
-    *out += &format!("{}  {}  {}\n{}\n\n", c.id, crate::sync::fmt_time(c.time_ms), who_line(c), first_line(&c.message));
+    *out += &format!("{}  {}  {}\n{}\n\n", c.id, crate::sync::fmt_time(c.time_ms), ops::who(c), ops::first_line(&c.message));
     for d in &diffs { *out += &diff_text(d); }
     Ok(())
-}
-
-/// The folder's files now (path → blob id), as the history names them.
-fn on_disk(root: &Path, rel: &str) -> std::collections::BTreeMap<String, String> {
-    let dir = fdl_core::remote::engine::Dir(root.to_path_buf());
-    let list = fdl_core::remote::engine::Folder::list(&dir).unwrap_or_default();
-    list.into_iter().filter(|l| fdl_core::remote::engine::synced(&l.path) && under(&l.path, rel))
-        .filter_map(|l| std::fs::read(root.join(&l.path)).ok().map(|b| (l.path, fdl_core::sync_base::blob_sha(&b)))).collect()
 }
 
 /// `quiet diff [PATH] [FROM [TO]]`: from a change or time (the last change without it) to another, or to the files as they are now.
 pub fn diff(a: &Args, out: &mut String) -> R<()> {
     let home = Home::new();
     let (link, rel) = locate(&home, a.pos.first().map(String::as_str), a.get("in"))?;
-    let h = open(&home, link)?;
-    let from = match a.pos.get(1) { Some(r) => h.find(r)?, None => h.commits.len() - 1 };
-    let to = a.pos.get(2).map(|r| h.find(r)).transpose()?;
-    let pick = |m: std::collections::BTreeMap<String, String>| -> std::collections::BTreeMap<String, String> { m.into_iter().filter(|(p, _)| shown(a, p, &rel)).collect() };
-    let before = pick(h.src.files(&h.commits[from].id).map_err(io)?);
-    let after = match to { Some(t) => pick(h.src.files(&h.commits[t].id).map_err(io)?), None => pick(on_disk(&h.link.path, &rel)) };
-    let mut diffs = vec![];
-    for p in fdl_core::file_diff::changed_paths(&before, &after) {
-        let b = h.bytes(Some(&h.commits[from].id), &p)?;
-        let n = match to { Some(t) => h.bytes(Some(&h.commits[t].id), &p)?, None => std::fs::read(h.link.path.join(&p)).ok() };
-        diffs.push(file_diff(&p, b.as_deref(), n.as_deref()));
-    }
+    let h = open(&home, &link)?;
+    let from = match a.pos.get(1) { Some(r) => find(&h, r)?, None => h.commits.len() - 1 };
+    let to = a.pos.get(2).map(|r| find(&h, r)).transpose()?;
+    let diffs = h.diff(from, to, &keeper(a, &rel)).map_err(said)?;
     if a.has("json") { *out += &format!("{}\n", json!({ "from": h.commits[from].id, "to": to.map(|t| h.commits[t].id.clone()), "diff": diffs })); return Ok(()) }
     if diffs.is_empty() { *out += "no differences\n"; }
     for d in &diffs { *out += &diff_text(d); }
+    Ok(())
+}
+
+/// Puts `writes` in the folder and syncs it, so the change goes up named after who made it.
+fn write_and_sync(home: &Home, link: &Link, writes: &[(String, Option<Vec<u8>>)]) -> R<()> {
+    if writes.is_empty() { return Ok(()) }
+    ops::write(&link.path, writes).map_err(said)?;
+    let r = run(home)?;
+    let mut t = String::new();
+    crate::sync::sync_one(&r, link, &mut t)?;
     Ok(())
 }
 
@@ -354,42 +300,21 @@ pub fn restore_at(a: &Args, out: &mut String) -> R<()> {
     let home = Home::new();
     let at = a.get("at").unwrap_or_default();
     let (link, rel) = locate(&home, a.pos.first().map(String::as_str), a.get("in"))?;
-    let h = open(&home, link)?;
-    let i = h.find(at)?;
+    let h = open(&home, &link)?;
+    let i = find(&h, at)?;
     let c = &h.commits[i];
-    let then: std::collections::BTreeMap<String, String> = h.src.files(&c.id).map_err(io)?.into_iter().filter(|(p, _)| !p.ends_with('/') && shown(a, p, &rel)).collect();
-    if then.is_empty() && !rel.is_empty() { return Err(fail("not_found", format!("{rel} wasn't there at {}", crate::sync::fmt_time(c.time_ms))).hint("`quiet log PATH` shows when it was")) }
-    let now: std::collections::BTreeMap<String, String> = on_disk(&h.link.path, &rel).into_iter().filter(|(p, _)| shown(a, p, &rel)).collect();
-    let back: Vec<&String> = then.iter().filter(|(p, s)| now.get(*p) != Some(s)).map(|(p, _)| p).collect();
-    let gone: Vec<&String> = if a.has("exact") { now.keys().filter(|p| !then.contains_key(*p)).collect() } else { vec![] };
+    let keep = keeper(a, &rel);
+    let r = h.restore(i, &keep, a.has("exact")).map_err(said)?;
+    if r.empty && !rel.is_empty() { return Err(fail("not_found", format!("{rel} wasn't there at {}", crate::sync::fmt_time(c.time_ms))).hint("`quiet log PATH` shows when it was")) }
     let dry = a.has("dry-run");
-    if !dry {
-        // Who restored goes up with it (`writers`).
-        if let Some(l) = fdl_core::writers::library_of(&h.link.path) { fdl_core::writers::watch(&h.link.path, &l) }
-        let dir = fdl_core::remote::engine::Dir(h.link.path.clone());
-        let blobs = h.src.blobs(&back.iter().map(|p| then[*p].clone()).collect::<Vec<_>>()).map_err(io)?;
-        for p in &back {
-            let b = blobs.get(&then[*p]).ok_or_else(|| fail("gone", format!("{p}: its contents then are no longer kept")).hint("an earlier or later time may have them"))?;
-            fdl_core::remote::engine::Folder::write(&dir, p, b).map_err(crate::sync::err)?;
-        }
-        for p in &gone { fdl_core::remote::engine::Folder::remove(&dir, p).map_err(crate::sync::err)?; }
-        fdl_core::writers::flush(&h.link.path);
-        if !back.is_empty() || !gone.is_empty() { let r = run(&home)?; let mut t = String::new(); crate::sync::sync_one(&r, &h.link, &mut t)?; }
-    }
-    if a.has("json") { *out += &format!("{}\n", json!({ "commit": c.id, "time": c.time_ms, "restored": back, "removed": gone, "dry_run": dry })); return Ok(()) }
-    if back.is_empty() && gone.is_empty() { *out += &format!("already as it was at {}\n", crate::sync::fmt_time(c.time_ms)); return Ok(()) }
+    if !dry { write_and_sync(&home, &link, &r.writes)?; }
+    if a.has("json") { *out += &format!("{}\n", json!({ "commit": c.id, "time": c.time_ms, "restored": r.back, "removed": r.gone, "dry_run": dry })); return Ok(()) }
+    if r.back.is_empty() && r.gone.is_empty() { *out += &format!("already as it was at {}\n", crate::sync::fmt_time(c.time_ms)); return Ok(()) }
     let verb = if dry { "would put back" } else { "put back" };
-    for p in &back { *out += &format!("{verb}\t{p}\n"); }
-    for p in &gone { *out += &format!("{}\t{p}\n", if dry { "would remove" } else { "removed" }); }
+    for p in &r.back { *out += &format!("{verb}\t{p}\n"); }
+    for p in &r.gone { *out += &format!("{}\t{p}\n", if dry { "would remove" } else { "removed" }); }
     if !dry { *out += &format!("as it was at {} ({}); the change went up as a new version\n", crate::sync::fmt_time(c.time_ms), &c.id[..12]); }
     Ok(())
-}
-
-/// Who made change `c` to `path`: the agents its `Quiet-By:` lines name for it, else the device.
-fn who_of(c: &Commit, path: &str) -> String {
-    let mut who: Vec<String> = fdl_core::writers::parse(&c.message).into_iter().filter(|l| l.2.iter().any(|p| p == path || under(path, p))).map(|l| l.0).collect();
-    who.dedup();
-    if who.is_empty() { c.device_name.clone() } else { format!("{} · {}", who.join("、"), c.device_name) }
 }
 
 /// `quiet blame DOC [--limit N]`: who last changed each block, from which device, when.
@@ -397,36 +322,18 @@ pub fn blame(a: &Args, out: &mut String) -> R<()> {
     let home = Home::new();
     let (link, rel) = locate(&home, a.pos.first().map(String::as_str), a.get("in"))?;
     if rel.is_empty() || link.path.join(&rel).is_dir() { return Err(fail("usage", "quiet blame DOC: a page, not a folder")) }
-    let h = open(&home, link)?;
-    let mut vs = api(&home).history(&h.link.library, &rel).map_err(crate::sync::err)?;
-    // Since it was last made again after a removal, the newest N.
-    if let Some(i) = vs.iter().position(|v| v.sha.is_none()) { vs.truncate(i) }
-    vs.truncate(a.get("limit").and_then(|n| n.parse().ok()).unwrap_or(60usize));
-    vs.reverse();
-    let by_id: std::collections::HashMap<&str, &Commit> = h.commits.iter().map(|c| (c.id.as_str(), c)).collect();
-    let mut docs = vec![];
-    let mut labels = vec![];
-    for v in &vs {
-        let Some(sha) = &v.sha else { continue };
-        let Some(bytes) = h.src.blob(sha).map_err(io)? else { continue };
-        let Some(d) = fdl_core::file_diff::page(&rel, &bytes) else { return Err(fail("usage", format!("{rel} isn't a page: blame reads pages (DocxXML, Markdown)"))) };
-        docs.push(d);
-        let who = by_id.get(v.commit.as_str()).map(|c| who_of(c, &rel)).unwrap_or_else(|| v.device_name.clone());
-        labels.push(json!({ "commit": v.commit, "time": v.time, "who": who }));
-    }
-    // What is on disk and not in the cloud yet.
-    if let Ok(now) = std::fs::read(h.link.path.join(&rel)) && vs.last().and_then(|v| v.sha.as_deref()) != Some(fdl_core::sync_base::blob_sha(&now).as_str()) && let Some(d) = fdl_core::file_diff::page(&rel, &now) {
-        docs.push(d);
-        labels.push(json!({ "commit": null, "time": fdl_core::time::now_ms(), "who": "not synced yet" }));
-    }
-    if docs.is_empty() { return Err(fail("no_history", format!("{rel} has no versions in the cloud yet"))) }
-    let rows = fdl_core::changes::blame(&docs);
+    let h = open(&home, &link)?;
+    let (rows, labels) = h.blame(&rel, a.get("limit").and_then(|n| n.parse().ok()).unwrap_or(60usize)).map_err(|e| match e.downcast_ref::<Problem>() {
+        Some(p) if p.code == "no_history" => fail("no_history", format!("{rel} has no versions in the cloud yet")),
+        _ => said(e),
+    })?;
+    let label = |v: usize| { let (c, t, w) = &labels[v]; json!({ "commit": c, "time": t, "who": if c.is_none() { "not synced yet" } else { w.as_str() } }) };
     if a.has("json") {
-        *out += &format!("{}\n", json!({ "path": rel, "blocks": rows.iter().map(|(t, v)| json!({ "text": t, "change": labels[*v] })).collect::<Vec<_>>() }));
+        *out += &format!("{}\n", json!({ "path": rel, "blocks": rows.iter().map(|(t, v)| json!({ "text": t, "change": label(*v) })).collect::<Vec<_>>() }));
         return Ok(())
     }
     for (t, v) in &rows {
-        let l = &labels[*v];
+        let l = label(*v);
         let id = l["commit"].as_str().map_or("············".to_string(), |c| c[..12].to_string());
         *out += &format!("{id}  {}  {:<20} │ {}\n", crate::sync::fmt_time(l["time"].as_u64().unwrap_or(0)), l["who"].as_str().unwrap_or(""), cut(t));
     }
@@ -441,62 +348,21 @@ pub fn revert(a: &Args, out: &mut String) -> R<()> {
     let batch = a.get("batch");
     let spec = if batch.is_some() { a.pos.first() } else { a.pos.get(1) };
     let (link, rel) = locate(&home, spec.map(String::as_str), a.get("in"))?;
-    let h = open(&home, link)?;
-    // The commits, oldest first, and the files to put back.
-    let (first, last, files): (usize, usize, Vec<String>) = match batch {
-        Some(b) => {
-            let hits: Vec<usize> = (0..h.commits.len()).filter(|&i| fdl_core::writers::parse(&h.commits[i].message).iter().any(|l| l.1 == b)).collect();
-            let (Some(&f), Some(&l)) = (hits.first(), hits.last()) else { return Err(fail("not_found", format!("no change of batch {b:?}")).hint("`quiet log --json` shows each change's batches")) };
-            let mut files: Vec<String> = hits.iter().flat_map(|&i| fdl_core::writers::parse(&h.commits[i].message).into_iter().filter(|l| l.1 == b).flat_map(|l| l.2)).collect();
-            files.sort();
-            files.dedup();
-            (f, l, files)
-        }
-        None => {
-            let which = a.pos.first().ok_or_else(|| fail("usage", "quiet revert CHANGE [PATH] | quiet revert --batch ID").hint("CHANGE: an id from `quiet log`, @0 for the last"))?;
-            let i = h.find(which)?;
-            (i, i, h.changed(i)?)
-        }
+    let h = open(&home, &link)?;
+    let undo = match batch {
+        Some(b) => Undo::Batch(b.to_string()),
+        None => Undo::Change(find(&h, a.pos.first().ok_or_else(|| fail("usage", "quiet revert CHANGE [PATH] | quiet revert --batch ID").hint("CHANGE: an id from `quiet log`, @0 for the last"))?)?),
     };
-    let files: Vec<String> = files.into_iter().filter(|p| shown(a, p, &rel)).collect();
-    let (before_c, after_c) = (h.parent(first).map(str::to_string), h.commits[last].id.clone());
     let take: Vec<&String> = a.all("take").iter().collect();
-    let taken = |p: &str| take.iter().any(|t| p == t.as_str() || under(p, t));
-    let (mut put, mut left) = (vec![], vec![]);
-    let mut writes: Vec<(String, Option<Vec<u8>>)> = vec![];
-    for p in &files {
-        let (before, after) = (h.bytes(before_c.as_deref(), p)?, h.bytes(Some(&after_c), p)?);
-        let now = std::fs::read(h.link.path.join(p)).ok();
-        if now == before { continue }
-        if now == after || taken(p) { writes.push((p.clone(), before)); put.push(p.clone()); continue }
-        // Changed since: a DocxXML page merges block by block (the change's own blocks undone, later edits kept).
-        let merged = match (p.ends_with(".xml"), &before, &after, &now) {
-            (true, Some(b), Some(x), Some(n)) => match (fdl_core::file_diff::page(p, x), fdl_core::file_diff::page(p, n), fdl_core::file_diff::page(p, b)) {
-                (Some(base), Some(ours), Some(theirs)) => match fdl_core::merge::merge3(&base, &ours, &theirs) { fdl_core::merge::Merge::Clean(d) => Some(fdl_core::docxml::serialize(&d).into_bytes()), _ => None },
-                _ => None,
-            },
-            _ => None,
-        };
-        match merged { Some(m) => { writes.push((p.clone(), Some(m))); put.push(p.clone()) } None => left.push(p.clone()) }
-    }
+    let r = h.revert(&undo, &keeper(a, &rel), &|p| take.iter().any(|t| p == t.as_str() || under(p, t))).map_err(said)?;
     let dry = a.has("dry-run");
-    if !dry && !writes.is_empty() {
-        if let Some(l) = fdl_core::writers::library_of(&h.link.path) { fdl_core::writers::watch(&h.link.path, &l) }
-        let dir = fdl_core::remote::engine::Dir(h.link.path.clone());
-        for (p, b) in &writes {
-            match b { Some(b) => fdl_core::remote::engine::Folder::write(&dir, p, b), None => fdl_core::remote::engine::Folder::remove(&dir, p) }.map_err(crate::sync::err)?;
-        }
-        fdl_core::writers::flush(&h.link.path);
-        let r = run(&home)?;
-        let mut t = String::new();
-        crate::sync::sync_one(&r, &h.link, &mut t)?;
-    }
-    let range = if first == last { h.commits[last].id[..12].to_string() } else { format!("{}..{}", &h.commits[first].id[..12], &h.commits[last].id[..12]) };
-    if a.has("json") { *out += &format!("{}\n", json!({ "reverted": range, "put_back": put, "changed_since": left, "dry_run": dry })); return Ok(()) }
-    if put.is_empty() && left.is_empty() { *out += &format!("nothing to undo: {range} is undone already\n"); return Ok(()) }
-    for p in &put { *out += &format!("{}\t{p}\n", if dry { "would undo" } else { "undid" }); }
-    for p in &left { *out += &format!("changed since, left as it is\t{p}\n"); }
-    if !left.is_empty() { *out += "hint: --take PATH undoes one anyway (the later changes to it are lost; they stay in the history)\n"; }
-    if !dry && !put.is_empty() { *out += &format!("undid {range}; the undoing went up as a new change\n"); }
+    if !dry { write_and_sync(&home, &link, &r.writes)?; }
+    let range = if r.first == r.last { h.commits[r.last].id[..12].to_string() } else { format!("{}..{}", &h.commits[r.first].id[..12], &h.commits[r.last].id[..12]) };
+    if a.has("json") { *out += &format!("{}\n", json!({ "reverted": range, "put_back": r.put, "changed_since": r.left, "dry_run": dry })); return Ok(()) }
+    if r.put.is_empty() && r.left.is_empty() { *out += &format!("nothing to undo: {range} is undone already\n"); return Ok(()) }
+    for p in &r.put { *out += &format!("{}\t{p}\n", if dry { "would undo" } else { "undid" }); }
+    for p in &r.left { *out += &format!("changed since, left as it is\t{p}\n"); }
+    if !r.left.is_empty() { *out += "hint: --take PATH undoes one anyway (the later changes to it are lost; they stay in the history)\n"; }
+    if !dry && !r.put.is_empty() { *out += &format!("undid {range}; the undoing went up as a new change\n"); }
     Ok(())
 }

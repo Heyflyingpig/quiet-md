@@ -25,6 +25,8 @@ pub mod find;
 #[cfg(not(target_family = "wasm"))]
 pub mod git_export;
 #[cfg(not(target_family = "wasm"))]
+pub mod history_ops;
+#[cfg(not(target_family = "wasm"))]
 pub mod git_push;
 #[cfg(test)]
 mod format_fuzz_tests;
