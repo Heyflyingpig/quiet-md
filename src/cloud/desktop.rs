@@ -9,7 +9,6 @@ use fdl_core::remote::cloud::api::{self, FileVersion};
 use fdl_core::remote::cloud::conflict::{self, Conflict, Pick};
 use fdl_core::remote::cloud::local::{self, Home, Link};
 use fdl_core::remote::cloud::status::*;
-use fdl_core::remote::engine::{Dir, Folder};
 use fdl_core::remote::{Error, SyncRemote};
 use gpui::{App, AppContext as _, BorrowAppContext as _, Global, Task};
 use std::path::{Path, PathBuf};
@@ -75,7 +74,7 @@ fn apply(e: Event, cx: &mut App) {
             rt.states.insert(key.clone(), s);
             if settled && first { rt.refresh_account(true) }
             let synced = matches!(rt.states.get(&key), Some(SyncState::Synced { .. }));
-            if settled { let n = rt.home.conflicts(&key); cx.global_mut::<Cloud>().conflicts.insert(key.clone(), n); }
+            if settled { recount(&key, cx) }
             #[cfg(not(any(target_os = "ios", target_os = "android")))]
             if synced { crate::mirror_settings::synced(&key, cx) }
             #[cfg(any(target_os = "ios", target_os = "android"))]
@@ -235,7 +234,7 @@ pub fn rebuild(cx: &mut App) {
             Some(_) if rt.is_paused(key) => match rt.states.get(key) { Some(s @ SyncState::Paused { .. }) => s.clone(), _ => SyncState::Paused { done: 0, total: 0 } },
             Some(_) => rt.states.get(key).cloned().unwrap_or(SyncState::Syncing { phase: Phase::Checking, done: 0, total: 0, bytes: None }),
         };
-        FolderSync { key: key.clone(), name: name.clone(), library: link.map(|l| l.library.clone()).or(joining).or_else(|| linking.then(String::new)), state, conflicts: conflicts.get(key).copied().unwrap_or(0) }
+        FolderSync { key: key.clone(), name: name.clone(), library: link.map(|l| l.library.clone()).or(joining).or_else(|| linking.then(String::new)), state, conflicts: conflicts.get(key).map_or(0, Vec::len) }
     }).collect();
     let free: Vec<api::Library> = if signed_in { rt.libraries.iter().filter(|l| !c.folders.iter().any(|x| x.library == l.id) && !rt.joining.iter().any(|(_, j)| *j == l.id)).cloned().collect() } else { vec![] };
     // the folders here not syncing, and the cloud's free ones they may be (one folder, shown once)
@@ -249,7 +248,8 @@ pub fn rebuild(cx: &mut App) {
     let (deleted, export) = if signed_in { (rt.deleted.clone(), rt.export.clone()) } else { (vec![], None) };
     let (sign_ins, adding) = if signed_in { (rt.sign_ins.clone(), rt.adding.as_ref().map(|(p, _)| p.clone())) } else { (vec![], None) };
     let space = if signed_in { rt.space.clone() } else { None };
-    let status = CloudStatus { account, usage: if signed_in { rt.usage } else { None }, folders, elsewhere, paired, devices, sign_in_error, deleted, export, sign_ins, adding, space };
+    let pending = conflicts.iter().filter(|(_, l)| !l.is_empty()).map(|(k, l)| (k.clone(), l.clone())).collect();
+    let status = CloudStatus { pending, account, usage: if signed_in { rt.usage } else { None }, folders, elsewhere, paired, devices, sign_in_error, deleted, export, sign_ins, adding, space };
     if cx.global::<Cloud>().status != status { cx.update_global::<Cloud, _>(|c, _| c.status = status); }
     // which cloud folder each folder here is, looked at off the main thread when either side changed
     if let Some((home, http, Some(token))) = ask {
@@ -808,6 +808,17 @@ pub fn merge_first(key: &str, cx: &mut App) {
     changed(cx)
 }
 
+/// Folder `key`'s conflict records read again (`conflict::pending`, which follows files moved
+/// outside Quiet), and the files they are on for the sidebar.
+fn recount(key: &str, cx: &mut App) {
+    let list = top_path(key, cx).map(|root| conflict::pending(&Home::new().data, key, &root)).unwrap_or_default();
+    let c = cx.global_mut::<Cloud>();
+    if list.is_empty() { c.conflicts.remove(key); } else { c.conflicts.insert(key.into(), list); }
+    let tops = cx.global::<crate::shared_store::SharedStore>().shown_tops();
+    let files = cx.global::<Cloud>().conflicts.iter().flat_map(|(k, l)| { let root = tops.iter().find(|t| &t.0 == k).map(|t| t.2.clone()); l.iter().filter_map(move |p| root.as_ref().map(|r| r.join(&p.path))) }).collect();
+    cx.global_mut::<Cloud>().conflicted = files;
+}
+
 pub fn conflicts(key: &str, path: &str) -> Vec<(PathBuf, Conflict)> { conflict::load(&Home::new().data, key, path) }
 
 /// The top-level folder a record file belongs to: `<data>/roots/<key>/conflicts/<id>/<time>.json`.
@@ -816,16 +827,12 @@ fn record_key(record: &Path) -> Option<String> { record.parent()?.parent()?.pare
 pub fn resolve(record: &Path, keep: Keep, cx: &mut App) -> anyhow::Result<()> {
     let key = record_key(record).ok_or_else(|| anyhow::anyhow!("not a conflict record: {}", record.display()))?;
     let root = top_path(&key, cx).ok_or_else(|| anyhow::anyhow!("folder {key} isn't open"))?;
-    let c: Conflict = serde_json::from_slice(&std::fs::read(record)?)?;
     let pick = match keep { Keep::Mine => Pick::Mine, Keep::Theirs => Pick::Theirs, Keep::Both => Pick::Both };
     // The windows' edits first: the pick applies to what is on disk.
     flush_windows(cx);
-    let folder = Dir(root);
-    let current = folder.read(&c.path).unwrap_or_default();
-    if let Some(bytes) = conflict::apply(&current, &c, pick) { folder.write(&c.path, &bytes)?; }
-    conflict::resolve(record)?;
-    let n = Home::new().conflicts(&key);
-    cx.global_mut::<Cloud>().conflicts.insert(key.clone(), n);
+    // the file gone (deleted or moved away), Theirs and Both bring theirs back
+    conflict::settle(&root, record, pick)?;
+    recount(&key, cx);
     if let Some(rt) = the(cx) { rt.sync_now(Some(&key)) }
     changed(cx);
     Ok(())

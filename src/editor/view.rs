@@ -423,6 +423,13 @@ impl Editor {
         cx.notify();
     }
 
+    /// The first conflict bar brought into view (待确认的改动's 打开): over its blocks, or the title's.
+    pub fn reveal_first_cloud_bar(&mut self, cx: &mut Context<Self>) {
+        let Some(b) = self.cloud_bars.first() else { return };
+        let at = crate::cloud::ui::conflict::locate(&self.core.doc, &b.place).map(|(id, _)| id).or_else(|| self.core.doc.blocks.first().map(|b| b.id));
+        if let Some(id) = at { self.scroll_to_block(id, cx) }
+    }
+
     /// Place the bars on the document as it is now (`sync_items`); returns a value that changes
     /// whenever any bar moves, appears or opens, so the rows round them re-measure.
     pub(super) fn place_cloud_bars(&mut self) -> u64 {

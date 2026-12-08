@@ -58,9 +58,11 @@ pub enum Keep { Mine, Theirs, Both }
 pub struct Cloud {
     status: CloudStatus,
     fake: bool,
-    /// Conflict records per folder, counted when a sync settles (reading them each time would be slow).
+    /// Conflict records per folder, read when a sync settles or a pick is made (reading them each time
+    /// would be slow), and the files they are on, for the sidebar's dot.
     #[cfg_attr(target_family = "wasm", allow(dead_code))]
-    conflicts: HashMap<String, usize>,
+    conflicts: HashMap<String, Vec<fdl_core::remote::cloud::conflict::Pending>>,
+    conflicted: std::collections::HashSet<PathBuf>,
     /// The site's demo (wasm, not the web client): nothing behind the interface.
     off: bool,
     /// Where 设置 › 同步 is: its home or one of its pages, and which of the home's folded rows are open.
@@ -77,7 +79,7 @@ pub fn init(cx: &mut App) {
     let fake = std::env::var("QUIET_CLOUD_FAKE").ok();
     let status = fake.as_deref().map(fake_status).unwrap_or_default();
     let off = cfg!(target_family = "wasm") && !web_client();
-    cx.set_global(Cloud { status, fake: fake.is_some(), conflicts: HashMap::new(), off, view: Default::default(), pairs: Default::default() });
+    cx.set_global(Cloud { status, fake: fake.is_some(), conflicts: HashMap::new(), conflicted: Default::default(), off, view: Default::default(), pairs: Default::default() });
     if fake.is_none() && !off { backend::init(cx) }
 }
 
@@ -274,6 +276,11 @@ impl Cloud {
     pub fn saved(file: &Path, cx: &mut App) { if cx.has_global::<Cloud>() { real!(cx, backend::saved(file, cx)); } }
     /// `file` is synced and another device has its library open: the editor saves sooner (0.3 s, not 0.5).
     pub fn watched(file: &Path, cx: &mut App) -> bool { cx.has_global::<Cloud>() && !cx.global::<Cloud>().fake && !cx.global::<Cloud>().off && backend::watched(file, cx) }
+
+    /// Whether `file` (on disk) has edits from another device waiting for a pick: the sidebar's dot.
+    pub fn has_conflict(file: &Path, cx: &App) -> bool { cx.try_global::<Cloud>().is_some_and(|c| c.conflicted.contains(file)) }
+    /// Whether any file has (the sidebar asks each row only then).
+    pub fn any_conflict(cx: &App) -> bool { cx.try_global::<Cloud>().is_some_and(|c| !c.conflicted.is_empty()) }
 
     /// A file's conflict records (by its path in top-level folder `key`), oldest first.
     pub fn conflicts(key: &str, path: &str) -> Vec<(PathBuf, Conflict)> { backend::conflicts(key, path) }

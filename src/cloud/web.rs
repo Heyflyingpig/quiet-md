@@ -21,7 +21,6 @@ use super::{Cloud, Keep};
 use fdl_core::remote::cloud::api::{self, DeletedLibrary, Export, FileVersion, Library, Session, Usage, User};
 use fdl_core::remote::cloud::conflict::{self, Conflict, Pick};
 use fdl_core::remote::cloud::status::*;
-use fdl_core::remote::engine::{Dir, Folder};
 use fdl_core::vfs::{self, PathExt};
 use futures::channel::{mpsc, oneshot};
 use gpui::{App, BorrowAppContext as _, Task};
@@ -591,20 +590,26 @@ fn notice_closed(cx: &mut App) {
 fn rebuild(cx: &mut App) {
     let tops = cx.global::<crate::shared_store::SharedStore>().shown_tops();
     let data = fdl_core::store::local_data_dir();
+    let mut pending = std::collections::BTreeMap::new();
     let status = PAGE.with(|p| {
         let p = p.borrow();
         let account = match &p.user { Some(u) => AccountState::SignedIn { email: u.email.clone(), name: u.name.clone(), picture: u.picture.clone() }, None => AccountState::SignedOut };
-        let folders = tops.iter().map(|(key, name, _, _)| {
+        let folders = tops.iter().map(|(key, name, root, _)| {
             let open = p.opened.iter().any(|o| &o.id == key);
+            let list = if open { conflict::pending(&data, key, root) } else { vec![] };
+            let n = list.len();
+            if n > 0 { pending.insert(key.clone(), list); }
             let state = if open { p.states.get(key).cloned().unwrap_or(SyncState::Syncing { phase: Phase::Checking, done: 0, total: 0, bytes: None }) } else { SyncState::Off };
-            FolderSync { key: key.clone(), name: name.clone(), library: open.then(|| key.clone()), state, conflicts: if open { conflict::count(&data, key) } else { 0 } }
+            FolderSync { key: key.clone(), name: name.clone(), library: open.then(|| key.clone()), state, conflicts: n }
         }).collect();
         let elsewhere = p.libraries.iter().filter(|l| !p.opened.iter().any(|o| o.id == l.id)).cloned().collect();
         save_shell(tops.iter().map(|(_, name, _, _)| name.clone()).collect(), p.user.as_ref());
         let signed_in = p.user.is_some();
         CloudStatus { account, usage: p.usage, folders, elsewhere, devices: if signed_in { p.devices.clone() } else { vec![] }, sign_ins: if signed_in { p.sign_ins.clone() } else { vec![] },
-            deleted: if signed_in { p.deleted.clone() } else { vec![] }, export: if signed_in { p.export.clone() } else { None }, space: if signed_in { p.space.clone() } else { None }, ..Default::default() }
+            deleted: if signed_in { p.deleted.clone() } else { vec![] }, export: if signed_in { p.export.clone() } else { None }, space: if signed_in { p.space.clone() } else { None }, pending: std::mem::take(&mut pending), ..Default::default() }
     });
+    let files = status.pending.iter().flat_map(|(k, l)| { let root = tops.iter().find(|t| &t.0 == k).map(|t| t.2.clone()); l.iter().filter_map(move |p| root.as_ref().map(|r| r.join(&p.path))) }).collect();
+    cx.update_global::<Cloud, _>(|c, _| c.conflicted = files);
     if cx.global::<Cloud>().status != status { cx.update_global::<Cloud, _>(|c, _| c.status = status); }
 }
 
@@ -1043,13 +1048,10 @@ pub fn resolve(record: &Path, keep: Keep, cx: &mut App) -> anyhow::Result<()> {
     let key = record.parent().and_then(|p| p.parent()).and_then(|p| p.parent()).and_then(|p| p.file_name()).and_then(|n| n.to_str()).map(str::to_string)
         .ok_or_else(|| anyhow::anyhow!("not a conflict record: {}", record.display()))?;
     let root = cx.global::<crate::shared_store::SharedStore>().top_path(&key).ok_or_else(|| anyhow::anyhow!("folder {key} isn't open"))?;
-    let c: Conflict = serde_json::from_slice(&vfs::read(record)?)?;
     let pick = match keep { Keep::Mine => Pick::Mine, Keep::Theirs => Pick::Theirs, Keep::Both => Pick::Both };
     flush_windows(cx);
-    let folder = Dir(root);
-    let current = folder.read(&c.path).unwrap_or_default();
-    if let Some(bytes) = conflict::apply(&current, &c, pick) { folder.write(&c.path, &bytes)?; }
-    conflict::resolve(record)?;
+    // the file gone (deleted or moved away), Theirs and Both bring theirs back
+    conflict::settle(&root, record, pick)?;
     send_edits();
     sync_now(Some(&key), cx);
     PAGE.with(|p| p.borrow_mut().status_changed = true);

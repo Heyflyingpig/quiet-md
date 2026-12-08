@@ -229,6 +229,65 @@ pub fn resolve(file: &Path) -> Result<()> {
     }
 }
 
+// ------------------------------------------------------------ the list
+
+/// One record as 设置 › 同步 › 待确认的改动 and `quiet sync conflicts` list it: the file it is about
+/// now (followed when it moved), who changed it, and whether the file is still there.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pending {
+    pub record: PathBuf,
+    pub path: String,
+    pub device: String,
+    pub time: u64,
+    /// How many places it names (a pick settles them all); 1 for a whole file.
+    pub places: usize,
+    pub reverse: bool,
+    pub outside: bool,
+    /// The file is no longer at `path` and wasn't found elsewhere in the folder (deleted, or moved
+    /// to a name of its own): only their version can come back, or the record go.
+    pub gone: bool,
+}
+
+/// Every record of a top-level folder at `root`, oldest first, each on its file as it is now. A
+/// record whose file is gone follows it when the folder has exactly one file of the same name
+/// elsewhere (moved outside Quiet, which would have [`rename`]d it); otherwise it says `gone`.
+pub fn pending(app_data: &Path, root_key: &str, root: &Path) -> Vec<Pending> {
+    use crate::remote::engine::{Dir, Folder};
+    let folder = Dir(root.to_path_buf());
+    let mut files: Option<Vec<String>> = None;
+    all(app_data, root_key).into_iter().map(|(mut record, c)| {
+        let mut path = c.path.clone();
+        let mut gone = !folder.exists(&path);
+        if gone {
+            let name = path.rsplit('/').next().unwrap_or(&path).to_string();
+            let files = files.get_or_insert_with(|| folder.list().map(|l| l.into_iter().map(|f| f.path).collect()).unwrap_or_default());
+            let same: Vec<&String> = files.iter().filter(|f| !f.starts_with(".quiet/") && f.rsplit('/').next() == Some(name.as_str())).collect();
+            if let [to] = same[..] {
+                let moved = Conflict { path: to.clone(), ..c.clone() };
+                if let Ok(p) = save(app_data, root_key, &moved) { let _ = resolve(&record); record = p; path = to.clone(); gone = false; }
+            }
+        }
+        Pending { record, path, device: c.theirs_device.clone(), time: c.time, places: c.regions.len().max(1), reverse: c.reverse, outside: c.outside, gone }
+    }).collect()
+}
+
+/// A pick made away from the page (the list's buttons, `quiet sync resolve`): applied to the file
+/// in `root`, then the record goes. With the file gone, Theirs and Both bring their version back
+/// and Mine lets the record go.
+pub fn settle(root: &Path, record: &Path, pick: Pick) -> Result<()> {
+    use crate::remote::engine::{Dir, Folder};
+    let bytes = crate::vfs::read(record).map_err(|e| Error::Local(format!("{}: {e}", record.display())))?;
+    let c: Conflict = serde_json::from_slice(&bytes).map_err(|e| Error::Local(format!("{}: {e}", record.display())))?;
+    let folder = Dir(root.to_path_buf());
+    if !folder.exists(&c.path) {
+        if pick != Pick::Mine { folder.write(&c.path, &c.theirs)? }
+    } else {
+        let current = folder.read(&c.path)?;
+        if let Some(b) = apply(&current, &c, pick) { folder.write(&c.path, &b)? }
+    }
+    resolve(record)
+}
+
 mod b64 {
     use base64::Engine;
     use serde::{Deserialize, Deserializer, Serializer};

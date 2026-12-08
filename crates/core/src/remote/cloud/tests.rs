@@ -527,6 +527,7 @@ fn status_and_records_round_trip() {
         ],
         elsewhere: vec![],
         paired: [("k3".to_string(), "lib4".to_string())].into(),
+        pending: [("k2".to_string(), vec![conflict::Pending { record: "r.json".into(), path: "周报.xml".into(), device: "iPad".into(), time: 7, places: 2, reverse: false, outside: false, gone: true }])].into(),
         devices: vec![],
         sign_in_error: None,
         deleted: vec![api::DeletedLibrary { library: api::Library { id: "lib3".into(), name: "old".into(), format: 6, head: None, created: 1, updated: 2, bytes: 3, files: 4 }, deleted: 5, purge_at: 6 }],
@@ -832,4 +833,36 @@ fn a_commit_whose_answer_was_lost_is_not_pulled_back_as_theirs() {
         assert_eq!(b.files(), a.files(), "case {case}");
         assert_eq!(b.files()["段落.xml"], xml(&["一 a1 a2", "二"]));
     }
+}
+
+/// The list of what is left to decide follows a file moved outside Quiet (one file of the same
+/// name elsewhere in the folder), says `gone` when it can't be found, and `settle` handles both:
+/// on a file it applies the pick, on a gone one Theirs brings their version back and Mine lets go.
+#[test]
+fn pending_records_follow_moved_files_and_settle_gone_ones() {
+    let data = temp("pending-data");
+    let root = temp("pending-root");
+    vfs::create_dir_all(root.join("新")).unwrap();
+    std::fs::write(root.join("新/周报.md"), "mine\n").unwrap();
+    std::fs::write(root.join("留着.md"), "mine\n").unwrap();
+    let c = |path: &str, time| conflict::Conflict { path: path.into(), theirs: b"theirs\n".to_vec(), theirs_device: "iPhone".into(), theirs_device_id: String::new(), regions: vec![], time, reverse: false, outside: false };
+    conflict::save(&data, "k", &c("旧/周报.md", 1)).unwrap();
+    conflict::save(&data, "k", &c("删掉的.md", 2)).unwrap();
+    conflict::save(&data, "k", &c("删掉的2.md", 3)).unwrap();
+    conflict::save(&data, "k", &c("留着.md", 4)).unwrap();
+    let p = conflict::pending(&data, "k", &root);
+    let seen: Vec<(&str, bool)> = p.iter().map(|p| (p.path.as_str(), p.gone)).collect();
+    assert_eq!(seen, [("新/周报.md", false), ("删掉的.md", true), ("删掉的2.md", true), ("留着.md", false)]);
+    assert_eq!(p[0].device, "iPhone");
+    // the moved one's record now names where it is
+    assert_eq!(conflict::load(&data, "k", "新/周报.md").len(), 1);
+    assert!(conflict::load(&data, "k", "旧/周报.md").is_empty());
+    conflict::settle(&root, &p[1].record, conflict::Pick::Theirs).unwrap();
+    assert_eq!(std::fs::read_to_string(root.join("删掉的.md")).unwrap(), "theirs\n");
+    conflict::settle(&root, &p[2].record, conflict::Pick::Mine).unwrap();
+    assert!(!root.join("删掉的2.md").exists());
+    conflict::settle(&root, &p[3].record, conflict::Pick::Theirs).unwrap();
+    assert_eq!(std::fs::read_to_string(root.join("留着.md")).unwrap(), "theirs\n");
+    let left: Vec<String> = conflict::pending(&data, "k", &root).into_iter().map(|p| p.path).collect();
+    assert_eq!(left, ["新/周报.md"]);
 }

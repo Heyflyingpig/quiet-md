@@ -25,11 +25,11 @@ pub struct Local { pub rows: std::collections::HashMap<String, String>, pub add:
 /// 设置 › 同步's own pages, each behind a row of the home (2026-12-09: the home keeps the account, the folders
 /// and these rows; what is rarely needed, or dangerous, is a page away).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Sub { SignIns, Devices, Space, Export }
+pub enum Sub { SignIns, Devices, Space, Export, Conflicts }
 
 impl Sub {
     pub fn title(self) -> &'static str {
-        match self { Sub::SignIns => tr("登录方式", "Ways to sign in"), Sub::Devices => tr("登录的设备", "Where you’re signed in"), Sub::Space => tr("云端空间", "Cloud storage"), Sub::Export => tr("导出数据", "Export your data") }
+        match self { Sub::SignIns => tr("登录方式", "Ways to sign in"), Sub::Devices => tr("登录的设备", "Where you’re signed in"), Sub::Space => tr("云端空间", "Cloud storage"), Sub::Export => tr("导出数据", "Export your data"), Sub::Conflicts => tr("待确认的改动", "Edits to review") }
     }
 }
 
@@ -82,6 +82,7 @@ pub fn page(s: &CloudStatus, view: View, on: &OnAct, local: Option<Local>) -> Di
             Some(Sub::Devices) => body.child(devices(&s.devices, on)),
             Some(Sub::Space) => body.child(storage(s)).children(super::space::space(s.space.as_ref().unwrap_or(&Default::default()), s, on)),
             Some(Sub::Export) => body.child(data(s.export.as_ref(), on)),
+            Some(Sub::Conflicts) => body.child(conflicts(s, on)),
         },
         AccountState::Expired { email } => body.child(account("", email, None, s, on)).child(folders(s, view, on, local)).child(footer(on)),
     }
@@ -300,6 +301,9 @@ pub fn folder_row(f: &FolderSync, signed_in: bool, on: &OnAct, place: Option<Str
     let progress = progress(&f.state);
     let paused = matches!(f.state, SyncState::Paused { .. });
     let mut items: Vec<(String, Act)> = vec![];
+    // what both devices changed: the documents, to open or settle (one alone opens)
+    if f.conflicts > 0 { items.push((tr("查看冲突", "Review Conflicts").into(), Act::Conflicts(f.key.clone()))) }
+    let review = (f.conflicts > 0).then(|| Act::Conflicts(f.key.clone()));
     if synced {
         // The web client downloads in steps of its own and has no pause.
         if progress.is_some() && !web() { items.push((if paused { tr("继续同步", "Resume Sync") } else { tr("暂停同步", "Pause Sync") }.into(), Act::Pause(f.key.clone(), !paused))) }
@@ -331,9 +335,13 @@ pub fn folder_row(f: &FolderSync, signed_in: bool, on: &OnAct, place: Option<Str
         .child(div().w_full().px(px(g.item_px)).py(px(g.item_py)).flex().items_center().gap(px(10.))
             .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
                 .child(div().flex().min_w_0().child(name))
-                .children(line.map(|line| div().flex().items_center().gap(px(6.)).text_size(px(g.text)).line_height(px(g.text * 1.5)).text_color(color::muted_foreground())
+                .children(line.map(|line| div().id(SharedString::from(format!("{id}-line"))).flex().items_center().gap(px(6.)).text_size(px(g.text)).line_height(px(g.text * 1.5)).text_color(color::muted_foreground())
                     .children(lead.map(|l| div().h(px(g.text * 1.5)).flex().items_center().child(l)))
-                    .child(div().min_w_0().truncate().child(crate::ui::ui_text(line))))))
+                    .child(div().min_w_0().truncate().child(crate::ui::ui_text(line)))
+                    // 有冲突 · N 处改动待确认 leads to them
+                    .when_some(review.filter(|_| synced && matches!(f.state, SyncState::Synced { .. })), |d, act| d.cursor_pointer().hover(|s| s.text_color(color::foreground()))
+                        .child(icon("chevron-right", 12., color::muted_foreground())).on_click(send(on, act))
+                        .children(crate::devtools::anchor_probe(format!("sync-conflicts-{}", f.name)))))))
             .when(!items.is_empty(), |d| d.child(super::space::more(format!("{id}-more"), items, false, on)))
             .children(button.map(|b| div().relative().flex_none().child(b).children(crate::devtools::anchor_probe(format!("sync-button-{}", f.name))))))
         .when_some(progress, |d, p| d.child(div().w_full().px(px(g.item_px)).pb(px(g.item_py))
@@ -511,3 +519,67 @@ impl Workspace {
 
 /// Settings › Sync offers a synced folder's Git mirror (`mirror_settings`): the desktop only.
 const MIRRORS: bool = cfg!(not(any(target_family = "wasm", target_os = "ios", target_os = "android")));
+
+/// 待确认的改动 (cloud-sync.md §6.5): every record still to decide, by folder — the document, where it is,
+/// which device changed it and when — with 打开 (the page with its bar, the first choice) and the bar's
+/// picks, to settle it without opening. A file deleted or moved away since: their version back, or let go.
+pub fn conflicts(s: &CloudStatus, on: &OnAct) -> Div {
+    let g = geo();
+    let mut out = div().w_full().flex().flex_col().gap(px(g.section_gap));
+    out = out.child(div().text_size(px(g.text)).line_height(px(g.text * 1.5)).text_color(color::muted_foreground())
+        .child(crate::ui::ui_para(tr("两台设备改了同一段时，Quiet 先留这台设备的，另一台的版本记在这里，等你决定。打开文档能在冲突的地方看到两边，再选。", "When two devices change the same part, Quiet keeps this device’s and keeps the other one’s here for you to decide. Open the document to see both side by side where they differ, then choose.").to_string())));
+    let mut any = false;
+    for f in &s.folders {
+        let Some(list) = s.pending.get(&f.key).filter(|l| !l.is_empty()) else { continue };
+        any = true;
+        let rows: Vec<AnyElement> = list.iter().enumerate().map(|(i, p)| conflict_row(f, p, i, on).into_any_element()).collect();
+        // the folder's name over its card, as a group's caption is set
+        out = out.child(div().w_full().flex().flex_col().gap(px(g.label_gap))
+            .child(div().px(px(4.)).text_size(px(crate::theme::ui_font())).line_height(px(crate::theme::ui_font() + 5.)).font_weight(FontWeight::SEMIBOLD).text_color(crate::theme::Theme::sidebar_section()).child(crate::ui::ui_text(f.name.clone())))
+            .child(group(SharedString::from(format!("sync-conflicts-{}", f.key)), None, rows)));
+    }
+    if !any { out = out.child(group("sync-conflicts-none", None, vec![div().w_full().child(Item::new(tr("没有待确认的改动", "Nothing to review").to_string())).into_any_element()])) }
+    out
+}
+
+fn conflict_row(f: &FolderSync, p: &fdl_core::remote::cloud::conflict::Pending, i: usize, on: &OnAct) -> Div {
+    use crate::cloud::Keep;
+    let g = geo();
+    let id = format!("sync-conflict-{}-{i}", f.key);
+    let title = super::space::display_name(&p.path);
+    let title = title.rsplit_once('.').filter(|(n, _)| !n.is_empty()).map_or(title.clone(), |(n, _)| n.to_string());
+    // where it is in the folder (whose name heads the card)
+    let dir = p.path.rsplit_once('/').map(|(d, _)| d.replace('/', " / "));
+    let device = super::conflict::outside_name(&p.device);
+    let who = if p.outside { crate::localized_format!("{} 改的", "Changed by {}", device) } else { crate::localized_format!("在 {} 上改的", "Changed on {}", device) };
+    let places = (p.places > 1).then(|| crate::localized_count!(p.places, "{} 处", "{} place", "{} places", p.places));
+    let desc = [dir, Some(who), places, Some(ago(p.time))].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+    let b = |n: &str, label: String, act: Act, outline: bool| {
+        let bid = SharedString::from(format!("{id}-{n}"));
+        div().relative().child((if outline { Button::outline(bid) } else { Button::ghost(bid) }).sized(ButtonSize::Sm).label(label).on_click(send(on, act)))
+            .children(crate::devtools::anchor_probe(format!("conflict-{n}-{title}"))).into_any_element()
+    };
+    let settle = |k: Keep| Act::Settle(p.record.clone(), k);
+    let buttons: Vec<AnyElement> = if p.gone { vec![
+        b("theirs", crate::localized_format!("用 {} 的恢复", "Restore {}’s", device), settle(Keep::Theirs), true),
+        b("mine", tr("不用了", "Let it go").into(), settle(Keep::Mine), false),
+    ] } else if p.reverse { vec![
+        b("open", tr("打开", "Open").into(), Act::OpenConflict(f.key.clone(), p.path.clone()), true),
+        b("mine", tr("知道了", "Got it").into(), settle(Keep::Mine), false),
+        b("theirs", tr("恢复我的", "Restore mine").into(), settle(Keep::Theirs), false),
+        b("both", tr("都保留", "Keep both").into(), settle(Keep::Both), false),
+    ] } else { vec![
+        b("open", tr("打开", "Open").into(), Act::OpenConflict(f.key.clone(), p.path.clone()), true),
+        b("mine", if p.outside { tr("保留我的", "Keep mine") } else { tr("保留这台设备的", "Keep this device’s") }.into(), settle(Keep::Mine), false),
+        b("theirs", crate::localized_format!("用 {} 的", "Use {}’s", device), settle(Keep::Theirs), false),
+        b("both", tr("都保留", "Keep both").into(), settle(Keep::Both), false),
+    ] };
+    div().w_full().px(px(g.item_px)).py(px(g.item_py)).flex().flex_col().gap(px(8.))
+        .child(div().flex().flex_col().gap(px(2.)).min_w_0()
+            .child(div().min_w_0().truncate().text_size(px(g.text)).line_height(px(g.text * 1.375)).text_color(color::foreground()).child(crate::ui::ui_text(title)))
+            .child(div().min_w_0().truncate().text_size(px(g.text_xs)).line_height(px(g.text_xs * 1.5)).text_color(color::muted_foreground()).child(crate::ui::ui_text(desc)))
+            .when(p.gone, |d| d.child(div().flex().items_center().gap(px(6.)).text_size(px(g.text_xs)).line_height(px(g.text_xs * 1.5)).text_color(color::muted_foreground())
+                .child(crate::design::StatusDot::new().color(color::warning()))
+                .child(crate::ui::ui_text(tr("这个文件已经删除或移走了", "This file was deleted or moved away").to_string())))))
+        .child(div().flex().flex_wrap().items_center().gap(px(6.)).children(buttons))
+}

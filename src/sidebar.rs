@@ -900,6 +900,11 @@ impl Workspace {
                 })
             }))
             .child(title)
+            // edits from another device wait for a pick here (设置 › 同步 › 待确认的改动): the sync status's warning dot
+            .children((!folder && !heading && crate::cloud::Cloud::any_conflict(cx) && self.store.file_path(note.unwrap_or(&e.id)).is_some_and(|p| crate::cloud::Cloud::has_conflict(&p, cx)))
+                .then(|| div().id(SharedString::from(format!("conflict-dot-{}", e.id))).flex_none().mr(px(10. + give)).flex().items_center()
+                    .tip(crate::settings::tr("有改动待确认", "Edits to review"), None)
+                    .child(crate::design::StatusDot::new().color(crate::design::color::warning()))))
             // A folder's "…" and "+" sit in the same columns as the header's 批量操作
             // and 新建: "…" manages the folder, "+" makes things in it (文件夹 is the
             // menu's last entry, so a separate new-folder button would be a third entry).

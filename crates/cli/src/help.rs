@@ -551,6 +551,7 @@ Quiet shows the change within a few seconds. --dry-run checks, writes nothing.
     (&["sync"], "quiet sync login [--device | --email [ADDRESS] [--code CODE]] | logout [--everywhere] | status [--json] | check [--json]
 quiet sync devices [--json] | devices sign-out ID
 quiet sync on FOLDER [--join LIBRARY] | off FOLDER | now [FOLDER] [--merge]
+quiet sync conflicts [FOLDER] [--json] | resolve DOC --keep mine|theirs|both
 quiet sync list-remote | clone LIBRARY DEST | history DOC | restore DOC VERSION | export DEST
 quiet sync space [LIBRARY [--history | --duplicates] [--type T] [--sort S] [--limit N] [--offset N]] [--json]
 quiet sync space clear LIBRARY [--older-than 30d | --deleted | --internal | --path P…] | remove LIBRARY | purge LIBRARY
@@ -568,7 +569,12 @@ lists where the account is signed in; `devices sign-out ID` signs one out
 it to a library already in the cloud instead of making one. `off` stops; the
 files stay. `now` syncs one folder, or every synced one (one that can't says
 why on its line, the rest still sync); when both the folder and the
-cloud already had files, --merge puts them together. `list-remote` lists the
+cloud already had files, --merge puts them together. `conflicts` lists the
+documents both this device and another changed in the same place, still to
+decide (Quiet kept this device's; the app shows a bar on each); `resolve`
+decides one: --keep mine leaves it, theirs takes the other device's, both
+keeps the two. A file deleted or moved away since: theirs brings their
+version back, mine lets it go. `list-remote` lists the
 cloud's libraries, `clone` downloads one into a new or empty DEST and adds it
 to Quiet's folders. `history` lists a document's cloud versions (DOC as
 FOLDER/path or a path on disk), `restore` puts one back (its number or

@@ -348,6 +348,40 @@ pub fn sync(a: &Args, out: &mut String) -> R<()> {
             }
             Ok(())
         }
+        // What both devices changed, still to decide (the app's 设置 › 同步 › 待确认的改动), and a pick on it.
+        "conflicts" => {
+            let links: Vec<Link> = match a.pos.get(1) {
+                Some(spec) => { let t = top(spec)?; home.load().link(&t.key).cloned().into_iter().collect() }
+                None => home.load().folders.clone(),
+            };
+            let mut list = vec![];
+            for l in &links { for p in fdl_core::remote::cloud::conflict::pending(&home.data, &l.key, &l.path) { list.push((name_of(&l.path), p)) } }
+            if json_out {
+                let v: Vec<_> = list.iter().map(|(f, p)| json!({ "folder": f, "path": p.path, "device": p.device, "time": p.time, "places": p.places, "reverse": p.reverse, "outside": p.outside, "gone": p.gone })).collect();
+                *out += &format!("{}\n", serde_json::Value::Array(v));
+                return Ok(())
+            }
+            if list.is_empty() { *out += "nothing to review\n"; }
+            for (f, p) in &list {
+                let what = if p.gone { "\tdeleted or moved away (--keep theirs brings theirs back, --keep mine lets it go)" } else if p.reverse { "\ttook theirs (--keep theirs puts yours back)" } else { "" };
+                *out += &format!("{f}/{}\t{} {}\t{}{}{what}\n", p.path, if p.outside { "changed by" } else { "changed on" }, p.device, fmt_time(p.time), if p.places > 1 { format!("\t{} places", p.places) } else { String::new() });
+            }
+            Ok(())
+        }
+        "resolve" => {
+            use fdl_core::remote::cloud::conflict::{self, Pick};
+            let (link, rel) = doc(&home, arg(1, "a document")?)?;
+            let pick = match a.get("keep") {
+                Some("mine") => Pick::Mine, Some("theirs") => Pick::Theirs, Some("both") => Pick::Both,
+                _ => return Err(fail("usage", "--keep mine, theirs or both").hint("quiet sync resolve FOLDER/doc.xml --keep both")),
+            };
+            let records: Vec<_> = conflict::pending(&home.data, &link.key, &link.path).into_iter().filter(|p| p.path == rel).collect();
+            if records.is_empty() { return Err(fail("not_found", format!("{rel} has nothing to review")).hint("`quiet sync conflicts` lists what has")) }
+            for p in &records { conflict::settle(&link.path, &p.record, pick).map_err(err)? }
+            *out += &if json_out { format!("{}\n", json!({ "folder": name_of(&link.path), "path": rel, "settled": records.len() })) }
+                else { format!("{}/{rel}: kept {}{}\n", name_of(&link.path), match pick { Pick::Mine => "this device's", Pick::Theirs => "theirs", Pick::Both => "both" }, if records.len() > 1 { format!(" ({} records)", records.len()) } else { String::new() }) };
+            Ok(())
+        }
         "history" => {
             let run = run(&home)?;
             let (link, rel) = doc(&home, arg(1, "a document")?)?;

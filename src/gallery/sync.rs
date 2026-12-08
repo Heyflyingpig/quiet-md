@@ -20,7 +20,17 @@ fn sample(state: &str) -> CloudStatus {
         for f in s.folders.iter_mut().filter(|f| f.library.is_some()) { f.state = SyncState::Attention(Reason::SignIn) }
         return s;
     }
-    Cloud::sample(state)
+    let mut s = Cloud::sample(state);
+    // 已同步 with edits to review (设置 › 同步 › 待确认的改动): one from another device, one the other way
+    // round, one whose file was deleted since
+    if state == "synced" && let Some(f) = s.folders.iter_mut().find(|f| f.library.is_some()) {
+        let now = fdl_core::remote::cloud::now();
+        let p = |path: &str, device: &str, reverse: bool, gone: bool, places: usize, ago: u64| fdl_core::remote::cloud::conflict::Pending { record: format!("{path}.json").into(), path: path.into(), device: device.into(), time: now - ago, places, reverse, outside: false, gone };
+        let list = vec![p("Thesis/Evidence Board.xml", "Han’s iPad", false, false, 2, 3_600_000), p("Heart/Harvey’s Argument, Mapped.xml", "Han’s iPhone", true, false, 1, 86_400_000), p("Weekly/2026-12-01.md", "Office PC", false, true, 1, 2 * 86_400_000)];
+        f.conflicts = list.len();
+        s.pending.insert(f.key.clone(), list);
+    }
+    s
 }
 
 /// Acts only say what they would do.
@@ -44,7 +54,7 @@ pub fn sync(g: &mut Gallery, _w: &mut Window, cx: &mut Cx) -> Div {
         seg = seg.child(Segment::new(("sync-st", i), *label).selected(picked == i).on_click(tap(cx, move |g, _, _| { g.pick.insert(("sync-state", 0), i); })));
     }
     // the home, or one of its pages (the folded rows open on the home)
-    const SUBS: [(Option<page::Sub>, &str); 5] = [(None, "首页"), (Some(page::Sub::SignIns), "登录方式"), (Some(page::Sub::Devices), "登录的设备"), (Some(page::Sub::Space), "云端空间"), (Some(page::Sub::Export), "导出数据")];
+    const SUBS: [(Option<page::Sub>, &str); 6] = [(None, "首页"), (Some(page::Sub::SignIns), "登录方式"), (Some(page::Sub::Devices), "登录的设备"), (Some(page::Sub::Space), "云端空间"), (Some(page::Sub::Export), "导出数据"), (Some(page::Sub::Conflicts), "待确认的改动")];
     let sub = g.at(("sync-sub", 0)).min(SUBS.len() - 1);
     let mut subs = Segmented::new();
     for (i, (_, label)) in SUBS.iter().enumerate() {
