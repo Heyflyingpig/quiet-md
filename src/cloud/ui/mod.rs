@@ -67,6 +67,9 @@ pub enum Act {
     EmptyTrashOf(String, String),
     /// A top-level folder's 检查未使用资源 (key).
     CheckUnused(String),
+    /// A synced folder's ⋯ › 镜像到 Git 仓库… (desktop): its form under the row.
+    #[cfg_attr(any(target_family = "wasm", target_os = "ios", target_os = "android"), allow(dead_code))]
+    Mirror(String),
     /// Bring back a folder removed from the cloud (library id).
     Restore(String),
     /// Pack every folder in the cloud into a zip (true: with version history).
@@ -370,6 +373,7 @@ impl Workspace {
                 let n = self.trash.iter().filter(|t| self.store.trash_top(&t.id).as_deref() == Some(key.as_str())).count();
                 self.confirm = Some(crate::app::Confirm::EmptyTrashOf(key, name, n))
             }
+            Act::Mirror(key) => self.open_mirror(&key, cx),
             Act::CheckUnused(key) => if let Some((_, dir)) = self.store.top_keys_dirs().into_iter().find(|(k, _)| *k == key) { self.check_unused(dir, cx) },
             // signed out, the menu's 同步到云端 leads to signing in first
             Act::Toggle(key, on) => {

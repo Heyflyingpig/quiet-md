@@ -83,7 +83,8 @@ impl Place {
         Ok(())
     }
 
-    fn forget_token(&self, url: &str) {
+    /// The token kept for `url` goes (a mirror moved to another address).
+    pub fn forget_token(&self, url: &str) {
         if let Some(e) = self.entry(url) { let _ = e.delete_credential(); }
         let _ = crate::vfs::remove_file(self.token_file(url));
     }

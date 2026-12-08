@@ -54,6 +54,8 @@ mod highlight;
 mod history;
 #[cfg(not(target_family = "wasm"))]
 mod history_folder;
+#[cfg(not(any(target_family = "wasm", target_os = "ios", target_os = "android")))]
+mod mirror_settings;
 mod folder_page;
 mod masonry;
 mod html;

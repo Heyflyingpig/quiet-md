@@ -74,7 +74,12 @@ fn apply(e: Event, cx: &mut App) {
             let first = matches!(rt.states.get(&key), Some(SyncState::Syncing { phase: Phase::FirstUpload | Phase::FirstDownload, .. }));
             rt.states.insert(key.clone(), s);
             if settled && first { rt.refresh_account(true) }
-            if settled { let n = rt.home.conflicts(&key); cx.global_mut::<Cloud>().conflicts.insert(key, n); }
+            let synced = matches!(rt.states.get(&key), Some(SyncState::Synced { .. }));
+            if settled { let n = rt.home.conflicts(&key); cx.global_mut::<Cloud>().conflicts.insert(key.clone(), n); }
+            #[cfg(not(any(target_os = "ios", target_os = "android")))]
+            if synced { crate::mirror_settings::synced(&key, cx) }
+            #[cfg(any(target_os = "ios", target_os = "android"))]
+            let _ = synced;
         }
         Event::Expired => {
             let _ = rt.home.update(|c| c.expired = true);
@@ -818,6 +823,33 @@ pub fn folder_history(key: &str, root: PathBuf, cx: &mut App) -> Task<anyhow::Re
         api.token = Some(ctx.token.clone());
         let src = fdl_core::remote::cloud::history::CloudHistory::new(&ctx.run(), api, &lib, Some(root.clone()));
         fdl_core::history_ops::Hist::open(Box::new(src), root)
+    })
+}
+
+/// Where the folders' Git mirrors are kept (history-and-sync.md §6.2), beside the cloud's state; None signed out.
+pub fn mirror_place(cx: &mut App) -> Option<fdl_core::mirror::Place> {
+    let rt = the(cx)?;
+    rt.ctx().map(|c| fdl_core::mirror::place_in(&c.home.dir(), c.home.keychain()))
+}
+
+/// The cloud commit folder `key` last synced to (its mirror pushes when this moves).
+pub fn synced_commit(key: &str, cx: &mut App) -> Option<String> {
+    let rt = the(cx)?;
+    fdl_core::remote::engine::State::load(&rt.home.state_dir(key)).ok()?.commit
+}
+
+/// Push folder `key`'s mirror now: its cloud history exported, what is new pushed (as `quiet sync mirror --now`).
+pub fn mirror_push(key: &str, root: PathBuf, force: bool, cx: &mut App) -> Task<anyhow::Result<fdl_core::mirror::Report>> {
+    let r = run_for(key, cx);
+    let key = key.to_string();
+    cx.background_spawn(async move {
+        let (ctx, lib) = r?;
+        let place = fdl_core::mirror::place_in(&ctx.home.dir(), ctx.home.keychain());
+        let m = place.get(&key).ok_or_else(|| anyhow::anyhow!("no mirror"))?;
+        let mut api = ctx.home.api(ctx.http.clone(), local::platform());
+        api.token = Some(ctx.token.clone());
+        let src = fdl_core::remote::cloud::history::CloudHistory::new(&ctx.run(), api, &lib, Some(root));
+        place.run(&key, &src, &*local::http_for(&m.url, None), force)
     })
 }
 

@@ -38,6 +38,16 @@ impl std::fmt::Display for Diverged {
 }
 impl std::error::Error for Diverged {}
 
+/// The remote refused: the token is wrong or can't write (401, 403), or the repository isn't there for it (404).
+#[derive(Debug)]
+pub enum Refused { Login(u16), NotFound }
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self { Refused::Login(s) => write!(f, "远端拒绝了登录（{s}）：检查令牌和它的权限（要能写这个仓库）"), Refused::NotFound => write!(f, "找不到远端仓库（404）：地址不对，或令牌看不到它") }
+    }
+}
+impl std::error::Error for Refused {}
+
 fn pkt(s: &[u8]) -> Vec<u8> { let mut v = format!("{:04x}", s.len() + 4).into_bytes(); v.extend_from_slice(s); v }
 
 /// A pkt-line stream: Some(line) for data, None for a flush or delimiter.
@@ -66,8 +76,8 @@ impl Remote<'_> {
         let r = self.http.send(Request { method: method.into(), url, headers: self.headers(content), body }).map_err(|e| anyhow!("{e}"))?;
         match r.status {
             200..=299 => Ok(r.body),
-            401 | 403 => bail!("远端拒绝了登录（{}）：检查令牌和它的权限（要能写这个仓库）", r.status),
-            404 => bail!("找不到远端仓库（404）：地址不对，或令牌看不到它"),
+            401 | 403 => Err(Refused::Login(r.status).into()),
+            404 => Err(Refused::NotFound.into()),
             s => bail!("远端回答 {s}：{}", String::from_utf8_lossy(&r.body).chars().take(200).collect::<String>()),
         }
     }

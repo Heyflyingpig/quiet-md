@@ -285,7 +285,7 @@ mod tests {
         fn versions(&self, _: &str) -> Result<Vec<FileVersion>> { Ok(vec![]) }
     }
 
-    fn page(blocks: &[&str]) -> String { crate::docxml::serialize(&crate::model::Document { blocks: blocks.iter().map(|t| crate::model::Block::text(*t)).collect(), ..Default::default() }) }
+    fn page(blocks: &[&str]) -> String { crate::docxml::serialize(&crate::model::Document { blocks: blocks.iter().map(|t| crate::model::Block::text(t)).collect(), ..Default::default() }) }
 
     fn folder(files: &[(&str, &str)]) -> PathBuf {
         let d = crate::vfs::temp_dir().join(format!("quiet-hist-{}", uuid::Uuid::new_v4().simple()));

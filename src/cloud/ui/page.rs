@@ -19,7 +19,8 @@ use gpui::prelude::FluentBuilder;
 /// What only this computer adds (`Workspace::local_folders`): each folder's place by key (shown on hovering its
 /// name), whether a folder can be removed from the list, 添加文件夹 under the list, and the folders another
 /// service syncs. None on the web and in the 组件库 panel.
-pub struct Local { pub rows: std::collections::HashMap<String, String>, pub add: AnyElement, pub drives: std::collections::HashMap<String, String> }
+/// `under`: what goes under a folder's row (its Git mirror's line or form, `mirror_settings`).
+pub struct Local { pub rows: std::collections::HashMap<String, String>, pub add: AnyElement, pub drives: std::collections::HashMap<String, String>, pub under: std::collections::HashMap<String, AnyElement> }
 
 /// 设置 › 同步's own pages, each behind a row of the home (2026-12-09: the home keeps the account, the folders
 /// and these rows; what is rarely needed, or dangerous, is a page away).
@@ -306,6 +307,8 @@ pub fn folder_row(f: &FolderSync, signed_in: bool, on: &OnAct, place: Option<Str
         // The web client downloads in steps of its own and has no pause.
         if progress.is_some() && !web() { items.push((if paused { tr("继续同步", "Resume Sync") } else { tr("暂停同步", "Pause Sync") }.into(), Act::Pause(f.key.clone(), !paused))) }
         if place.is_some() { items.push((tr("检查未使用资源", "Check for Unused Assets").into(), Act::CheckUnused(f.key.clone()))) }
+        // its history to a Git repository too (`mirror_settings`): this computer's folders, the desktop only
+        if place.is_some() && MIRRORS { items.push((tr("镜像到 Git 仓库…", "Mirror to Git…").into(), Act::Mirror(f.key.clone()))) }
         // iOS keeps every folder of the account synced (no switch, nor this)
         if signed_in && !crate::cloud::sync_first() { items.push((tr("停止同步", "Stop Syncing").into(), Act::Toggle(f.key.clone(), false))) }
     }
@@ -345,10 +348,10 @@ fn phone_like() -> bool { crate::cloud::sync_first() }
 pub fn folders(s: &CloudStatus, view: View, on: &OnAct, local: Option<Local>) -> Div {
     let g = geo();
     let signed_in = matches!(s.account, AccountState::SignedIn { .. });
-    let (mut places, add, drives) = local.map_or((Default::default(), None, Default::default()), |l| (l.rows, Some(l.add), l.drives));
+    let (mut places, add, drives, mut under) = local.map_or((Default::default(), None, Default::default(), Default::default()), |l| (l.rows, Some(l.add), l.drives, l.under));
     let mut rows: Vec<AnyElement> = if s.folders.is_empty() {
         vec![div().px(px(g.item_px)).py(px(g.item_py)).text_size(px(g.text)).text_color(color::muted_foreground()).child(if web() { tr("这个浏览器里还没有打开文件夹。", "No folders are open in this browser yet.") } else if phone_like() { tr("这台设备上还没有文件夹。", "There are no folders on this device yet.") } else { tr("这台电脑上还没有文件夹。", "There are no folders on this computer yet.") }).into_any_element()]
-    } else { s.folders.iter().map(|f| folder_row(f, signed_in, on, places.remove(&f.key), drives.get(&f.key).map(String::as_str)).into_any_element()).collect() };
+    } else { s.folders.iter().map(|f| folder_row(f, signed_in, on, places.remove(&f.key), drives.get(&f.key).map(String::as_str)).children(under.remove(&f.key)).into_any_element()).collect() };
     rows.extend(add);
     let fold = |which: Fold, open: bool, label: String| div().id(SharedString::from(format!("sync-fold-{which:?}"))).w_full().px(px(g.item_px)).py(px(g.item_py)).flex().items_center().gap(px(8.)).cursor_pointer()
         .hover(|d| d.bg(color::accent()))
@@ -502,3 +505,6 @@ impl Workspace {
             .child(field)).into_any_element()])
     }
 }
+
+/// Settings › Sync offers a synced folder's Git mirror (`mirror_settings`): the desktop only.
+const MIRRORS: bool = cfg!(not(any(target_family = "wasm", target_os = "ios", target_os = "android")));

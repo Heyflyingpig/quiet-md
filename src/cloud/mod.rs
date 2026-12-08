@@ -298,6 +298,21 @@ impl Cloud {
         cx.background_spawn(async { Err(anyhow::anyhow!("no history here")) })
     }
 
+    /// Where the folders' Git mirrors are kept (Settings › Sync, `mirror_settings`); None signed out or made up.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn mirror_place(cx: &mut App) -> Option<fdl_core::mirror::Place> {
+        if cx.global::<Cloud>().fake || cx.global::<Cloud>().off { return None }
+        backend::mirror_place(cx)
+    }
+    /// The cloud commit folder `key` last synced to.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn synced_commit(key: &str, cx: &mut App) -> Option<String> { backend::synced_commit(key, cx) }
+    /// Push folder `key` (at `root`)'s Git mirror now; `force` overwrites a remote branch someone else moved.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn mirror_push(key: &str, root: PathBuf, force: bool, cx: &mut App) -> Task<anyhow::Result<fdl_core::mirror::Report>> {
+        backend::mirror_push(key, root, force, cx)
+    }
+
     pub fn version(key: &str, sha: &str, cx: &mut App) -> Task<anyhow::Result<Vec<u8>>> {
         if !cx.global::<Cloud>().fake && !cx.global::<Cloud>().off { return backend::version(key, sha, cx) }
         let _ = (key, sha);

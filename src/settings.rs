@@ -2122,7 +2122,19 @@ impl Workspace {
                 .tip(tr("原位使用电脑上的文件夹，直接编辑里面的文件，显示在侧栏里；要新的文件夹，在选择窗口里新建。", "Uses a folder on your computer where it is, editing its files directly, and shows it in the sidebar; for a new one, make it in the picker."), None)
                 .on_click(cx.listener(|w, _, window, cx| w.open_folder_dialog(window, cx))))
             .into_any_element();
-        crate::cloud::ui::page::Local { rows, add, drives }
+        #[cfg(not(any(target_family = "wasm", target_os = "ios", target_os = "android")))]
+        let under = self.mirror_rows(cx);
+        #[cfg(any(target_family = "wasm", target_os = "ios", target_os = "android"))]
+        let under = Default::default();
+        crate::cloud::ui::page::Local { rows, add, drives, under }
+    }
+
+    /// A synced folder's ⋯ › 镜像到 Git 仓库… in Settings › Sync (`Act::Mirror`).
+    pub(crate) fn open_mirror(&mut self, key: &str, cx: &mut Context<Self>) {
+        #[cfg(not(any(target_family = "wasm", target_os = "ios", target_os = "android")))]
+        self.open_mirror_form(key, cx);
+        #[cfg(any(target_family = "wasm", target_os = "ios", target_os = "android"))]
+        let _ = (key, cx);
     }
 
     /// #237: the files in `root`'s asset folder no document (the Trash included) mentions; any, and

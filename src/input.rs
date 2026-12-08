@@ -115,6 +115,8 @@ pub struct TextField {
     pub max_len: Option<usize>,
     /// Only digits get in, full-width ones as ASCII (number inputs, a sign-in code).
     pub digits: bool,
+    /// A secret (an access token): shown as dots, printable ASCII only, never copied out.
+    pub masked: bool,
     /// Tab / Shift+Tab emit events instead of reaching the parent.
     pub tab_events: bool,
     /// Shift+Enter breaks the line in a field whose Enter submits (a table's text cell).
@@ -201,6 +203,7 @@ impl TextField {
             shift: Point::default(),
             max_len: None,
             digits: false,
+            masked: false,
             tab_events: false,
             shift_newline: false,
             hide_caret: false,
@@ -334,6 +337,8 @@ impl TextField {
             // full-width digits (a Chinese or Japanese input method) count as theirs
             s = s.chars().filter_map(|c| match c { '0'..='9' => Some(c), '０'..='９' => char::from_u32(c as u32 - '０' as u32 + '0' as u32), _ => None }).collect();
         }
+        // one byte a character, so a dot (3 bytes) stands at 3× its offset (`shown`)
+        if self.masked { s.retain(|c| c.is_ascii_graphic()); }
         if let Some(max) = self.max_len {
             let room = max.saturating_sub(self.text.chars().count() - self.text[range.clone()].chars().count());
             if let Some((cut, _)) = s.char_indices().nth(room) {
@@ -440,13 +445,13 @@ impl TextField {
     }
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.sel.is_empty() {
+        if !self.sel.is_empty() && !self.masked {
             cx.write_to_clipboard(ClipboardItem::new_string(self.text[self.sel.clone()].to_string()));
         }
     }
 
     fn cut(&mut self, _: &Cut, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.sel.is_empty() {
+        if !self.sel.is_empty() && !self.masked {
             cx.write_to_clipboard(ClipboardItem::new_string(self.text[self.sel.clone()].to_string()));
             self.replace(self.sel.clone(), "", cx);
         }
@@ -544,8 +549,11 @@ impl TextField {
     }
 
     fn index_for(&self, p: Point<Pixels>) -> usize {
-        self.cache.borrow().get(&self.id).map(|l| l.index_for(p)).unwrap_or(0).min(self.text.len())
+        self.cache.borrow().get(&self.id).map(|l| l.index_for(p)).map(|i| if self.masked { i / 3 } else { i }).unwrap_or(0).min(self.text.len())
     }
+
+    /// Offset `o` of the text in what is drawn (a masked field's dots are 3 bytes each).
+    fn shown(&self, o: usize) -> usize { if self.masked { o * 3 } else { o } }
 
     fn on_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
@@ -691,8 +699,8 @@ impl EntityInputHandler for TextField {
         let r = self.range8(&range);
         let cache = self.cache.borrow();
         let l = cache.get(&self.id)?;
-        let a = l.position_for(r.start);
-        let b = l.position_for(r.end);
+        let a = l.position_for(self.shown(r.start));
+        let b = l.position_for(self.shown(r.end));
         Some(Bounds::from_corners(a, point(b.x, b.y + l.line_height)))
     }
 
@@ -718,18 +726,18 @@ impl Render for TextField {
         spec.shift = self.shift;
         let el = RichTextElement {
             id: self.id,
-            text: RichText::plain(self.text.clone()),
+            text: RichText::plain(if self.masked { "•".repeat(self.text.len()) } else { self.text.clone() }),
             spec,
             align: self.align,
             placeholder: Some(crate::settings::label(self.placeholder.clone()).into()),
             placeholder_color: Some(self.placeholder_color),
             placeholder_dx: 0.,
-            selection: (focused && !self.sel.is_empty()).then(|| self.sel.clone()),
-            caret: Some(self.cursor()),
+            selection: (focused && !self.sel.is_empty()).then(|| self.shown(self.sel.start)..self.shown(self.sel.end)),
+            caret: Some(self.shown(self.cursor())),
             caret_row_end: false,
             fit_content: false,
             inert: false,
-            marked: self.marked8(),
+            marked: if self.masked { None } else { self.marked8() },
             cache: self.cache.clone(),
             show_caret: focused && !self.hide_caret && self.sel.is_empty(),
             block_caret: false,
