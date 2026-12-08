@@ -180,6 +180,7 @@ impl SharedStore {
     /// 重命名 a top-level folder: its folder on disk (2.11). Ids and the key stay.
     pub fn rename_folder_top(&self, key: &str, name: &str) -> std::result::Result<PathBuf, RenameError> {
         let mut sh = self.0.borrow_mut();
+        if let Some(r) = sh.tops.folder(key) { crate::disk_watch::let_go(&r.path); }
         let r = sh.tops.rename(key, name);
         // Writing `folders.json` points `active_dir` at the first top-level folder; the one in front stays in front.
         let front = sh.active.clone().and_then(|k| sh.tops.folder(&k).filter(|r| r.store.is_some()).map(|r| r.path.clone())).or_else(|| sh.tops.first().map(|r| r.path.clone()));
