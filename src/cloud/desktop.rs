@@ -138,7 +138,17 @@ fn apply(e: Event, cx: &mut App) {
         Event::Linked(key, r) => {
             rt.linking.remove(&key);
             match r {
-                Ok(_) => { rt.reconcile(); rt.refresh_account(true) }
+                Ok(link) => {
+                    // nobody was asked which cloud folder (local::recognize): what was done, said once
+                    let name = link.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    let said = match rt.libraries.iter().find(|l| l.id == link.library) {
+                        Some(l) if link.merge => Some(crate::localized_format!("已接上云端的「{}」，两边的文件合到了一起", "Connected to “{}” in the cloud; the files on both sides are together now", l.name)),
+                        None if rt.libraries.iter().any(|l| l.name == name) => Some(crate::localized_format!("云端已有另一个「{}」，这个文件夹作为「{}」上传", "The cloud has another “{}”, so this folder goes up as “{}”", name, local::fresh_name(&name, &rt.libraries))),
+                        _ => None,
+                    };
+                    rt.reconcile(); rt.refresh_account(true);
+                    if let Some(m) = said { toast(cx, crate::design::ToastTone::Success, m) }
+                }
                 Err(e) => { let s = local::folder_state(&SyncState::Off, &Err(e)); rt.states.insert(key, s); }
             }
         }
@@ -413,6 +423,28 @@ pub fn set_folder(key: &str, on: bool, join: Option<String>, cx: &mut App) {
         let key = key.to_string();
         runtime::background("cloud-off", move || { let _ = local::turn_off(&home, &key); home.set_last_state(&key, &SyncState::Off); });
     }
+    changed(cx)
+}
+
+/// 和云端那个分开: folder `key` stops syncing with its cloud folder and goes up as a new one (named apart when the
+/// cloud has its name), in one go off the main thread so the two steps can't cross.
+pub fn separate(key: &str, cx: &mut App) {
+    let path = top_path(key, cx);
+    let Some(rt) = the(cx) else { return };
+    let (Some(path), Some(token)) = (path, rt.token.clone()) else { return };
+    if rt.linking.contains(key) || rt.home.load().link(key).is_none() { return }
+    rt.stop(key);
+    rt.states.insert(key.into(), SyncState::Syncing { phase: Phase::FirstUpload, done: 0, total: 0, bytes: None });
+    rt.linking.insert(key.into());
+    let (home, http, tx, key) = (rt.home.clone(), rt.http.clone(), rt.events.clone(), key.to_string());
+    runtime::background("cloud-separate", move || {
+        let _ = local::turn_off(&home, &key);
+        let mut api = home.api(http, local::platform());
+        api.token = Some(token);
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "Quiet".into());
+        let r = local::turn_on(&home, &api, &key, &path, &name, Some(""));
+        let _ = tx.send(Event::Linked(key, r));
+    });
     changed(cx)
 }
 

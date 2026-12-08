@@ -25,9 +25,9 @@ pub enum Ask {
     Purge { lib: String, name: String },
     /// 从云端删除 a folder of the account not on this device (30 days to bring it back).
     Remove { lib: String, name: String },
-    /// Sync turned on for folder `key` while the cloud has one of the same name (`lib`) nothing here syncs with:
-    /// 接上云端那个 (the two put together) or 作为新文件夹上传 (a second of that name).
-    Join { key: String, lib: String, name: String },
+    /// 和云端那个分开: folder `key` (named `name`) stops syncing with the cloud folder it was put together with and
+    /// goes up as a new one; the cloud's stays as it is.
+    Separate { key: String, name: String },
 }
 
 impl Ask {
@@ -67,18 +67,10 @@ impl Ask {
                 crate::localized_format!("从云端删除「{}」？", "Remove “{}” from the cloud?", name),
                 tr("这个文件夹会从云端移除，30 天内可以在「最近从云端删除」里找回；各设备上已有的文件不受影响。", "The folder leaves the cloud; you can restore it from Recently removed for 30 days. Files already on your devices are not affected.").to_string(),
                 tr("从云端删除", "Remove from Cloud"), true),
-            Ask::Join { name, .. } => (
-                crate::localized_format!("云端已经有「{}」", "“{}” is already in the cloud", name),
-                tr("如果它就是这个文件夹（在别的电脑上同步过），选「接上云端那个」，两边的文件会合到一起。如果是另一个同名的文件夹，选「作为新文件夹上传」，云端会有两个同名的文件夹。", "If it is this folder, synced from another computer, choose Connect to It and the files on both sides are put together. If it is a different folder with the same name, choose Upload as New, and the cloud will have two folders of that name.").to_string(),
-                tr("接上云端那个", "Connect to It"), false),
-        }
-    }
-
-    /// The dialog's second way to answer, beside 取消 and the main button: (its label, what it does).
-    pub fn alt(&self) -> Option<(&'static str, Box<dyn Fn(&mut App)>)> {
-        match self {
-            Ask::Join { key, .. } => { let key = key.clone(); Some((tr("作为新文件夹上传", "Upload as New"), Box::new(move |cx| Cloud::upload_new(&key, cx)))) }
-            _ => None,
+            Ask::Separate { name, .. } => (
+                crate::localized_format!("和云端的「{}」分开？", "Separate from “{}” in the cloud?", name),
+                tr("这个文件夹会作为新文件夹重新上传，云端原来那个不变。之前合到一起的文件两边都留着，多余的可以自己删掉。", "This folder goes up to the cloud again as a new folder, and the one there stays as it is. Files put together before stay on both sides; delete any you don’t need.").to_string(),
+                tr("分开", "Separate"), false),
         }
     }
 
@@ -89,7 +81,7 @@ impl Ask {
             Ask::ClearFile { lib, path, .. } => Cloud::clear_space(&lib, ClearHistory { paths: vec![path], ..Default::default() }, cx),
             Ask::Purge { lib, .. } => Cloud::purge_library(&lib, cx),
             Ask::Remove { lib, .. } => Cloud::remove_library(&lib, cx),
-            Ask::Join { key, lib, .. } => Cloud::join_together(&key, &lib, cx),
+            Ask::Separate { key, .. } => Cloud::separate(&key, cx),
         }
     }
 }

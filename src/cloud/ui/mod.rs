@@ -376,16 +376,7 @@ impl Workspace {
             Act::Mirror(key) => self.open_mirror(&key, cx),
             Act::CheckUnused(key) => if let Some((_, dir)) = self.store.top_keys_dirs().into_iter().find(|(k, _)| *k == key) { self.check_unused(dir, cx) },
             // signed out, the menu's 同步到云端 leads to signing in first
-            Act::Toggle(key, on) => {
-                let s = Cloud::status(cx);
-                if on && !matches!(s.account, AccountState::SignedIn { .. }) { self.open_settings(crate::settings::Page::Sync, cx) }
-                // a folder of the same name already in the cloud, synced nowhere here: it may be this one (synced
-                // from another computer) or another of that name; the person says which
-                else if let Some(l) = s.folders.iter().find(|f| f.key == key).filter(|_| on).and_then(|f| s.elsewhere.iter().find(|l| l.name == f.name)) {
-                    self.confirm = Some(crate::app::Confirm::Space(space::Ask::Join { key: key.clone(), lib: l.id.clone(), name: l.name.clone() }));
-                }
-                else { Cloud::set_folder(&key, on, cx) }
-            }
+            Act::Toggle(key, on) => if on && !matches!(Cloud::status(cx).account, AccountState::SignedIn { .. }) { self.open_settings(crate::settings::Page::Sync, cx) } else { Cloud::set_folder(&key, on, cx) },
             Act::SyncHere(lib, name) => {
                 // the web client opens it in this browser: nowhere to put it
                 let into = if crate::cloud::web_client() { PathBuf::new() } else { crate::devtools::take_pick().and_then(|p| p.into_iter().next()).unwrap_or_else(|| super::default_place(&name, cx)) };

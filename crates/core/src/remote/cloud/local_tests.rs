@@ -1085,20 +1085,57 @@ fn an_older_service_is_asked_only_what_it_can_do() {
     assert_eq!(*old.cleared.lock().unwrap(), vec![None]);
 }
 
-/// Sync turned on while the cloud has a folder of the same name: 接上云端那个 puts the two together at once
-/// (not asked again), 作为新文件夹上传 makes a second of that name.
+/// Sync turned on while the cloud has a folder of the same name, nobody asked (local::recognize): the same
+/// folder by its marker, joined whatever the files; one that holds mostly the same files, joined; another,
+/// uploaded as `Notes (2)`. 和云端那个分开 (`Some("")`) sends a joined one up again as a new folder.
 #[test]
-fn a_folder_of_the_same_name_is_joined_or_uploaded_as_chosen() {
+fn a_folder_of_the_same_name_is_recognized_or_uploaded_apart() {
     let cloud = Arc::new(FakeCloud::new());
-    let (a, b, c) = (Pc::new(&cloud, "Mac"), Pc::new(&cloud, "PC"), Pc::new(&cloud, "Air"));
-    a.write("a.md", "from a");
+    let a = Pc::new(&cloud, "Mac");
+    a.write(".quiet/format.json", r#"{"format":6,"id":"f-1"}"#);
+    for i in 0..5 { a.write(&format!("n{i}.md"), &format!("note {i}")) }
     let lib = a.on(None).library;
     a.sync().unwrap();
-    b.write("b.md", "from b");
-    assert_eq!(b.on(Some(&format!("+{lib}"))).library, lib);
+    // 1. the same folder (its marker), here with other files: joined, the two put together
+    let b = Pc::new(&cloud, "Preview");
+    b.write(".quiet/format.json", r#"{"format":6,"id":"f-1"}"#);
+    b.write("only-here.md", "new");
+    let l = b.on(None);
+    assert_eq!((l.library.as_str(), l.merge), (lib.as_str(), true));
     assert!(synced(&b.state()));
-    a.sync().unwrap();
-    assert_eq!(a.files().len(), 2);
-    c.write("c.md", "from c");
-    assert_ne!(c.on(Some("")).library, lib);
+    assert!(b.files().contains_key("n0.md") && b.files().contains_key("only-here.md"), "{:?}", b.files().keys());
+    // 2. no marker, mostly the same files (a copy, one changed): joined
+    let c = Pc::new(&cloud, "Air");
+    for i in 0..5 { c.write(&format!("n{i}.md"), &format!("note {i}")) }
+    c.write("n4.md", "changed");
+    assert_eq!(c.on(None).library, lib);
+    // 3. a few in common only (two of seven): another folder, uploaded as Notes (2)
+    let d = Pc::new(&cloud, "PC");
+    for i in 0..2 { d.write(&format!("n{i}.md"), &format!("note {i}")) }
+    for i in 0..5 { d.write(&format!("other{i}.md"), "x") }
+    let dl = d.on(None).library;
+    assert_ne!(dl, lib);
+    let names: Vec<String> = a.api().libraries().unwrap().into_iter().map(|l| l.name).collect();
+    assert!(names.contains(&"Notes".to_string()) && names.contains(&"Notes (2)".to_string()), "{names:?}");
+    // 和云端那个分开: off, then up again as a new one; the cloud's stays
+    turn_off(&b.home, "k").unwrap();
+    let apart = b.on(Some(""));
+    assert!(apart.library != lib && apart.library != dl && !apart.merge);
+    assert!(a.api().libraries().unwrap().iter().any(|l| l.name == "Notes (3)"));
+}
+
+#[test]
+fn folders_alike_by_most_of_their_files() {
+    let t = temp("alike");
+    let f = Dir(t.clone());
+    for i in 0..10 { f.write(&format!("{i}.md"), format!("n{i}").as_bytes()).unwrap() }
+    let own = f.list().unwrap();
+    let own: Vec<&Local> = own.iter().collect();
+    let entry = |i: usize, s: &str| Entry { path: format!("{i}.md"), sha: crate::sync_base::blob_sha(s.as_bytes()), size: s.len() as u64 };
+    let tree = |same: usize, extra: usize| (0..same).map(|i| entry(i, &format!("n{i}"))).chain((same..10).map(|i| entry(i, "zz"))).chain((10..10 + extra).map(|i| entry(i, "e"))).collect::<Vec<_>>();
+    assert!(alike(&t, &own, &tree(6, 0)));
+    assert!(!alike(&t, &own, &tree(5, 0)));
+    // the larger side counts: 6 of 10 here, but the cloud's has 15
+    assert!(!alike(&t, &own, &tree(6, 5)));
+    assert!(alike(&t, &own, &tree(10, 6)));
 }

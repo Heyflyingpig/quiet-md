@@ -939,6 +939,8 @@ fn sign_out_now() {
 }
 
 /// Off: the library closes in this browser (it stays in the cloud and on other computers).
+/// The web has no folders of its own to send up again.
+pub fn separate(_: &str, _: &mut App) {}
 pub fn set_folder(key: &str, on: bool, _join: Option<String>, _: &mut App) { if !on { post("close", |o| set(o, "id", &key.into())) } }
 pub fn sync_now(key: Option<&str>, _: &mut App) { post("now", |o| set(o, "id", &key.map(JsValue::from).unwrap_or(JsValue::NULL))) }
 pub fn pause(_: &str, _: bool, _: &mut App) {}

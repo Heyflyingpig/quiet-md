@@ -310,6 +310,8 @@ pub fn folder_row(f: &FolderSync, signed_in: bool, on: &OnAct, place: Option<Str
         // its history to a Git repository too (`mirror_settings`): this computer's folders, the desktop only
         if place.is_some() && MIRRORS { items.push((tr("镜像到 Git 仓库…", "Mirror to Git…").into(), Act::Mirror(f.key.clone()))) }
         // iOS keeps every folder of the account synced (no switch, nor this)
+        // a cloud folder put together with this one when sync was turned on, and not the same after all
+        if signed_in && place.is_some() && !crate::cloud::sync_first() { items.push((tr("和云端那个分开…", "Separate from the Cloud One…").into(), Act::Ask(super::space::Ask::Separate { key: f.key.clone(), name: f.name.clone() }))) }
         if signed_in && !crate::cloud::sync_first() { items.push((tr("停止同步", "Stop Syncing").into(), Act::Toggle(f.key.clone(), false))) }
     }
     // where it is and, for a folder another service keeps in sync, what Quiet's sync adds or doubles

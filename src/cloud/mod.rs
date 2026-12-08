@@ -219,15 +219,10 @@ impl Cloud {
         if cx.global::<Cloud>().fake { return Self::set_folder(key, true, cx) }
         real!(cx, backend::set_folder(key, true, Some(library.to_string()), cx));
     }
-    /// Turns sync on by joining `library` with what the folder has put together (the person said it is this one).
-    pub fn join_together(key: &str, library: &str, cx: &mut App) {
-        if cx.global::<Cloud>().fake { return Self::set_folder(key, true, cx) }
-        real!(cx, backend::set_folder(key, true, Some(format!("+{library}")), cx));
-    }
-    /// Turns sync on with a new library named like the folder, whatever the cloud has of that name.
-    pub fn upload_new(key: &str, cx: &mut App) {
-        if cx.global::<Cloud>().fake { return Self::set_folder(key, true, cx) }
-        real!(cx, backend::set_folder(key, true, Some(String::new()), cx));
+    /// 和云端那个分开: folder `key` goes up as a new cloud folder, the one it synced with left as it is.
+    pub fn separate(key: &str, cx: &mut App) {
+        if cx.global::<Cloud>().fake { return }
+        real!(cx, backend::separate(key, cx));
     }
     /// Syncs now (one folder, or all).
     pub fn sync_now(key: Option<&str>, cx: &mut App) { real!(cx, backend::sync_now(key, cx)); }
