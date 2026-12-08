@@ -825,7 +825,7 @@ pub(crate) enum Flush {
 
 /// `file.sync_all()`, or with `Flush::Ordered` the barrier where the system has one.
 pub(crate) fn sync_file(file: &crate::vfs::File, flush: Flush) -> std::io::Result<()> {
-    #[cfg(target_vendor = "apple")]
+    #[cfg(all(target_vendor = "apple", not(test)))]
     if flush == Flush::Ordered {
         use std::os::fd::AsRawFd;
         unsafe extern "C" { fn fcntl(fd: i32, cmd: i32, ...) -> i32; }
@@ -834,9 +834,9 @@ pub(crate) fn sync_file(file: &crate::vfs::File, flush: Flush) -> std::io::Resul
         if unsafe { fcntl(file.as_raw_fd(), F_BARRIERFSYNC) } == 0 { return Ok(()) }
         // A file system without barriers: the full sync below.
     }
-    #[cfg(not(target_vendor = "apple"))]
+    #[cfg(any(not(target_vendor = "apple"), test))]
     let _ = flush;
-    file.sync_all()
+    crate::vfs::sync_all(file)
 }
 
 /// `write_atomic`; without `sync_dir` the folder's entry is left for the
@@ -2723,7 +2723,7 @@ impl Store {
         let mut r: Result<()> = Ok(());
         #[cfg(unix)]
         for dir in self.batch.dirs.take() {
-            if let Err(e) = crate::vfs::File::open(&dir).and_then(|f| f.sync_all()) { r = Err(e.into()); }
+            if let Err(e) = crate::vfs::File::open(&dir).and_then(|f| crate::vfs::sync_all(&f)) { r = Err(e.into()); }
         }
         #[cfg(not(unix))]
         self.batch.dirs.take();
@@ -3025,7 +3025,7 @@ impl Store {
             }
         }
         #[cfg(unix)]
-        for dir in &synced { crate::vfs::File::open(dir).and_then(|f| f.sync_all())?; }
+        for dir in &synced { crate::vfs::File::open(dir).and_then(|f| crate::vfs::sync_all(&f))?; }
         #[cfg(not(unix))]
         drop(synced);
         if kept { crate::versions::fit_budget(&self.history_base()); }

@@ -854,7 +854,7 @@ pub(super) fn to_shards(root: &Path, me: &Device, warnings: &mut Vec<String>) ->
     sync_file(&crate::vfs::File::open(&tmp)?, Flush::Ordered)?;
     crate::vfs::rename(&tmp, &own)?;
     #[cfg(unix)]
-    crate::vfs::File::open(&d)?.sync_all()?;
+    crate::vfs::sync_all(&crate::vfs::File::open(&d)?)?;
     remove()
 }
 

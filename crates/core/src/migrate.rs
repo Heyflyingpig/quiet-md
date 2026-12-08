@@ -537,7 +537,7 @@ fn migrate(root: &Path, format: u32, plan: &mut Plan, warnings: &mut Vec<String>
         let _ = n;
         let mut f = crate::vfs::OpenOptions::new().write(true).create_new(true).open(abs(rel)).with_context(|| format!("无法写入 {rel}"))?;
         f.write_all(text.as_bytes())?;
-        f.sync_all()?;
+        crate::vfs::sync_all(&f)?;
     }
     // The 回收站: same files under `.quiet/trash/`, same index.
     let trash_dir = internal.join("trash");

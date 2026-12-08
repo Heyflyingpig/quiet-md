@@ -74,7 +74,7 @@ fn copy_tree(from: &Path, to: &Path) -> Result<()> {
     } else {
         crate::vfs::copy(from, to)?;
         // Opened for writing: Windows flushes no file through a read-only handle.
-        crate::vfs::OpenOptions::new().write(true).open(to).and_then(|f| f.sync_all())?;
+        crate::vfs::OpenOptions::new().write(true).open(to).and_then(|f| crate::vfs::sync_all(&f))?;
     }
     Ok(())
 }
@@ -275,7 +275,7 @@ impl Store {
         }
         let _ = die_at(2);
         let _ = crate::vfs::remove_dir(to.moving_dir().join(&token));
-        if let Some(dir) = dest.parent() && let Ok(f) = crate::vfs::File::open(dir) { let _ = f.sync_all(); }
+        if let Some(dir) = dest.parent() && let Ok(f) = crate::vfs::File::open(dir) { let _ = crate::vfs::sync_all(&f); }
         for (k, out) in &written {
             if let Err(e) = write_atomic(&to.path(k), out.as_bytes()) { to.warnings.push(format!("未能更新文档中的链接（{}）：{e}", new_rel[k])); }
         }
