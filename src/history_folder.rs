@@ -8,7 +8,7 @@
 
 use crate::app::{Workspace, HEADER_H, Confirm};
 use crate::design::{Button, ButtonSize, Popover, menu as dmenu};
-use crate::history::{Folder, FolderChange, HistoryView, DRAWER_W, change_file_row, change_row, day_key, day_label, hhmm, writers_named};
+use crate::history::{Folder, FolderChange, HistoryView, DRAWER_W, change_file_row, change_row, day_key, day_label, hhmm, here, writers_named};
 use crate::theme::Theme;
 use crate::ui::ToastKind;
 use fdl_core::history_ops as ops;
@@ -47,7 +47,7 @@ impl Workspace {
                     Ok(list) => f.changes = list.into_iter().map(|(i, files)| {
                         let c = &past.commits[i];
                         let round = ops::batches(c).into_iter().map(|b| b.1).next();
-                        FolderChange { index: i, commit: c.id.clone(), ms: c.time_ms, who: writers_named(&ops::who(c)), round, files }
+                        FolderChange { index: i, commit: c.id.clone(), ms: c.time_ms, who: writers_named(&here(c, ops::who(c))), round, files }
                     }).collect(),
                     Err(e) => h.error = Some(crate::localized_format!("读不到云端版本：{}", "Couldn’t read the cloud versions: {}", e)),
                 }
@@ -237,15 +237,18 @@ impl Workspace {
             Popover::new("history-drawer").absolute().top(px(HEADER_H + 8.)).right(px(8.)).bottom(px(8.)).w(px(DRAWER_W))
                 .flex().flex_col().overflow_hidden()
                 .child(header)
-                .children(h.error.clone().map(|e| div().flex_none().mx(px(14.)).mb(px(6.)).flex().flex_col().gap(px(6.))
-                    .child(div().text_size(px(12.)).line_height(px(18.)).text_color(Theme::danger()).child(e))
-                    .when(h.blocked.is_some(), |d| d.child(div().text_size(px(12.)).line_height(px(18.)).text_color(Theme::text_caption())
-                        .child(crate::settings::tr("之后对这几段的修改会丢掉，历史里还能找回", "Later edits to these blocks are dropped; they stay in the history"))))
-                    .when(h.blocked.is_some(), |d| d.child(div().flex().child(Button::outline("history-undo-anyway").sized(ButtonSize::Tool).label(crate::settings::tr("仍然撤回", "Undo anyway"))
-                        .on_click(cx.listener(|w, _, window, cx| {
+                // A round edited again since is no failure: a notice (amber dot) with 仍然撤回; anything else, red.
+                .children(h.error.clone().map(|e| div().flex_none().mx(px(14.)).mb(px(6.)).child(if h.blocked.is_some() {
+                    crate::design::Notice::new(crate::settings::tr("之后对这几段的修改会丢掉，历史里还能找回", "Later edits to these blocks are dropped; they stay in the history")).title(e).plain()
+                        .action(Button::outline("history-undo-anyway").sized(ButtonSize::Tool).label(crate::settings::tr("仍然撤回", "Undo anyway"))
+                            .on_click(cx.listener(|w, _, window, cx| {
                             let Some((round, _)) = w.history.as_mut().and_then(|h| h.blocked.take()) else { return };
                             w.undo_folder_change(round, true, window, cx)
-                        })))))))
+                        })))
+                        .into_any_element()
+                } else {
+                    div().text_size(px(12.)).line_height(px(18.)).text_color(Theme::danger()).child(e).into_any_element()
+                })))
                 .child(list)
                 .child(footer)
                 .into_any_element(),

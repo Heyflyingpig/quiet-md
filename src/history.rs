@@ -539,7 +539,7 @@ impl Workspace {
                 )
                 .child(Button::outline("history-back").sized(ButtonSize::Tool).label(crate::settings::tr("返回当前", "Back to now"))
                     .on_click(cx.listener(|w, _, _, cx| w.exit_preview(cx))))
-                .child(Button::primary("history-restore").sized(ButtonSize::Tool).label(crate::settings::tr("恢复此版本", "Restore this version"))
+                .child(Button::primary("history-restore").sized(ButtonSize::Tool).label(crate::settings::tr("恢复到此版本", "Restore this version"))
                     .on_click(cx.listener(|w, _, window, cx| w.restore_selected(window, cx))))
                 .into_any_element(),
         )
@@ -582,7 +582,7 @@ impl Workspace {
                 Row::Cloud(c) => {
                     let name = r.name();
                     let on = selected.as_deref() == Some(name.as_str());
-                    let who = h.authors.get(&c.commit).map(|a| writers_named(&a.0)).unwrap_or_else(|| crate::localized_format!("云端 · {}", "Cloud · {}", c.device_name).to_string());
+                    let who = h.authors.get(&c.commit).map(|a| writers_named(&a.0)).unwrap_or_else(|| if c.device_name == fdl_core::store::device().label() { crate::settings::tr("你", "You").to_string() } else { crate::localized_format!("云端 · {}", "Cloud · {}", c.device_name).to_string() });
                     // The newest of a round saved more than once heads it; the rest, opened, sit under it.
                     let n = if member { 1 } else { run(i) };
                     let head = rounds[i].clone().filter(|_| n > 1);
@@ -686,12 +686,15 @@ impl Workspace {
             Popover::new("history-drawer").absolute().top(px(HEADER_H + 8.)).right(px(8.)).bottom(px(8.)).w(px(DRAWER_W))
                 .flex().flex_col().overflow_hidden()
                 .child(header)
-                .children(h.error.clone().map(|e| div().flex_none().mx(px(14.)).mb(px(6.)).flex().flex_col().gap(px(6.))
-                    .child(div().text_size(px(12.)).line_height(px(18.)).text_color(Theme::danger()).child(e))
-                    .when(h.blocked.is_some(), |d| d.child(div().text_size(px(12.)).line_height(px(18.)).text_color(Theme::text_caption())
-                        .child(crate::settings::tr("之后对这几段的修改会丢掉，历史里还能找回", "Later edits to these blocks are dropped; they stay in the history"))))
-                    .when(h.blocked.is_some(), |d| d.child(div().flex().child(Button::outline("history-undo-anyway").sized(ButtonSize::Tool).label(crate::settings::tr("仍然撤回", "Undo anyway"))
-                        .on_click(cx.listener(|w, _, window, cx| w.undo_anyway(window, cx))))))))
+                // A round edited again since is no failure: a notice (amber dot) with 仍然撤回; anything else, red.
+                .children(h.error.clone().map(|e| div().flex_none().mx(px(14.)).mb(px(6.)).child(if h.blocked.is_some() {
+                    crate::design::Notice::new(crate::settings::tr("之后对这几段的修改会丢掉，历史里还能找回", "Later edits to these blocks are dropped; they stay in the history")).title(e).plain()
+                        .action(Button::outline("history-undo-anyway").sized(ButtonSize::Tool).label(crate::settings::tr("仍然撤回", "Undo anyway"))
+                            .on_click(cx.listener(|w, _, window, cx| w.undo_anyway(window, cx))))
+                        .into_any_element()
+                } else {
+                    div().text_size(px(12.)).line_height(px(18.)).text_color(Theme::danger()).child(e).into_any_element()
+                })))
                 .child(list)
                 .child(footer)
                 .into_any_element(),
@@ -783,7 +786,7 @@ impl Workspace {
                 use fdl_core::history_ops as ops;
                 h.authors = past.commits.iter().map(|c| {
                     let round = ops::batches(c).into_iter().find(|b| b.2.iter().any(|p| p == &rel || ops::under(&rel, p))).map(|b| b.1);
-                    (c.id.clone(), (ops::who_of(c, &rel), round))
+                    (c.id.clone(), (here(c, ops::who_of(c, &rel)), round))
                 }).collect();
                 h.past = Some(std::sync::Arc::new(past));
                 cx.notify();
@@ -916,6 +919,15 @@ pub(crate) fn spaced(name: &str) -> String {
     format!("{}{name}{}", if latin(name.chars().next()) { " " } else { "" }, if latin(name.chars().last()) { " " } else { "" })
 }
 
+/// `who` (as `history_ops::who_of` words it) for a commit this computer made: without the device,
+/// which every row would repeat; 你 when the device was all it said. By name as well as id: a cloud
+/// session kept apart (`QUIET_CLOUD_HOME`) has an id of its own on the same computer.
+pub(crate) fn here(c: &fdl_core::git_export::Commit, who: String) -> String {
+    let d = fdl_core::store::device();
+    if c.device != d.id && c.device_name != d.label() { return who }
+    match who.rsplit_once(" · ") { Some((ws, _)) => ws.to_string(), None => "你".into() }
+}
+
 pub(crate) fn writers_named(who: &str) -> String {
     let word = |w: &str| match w {
         "你" => crate::settings::tr("你", "You").to_string(),
@@ -926,6 +938,6 @@ pub(crate) fn writers_named(who: &str) -> String {
     };
     match who.split_once(" · ") {
         Some((ws, device)) => format!("{} · {device}", ws.split('、').map(word).collect::<Vec<_>>().join(crate::settings::tr("、", ", "))),
-        None => who.to_string(),
+        None => who.split('、').map(word).collect::<Vec<_>>().join(crate::settings::tr("、", ", ")),
     }
 }
