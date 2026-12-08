@@ -39,7 +39,7 @@ pub struct Changes {
 }
 
 /// Every external change, once for the app, after the windows took it in. The hook for what
-/// follows a change made outside (`timeline`'s 用 Git 记录？ is to go here).
+/// follows a change made outside.
 pub fn on_external_change(_cx: &mut App, changes: &Changes) {
     #[cfg(feature = "devtools")]
     eprintln!("disk-poll: folders {:?}, open files {:?}, paths {:?}", changes.folders.iter().map(|f| (&f.key, f.wrote_here)).collect::<Vec<_>>(), changes.open_files, changes.paths.as_ref().map(Vec::len));
@@ -111,8 +111,6 @@ async fn run(cx: &mut AsyncApp) {
         // A top-level folder gone from the disk leaves the sidebar (and nothing is written there
         // any more); one that is back returns. The first window tells the others.
         if let Some(w) = entities.first() { cx.update(|cx| w.update(cx, |w, cx| { let _s = crate::devtools::span("check-folders"); w.check_folders(cx) })); }
-        // each window's 用 Git 记录？ (`timeline`) after what an agent asked for meanwhile
-        cx.update(|cx| for w in &entities { w.update(cx, |w, cx| w.history_maybe_ask(cx)); });
         let (next, now) = shape(folders, dirs(cx)).await;
         folders = next;
         match (paths.as_mut(), watch.take_paths()) { (Some(p), Some(more)) => p.extend(more), (_, None) => paths = None, _ => {} }

@@ -20,8 +20,6 @@ pub mod editor;
 pub mod emoji;
 pub mod file_ids;
 pub mod find;
-#[cfg(not(target_family = "wasm"))]
-pub mod git_history;
 #[cfg(test)]
 mod format_fuzz_tests;
 pub mod guides;

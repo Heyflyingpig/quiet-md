@@ -151,8 +151,7 @@ Whiteboard and history modules in core:
 | `remote/` | Git sync without git (docs/design/sync.md §2.1): `SyncRemote` and its GitHub REST client (`github.rs`, HTTP through curl in `curl.rs`, tarballs in `tar.rs`), an in-memory `FakeRemote`, and `engine.rs`, one pull → merge → push of a folder; not wired into the app yet |
 | `versions.rs` | Directory-indexed document snapshots, throttling, quotas and trash integration |
 | `diff.rs` / `changes.rs` | Dependency-free line LCS and block-level LCS for snapshot highlighting |
-| `git_history.rs` | A folder's history in Git (docs/design/agent-safety-net.md): gix, no system git; commits on `refs/quiet/history/<library id>` only (never the user's branches or index), a cloud-synced folder's repository kept in local data; `log` (ours and the user's own), `changes`, `revert`, the per-folder choices (`git-history.json`) |
-| `provenance.rs` | Who writes: the app, the CLI (and the agent it runs in, from the environment), an MCP client, a script, a sync; the author of a history commit |
+| `provenance.rs` | Who writes: the app, the CLI (and the agent it runs in, from the environment), an MCP client, a script, a sync; an agent's last save of each file, named on the bar when a save in Quiet merges that change |
 | `merge.rs` | Three-way merge of two versions of a document by block, for sync (docs/design/sync.md §3.2); not wired into the app yet |
 
 ### Application (`src/`)
@@ -169,7 +168,6 @@ Whiteboard and history modules in core:
 | `tree_writes.rs` | Sidebar drops, renames and a file name following its title: shown at once, written off the window's thread, one at a time and by id (see the last section) |
 | `sidebar.rs` / `tree.rs` | Sidebar and document tree, including child pages (a folder's own document, see FORMAT.md and core's `subdocs.rs`) and Move to |
 | `folder_page.rs` (with `folder_header.rs`, `thumb_style.rs`, `thumb_text.rs`) / `folder_card.rs` / `trash.rs` | A folder's page (header, cards or list, thumbnails), its folder cards and dragging into them, and the trash |
-| `timeline.rs` | The agent safety net in the app (docs/design/agent-safety-net.md): 「用 Git 记录这个文件夹的改动？」 after an agent's write, the user's edits committed as 你 a minute after the typing stops (one timer, no polling), 设置 › 改动记录 with 撤回这次改动 and the bars for files changed again since, and the merge a save made with a change outside taken into the editor |
 | `masonry/` | A folder page's 瀑布流: the folder's pictures (listed off the main thread, `scan.rs`) and pages in columns by each card's shape (`layout.rs`), only the cards near the view built, each riding a spring to its place; subfolders as tiles or chips above; the picture viewer that grows out of a card and back (`viewer.rs`). Each folder's view and settings are this computer's (`folder-views.json` in the settings folder) |
 | `search.rs` | Search dialog and advanced search |
 | `docmenu.rs` / `docinfo.rs` / `modes.rs` | More menu, document information, edit/read mode switch and shortcut panel |

@@ -434,7 +434,7 @@ impl Workspace {
         #[cfg(not(any(target_family = "wasm", target_os = "ios")))]
         let ok = text.is_empty() || fdl_core::remote::proxy::valid(&text);
         #[cfg(any(target_family = "wasm", target_os = "ios"))]
-        let ok = true;
+        let ok = { let _ = text; true };
         let field = crate::design::Field::new("sync-proxy").sized(crate::design::FieldSize::Sm).invalid(!ok).w(px(200.))
             .child(div().flex_1().min_w_0().child(self.sync_proxy_field.clone()));
         group("privacy-proxy", None, vec![div().w_full().child(Item::new(tr("网络代理", "Proxy").to_string())

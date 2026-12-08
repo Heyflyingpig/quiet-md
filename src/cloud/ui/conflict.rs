@@ -213,13 +213,34 @@ impl Workspace {
         });
         let mut records = match (&key, &rel) { (Some(key), Some(rel)) if count > 0 => Cloud::conflicts(key, rel), _ => vec![] };
         // A save that merged a change made outside keeps its records in this computer's data, synced or
-        // not (`Store::save_editor_since`, docs/design/agent-safety-net.md).
+        // not (`Store::save_editor_since`).
         if let (Some(key), Some(rel)) = (&key, &rel) {
             for r in fdl_core::remote::cloud::conflict::load(&fdl_core::store::local_data_dir(), key, rel) {
                 if !records.iter().any(|(f, _)| *f == r.0) { records.push(r) }
             }
         }
         records
+    }
+
+    /// A save merged the editor's text with a change made outside (`Store::save_editor_since`):
+    /// every view of the page takes the merge as one undo step, the bars come up for the places
+    /// both changed, and a toast says whose change came in.
+    pub(crate) fn take_outside_merge(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Ok(Some(m)) = self.store.with(Some(id), |s| Ok(s.take_outside_merge(id))) else { return };
+        let install = |w: &mut Self, cx: &mut Context<Self>| if let Some(ed) = &w.editor { ed.update(cx, |e, cx| e.receive_external(&m.doc, cx)); };
+        install(self, cx);
+        // the same page in another pane or tab, here or in another window (tabs.rs), takes it too
+        let mut parked = self.parked_editors(id);
+        for peer in Self::other_workspaces(cx) {
+            parked.extend(peer.read(cx).parked_editors(id));
+            if peer.read(cx).current.as_deref().is_some_and(|c| self.store.same_file(c, id)) { peer.update(cx, install); }
+        }
+        for ed in parked { ed.update(cx, |e, cx| e.receive_external(&m.doc, cx)); }
+        self.refresh_conflict_bars(id, cx);
+        let by = outside_name(&m.by);
+        let t = if m.conflicts == 0 { crate::localized_format!("已合并{}的改动", "Merged the change from {}", by) }
+            else { crate::localized_format!("已合并{}的改动，有 {} 处两边都改了", "Merged the change from {}; {} places changed on both sides", by, m.conflicts) };
+        self.show_toast_kind(crate::ui::ToastKind::Info, &t, cx);
     }
 
     /// Every page showing `id` takes its bars afresh: this tab, the tabs and panes behind (a

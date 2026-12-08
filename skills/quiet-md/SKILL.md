@@ -101,7 +101,7 @@ These are the user's own notes; they may have the app open while you work.
 - Put new documents where the user said; if they did not say, where related
   documents are, and tell them where.
 - After writing, tell the user what changed: the paths, and what was added or changed.
-- If you got it wrong, undo it. With the folder's Git history on (the output says "recorded in Git <commit>"): `quiet revert <commit>` undoes your whole round; `quiet log` lists rounds. Otherwise: `quiet history DOC`, then `quiet restore DOC 1`. "not recorded" means the folder keeps no history: tell the user Quiet can record agents' changes (`quiet git on`, or Quiet's prompt); do not turn it on yourself unless asked.
+- If you got it wrong, undo it: `quiet history DOC`, then `quiet restore DOC 1`.
 - On `stale_ref`, `stale_rev` or `conflict` the document changed since you read
   it (the user may be typing in it): read it again and redo the edit; never force it.
 - Never write the library's files directly, and leave its `.quiet/` folder alone.

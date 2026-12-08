@@ -585,7 +585,7 @@ pub(crate) fn watch_themes(cx: &mut Context<Workspace>) {
 // ---- the view
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Page { #[default] General, Appearance, Editing, Shortcuts, Sync, Privacy, Agents, Changes, About }
+pub enum Page { #[default] General, Appearance, Editing, Shortcuts, Sync, Privacy, Agents, About }
 
 impl Page {
     fn title(self) -> &'static str {
@@ -597,7 +597,6 @@ impl Page {
             Page::Sync => tr("同步", "Sync"),
             Page::Privacy => tr("网络与隐私", "Network & Privacy"),
             Page::Agents => tr("Agent", "Agent"),
-            Page::Changes => tr("改动记录", "Changes"),
             Page::About => tr("关于", "About"),
         }
     }
@@ -610,16 +609,14 @@ impl Page {
             Page::Sync => "cloud",
             Page::Privacy => "lock",
             Page::Agents => "code",
-            Page::Changes => "restore",
             Page::About => "info",
         }
     }
 }
 
-/// The sidebar list, one evenly spaced run (ten rows need no unlabelled
-/// groups); `None` is 回收站 (its own view, shown with this sidebar). 改动记录 only
-/// once some folder has a history (docs/design/agent-safety-net.md).
-const NAV: [Option<Page>; 10] = [Some(Page::General), Some(Page::Appearance), Some(Page::Editing), Some(Page::Agents), Some(Page::Shortcuts), Some(Page::Sync), Some(Page::Privacy), Some(Page::Changes), None, Some(Page::About)];
+/// The sidebar list, one evenly spaced run (nine rows need no unlabelled
+/// groups); `None` is 回收站 (its own view, shown with this sidebar).
+const NAV: [Option<Page>; 9] = [Some(Page::General), Some(Page::Appearance), Some(Page::Editing), Some(Page::Agents), Some(Page::Shortcuts), Some(Page::Sync), Some(Page::Privacy), None, Some(Page::About)];
 
 // ---- controls (switch on the accent, 30pt buttons, grouped rows)
 
@@ -1675,8 +1672,6 @@ impl Workspace {
         // Coming into 设置 opens a phone's on its list (`show_view`); a page asked for opens on that page.
         if self.view != View::Settings { self.show_view(View::Settings, cx); }
         self.settings_page = page;
-        self.history_look();
-        if page == Page::Changes { self.load_changes(cx); }
         self.settings_index = false;
         self.theme_menu = None;
         self.lang_menu = None;
@@ -1712,7 +1707,7 @@ impl Workspace {
             .child(div().px(px(sb::SB_X)).flex().flex_col().gap(px(sb::ROW_GAP))
                 .child(div().h(px(sb::ROW_H)).flex().items_center().pl(px(4.))
                     .child(div().px(px(4.)).text_size(px(theme::ui_font())).line_height(px(theme::ui_font() + 7.)).font_weight(FontWeight::SEMIBOLD).text_color(Theme::sidebar_section()).child(tr("设置", "Settings"))))
-                .child(crate::design::focus::Roving::new("settings-nav", div().flex().flex_col().gap(px(sb::ROW_GAP)).children(NAV.iter().filter(|p| **p != Some(Page::Changes) || self.timeline.any).map(|p| nav_row(*p, cx)).collect::<Vec<_>>())).picks()))
+                .child(crate::design::focus::Roving::new("settings-nav", div().flex().flex_col().gap(px(sb::ROW_GAP)).children(NAV.iter().map(|p| nav_row(*p, cx)).collect::<Vec<_>>())).picks()))
             .into_any_element()
     }
 
@@ -1802,7 +1797,6 @@ impl Workspace {
             Page::Shortcuts => self.shortcut_settings(cx),
             Page::Sync => self.sync_page(cx),
             Page::Agents => crate::agent_connect::page(cx),
-            Page::Changes => self.changes_page(cx),
             Page::About => self.about_page(cx),
         };
         div().flex_1().min_w_0().h_full().flex().flex_col().bg(Theme::bg_body()).text_color(Theme::text()).font_family(theme::ui_family())

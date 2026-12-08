@@ -40,9 +40,6 @@ pub const HELP: &str = "quiet — read, search, edit and script a Quiet library
   quiet table add|update|delete|import …  rows;  table field|view|new|rename|remove … its shape
   quiet board DOC[#REF]                  a 画板's elements; board add|rm|set|align|group|… 
   quiet history DOC [VERSION]            saved versions, or what changed since one
-  quiet log [DOC]                        the folder's Git history: who changed what, when
-  quiet revert COMMIT                    undo one recorded change (an agent's round)
-  quiet git on|off|always on|off|status  record changes in Git (to see and undo them)
   quiet history save|label|delete|copy DOC …   版本历史's buttons
   quiet restore DOC VERSION              put a document back as it was
   quiet trash [purge NAME…|empty] | quiet untrash NAME…   the trash
@@ -356,31 +353,6 @@ replaced). With VERSION (its name, or 1 for the newest, 2 …): what changed
 from it to now. The rest are 版本历史's buttons: save (保存当前版本, named
 or not), label (重命名; no NAME clears it), delete, copy (另存为副本: a new
 document from that version, \"<title>（<name or time>）\" by default)."),
-    (&["log"], "quiet log [DOC] [--limit N]
-
-The folder's Git history, newest first: each command or script an agent ran
-is one commit, its author the agent (Claude Code, Codex …, 命令行 when the CLI
-runs on its own); the user's own editing in Quiet is \"你\". A folder that is
-already a Git repository shows its own commits too. With DOC: only those that
-changed it. Needs a history: see `quiet help git`."),
-    (&["revert"], "quiet revert COMMIT [--take PATH]… [--dry-run]
-
-Undo one commit from `quiet log` (Quiet's 撤回这次改动): each file it changed
-goes back to how it was before it. A file changed again since is left as it is
-and listed, nothing merged: name it with --take to put it back all the same.
-The undo is a commit of its own, so it can be undone."),
-    (&["git"], "quiet git [status]
-quiet git on|off [--in FOLDER]
-quiet git always on|off
-
-Whether a folder records its changes in Git, so agents' edits can be seen and
-undone (`quiet log`, `quiet revert`). on: make the folder a history (in the
-folder as .git, or on this computer for a folder iCloud, Dropbox, OneDrive or
-Quiet's sync keeps); off: never record it nor ask again. always on: every
-folder an agent edits gets one without asking (Quiet's 总是初始化). A folder
-that is already a Git repository is recorded on refs/quiet/history/… only:
-its branches, index and working tree are left alone. Pictures and files over
-20 MB stay out."),
     (&["restore"], "quiet restore DOC VERSION
 
 DOC put back as it was at VERSION. What it has now is kept as a version

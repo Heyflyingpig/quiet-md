@@ -3642,13 +3642,13 @@ impl Store {
         // an agent's save is remembered by file, so a page open in Quiet names who changed it (`outside_author`)
         #[cfg(not(target_family = "wasm"))]
         if crate::provenance::actor().kind.is_agent() && let Some(rel) = self.index.get(id).map(|m| m.rel.clone()) {
-            crate::git_history::note_writer(&self.library_id(), &rel, &crate::git_history::author_of(&crate::provenance::actor()));
+            crate::provenance::note_writer(&self.library_id(), &rel, &crate::provenance::actor().writer_name());
         }
         // Changed outside since the editor read it (an agent, a script, another app): neither side
         // is written over. The two are merged by block (`merge::merge3`, the read text the base);
         // where both changed the same blocks the editor's stay and a conflict record keeps theirs
         // for the bar (用对方的 / 都保留); the text on disk is kept as a version, as is the base.
-        // The editor takes up the merge from `take_outside_merge`. docs/design/agent-safety-net.md.
+        // The editor takes up the merge from `take_outside_merge`.
         if let Some(meta) = self.merge_outside(id, doc)? { return Ok(meta) }
         if !self.is_markdown(id) { return self.save_now(id, doc) }
         let disk = self.read_doc_text(id)?;
@@ -3683,17 +3683,11 @@ impl Store {
         Ok(Some(meta))
     }
 
-    /// Who changed `id` outside: the author of the folder's latest Git commit of it when that is
-    /// not the user (an agent's round), else 「另一个程序」.
+    /// Who changed `id` outside: the agent that last saved it through the CLI or MCP
+    /// (`provenance::note_writer`), else 「另一个程序」.
     fn outside_author(&self, id: &str) -> String {
         #[cfg(not(target_family = "wasm"))]
-        if let (Some(rel), lib) = (self.index.get(id).map(|m| m.rel.clone()), self.library_id())
-            && !lib.is_empty()
-            && let Ok(Some(h)) = crate::git_history::History::open(&self.top_dir, &lib)
-            && let Ok(log) = h.log(1, Some(&rel))
-            && let Some(c) = log.first().filter(|c| c.author != "你") { return c.author.clone() }
-        #[cfg(not(target_family = "wasm"))]
-        if let Some(rel) = self.index.get(id).map(|m| m.rel.clone()) && let Some(who) = crate::git_history::last_writer(&self.library_id(), &rel) { return who }
+        if let Some(rel) = self.index.get(id).map(|m| m.rel.clone()) && let Some(who) = crate::provenance::last_writer(&self.library_id(), &rel) { return who }
         let _ = id;
         "另一个程序".into()
     }
@@ -5743,7 +5737,7 @@ mod tests {
         assert!(s.refresh_external(&id).unwrap().is_none());
     }
 
-    /// #497 and the agent safety net: a change on disk the editor never took in (made before or
+    /// #497: a change on disk the editor never took in (made before or
     /// while it was edited) is never written over: the two are merged, both kept.
     #[test]
     fn markdown_editor_keeps_a_change_it_never_took_in() {
@@ -5789,6 +5783,57 @@ mod tests {
         assert!(records[0].1.regions[0].theirs.contains("Agent 改的第一段"));
         assert!(s.versions(&id).iter().any(|v| s.version_text(&id, &v.name).is_ok_and(|t| t.contains("Agent 改的第一段"))), "their text is a version too");
         for (f, _) in records { crate::remote::cloud::conflict::resolve(&f).unwrap(); }
+    }
+
+    /// An agent (the CLI, which remembers itself as the file's last writer) changes a page open in
+    /// Quiet. Another paragraph: the save merges it in quietly, no conflict record. The same
+    /// paragraph: a record named after the agent, whose three picks (保留我的 / 用它的 / 都保留)
+    /// each put the file right. None of this needs a Git history.
+    #[test]
+    fn an_agents_change_merges_or_raises_a_bar_named_after_it() {
+        use crate::remote::cloud::conflict::{self, Pick};
+        let lib = Lib::new("outside-agent");
+        let mut s = lib.open();
+        let id = s.create_from(&Document { title: crate::model::RichText::plain("周报"), blocks: vec![crate::model::Block::text("第一段"), crate::model::Block::text("第二段")], ..Default::default() }).unwrap();
+        let path = s.path(&id);
+        let (rel, lib_id) = (s.index[&id].rel.clone(), s.library_id());
+        let agent_writes = |from: &str, to: &str| {
+            let disk = crate::vfs::read_to_string(&path).unwrap().replace(from, to);
+            crate::vfs::write(&path, &disk).unwrap();
+            crate::provenance::note_writer(&lib_id, &rel, "Claude Code");
+        };
+        // another paragraph: merged, no bar
+        let mut editor = s.load_for_edit(&id, false).unwrap();
+        agent_writes("第二段", "Agent 改的第二段");
+        editor.blocks[0] = crate::model::Block::text("我改的第一段");
+        s.save_editor(&id, &editor).unwrap();
+        let text = crate::vfs::read_to_string(&path).unwrap();
+        assert!(text.contains("我改的第一段") && text.contains("Agent 改的第二段"), "{text}");
+        let m = s.take_outside_merge(&id).unwrap();
+        assert_eq!((m.conflicts, m.by.as_str()), (0, "Claude Code"));
+        assert!(conflict::load(&local_data_dir(), s.key(), &rel).is_empty(), "a clean merge leaves no record");
+        // the same paragraph, once for each pick
+        for (round, pick) in [Pick::Mine, Pick::Theirs, Pick::Both].into_iter().enumerate() {
+            let (mine, theirs) = (format!("我第 {round} 次改的第一段"), format!("Agent 第 {round} 次改的第一段"));
+            let mut editor = s.load_for_edit(&id, false).unwrap();
+            let now = editor.blocks[0].text.text.clone();
+            agent_writes(&now, &theirs);
+            editor.blocks[0] = crate::model::Block::text(&mine);
+            s.save_editor(&id, &editor).unwrap();
+            let m = s.take_outside_merge(&id).unwrap();
+            assert_eq!((m.conflicts, m.by.as_str()), (1, "Claude Code"), "{pick:?}");
+            let records = conflict::load(&local_data_dir(), s.key(), &rel);
+            assert_eq!(records.len(), 1);
+            let (file, c) = &records[0];
+            assert!(c.outside && c.theirs_device == "Claude Code");
+            let current = crate::vfs::read(&path).unwrap();
+            // 保留我的 leaves the file as the save wrote it
+            let picked = String::from_utf8(conflict::apply(&current, c, pick).unwrap_or(current)).unwrap();
+            assert_eq!((picked.contains(&mine), picked.contains(&theirs)), match pick { Pick::Mine => (true, false), Pick::Theirs => (false, true), Pick::Both => (true, true) }, "{pick:?}: {picked}");
+            assert!(picked.contains("Agent 改的第二段"), "the clean part stays: {picked}");
+            if pick != Pick::Mine { crate::vfs::write(&path, &picked).unwrap(); assert!(s.refresh_external(&id).unwrap().is_some()); }
+            conflict::resolve(file).unwrap();
+        }
     }
 
     #[test]

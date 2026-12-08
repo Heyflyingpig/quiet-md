@@ -723,7 +723,7 @@ impl Core {
 
     /// Take in a whole revision of the document (written outside the editor, or the merge a save
     /// made with such a change) as one step of the undo history: ⌘Z puts back what was there.
-    /// The caret stays in the block of the same text nearest where it was (docs/design/agent-safety-net.md).
+    /// The caret stays in the block of the same text nearest where it was.
     pub fn take_revision(&mut self, next: Document) {
         if next == self.doc { return }
         let old_units = self.units();

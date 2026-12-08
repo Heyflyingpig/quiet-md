@@ -55,7 +55,6 @@
 - **数据表：** `table`（按视图、条件、排序、分组读，统计，导出 csv/md），`table add|update|delete|import`，字段 `table field …`，视图 `table view …`，多表 `table new|rename|remove`。见下面「数据表」一节。
 - **画板：** `board`，以及 `board add|rm`（Excalidraw 骨架；箭头写两端 id 就能自动连线），`board set`（位置、颜色、透明度、链接）和选中菜单的动作（复制、图层、组合、对齐、分布、翻转、锁定，都走 core 的 `board::actions`）。
 - **撤销和导入：** `history`（含 `save|label|delete|copy`）、`restore`、`trash`（含 `purge`、`empty`）、`untrash`、`import`（文件、整个文件夹、思源笔记）、`settings`（回收站天数、保留版本数）、`assets`（未使用的图片和附件，`clean` 清理）。
-- **Git 历史（Agent 安全网，docs/design/agent-safety-net.md）：** 文件夹开了 Git 历史时，每条写入命令、每次 `quiet run` 在写入后提交一次，作者是 Agent 名（按环境变量认出 Claude Code、Codex 等，认不出写「命令行」）；写入前先把文件夹里没记录的改动以「你」提交。`quiet git on|off|always on|off|status` 开关，`quiet log [DOC]` 看历史，`quiet revert COMMIT` 撤回一次（之后又改过的文件合并保留后来的改动）。没开历史的文件夹照常写入，输出里提示 `quiet git on`。只写 `refs/quiet/history/<库 id>`，不碰用户的分支和暂存区；云盘里的文件夹仓库放本机。
 - **批量：** `quiet batch` 一次提交一串操作，一个失败就都不写。
 - **和应用联动：** `folders`（列出、`add`、`remove` 顶层文件夹）、`open`（在应用里打开文档并定位到块，或打开文件夹页、回收站），`new --open`。见下一节。
 - **脚本：**

@@ -537,8 +537,6 @@ pub struct Workspace {
     pub doc_info: Option<DocInfo>,
     /// 所有评论 (`comments_page.rs`).
     pub comments_page: Option<crate::comments_page::CommentsPage>,
-    /// 改动记录 (`timeline.rs`).
-    pub timeline: crate::timeline::State,
     /// 用邮箱登录 under way (`cloud::ui::email`).
     pub email_login: Option<crate::cloud::ui::email::EmailLogin>,
     /// 版本历史 drawer, open for `HistoryView::id`.
@@ -737,7 +735,7 @@ impl Workspace {
                     }
                     // An attachment another program wrote meanwhile: its card says so.
                     if let Some(ed) = this.editor.clone() { ed.update(cx, |e, cx| e.files_changed(cx)); }
-                    crate::update::check_if_stale(cx); crate::usage::opened(); crate::cloud::Cloud::focused(cx); this.history_maybe_ask(cx); cx.notify();
+                    crate::update::check_if_stale(cx); crate::usage::opened(); crate::cloud::Cloud::focused(cx); cx.notify();
                 }
                 else if !this.store.file_task_busy() { this.cancel_card_drag(cx); this.end_folder_drag(true, cx); this.cancel_shortcut_recording(cx); if !this.tree_writes_pending() { this.flush(cx); } }
             }),
@@ -878,7 +876,6 @@ impl Workspace {
             doc_sub_bounds: Rc::new(Cell::new(None)),
             doc_info: None,
             comments_page: None,
-            timeline: Default::default(),
             email_login: None,
             history: None,
             preview: None,
@@ -991,7 +988,6 @@ impl Workspace {
         self.load_cover = matches!(self.view, View::Default | View::Folder);
         if std::mem::take(&mut self.start_later) && self.current.is_none() && self.view == View::Default { self.open_start(window, cx); }
         self.show_warnings(cx);
-        self.history_maybe_ask(cx);
         cx.notify();
     }
 
@@ -2019,7 +2015,7 @@ impl Workspace {
                 self.status = SaveStatus::Saved;
                 self.unsaved = false;
                 self.sort();
-                self.history_saved(&id, cx);
+                self.take_outside_merge(&id, cx);
             }
             Err(e) => self.status = SaveStatus::Failed(crate::localized_format!("保存失败：{}", "Could not save: {}", crate::settings::diagnostic(&e.to_string()))),
         }
@@ -2652,7 +2648,6 @@ impl Render for Workspace {
         let doc_menu = self.render_doc_menu(window, cx);
         let doc_info = self.render_doc_info(cx);
         let comments_page = self.render_comments_page(window, cx);
-        let history_ask = self.render_history_ask(cx);
         let email_login = self.render_email_login(window, cx);
         let history = self.render_history(cx);
         // The mouse's back / forward side buttons (and on a Mac the system's swipe between pages,
@@ -2677,7 +2672,7 @@ impl Render for Workspace {
             }
         }).absolute().inset_0();
         // a dialog holds the keyboard while open (Esc and ↩ go to it, not to the editor behind)
-        self.dialog_focus.sync(self.export_md.is_some() || self.doc_info.is_some() || self.import_apps.is_some() || self.comments_page.is_some() || self.timeline.ask.is_some(), window, cx);
+        self.dialog_focus.sync(self.export_md.is_some() || self.doc_info.is_some() || self.import_apps.is_some() || self.comments_page.is_some(), window, cx);
         let confirm = self.render_confirm(window, cx);
         let trash_menu = self.render_trash_menu(cx);
         let page_menus = self.render_page_menus(window, cx);
@@ -2979,7 +2974,6 @@ impl Render for Workspace {
             .child(self.tab_drag_watch())
             .children(doc_info)
             .children(comments_page)
-            .children(history_ask)
             .children(email_login)
             .children(trash_menu)
             .children(page_menus)

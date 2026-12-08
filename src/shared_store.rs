@@ -805,7 +805,7 @@ mod tests {
     fn a_page_typed_into_through_both_keeps_everything() { alternate("Note.xml", "<title>Note</title>\n<p>first</p>\n"); }
 
     /// Without `saved` the second library's save of the same DocxXML text finds a file it did not load:
-    /// it merges the two rather than writing over it (docs/design/agent-safety-net.md).
+    /// it merges the two rather than writing over it.
     #[test]
     fn without_following_the_save_the_other_merges() {
         let (mut s, _) = nested("Note.xml", "<title>Note</title>\n<p>first</p>\n");

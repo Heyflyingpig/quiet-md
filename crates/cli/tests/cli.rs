@@ -387,7 +387,7 @@ fn path_prints_the_file_and_takes_it_back() {
 #[test]
 fn every_command_has_help() {
     let lib = library(&[]);
-    for c in ["ls", "find", "outline", "read", "blocks", "links", "path", "check", "new", "mkdir", "insert", "replace", "delete", "move", "set", "rename", "mv", "rm", "table", "board", "history", "restore", "trash", "untrash", "import", "run", "call", "mcp", "guide", "telemetry", "folders", "open", "duplicate", "pin", "replace-text", "tidy-spacing", "settings", "assets", "info", "props", "convert", "export", "batch", "log", "revert", "git"] {
+    for c in ["ls", "find", "outline", "read", "blocks", "links", "path", "check", "new", "mkdir", "insert", "replace", "delete", "move", "set", "rename", "mv", "rm", "table", "board", "history", "restore", "trash", "untrash", "import", "run", "call", "mcp", "guide", "telemetry", "folders", "open", "duplicate", "pin", "replace-text", "tidy-spacing", "settings", "assets", "info", "props", "convert", "export", "batch"] {
         let out = ok(&lib, &["help", c]);
         assert!(out.starts_with(&format!("quiet {c}")), "{c}: {out}");
     }
@@ -968,54 +968,4 @@ fn guide_import_makes_a_folder_of_its_own() {
     assert!(!quiet(&lib, &["guide", "import", "--in", "Quiet Guide"]).status.success());
     assert!(ok(&lib, &["guide"]).contains("# quiet"));
     let _ = std::fs::remove_dir_all(&lib);
-}
-
-#[test]
-fn an_agents_round_is_a_commit_it_can_revert() {
-    let lib = library(&[("Plan", PLAN)]);
-    // The library's own settings (QUIET_MD_HOME): never this computer's.
-    let run = |args: &[&str], env: &[(&str, &str)]| {
-        let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_quiet"));
-        c.env("QUIET_NO_TELEMETRY", "1").env("QUIET_MD_HOME", &lib).env_remove("CLAUDECODE").env_remove("CLAUDE_CODE_ENTRYPOINT").env_remove("QUIET_ACTOR").env_remove("CODEX_SANDBOX").env_remove("CODEX_HOME");
-        for (k, v) in env { c.env(k, v); }
-        let o = c.args(args).output().unwrap();
-        assert!(o.status.success(), "{args:?}: {}", String::from_utf8_lossy(&o.stderr));
-        String::from_utf8_lossy(&o.stdout).to_string()
-    };
-    let js = |args: &[&str]| -> serde_json::Value { serde_json::from_str(&run(&[args, &["--json"]].concat(), &[])).unwrap() };
-    // No history yet: written all the same, with a hint.
-    let first = run(&["insert", "Plan", "--end", "--md", "one"], &[]);
-    assert!(first.contains("not recorded"), "{first}");
-    assert!(!lib.join(".git").exists());
-    run(&["git", "on"], &[]);
-    assert!(lib.join(".git").is_dir());
-    let o = run(&["insert", "Plan", "--end", "--md", "Codex wrote this"], &[("CODEX_SANDBOX", "seatbelt")]);
-    assert!(o.contains("recorded in Git"), "{o}");
-    let log = js(&["log"]);
-    let top = &log.as_array().unwrap()[0];
-    assert_eq!(top["author"], "Codex");
-    assert_eq!(top["files"][0]["path"], "Plan.xml");
-    let commit = top["commit"].as_str().unwrap().to_string();
-    let dry = js(&["revert", &commit, "--dry-run"]);
-    assert_eq!(dry["would_revert"][0], "Plan.xml");
-    assert!(run(&["read", "Plan"], &[]).contains("Codex wrote this"));
-    let r = js(&["revert", &commit]);
-    assert_eq!(r["restored"][0], "Plan.xml");
-    let text = run(&["read", "Plan"], &[]);
-    assert!(!text.contains("Codex wrote this") && text.contains("one"), "{text}");
-    assert!(js(&["log", "--limit", "1"])[0]["reverts"].as_str().unwrap().starts_with(&commit));
-    // A new document is recorded too, and a file changed again since a commit is left for the user.
-    let made = run(&["new", "Ideas", "--md", "first idea"], &[("QUIET_ACTOR", "Gemini CLI")]);
-    assert!(made.contains("recorded in Git"), "{made}");
-    let log = js(&["log", "--limit", "1"]);
-    assert_eq!((log[0]["author"].as_str(), log[0]["files"][0]["path"].as_str()), (Some("Gemini CLI"), Some("Ideas.xml")));
-    let ideas = log[0]["commit"].as_str().unwrap().to_string();
-    run(&["insert", "Ideas", "--end", "--md", "mine"], &[]);
-    let r = js(&["revert", &ideas]);
-    assert_eq!(r["conflicts"][0], "Ideas.xml");
-    assert!(run(&["read", "Ideas"], &[]).contains("mine"));
-    // off: not recorded, and not asked again.
-    run(&["git", "off"], &[]);
-    let out = run(&["insert", "Plan", "--end", "--md", "two"], &[]);
-    assert!(!out.contains("recorded in Git") && !out.contains("not recorded"), "{out}");
 }

@@ -10,7 +10,6 @@ mod boards;
 mod comments;
 mod entries;
 mod fail;
-mod git;
 mod help;
 mod js;
 mod library;
@@ -528,7 +527,8 @@ fn main() {
     if raw.first().map(String::as_str) == Some("__send-usage") { std::process::exit(usage::send()); }
     if raw.first().map(String::as_str) == Some("mcp") { usage::count("mcp", true); std::process::exit(mcp::serve(raw[1..].to_vec())); }
     let name = usage::name(&raw);
-    // Who writes (the Git history's author): a script, or the CLI in whichever agent runs it.
+    // Who writes: a script, or the CLI in whichever agent runs it (a page open in Quiet whose save
+    // merges this change names it).
     let kind = if raw.first().map(String::as_str) == Some("run") { fdl_core::provenance::ActorKind::Script } else { fdl_core::provenance::ActorKind::Cli };
     fdl_core::provenance::set_actor(fdl_core::provenance::Actor::cli(kind));
     let mut out = String::new();
@@ -570,16 +570,6 @@ pub fn execute(raw: Vec<String>, mut input: Input, out: &mut String) -> R<()> {
     let dry = a.has("dry-run");
     let mut s = Session::open(a.get("library"))?;
     if cmd == "open" { return app_control::open(&mut s, &a, out); }
-    // A folder's Git history (docs/design/agent-safety-net.md).
-    if matches!(cmd.as_str(), "git" | "log" | "revert") {
-        let v = match cmd.as_str() {
-            "git" => git::git(&mut s, &a.pos, a.get("in"))?,
-            "log" => git::log(&mut s, a.pos.first().map(String::as_str), a.get("limit").and_then(|n| n.parse().ok()).unwrap_or(20))?,
-            _ => { let take: Vec<String> = a.all("take").to_vec(); git::revert(&mut s, a.nth(0, "a commit (from `quiet log`)")?, &take, dry)? }
-        };
-        *out += &if json_out { format!("{v}\n") } else { output::git(&cmd, &v) };
-        return Ok(());
-    }
     if cmd == "run" {
         let code = match (a.get("code"), a.pos.first().map(String::as_str)) {
             (Some(c), _) => c.to_string(),
@@ -592,7 +582,7 @@ pub fn execute(raw: Vec<String>, mut input: Input, out: &mut String) -> R<()> {
         r?;
         if s.changed() {
             let report = s.commit(dry)?;
-            if json_out { *out += &format!("{}\n", json!({ "committed": !dry, "changes": report, "history": s.history })); } else { *out += &output::report(&report, dry); *out += &output::history(&s.history); }
+            if json_out { *out += &format!("{}\n", json!({ "committed": !dry, "changes": report })); } else { *out += &output::report(&report, dry); }
         }
         return Ok(());
     }
@@ -610,8 +600,7 @@ pub fn execute(raw: Vec<String>, mut input: Input, out: &mut String) -> R<()> {
             if !v.is_object() { v = json!({ "results": v }); }
             v["changes"] = report;
             v["committed"] = json!(!dry);
-            if !s.history.is_empty() { v["history"] = json!(s.history); }
-        } else { *out += &output::report(&report, dry); *out += &output::history(&s.history); }
+        } else { *out += &output::report(&report, dry); }
     }
     if json_out { *out += &format!("{v}\n"); }
     // `new … --open`: written, then shown in Quiet, as 新建 there opens what it made.
