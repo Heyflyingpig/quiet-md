@@ -126,7 +126,7 @@ impl Workspace {
                     Ok(r) if r.writes.is_empty() => w.show_toast_kind(ToastKind::Info, crate::settings::tr("文件已经是撤回后的样子", "The files already read as they did before"), cx),
                     Ok(_) => {
                         w.close_history(cx);
-                        let msg = if round { crate::localized_format!("已撤回 {} 的这一轮", "Undid {}’s round", who) } else { crate::settings::tr("已撤回这次改动", "Undid this change").to_string() };
+                        let msg = if round { crate::localized_format!("已撤回{}的这一轮", "Undid {}’s round", crate::history::spaced(&who)) } else { crate::settings::tr("已撤回这次改动", "Undid this change").to_string() };
                         w.show_toast_kind(ToastKind::Success, &msg, cx);
                     }
                 }
@@ -253,7 +253,7 @@ impl Workspace {
                     .child(div().text_size(px(12.)).line_height(px(18.)).text_color(Theme::danger()).child(e))
                     .when(h.blocked.is_some(), |d| d.child(div().text_size(px(12.)).line_height(px(18.)).text_color(Theme::text_caption())
                         .child(crate::settings::tr("之后对这几段的修改会丢掉，历史里还能找回", "Later edits to these blocks are dropped; they stay in the history"))))
-                    .when(h.blocked.is_some(), |d| d.child(div().child(Button::outline("history-undo-anyway").sized(ButtonSize::Tool).label(crate::settings::tr("仍然撤回", "Undo anyway"))
+                    .when(h.blocked.is_some(), |d| d.child(div().flex().child(Button::outline("history-undo-anyway").sized(ButtonSize::Tool).label(crate::settings::tr("仍然撤回", "Undo anyway"))
                         .on_click(cx.listener(|w, _, window, cx| {
                             let Some((round, _)) = w.history.as_mut().and_then(|h| h.blocked.take()) else { return };
                             w.undo_folder_change(round, true, window, cx)
