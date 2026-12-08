@@ -339,18 +339,18 @@ describe("managing space", () => {
     expect((await list("view=history")).items.map((i: any) => i.path)).toEqual(["t.sqlite"]);
     await drain(user, gcDone);
     const sha = (x: string) => objectSha("blob", enc.encode(x));
-    expect(await r2Keys(`u/${user}/o/${await sha(pic)}`)).toHaveLength(0);
-    expect(await r2Keys(`u/${user}/o/${await sha("doc")}`)).toHaveLength(0);
-    expect(await r2Keys(`u/${user}/o/${await sha("table")}`)).toHaveLength(1);
-    expect(await r2Keys(`u/${user}/o/${await sha("doc, edited")}`)).toHaveLength(1);
+    expect(await held(user, await sha(pic))).toHaveLength(0);
+    expect(await held(user, await sha("doc"))).toHaveLength(0);
+    expect(await held(user, await sha("table"))).toHaveLength(1);
+    expect(await held(user, await sha("doc, edited"))).toHaveLength(1);
     // The commits stay: only those versions were passed over.
     expect(((await (await call(t, "GET", `/v1/libraries/${lib}/log`)).json()) as any).commits).toHaveLength(2);
     // .quiet's own history, as one.
     sp = (await (await call(t, "POST", `/v1/libraries/${lib}/history/clear`, { internal: true })).json()) as any;
     expect(sp.libraries[0].history_internal).toEqual({ bytes: 0, files: 0 });
     await drain(user, gcDone);
-    expect(await r2Keys(`u/${user}/o/${await sha("{\"v\":0}")}`)).toHaveLength(0);
-    expect(await r2Keys(`u/${user}/o/${await sha("{}")}`)).toHaveLength(1);
+    expect(await held(user, await sha("{\"v\":0}"))).toHaveLength(0);
+    expect(await held(user, await sha("{}"))).toHaveLength(1);
     expect((await call(t, "POST", `/v1/libraries/${lib}/history/clear`, { paths: "a.md" })).status).toBe(400);
   });
 
@@ -382,9 +382,9 @@ describe("managing space", () => {
     expect(((await (await call(t, "GET", `/v1/libraries/${lib}/log`)).json()) as any).commits.map((c: any) => c.commit)).toEqual([c3, c2]);
     await drain(user, gcDone);
     const sha = (x: string) => objectSha("blob", enc.encode(x));
-    expect(await r2Keys(`u/${user}/o/${await sha("v1")}`)).toHaveLength(0);
-    expect(await r2Keys(`u/${user}/o/${await sha("old file")}`)).toHaveLength(0);
-    expect(await r2Keys(`u/${user}/o/${await sha("v2")}`)).toHaveLength(1);
+    expect(await held(user, await sha("v1"))).toHaveLength(0);
+    expect(await held(user, await sha("old file"))).toHaveLength(0);
+    expect(await held(user, await sha("v2"))).toHaveLength(1);
     // keep.md's only row came with c1: it stays (c2 still has it), the rest of c1's go.
     const left = (await E.DB.prepare("SELECT path, seq FROM file_versions WHERE library_id = ? ORDER BY path, seq").bind(lib).all()).results.map((r: any) => `${r.path}@${r.seq}`);
     expect(left).toEqual(["a.md@2", "a.md@3", "keep.md@1"]);
