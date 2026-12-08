@@ -163,6 +163,43 @@ mod tests {
         assert_eq!(ranges_for(&l, text, all, 2..6), [(px(0.), px(10.)), (px(20.), px(40.))]);
     }
 
+    /// A right-to-left title keeps its word order as one line (the sidebar, tabs, the path
+    /// above a page: #597, where Windows drew the second word first). One run, and a run
+    /// per word (each set a hair larger, as a run after another is); Arabic, Hebrew, and
+    /// Chinese before Arabic. Windows has the same check in `gpui_windows`.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn rtl_titles_keep_their_word_order() {
+        use gpui::{FontRun, PlatformTextSystem};
+        let fonts = gpui_apple::AppleTextSystem::new();
+        let mut bad = vec![];
+        for family in [".SystemUIFont", "PingFang SC", "Menlo"] {
+            let font_id = fonts.font_id(&gpui::font(family)).unwrap();
+            // (text, two of its words from left to right on screen)
+            for (text, words) in [
+                ("الاولى الثانية", ["الثانية", "الاولى"]),
+                ("שלום עולם", ["עולם", "שלום"]),
+                ("笔记 الاولى الثانية", ["笔记", "الثانية"]),
+                ("笔记 الاولى الثانية", ["الثانية", "الاولى"]),
+                ("الاولى 笔记", ["笔记", "الاولى"]),
+            ] {
+                let spaces: Vec<usize> = text.char_indices().filter(|(_, c)| *c == ' ').flat_map(|(i, _)| [i, i + 1]).collect();
+                for cuts in [vec![], spaces] {
+                    let mut at = 0;
+                    let runs: Vec<FontRun> = cuts.iter().copied().chain([text.len()]).map(|e| { let r = FontRun { font_id, len: e - at }; at = e; r }).collect();
+                    let l = fonts.layout_line(text, px(14.), &runs);
+                    let x: Vec<f32> = words.iter().map(|w| {
+                        let start = text.find(w).unwrap();
+                        let xs: Vec<f32> = l.runs.iter().flat_map(|r| r.glyphs.iter()).filter(|g| (start..start + w.len()).contains(&g.index)).map(|g| f32::from(g.position.x)).collect();
+                        xs.iter().sum::<f32>() / xs.len().max(1) as f32
+                    }).collect();
+                    if x[0] >= x[1] { bad.push(format!("{family} {text:?} cuts {cuts:?}: {words:?} at {x:?}")); }
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{bad:#?}");
+    }
+
     #[test]
     fn row_span_limits_the_clusters() {
         // Two rows of a wrapped right-to-left line, laid end to end.
