@@ -101,6 +101,19 @@ pub fn batch() -> String {
 
 fn under(key: &str, dir: &str) -> bool { key == dir || key.strip_prefix(dir).is_some_and(|r| r.starts_with('/')) }
 
+/// The keys at `dir` or under it, found by range (keys are sorted), not by a walk of them all.
+fn keys_under(notes: &Notes, dir: &str) -> Vec<String> {
+    notes.range::<str, _>((std::ops::Bound::Included(dir), std::ops::Bound::Unbounded)).take_while(|(k, _)| k.starts_with(dir)).filter(|(k, _)| under(k, dir)).map(|(k, _)| k.clone()).collect()
+}
+
+/// Whether Quiet's own saves `ops` change `notes` (they only mark or take away notes).
+pub fn affects(notes: &Notes, ops: &[(Op2, u64)]) -> bool {
+    ops.iter().any(|(op, _)| match op {
+        Op2::Write(p) => notes.get(p).is_some_and(|n| !n.yours || n.gone),
+        Op2::Remove(p) | Op2::Rename(p, _) => !keys_under(notes, p).is_empty(),
+    })
+}
+
 /// `ops` applied to `notes`: `who` (with `batch`) for an agent, None for Quiet's own saves.
 pub fn apply(notes: &mut Notes, ops: &[(Op2, u64)], who: Option<(&str, &str)>) {
     let note = |t: u64, gone: bool| who.map(|(by, batch)| Note { by: by.to_string(), batch: batch.to_string(), t, gone, yours: false });
@@ -108,20 +121,28 @@ pub fn apply(notes: &mut Notes, ops: &[(Op2, u64)], who: Option<(&str, &str)>) {
         match op {
             Op2::Write(p) => match note(*t, false) { Some(n) => { notes.insert(p.clone(), n); } None => if let Some(n) = notes.get_mut(p) { n.yours = true; n.gone = false } },
             Op2::Remove(p) => {
-                notes.retain(|k, _| !under(k, p));
+                for k in keys_under(notes, p) { notes.remove(&k); }
                 if let Some(n) = note(*t, true) { notes.insert(p.clone(), n); }
             }
             Op2::Rename(a, b) => {
                 // What was noted under the old place moves along.
-                let moved: Vec<(String, Note)> = notes.iter().filter(|(k, _)| under(k, a)).map(|(k, n)| (format!("{b}{}", &k[a.len()..]), n.clone())).collect();
-                notes.retain(|k, _| !under(k, a));
-                notes.extend(moved);
+                for k in keys_under(notes, a) { if let Some(n) = notes.remove(&k) { notes.insert(format!("{b}{}", &k[a.len()..]), n); } }
                 if let Some(n) = note(*t, false) { notes.insert(b.clone(), n); }
                 if let Some(n) = note(*t, true) { notes.insert(a.clone(), n); }
             }
         }
     }
-    while notes.len() > MAX { let Some(k) = notes.iter().min_by_key(|(_, n)| n.t).map(|(k, _)| k.clone()) else { break }; notes.remove(&k); }
+    trim(notes);
+}
+
+/// Past `MAX`, the oldest go: picked in one pass (not a search for each), taken away together.
+fn trim(notes: &mut Notes) {
+    let over = notes.len().saturating_sub(MAX);
+    if over == 0 { return }
+    let mut by_time: Vec<(u64, &String)> = notes.iter().map(|(k, n)| (n.t, k)).collect();
+    by_time.select_nth_unstable(over - 1);
+    let old: Vec<String> = by_time[..over].iter().map(|(_, k)| (*k).clone()).collect();
+    for k in old { notes.remove(&k); }
 }
 
 /// An `Op` relative to its library (a rename into or out of it is a write or a removal).
@@ -144,15 +165,39 @@ fn relative(dir: &Path, op: &Op) -> Option<Op2> {
 #[cfg(not(target_family = "wasm"))]
 fn file(library: &str) -> PathBuf { crate::store::local_data_dir().join("writers").join(format!("{library}.json")) }
 
+/// The notes last read or written, by library, with the file's time and size then:
+/// read again only when another process (an agent's `quiet`) has written it since.
 #[cfg(not(target_family = "wasm"))]
-pub fn load(library: &str) -> Notes { crate::vfs::read(file(library)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default() }
+type Cached = std::collections::HashMap<String, (Option<(std::time::SystemTime, u64)>, std::sync::Arc<Notes>)>;
+#[cfg(not(target_family = "wasm"))]
+static CACHE: Mutex<Option<Cached>> = Mutex::new(None);
 
 #[cfg(not(target_family = "wasm"))]
-fn save(library: &str, notes: &Notes) {
+fn stamp(path: &Path) -> Option<(std::time::SystemTime, u64)> { let m = std::fs::metadata(path).ok()?; Some((m.modified().ok()?, m.len())) }
+
+/// `library`'s notes, from memory unless the file changed.
+#[cfg(not(target_family = "wasm"))]
+pub fn notes(library: &str) -> std::sync::Arc<Notes> {
     let path = file(library);
-    if notes.is_empty() { let _ = std::fs::remove_file(&path); return }
-    if let Some(d) = path.parent() { let _ = std::fs::create_dir_all(d); }
-    if let Ok(b) = serde_json::to_vec(notes) { let _ = unrecorded(|| crate::store::write_atomic(&path, &b)); }
+    let st = stamp(&path);
+    if let Some((s, n)) = CACHE.lock().unwrap().as_ref().and_then(|c| c.get(library)) && *s == st { return n.clone() }
+    let n: std::sync::Arc<Notes> = std::sync::Arc::new(st.and_then(|_| crate::vfs::read(&path).ok()).and_then(|b| serde_json::from_slice::<Notes>(&b).ok()).unwrap_or_default());
+    CACHE.lock().unwrap().get_or_insert_default().insert(library.to_string(), (st, n.clone()));
+    n
+}
+
+#[cfg(not(target_family = "wasm"))]
+pub fn load(library: &str) -> Notes { (*notes(library)).clone() }
+
+#[cfg(not(target_family = "wasm"))]
+fn save(library: &str, notes: Notes) {
+    let path = file(library);
+    if notes.is_empty() { let _ = std::fs::remove_file(&path); } else {
+        if let Some(d) = path.parent() { let _ = std::fs::create_dir_all(d); }
+        let Ok(b) = serde_json::to_vec(&notes) else { return };
+        if unrecorded(|| crate::store::write_atomic(&path, &b)).is_err() { return }
+    }
+    CACHE.lock().unwrap().get_or_insert_default().insert(library.to_string(), (stamp(&path), std::sync::Arc::new(notes)));
 }
 
 /// Keep what `dir`'s writes since the last flush say, as the current actor's.
@@ -173,13 +218,13 @@ pub fn flush(dir: &Path) {
     match actor.kind {
         crate::provenance::ActorKind::Sync | crate::provenance::ActorKind::External => {}
         _ => {
-            // Quiet's own saves only take notes away: nothing to read when there are none.
-            if who.is_none() && !file(&library).exists() { return }
-            let mut notes = load(&library);
-            let before = notes.clone();
+            // Quiet's own saves only mark or take away notes: most touch none, and nothing is copied or written then.
+            let held = notes(&library);
+            if who.is_none() && !affects(&held, &ops) { return }
+            let mut n = (*held).clone();
             let b = batch();
-            apply(&mut notes, &ops, who.as_deref().map(|w| (w, b.as_str())));
-            if notes != before { save(&library, &notes) }
+            apply(&mut n, &ops, who.as_deref().map(|w| (w, b.as_str())));
+            save(&library, n)
         }
     }
 }
@@ -191,12 +236,12 @@ pub fn flush(_dir: &Path) {}
 pub fn note(library: &str, rel: &str, by: &str) {
     let mut notes = load(library);
     apply(&mut notes, &[(Op2::Write(rel.to_string()), now_ms())], Some((by, "")));
-    save(library, &notes);
+    save(library, notes);
 }
 
 /// Who last wrote `rel` as an agent, if it is noted (and not saved in Quiet since).
 #[cfg(not(target_family = "wasm"))]
-pub fn last_writer(library: &str, rel: &str) -> Option<String> { load(library).get(rel).filter(|n| !n.gone && !n.yours).map(|n| n.by.clone()) }
+pub fn last_writer(library: &str, rel: &str) -> Option<String> { notes(library).get(rel).filter(|n| !n.gone && !n.yours).map(|n| n.by.clone()) }
 
 /// The note that covers `path`: its own, or a folder's it was moved in with.
 pub fn note_for<'a>(notes: &'a Notes, path: &str) -> Option<&'a Note> {
@@ -247,7 +292,7 @@ pub fn library_of(dir: &Path) -> Option<String> {
 #[cfg(not(target_family = "wasm"))]
 pub fn trailer_for(dir: &Path, paths: &[String]) -> String {
     flush(dir);
-    library_of(dir).map(|l| trailer(&load(&l), paths)).unwrap_or_default()
+    library_of(dir).map(|l| trailer(&notes(&l), paths)).unwrap_or_default()
 }
 #[cfg(target_family = "wasm")]
 pub fn trailer_for(_dir: &Path, _paths: &[String]) -> String { String::new() }
@@ -259,7 +304,7 @@ pub fn committed(dir: &Path, paths: &[String], since: u64) {
     let mut notes = load(&l);
     let before = notes.len();
     forget(&mut notes, paths, since);
-    if notes.len() != before { save(&l, &notes) }
+    if notes.len() != before { save(&l, notes) }
 }
 #[cfg(target_family = "wasm")]
 pub fn committed(_dir: &Path, _paths: &[String], _since: u64) {}
