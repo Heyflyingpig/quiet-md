@@ -105,6 +105,41 @@ fn latency_of_an_edit_reaching_another_device() {
     for d in [&ra, &rb] { let _ = std::fs::remove_dir_all(d); }
 }
 
+/// What a commit costs the server in rows: `QUIET_ROWS_COMMITS` (default 60) one-file edits from
+/// one device, a second apart, their start and end printed in UTC to read the staging namespaces'
+/// and D1's `rowsWritten` for those minutes from Cloudflare's GraphQL analytics (history-and-sync.md §1.3).
+#[test]
+#[ignore]
+fn rows_written_per_commit() {
+    let base = local::api_base();
+    assert!(base.contains("staging"), "set QUIET_CLOUD_API to staging");
+    let secret = std::env::var("QUIET_CLOUD_TEST_SECRET").expect("QUIET_CLOUD_TEST_SECRET");
+    let n: usize = std::env::var("QUIET_ROWS_COMMITS").ok().and_then(|s| s.parse().ok()).unwrap_or(60);
+    let email = format!("rows-{}@test.quiet.md", &uuid::Uuid::new_v4().simple().to_string()[..12]);
+    let a = Home::at(&temp("rows"), &base);
+    let http = local::http_for(&base, None);
+    let ua = local::sign_in(&a, http.clone(), &format!("test:{secret}:{email}"), "cli").unwrap();
+    let ra = temp("frows");
+    for i in 0..30 { std::fs::write(ra.join(format!("n{i}.md")), format!("# {i}\n\nv0\n")).unwrap(); }
+    let la = local::turn_on(&a, &a.api(http.clone(), "cli"), "k", &ra, "Rows", None).unwrap();
+    let run = Run { home: &a, http: http.clone(), token: a.token().unwrap(), user: ua.id, device: a.device().unwrap(), stop: None, app: "0.0.0/e2e".into() };
+    local::sync_folder(&run, &la, &|| false, &|_, _, _, _| {}).unwrap();
+    std::thread::sleep(Duration::from_secs(61 - (now_secs() % 60)));
+    eprintln!("start {}", now_secs());
+    for i in 1..=n {
+        std::fs::write(ra.join("n3.md"), format!("# 3\n\nv{i}\n")).unwrap();
+        let (_, out) = local::sync_edit(&run, &la, &|| false, &|_, _, _, _| {}).unwrap();
+        assert!(out.commit.is_some());
+        std::thread::sleep(Duration::from_millis(700));
+    }
+    eprintln!("end {} ({n} commits)", now_secs());
+    std::thread::sleep(Duration::from_secs(61 - (now_secs() % 60)));
+    local::sign_out(&a, http, "cli").unwrap();
+    let _ = std::fs::remove_dir_all(&ra);
+}
+
+fn now_secs() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() }
+
 /// Sign in with Apple against staging: the service takes the test token as an identity token,
 /// with the raw nonce (and no authorization code), and the account it makes is then deleted.
 /// Needs staging open to new accounts (`SIGNUP=open`): in a closed beta the service refuses it.
