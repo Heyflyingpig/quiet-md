@@ -36,10 +36,20 @@ fn http_for(base: &str) -> std::sync::Arc<dyn fdl_core::remote::Http + Send + Sy
 
 /// A Cloudflare API token: piped in (`--token-stdin`), else `CLOUDFLARE_API_TOKEN`.
 fn cf_token(a: &Args) -> R<String> {
-    let t = if a.has("token-stdin") { read_stdin("a Cloudflare API token")? } else { std::env::var("CLOUDFLARE_API_TOKEN").unwrap_or_default() };
+    let t = if a.has("wrangler") { wrangler_token()? } else if a.has("token-stdin") { read_stdin("a Cloudflare API token")? } else { std::env::var("CLOUDFLARE_API_TOKEN").unwrap_or_default() };
     let t = t.trim().to_string();
     if t.is_empty() { return Err(fail("usage", "this needs a Cloudflare API token").hint(format!("make one at {} and pipe it in with --token-stdin, or set CLOUDFLARE_API_TOKEN", deploy::token_page()))) }
     Ok(t)
+}
+
+/// The token `wrangler login` keeps (`wrangler auth token --json`: `{"type":"oauth","token":…}`), so an
+/// agent deploying for someone has them click Allow once instead of making a token; never printed.
+fn wrangler_token() -> R<String> {
+    let npx = if cfg!(windows) { "npx.cmd" } else { "npx" };
+    let out = std::process::Command::new(npx).args(["-y", "wrangler@4", "auth", "token", "--json"]).stderr(std::process::Stdio::inherit()).output()
+        .map_err(|e| fail("usage", format!("couldn't run wrangler: {e}")).hint("--wrangler needs Node.js (npx); or make a token and use --token-stdin"))?;
+    let token = serde_json::from_slice::<serde_json::Value>(&out.stdout).ok().and_then(|v| v.get("token").and_then(|t| t.as_str()).map(str::to_string)).filter(|t| !t.is_empty());
+    token.ok_or_else(|| fail("usage", "wrangler has no Cloudflare sign-in").hint("run `npx wrangler login` and choose Allow in the browser, then try again"))
 }
 
 fn read_stdin(what: &str) -> R<String> {
