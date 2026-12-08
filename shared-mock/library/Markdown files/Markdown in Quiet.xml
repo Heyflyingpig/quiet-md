@@ -11,7 +11,7 @@
 <table><colgroup><col width="230"/><col width="460"/></colgroup><thead><tr><th><p>What</p></th><th><p>Where it comes from</p></th></tr></thead><tbody>
 <tr><td><p>Headings, lists, quotes, code blocks, links, images, bold and italic</p></td><td><p>Standard Markdown (CommonMark)</p></td></tr>
 <tr><td><p>Tables, task lists, strikethrough</p></td><td><p>GFM, the extensions GitHub made common</p></td></tr>
-<tr><td><p>Front matter</p></td><td><p>A convention: a YAML block between <code>---</code> lines at the top. Quiet keeps it exactly as it was and does not show it on the page.</p></td></tr>
+<tr><td><p>Front matter</p></td><td><p>A convention: a YAML block between <code>---</code> lines at the top. Quiet shows it as properties under the title, to edit, add or remove, and keeps what you don't change exactly as it was.</p></td></tr>
 <tr><td><p>Equations</p></td><td><p>A convention: LaTeX between <code>$</code> or <code>$$</code></p></td></tr>
 <tr><td><p>Mermaid diagrams</p></td><td><p>A convention: a code block whose language is <code>mermaid</code>. Quiet draws it as a diagram, as GitHub and Obsidian do; in the file it is still a standard code block, and an editor that does not draw Mermaid shows the code.</p></td></tr>
 </tbody></table>
