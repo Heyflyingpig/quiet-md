@@ -922,6 +922,7 @@ pub(crate) fn spaced(name: &str) -> String {
 /// `who` (as `history_ops::who_of` words it) for a commit this computer made: without the device,
 /// which every row would repeat; 你 when the device was all it said. By name as well as id: a cloud
 /// session kept apart (`QUIET_CLOUD_HOME`) has an id of its own on the same computer.
+#[cfg(not(target_family = "wasm"))]
 pub(crate) fn here(c: &fdl_core::git_export::Commit, who: String) -> String {
     let d = fdl_core::store::device();
     if c.device != d.id && c.device_name != d.label() { return who }
