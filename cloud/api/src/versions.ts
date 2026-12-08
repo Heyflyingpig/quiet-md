@@ -100,6 +100,16 @@ export function space(sql: SqlStorage, cuts: { b: number; r: number }[]): Omit<L
   };
 }
 
+/** The figures of a folder whose Durable Object holds nothing (removed for good, or not this account's). */
+export function none(): Omit<LibrarySpace, "id" | "name" | "deleted"> {
+  const zero = (): Amount => ({ bytes: 0, files: 0 });
+  return {
+    current: zero(), kinds: { documents: zero(), attachments: zero(), trash: zero(), other: zero() }, history: zero(), largest: [], largest_history: [],
+    types: { documents: zero(), pictures: zero(), files: zero(), tables: zero(), internal: zero(), trash: zero() }, history_deleted: zero(), history_internal: zero(),
+    history_age: { d7: 0, d30: 0, d90: 0 }, duplicates: { groups: 0, files: 0, bytes: 0 },
+  };
+}
+
 const VIEWS: SpaceView[] = ["files", "history", "duplicates"];
 const TYPES: SpaceType[] = ["all", "documents", "pictures", "files", "tables"];
 const SORTS: SpaceSort[] = ["size", "name", "time", "versions"];

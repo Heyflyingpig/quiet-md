@@ -403,6 +403,11 @@ describe("managing space", () => {
     let sp = (await (await call(t, "GET", "/v1/me/space")).json()) as any;
     expect(sp.deleted.map((l: any) => [l.id, l.current.bytes])).toEqual([[lib, 4000]]);
     await inDO(accountStub(user), (o) => o.sql.exec("UPDATE objects SET created = created - ?", 11 * 60_000));
+    // Its Durable Object emptied before its row goes (the drop under way): the space page still answers, the folder at nothing.
+    await libraryStub(lib).purge(user);
+    const r = await call(t, "GET", "/v1/me/space");
+    expect(r.status).toBe(200);
+    expect(((await r.json()) as any).deleted.map((l: any) => [l.id, l.current.bytes])).toEqual([[lib, 0]]);
     expect((await call(t, "POST", `/v1/libraries/${lib}/purge`)).status).toBe(200);
     await drain(user, noJob("drop"));
     await drain(user, gcDone);

@@ -239,14 +239,16 @@ export class Library extends DurableObject<Env> {
 
   /** 云端空间's figures for this folder; for one deleted (`deleted`), no figures for clearing by age. */
   async space(lib: string, user: string, deleted: boolean) {
+    if (this.gone) return versions.none();
     await this.ready(lib);
-    if (!this.owns(user)) return versions.space(this.sql, []);
+    if (!this.owns(user)) return versions.none();
     const t = Date.now();
     return versions.space(this.sql, deleted ? [] : this.cuts([t - 7 * DAY, t - 30 * DAY, t - 90 * DAY]));
   }
 
   /** 云端空间's list of this folder's files, history or duplicates. */
   async files(lib: string, user: string, q: Record<string, string | null>) {
+    if (this.gone) return { total: 0, items: [] };
     await this.ready(lib);
     if (!this.owns(user)) return { total: 0, items: [] };
     return versions.files(this.sql, q);
