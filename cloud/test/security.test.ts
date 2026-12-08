@@ -231,6 +231,21 @@ describe("sessions per device", () => {
     m.ws.close();
   });
 
+  it("moves a device's last use on as it syncs, not once an hour", async () => {
+    const cli = await signIn("last-seen@example.com");
+    const lib = await newLibrary(cli);
+    const user = "(SELECT id FROM users WHERE email = 'last-seen@example.com')";
+    const seen = async () => (await E.DB.prepare(`SELECT last_seen FROM sessions WHERE user_id = ${user}`).first<any>()).last_seen as number;
+    // Two minutes since it was last seen: the next request (a sync's) says so.
+    await E.DB.prepare(`UPDATE sessions SET last_seen = last_seen - 120000 WHERE user_id = ${user}`).run();
+    expect(Date.now() - await seen()).toBeGreaterThan(110_000);
+    expect((await call(cli, "GET", `/v1/libraries/${lib}/head`)).status).toBe(200);
+    await eventually(seen, (t) => Date.now() - t < 30_000);
+    // And the device list shows it.
+    const listed = ((await (await call(cli, "GET", "/v1/sessions")).json() as any).sessions as any[])[0].last_seen as number;
+    expect(Date.now() - listed).toBeLessThan(30_000);
+  });
+
   it("doesn't let another account end a session it knows the id of", async () => {
     const mine = await signIn("victim-dev@example.com"), theirs = await signIn("other-dev@example.com");
     const id = ((await (await call(mine, "GET", "/v1/sessions")).json() as any).sessions as any[])[0].id;

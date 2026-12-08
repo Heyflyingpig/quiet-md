@@ -100,7 +100,7 @@ Importar desde otra app… (en el menú Archivo) busca en el ordenador tus bibli
 - [ ] Diagramas Mermaid (en curso)
 - [ ] Móviles: iPhone, iPad y Android (en curso)
 - [ ] Sincronización entre dispositivos (en curso)
-- [ ] Propiedades de documento
+- [x] Propiedades de documento
 - [ ] Recortes web
 
 ## Descarga
@@ -171,6 +171,13 @@ Si usas WeChat, escanea el código de abajo para unirte a nuestro grupo de usuar
 
 ## Novedades recientes
 
+- **0.2.4** (8 dic): pestañas y paneles divididos, comentarios, corrector ortográfico, una fila de información del documento, propiedades en Markdown y una vista en mosaico para las imágenes; la primera sincronización es varias veces más rápida, se puede iniciar sesión con un código por correo o con Apple, y muchas correcciones de sincronización.
+  - **Pestañas y paneles divididos**: ⌘T abre una pestaña, ⌘W la cierra, ⇧⌘T vuelve a abrirla; arrastra una pestaña o una página de la barra lateral al borde de un panel para dividirlo en horizontal o vertical; ⌘-clic o clic central abre una pestaña detrás. El + de la cabecera abre el menú Nuevo, y el modo Máquina de escribir pasa a ⌃⌘T.
+  - **Comentarios**: sobre texto, un bloque o la página entera (⌘⌥M), en una columna junto al texto; responde, reacciona, menciona con @ y resuelve; los Comentarios de una carpeta los reúnen todos. Los archivos Markdown quedan como estaban, y los comentarios se sincronizan.
+  - **Sincronización**: 1.000 notas suben en unos 20 s en vez de 70 y bajan en unos 10; inicia sesión con un código por correo o con Apple; Gestionar almacenamiento libera espacio en la nube; funciona tras proxies PAC y SOCKS (Ajustes › Red y privacidad › Proxy); se sincronizan imágenes y PDF en cualquier lugar de la carpeta, carpetas vacías y carpetas principales renombradas.
+  - **Escritura**: revisión ortográfica y gramatical con el corrector del sistema; una fila bajo el título con cuándo se creó y modificó la nota; el front matter como panel de propiedades; enlaces de referencia en Markdown (#598).
+  - **Carpetas y tablas**: una vista en mosaico para carpetas de imágenes; desactiva el ajuste de línea por columna de tabla o campo de tabla de datos; las celdas copiadas de WPS o Excel se pegan como tabla; las bases de datos de SiYuan se importan como tablas de datos.
+  - **Además**: añadir un proyecto de código ya no pide confirmación; un botón verde de actualización en la cabecera; Copiar ruta en el menú del documento; correcciones para adjuntos en Windows (#596) y títulos de derecha a izquierda (#597).
 - **0.2.3** (5 dic): corrige el inicio de sesión con Google para la sincronización en el escritorio, que fallaba en 0.2.2.
 - **0.2.2** (5 dic): sincronización entre dispositivos (beta), modo Vim, búsqueda por pinyin, texto justificado y sangría de primera línea, un orden propio para cada carpeta, control total con el teclado y vuelven los diagramas Mermaid; casi nada de CPU en reposo; los archivos Markdown y las bóvedas de Obsidian se conservan con mucha más fidelidad.
 - **0.2.1** (1 dic): la app pasa a llamarse Quiet, las bibliotecas grandes usan mucha menos memoria y van más fluidas, y llegan muchas correcciones de lo que se reportó tras la 0.2.0.

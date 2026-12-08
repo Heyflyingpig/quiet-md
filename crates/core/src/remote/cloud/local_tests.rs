@@ -38,11 +38,11 @@ impl Pc {
     fn write(&self, p: &str, s: &str) { Dir(self.root.clone()).write(p, s.as_bytes()).unwrap() }
     fn files_raw(&self) -> BTreeMap<String, Vec<u8>> {
         let f = Dir(self.root.clone());
-        f.list().unwrap().into_iter().map(|l| (l.path.clone(), f.read(&l.path).unwrap())).collect()
+        f.list().unwrap().into_iter().filter(|l| engine::marked_folder(&l.path).is_none()).map(|l| (l.path.clone(), f.read(&l.path).unwrap())).collect()
     }
     fn files(&self) -> BTreeMap<String, String> {
         let f = Dir(self.root.clone());
-        f.list().unwrap().into_iter().map(|l| (l.path.clone(), String::from_utf8(f.read(&l.path).unwrap()).unwrap())).collect()
+        f.list().unwrap().into_iter().filter(|l| engine::marked_folder(&l.path).is_none()).map(|l| (l.path.clone(), String::from_utf8(f.read(&l.path).unwrap()).unwrap())).collect()
     }
 }
 
@@ -179,6 +179,27 @@ fn both_changing_one_paragraph_leaves_a_record_not_a_copy() {
     assert_eq!(a.home.conflicts("k"), 1);
     let recs = conflict::load(&a.home.data, "k", "周报.xml");
     assert!(recs[0].1.reverse && recs[0].1.theirs_device == "PC", "{:?}", recs[0].1);
+    // B picks 都保留: both paragraphs are in the file, B's record goes; A's reversed one, saying its
+    // paragraph lost, has nothing left to say once A has the file with it, and goes too.
+    let (f, c) = conflict::load(&b.home.data, "k", "周报.xml").remove(0);
+    let both = conflict::apply(b.files()["周报.xml"].as_bytes(), &c, conflict::Pick::Both).unwrap();
+    Dir(b.root.clone()).write("周报.xml", &both).unwrap();
+    conflict::resolve(&f).unwrap();
+    b.sync().unwrap();
+    a.sync().unwrap();
+    assert!(a.files()["周报.xml"].contains("two (Mac)") && a.files()["周报.xml"].contains("two (PC)"));
+    assert_eq!((a.home.conflicts("k"), b.home.conflicts("k")), (0, 0));
+    // 知道了 (B keeps its own): A's paragraph stays lost, and A is still told.
+    a.write("周报.xml", &xml(&["one", "three (Mac)"]));
+    b.write("周报.xml", &xml(&["one", "three (PC)"]));
+    a.sync().unwrap();
+    b.sync().unwrap();
+    let (f, _) = conflict::load(&b.home.data, "k", "周报.xml").remove(0);
+    conflict::resolve(&f).unwrap();
+    a.sync().unwrap();
+    b.sync().unwrap();
+    let recs = conflict::load(&a.home.data, "k", "周报.xml");
+    assert!(recs.len() == 1 && recs[0].1.reverse, "{recs:?}");
 }
 
 #[test]
@@ -337,7 +358,7 @@ impl Http for Flaky {
 fn a_slow_link_gets_smaller_requests_and_finishes() {
     let cloud = Arc::new(FakeCloud::new());
     let (a, b) = (Pc::new(&cloud, "Mac"), Pc::new(&cloud, "iPhone"));
-    let pic = |i: usize| { let mut v = vec![i as u8; 40 * 1024]; v[0] = 0x89; v };
+    let pic = |i: usize| { let mut v = vec![i as u8; 40 * 1024]; v[0] = 0x89; v[1] = (i >> 8) as u8; v };
     let f = Dir(a.root.clone());
     for i in 0..120 { f.write(&format!(".assets/p{i:03}.png"), &pic(i)).unwrap() }
     for i in 0..10 { a.write(&format!("文档{i:02}.md"), &format!("第 {i} 篇")) }
@@ -357,11 +378,12 @@ fn a_slow_link_gets_smaller_requests_and_finishes() {
 fn a_first_download_comes_a_batch_at_a_time_and_goes_on_after_a_cut() {
     let cloud = Arc::new(FakeCloud::new());
     let (a, b) = (Pc::new(&cloud, "Mac"), Pc::new(&cloud, "iPhone"));
-    // 250 pictures of 40 KB (more than one batch), documents, and one 40 MB file (chunked).
-    let pic = |i: usize| { let mut v = vec![i as u8; 40 * 1024]; v[0] = 0x89; v };
+    // Pictures of 40 KB (a batch and 50 more), documents, and one 40 MB file (chunked).
+    let n = crate::remote::engine::BATCH_COUNT + 50;
+    let pic = |i: usize| { let mut v = vec![i as u8; 40 * 1024]; v[0] = 0x89; v[1] = (i >> 8) as u8; v };
     let big: Vec<u8> = (0..40 * 1024 * 1024u32).map(|i| (i % 251) as u8).collect();
     let f = Dir(a.root.clone());
-    for i in 0..250 { f.write(&format!(".assets/p{i:03}.png"), &pic(i)).unwrap() }
+    for i in 0..n { f.write(&format!(".assets/p{i:03}.png"), &pic(i)).unwrap() }
     for i in 0..30 { a.write(&format!("文档{i:02}.md"), &format!("第 {i} 篇")) }
     f.write(".assets/录像.mov", &big).unwrap();
     let lib = a.on(None).library;
@@ -371,7 +393,7 @@ fn a_first_download_comes_a_batch_at_a_time_and_goes_on_after_a_cut() {
     b.write(".quiet/format.json", "{}");
     b.home.update(|c| c.folders.push(Link { key: "k".into(), path: b.root.clone(), library: lib.clone(), merge: true, paused: false })).unwrap();
     // The network goes when the second batch of pictures is asked for.
-    let cut = (200..250).map(|i| crate::remote::blob_sha(&pic(i))).collect();
+    let cut = (n - 50..n).map(|i| crate::remote::blob_sha(&pic(i))).collect();
     let flaky = Arc::new(Flaky { cloud: cloud.clone(), cut, asked: Default::default(), slow: usize::MAX });
     let run = |http: Arc<Flaky>| Run { http, ..b.run() };
     let seen = RefCell::new(vec![]);
@@ -380,11 +402,11 @@ fn a_first_download_comes_a_batch_at_a_time_and_goes_on_after_a_cut() {
     assert_eq!(folder_state(&SyncState::Syncing { phase: Phase::FirstDownload, done: 0, total: 0, bytes: None }, &r), SyncState::Offline);
     let first = b.files_raw();
     let pics = first.keys().filter(|p| p.ends_with(".png")).count();
-    assert!(pics > 0 && pics < 250, "{pics} pictures after the cut");
+    assert!(pics > 0 && pics < n, "{pics} pictures after the cut; asked {:?}", flaky.asked.lock().unwrap().iter().map(|a| a.len()).collect::<Vec<_>>());
     for (p, bytes) in &first { if let Some(i) = p.strip_prefix(".assets/p").and_then(|n| n.strip_suffix(".png")) { assert_eq!(bytes, &pic(i.parse().unwrap())) } }
     // The pages come before the pictures (they sort after `.assets`), all of them.
     assert_eq!(first.keys().filter(|p| p.ends_with(".md")).count(), 30);
-    assert_eq!(seen.borrow().first().map(|s| s.1), Some(281), "{:?}", seen.borrow());
+    assert_eq!(seen.borrow().first().map(|s| s.1), Some(n as u64 + 31), "{:?}", seen.borrow());
     // No request asks for more than one answer of the service's (`api::MAX_BATCH_BYTES`).
     assert!(flaky.asked.lock().unwrap().iter().all(|s| s.len() * 40 * 1024 <= api::MAX_BATCH_BYTES as usize));
 
@@ -395,10 +417,10 @@ fn a_first_download_comes_a_batch_at_a_time_and_goes_on_after_a_cut() {
     let r = sync_folder(&run(again.clone()), &b.link(), &|| false, &|p, d, t, _| if p == Phase::FirstDownload { seen.borrow_mut().push((d, t)) });
     assert!(synced(&folder_state(&SyncState::Off, &r)), "{r:?}");
     assert!(again.asked.lock().unwrap().iter().flatten().all(|s| !had.contains(s)));
-    assert_eq!(seen.borrow().last(), Some(&(281, 281)));
+    assert_eq!(seen.borrow().last(), Some(&(n as u64 + 31, n as u64 + 31)));
     let all = b.files_raw();
     assert_eq!(all[".assets/录像.mov"], big);
-    assert_eq!(all.keys().filter(|p| p.ends_with(".png")).count(), 250);
+    assert_eq!(all.keys().filter(|p| p.ends_with(".png")).count(), n);
     assert_eq!(all["文档07.md"], "第 7 篇".as_bytes());
     // Nothing half written left behind.
     assert!(!all.keys().any(|p| p.ends_with(".tmp")));
@@ -441,10 +463,11 @@ impl Folder for Cut {
 fn a_batch_cut_off_before_it_settled_comes_again_and_only_it() {
     let cloud = Arc::new(FakeCloud::new());
     let (a, b) = (Pc::new(&cloud, "Mac"), Pc::new(&cloud, "iPhone"));
-    // 250 pictures: two batches.
-    let pic = |i: usize| { let mut v = vec![i as u8; 40 * 1024]; v[0] = 0x89; v };
+    // Pictures: two batches.
+    let n = crate::remote::engine::BATCH_COUNT + 50;
+    let pic = |i: usize| { let mut v = vec![i as u8; 40 * 1024]; v[0] = 0x89; v[1] = (i >> 8) as u8; v };
     let f = Dir(a.root.clone());
-    for i in 0..250 { f.write(&format!(".assets/p{i:03}.png"), &pic(i)).unwrap() }
+    for i in 0..n { f.write(&format!(".assets/p{i:03}.png"), &pic(i)).unwrap() }
     let lib = a.on(None).library;
     assert!(synced(&a.state()), "{:?}", a.state());
     b.write(".quiet/format.json", "{}");
@@ -474,7 +497,7 @@ fn a_batch_cut_off_before_it_settled_comes_again_and_only_it() {
     assert!(first.is_disjoint(&again), "a settled batch was fetched again");
     assert!(State::load(&b.home.state_dir("k")).unwrap().writing.is_empty());
     let all = b.files_raw();
-    for i in 0..250 { assert_eq!(all[&format!(".assets/p{i:03}.png")], pic(i)) }
+    for i in 0..n { assert_eq!(all[&format!(".assets/p{i:03}.png")], pic(i)) }
     assert!(!all.keys().any(|p| p.ends_with(".tmp")));
 }
 
@@ -751,7 +774,7 @@ fn pause_takes_hold_in_the_middle_of_a_download_and_nothing_made_meanwhile_is_lo
     use std::sync::atomic::Ordering::SeqCst;
     let cloud = Arc::new(FakeCloud::new());
     let (a, b) = (Pc::new(&cloud, "Mac"), Pc::new(&cloud, "iPhone"));
-    let pic = |i: usize| { let mut v = vec![i as u8; 100 * 1024]; v[0] = 0x89; v };
+    let pic = |i: usize| { let mut v = vec![i as u8; 100 * 1024]; v[0] = 0x89; v[1] = (i >> 8) as u8; v };
     let f = Dir(a.root.clone());
     for i in 0..200 { f.write(&format!(".assets/p{i:03}.png"), &pic(i)).unwrap() }
     a.write("周报.md", "a");
@@ -872,4 +895,247 @@ fn signing_in_with_an_email_code_keeps_the_session_here() {
     let u = sign_in_email(&home, cloud.clone(), "E@example.com", &clean_code("１２３４５６"), "macos").unwrap();
     assert_eq!(u.email, "e@example.com");
     assert_eq!(home.api(cloud.clone(), "macos").me().unwrap().user.email, "e@example.com");
+}
+
+/// An Obsidian vault synced as a folder: the pictures its notes show from `attachments/` (not
+/// `.assets/`) go up with them, and on the other computer the note shows them, by a relative link
+/// and by `![[…]]` across the vault (its `.obsidian/app.json` came along, the rest of `.obsidian/`
+/// did not); a PDF and `.markdown` too, never `node_modules/` nor what no page shows.
+#[test]
+fn a_vaults_attachments_folder_comes_along_and_its_notes_show_the_pictures() {
+    let cloud = Arc::new(FakeCloud::new());
+    let (a, b) = (Pc::new(&cloud, "Mac"), Pc::new(&cloud, "PC"));
+    let png: Vec<u8> = [b"\x89PNG\r\n\x1a\n".as_slice(), &[0u8, 1, 2, 255, 254]].concat();
+    a.write(".obsidian/app.json", r#"{"attachmentFolderPath":"attachments"}"#);
+    a.write(".obsidian/workspace.json", "{}");
+    a.write(".obsidian/plugins/p/main.js", "x");
+    a.write("Notes/Page.md", "# Page\n\n![](../attachments/a%20b.png)\n\n![[shot.png]]\n");
+    Dir(a.root.clone()).write("attachments/a b.png", &png).unwrap();
+    Dir(a.root.clone()).write("attachments/shot.png", &png[..6]).unwrap();
+    a.write("attachments/paper.pdf", "%PDF-1.4");
+    a.write("Notes/old.markdown", "old");
+    a.write("node_modules/x/logo.png", "no");
+    a.write("tools/run.sh", "no");
+    let lib = a.on(None).library;
+    assert!(synced(&a.state()));
+    b.on(Some(&lib));
+    assert!(synced(&b.state()), "{:?}", b.state());
+    let got = b.files_raw();
+    assert_eq!(got["attachments/a b.png"], png);
+    assert_eq!(got["attachments/shot.png"], png[..6]);
+    for p in ["attachments/paper.pdf", "Notes/old.markdown", ".obsidian/app.json", "Notes/Page.md"] { assert!(got.contains_key(p), "{p}: {:?}", got.keys()) }
+    for p in [".obsidian/workspace.json", ".obsidian/plugins/p/main.js", "node_modules/x/logo.png", "tools/run.sh"] { assert!(!got.contains_key(p), "{p}") }
+    // The note on B: both pictures are files there.
+    let mut s = crate::store::Store::open_at(b.root.clone()).unwrap();
+    let page = s.list().into_iter().find(|e| e.meta.rel == "Notes/Page.md").expect("listed").id;
+    let srcs = s.load(&page).unwrap().asset_sources();
+    assert_eq!(srcs.len(), 2, "{srcs:?}");
+    for src in &srcs { assert!(crate::paths::resolve(src, &b.root.join("Notes")).is_file(), "{src} shows on B"); }
+    // A picture added to the vault later goes the same way.
+    drop(s);
+    a.write("attachments/new.webp", "webp");
+    assert!(synced(&a.state()) && synced(&b.state()));
+    assert_eq!(b.files_raw()["attachments/new.webp"], b"webp");
+}
+
+/// An empty folder (made in the app, or emptied there) is a folder on the other device too, and
+/// one removed goes there too; a folder made empty by removing the last page stays, a hidden or
+/// a dependency folder never goes. Nothing is written into the folder for it.
+#[test]
+fn empty_folders_sync_and_go() {
+    let cloud = Arc::new(FakeCloud::new());
+    let (a, b) = (Pc::new(&cloud, "Web"), Pc::new(&cloud, "CLI"));
+    a.write("周报.md", "a");
+    for d in ["空", "项目/子文件夹", ".hidden", "node_modules"] { vfs::create_dir_all(a.root.join(d)).unwrap() }
+    a.write("项目/.DS_Store", "finder");
+    let lib = a.on(None).library;
+    assert!(synced(&a.state()));
+    b.on(Some(&lib));
+    assert!(synced(&b.state()), "{:?}", b.state());
+    for d in ["空", "项目/子文件夹"] { assert!(b.root.join(d).is_dir(), "{d} came") }
+    for d in [".hidden", "node_modules"] { assert!(!b.root.join(d).exists(), "{d} stayed") }
+    // No file for it, on either side.
+    assert!(!b.root.join("空").join(engine::FOLDER_MARK).exists() && !a.root.join("空").join(engine::FOLDER_MARK).exists());
+    assert_eq!(vfs::read_dir(b.root.join("空")).unwrap().count(), 0);
+    // A page put in it: the page comes, the folder stays.
+    a.write("空/页.md", "p");
+    assert!(synced(&a.state()) && synced(&b.state()));
+    assert_eq!(b.files()["空/页.md"], "p");
+    // The page deleted, the folder kept (emptied here): still a folder there.
+    vfs::remove_file(a.root.join("空/页.md")).unwrap();
+    assert!(synced(&a.state()) && synced(&b.state()));
+    assert!(b.root.join("空").is_dir() && !b.root.join("空/页.md").exists());
+    // The folder deleted: gone there too, its litter with it.
+    vfs::write(b.root.join("空/.DS_Store"), "finder").unwrap();
+    vfs::remove_dir_all(a.root.join("空")).unwrap();
+    assert!(synced(&a.state()) && synced(&b.state()));
+    assert!(!b.root.join("空").exists());
+    // Made on the other side, back the other way.
+    vfs::create_dir_all(b.root.join("新文件夹")).unwrap();
+    assert!(synced(&b.state()) && synced(&a.state()));
+    assert!(a.root.join("新文件夹").is_dir());
+    // A folder with a page in it removed as a whole: nothing left behind.
+    vfs::remove_dir_all(a.root.join("项目")).unwrap();
+    assert!(synced(&a.state()) && synced(&b.state()));
+    assert!(!b.root.join("项目").exists());
+}
+
+/// The fake service, noting how many requests to `route` are under way at once (each held a
+/// moment, as the service holds them) and every request's route in the order they ended; the
+/// `fail`-th request to `route` is dropped.
+struct Crowd { cloud: Arc<FakeCloud>, route: &'static str, fail: usize, n: std::sync::atomic::AtomicUsize, now: std::sync::atomic::AtomicUsize, most: std::sync::atomic::AtomicUsize, log: std::sync::Mutex<Vec<String>> }
+
+impl Crowd {
+    fn new(cloud: &Arc<FakeCloud>, route: &'static str, fail: usize) -> Arc<Crowd> {
+        Arc::new(Crowd { cloud: cloud.clone(), route, fail, n: Default::default(), now: Default::default(), most: Default::default(), log: Default::default() })
+    }
+    fn most(&self) -> usize { self.most.load(std::sync::atomic::Ordering::SeqCst) }
+    fn log(&self) -> Vec<String> { self.log.lock().unwrap().clone() }
+}
+
+impl Http for Crowd {
+    fn send(&self, req: Request) -> Result<crate::remote::Response> {
+        use std::sync::atomic::Ordering::SeqCst;
+        let route = req.url.rsplit_once("/v1/").map_or(req.url.clone(), |(_, r)| r.to_string());
+        if req.url.ends_with(self.route) {
+            let k = self.n.fetch_add(1, SeqCst) + 1;
+            self.most.fetch_max(self.now.fetch_add(1, SeqCst) + 1, SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            self.now.fetch_sub(1, SeqCst);
+            if k == self.fail { return Err(Error::Offline("dropped".into())) }
+        }
+        let r = self.cloud.send(req);
+        self.log.lock().unwrap().push(route);
+        r
+    }
+}
+
+/// A first upload's requests go several at a time (on the service each is a Worker of its own,
+/// whose storage writes go six at a time: one after another, 1000 notes took a minute), the
+/// commit only once all of them are in; the progress still only moves on, to the end.
+#[test]
+fn a_first_upload_sends_several_requests_at_a_time_and_the_commit_last() {
+    let cloud = Arc::new(FakeCloud::new());
+    let (a, b) = (Pc::new(&cloud, "Mac"), Pc::new(&cloud, "PC"));
+    // 45 files of 900 KB: a dozen requests of about 4 MB.
+    for i in 0..45 { a.write(&format!("n{i:02}.md"), &format!("{i:02}").repeat(450 * 1024)); }
+    let lib = a.on(None).library;
+    let crowd = Crowd::new(&cloud, "/v1/objects/upload", 0);
+    let seen = RefCell::new(vec![]);
+    let r = sync_folder(&Run { http: crowd.clone(), ..a.run() }, &a.link(), &|| false, &|p, d, t, b| if p == Phase::FirstUpload { seen.borrow_mut().push((d, t, b.unwrap().0)) });
+    assert!(synced(&folder_state(&SyncState::Off, &r)), "{r:?}");
+    let ups = crowd.log().iter().filter(|r| r.as_str() == "objects/upload").count();
+    assert!(ups >= 8, "{ups} upload requests");
+    assert!(crowd.most() > 1 && crowd.most() <= super::super::client::UPLOAD_PARALLEL, "{} at once", crowd.most());
+    let log = crowd.log();
+    let commit = log.iter().rposition(|r| r.ends_with("/commit")).expect("a commit");
+    assert!(log.iter().rposition(|r| r == "objects/upload").unwrap() < commit, "{log:?}");
+    let s = seen.borrow();
+    assert!(s.windows(2).all(|w| w[0].0 <= w[1].0 && w[0].2 <= w[1].2), "{s:?}");
+    assert_eq!(s.last().map(|x| (x.0, x.1)), Some((45, 45)));
+    b.on(Some(&lib));
+    assert!(synced(&b.state()));
+    assert_eq!(b.files(), a.files());
+}
+
+/// One of a first upload's requests dropped: the others under way end, none is started after it,
+/// the head doesn't move; the next sync sends only what didn't get there and finishes.
+#[test]
+fn a_dropped_request_ends_a_first_upload_and_the_next_sync_finishes_it() {
+    let cloud = Arc::new(FakeCloud::new());
+    let (a, b) = (Pc::new(&cloud, "Mac"), Pc::new(&cloud, "PC"));
+    for i in 0..45 { a.write(&format!("n{i:02}.md"), &format!("{i:02}").repeat(450 * 1024)); }
+    let lib = a.on(None).library;
+    let crowd = Crowd::new(&cloud, "/v1/objects/upload", 3);
+    let r = sync_folder(&Run { http: crowd.clone(), ..a.run() }, &a.link(), &|| false, &|_, _, _, _| {});
+    assert!(matches!(r, Err(Error::Offline(_))), "{r:?}");
+    let log = crowd.log();
+    assert!(!log.iter().any(|r| r.ends_with("/commit")), "{log:?}");
+    let sent = log.iter().filter(|r| r.as_str() == "objects/upload").count();
+    assert!(sent < 12, "{sent} requests after the dropped one");
+    let again = Crowd::new(&cloud, "/v1/objects/upload", 0);
+    let r = sync_folder(&Run { http: again.clone(), ..a.run() }, &a.link(), &|| false, &|_, _, _, _| {});
+    assert!(synced(&folder_state(&SyncState::Off, &r)), "{r:?}");
+    assert!(again.log().iter().filter(|r| r.as_str() == "objects/upload").count() < 12 + 1 - sent.min(12));
+    b.on(Some(&lib));
+    assert!(synced(&b.state()));
+    assert_eq!(b.files(), a.files());
+}
+
+/// A computer's first download asks for its batch eight requests at a time (four on a phone).
+#[test]
+fn a_first_download_asks_several_requests_at_a_time() {
+    let cloud = Arc::new(FakeCloud::new());
+    let (a, b) = (Pc::new(&cloud, "Mac"), Pc::new(&cloud, "iPhone"));
+    let pic = |i: usize| { let mut v = vec![i as u8; 100 * 1024]; v[0] = 0x89; v[1] = (i >> 8) as u8; v };
+    let f = Dir(a.root.clone());
+    for i in 0..300 { f.write(&format!(".assets/p{i:03}.png"), &pic(i)).unwrap() }
+    let lib = a.on(None).library;
+    assert!(synced(&a.state()));
+    b.write(".quiet/format.json", "{}");
+    b.home.update(|c| c.folders.push(Link { key: "k".into(), path: b.root.clone(), library: lib.clone(), merge: true, paused: false })).unwrap();
+    let crowd = Crowd::new(&cloud, "/v1/objects/batch", 0);
+    let r = sync_folder(&Run { http: crowd.clone(), ..b.run() }, &b.link(), &|| false, &|_, _, _, _| {});
+    assert!(synced(&folder_state(&SyncState::Off, &r)), "{r:?}");
+    assert_eq!(b.files_raw().keys().filter(|p| p.ends_with(".png")).count(), 300);
+    let most = crowd.most();
+    assert!(most > 4.min(super::super::client::PARALLEL - 1) && most <= super::super::client::PARALLEL, "{most} at once");
+}
+
+/// A first download's next batch is fetched while the one before is written (`prefetch`), and
+/// that answer is the one used: every file asked for once, none twice; one of its requests
+/// dropped, the batch still comes whole.
+#[test]
+fn a_first_download_fetches_the_next_batch_meanwhile_and_asks_for_nothing_twice() {
+    struct Asked { cloud: Arc<FakeCloud>, shas: std::sync::Mutex<Vec<String>>, drop: usize, n: std::sync::atomic::AtomicUsize }
+    impl Http for Asked {
+        fn send(&self, req: Request) -> Result<crate::remote::Response> {
+            if req.url.ends_with("/v1/objects/batch") {
+                let k = self.n.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                if k == self.drop { return Err(Error::Offline("dropped".into())) }
+                let v: serde_json::Value = serde_json::from_slice(req.body.as_deref().unwrap_or_default()).unwrap();
+                self.shas.lock().unwrap().extend(v["shas"].as_array().unwrap().iter().map(|s| s.as_str().unwrap().to_string()));
+            }
+            self.cloud.send(req)
+        }
+    }
+    for drop in [0, super::super::client::PARALLEL + 2] {
+        let cloud = Arc::new(FakeCloud::new());
+        let (a, b) = (Pc::new(&cloud, "Mac"), Pc::new(&cloud, "iPhone"));
+        let n = crate::remote::engine::BATCH_COUNT * 2 + 40;
+        let f = Dir(a.root.clone());
+        for i in 0..n { f.write(&format!("n{i:04}.md"), format!("第 {i} 篇").as_bytes()).unwrap() }
+        let lib = a.on(None).library;
+        assert!(synced(&a.state()));
+        b.write(".quiet/format.json", "{}");
+        b.home.update(|c| c.folders.push(Link { key: "k".into(), path: b.root.clone(), library: lib.clone(), merge: true, paused: false })).unwrap();
+        let asked = Arc::new(Asked { cloud: cloud.clone(), shas: Default::default(), drop, n: Default::default() });
+        let r = sync_folder(&Run { http: asked.clone(), ..b.run() }, &b.link(), &|| false, &|_, _, _, _| {});
+        assert!(synced(&folder_state(&SyncState::Off, &r)), "drop {drop}: {r:?}");
+        assert_eq!(b.files_raw().keys().filter(|p| p.ends_with(".md")).count(), n, "drop {drop}");
+        let shas = asked.shas.lock().unwrap().clone();
+        let once: std::collections::HashSet<_> = shas.iter().collect();
+        assert_eq!(once.len(), shas.len(), "drop {drop}: asked for some twice");
+        assert!(shas.len() >= n, "drop {drop}: {} asked", shas.len());
+    }
+}
+
+/// A first upload of many files keeps each one's base for later merges (written without pushing
+/// each through the drive's cache): two devices editing different paragraphs of one merge.
+#[test]
+fn a_big_first_upload_keeps_the_bases_merges_need() {
+    let cloud = Arc::new(FakeCloud::new());
+    let (a, b) = (Pc::new(&cloud, "Mac"), Pc::new(&cloud, "PC"));
+    for i in 0..40 { a.write(&format!("n{i:02}.md"), &format!("# 第 {i} 篇\n\n第一段\n\n第二段\n")); }
+    let lib = a.on(None).library;
+    assert!(synced(&a.state()));
+    let bases = a.home.state_dir("k").join("base");
+    for (p, text) in a.files() { assert!(bases.join(crate::remote::blob_sha(text.as_bytes())).fs_is_file(), "no base for {p}") }
+    b.on(Some(&lib));
+    assert!(synced(&b.state()));
+    a.write("n07.md", "# 第 7 篇\n\n第一段，Mac 改的\n\n第二段\n");
+    b.write("n07.md", "# 第 7 篇\n\n第一段\n\n第二段，PC 改的\n");
+    assert!(synced(&b.state()));
+    assert!(synced(&a.state()));
+    assert_eq!(a.files()["n07.md"], "# 第 7 篇\n\n第一段，Mac 改的\n\n第二段，PC 改的\n");
 }

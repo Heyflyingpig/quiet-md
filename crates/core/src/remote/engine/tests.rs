@@ -11,11 +11,16 @@ fn only_quiet_mds_files_are_synced() {
         ".assets/a1b2.png", ".assets/x/y.pdf", ".quiet/format.json", ".quiet/meta/device-1.json",
         ".quiet/meta/device-1/device.json", ".quiet/meta/device-1/3f.json", ".quiet/meta/device-1/07 2.json",
         ".quiet/trash/周报.xml", ".quiet/trash/a/b.png", ".quiet/themes/暖色.json", ".quiet/comments/device-1/3e5c.json",
+        // An Obsidian vault's attachments wherever it keeps them, and the setting that says where.
+        "photo.png", "Vault/attachments/截图 1.PNG", "Vault/attachments/a.jpeg", "x/paper.pdf", "notes.markdown", "a/b.mdown",
+        ".obsidian/app.json", "Vault/.obsidian/app.json",
     ] { assert!(synced(p), "{p}") }
     for p in [
         ".quiet/history/周报/1.xml", ".quiet/history-trash/x.xml", ".quiet/index.json", ".quiet/settings.json", ".quiet/.lock",
         ".quiet/meta/x.txt", ".quiet/trash", ".assets/thumbs/a.png", ".assets", "表.sqlite-journal", "周报.xml.1234.tmp",
-        ".DS_Store", "a/.DS_Store", "Thumbs.db", ".git/config", ".obsidian/x.md", "a/.hidden/x.xml", "photo.png", "notes.txt",
+        ".DS_Store", "a/.DS_Store", "Thumbs.db", ".git/config", ".obsidian/x.md", "a/.hidden/x.xml", "notes.txt", "song.mp3", "a/main.rs",
+        "node_modules/x.png", "app/node_modules/a/README.md", "a/__pycache__/x.md", "a/.hidden/x.png", ".obsidian/workspace.json",
+        ".obsidian/plugins/p/app.json", "a/.hidden/.obsidian/app.json", "node_modules/v/.obsidian/app.json",
         "a/.gitignore", "x.lock", ".quiet/trash/index.json", ".quiet/trash/index.json.v5",
         ".quiet/meta/device-1.json.single", ".quiet/meta/device-1.tmp/07.json", ".quiet/meta/device-1.tmp/device.json",
         ".quiet/meta/device-1/07.json.bak", ".quiet/meta/device-1/07.json.1234.tmp", ".quiet/meta/device-1/x/07.json",
@@ -23,6 +28,7 @@ fn only_quiet_mds_files_are_synced() {
     ] { assert!(!synced(p), "{p}") }
     // A conversion's folder is not even looked into.
     assert!(skipped_dir(".quiet/meta/device-1.tmp") && !skipped_dir(".quiet/meta/device-1"));
+    assert!(!skipped_dir("Vault/.obsidian") && skipped_dir("Vault/.obsidian/plugins") && skipped_dir("a/node_modules") && skipped_dir(".git") && !skipped_dir("Vault/attachments"));
 }
 
 #[test]
@@ -510,7 +516,7 @@ fn only_managed_files_move_and_the_rest_of_the_remote_stays() {
     let (r, a, b) = (FakeRemote::new(), Device::new("MacBook"), Device::new("iPad"));
     r.push("main", &[("README.txt".into(), Some(b"hi".to_vec())), (".github/x.yml".into(), Some(b"y".to_vec()))], "made on github.com");
     a.write("周报.xml", "1");
-    for p in [".DS_Store", ".quiet/history/周报/1.xml", ".quiet/index.json", ".assets/thumbs/t.png", "photo.png", ".git/HEAD"] { a.write(p, "local") }
+    for p in [".DS_Store", ".quiet/history/周报/1.xml", ".quiet/index.json", ".assets/thumbs/t.png", "song.mp3", ".git/HEAD"] { a.write(p, "local") }
     a.sync(&r);
     let want = map(&[("README.txt", "hi"), (".github/x.yml", "y"), ("周报.xml", "1")]);
     assert_eq!(remote_text(&r), want);
@@ -843,6 +849,36 @@ fn a_first_download_brings_the_librarys_records_first() {
     let o = b.sync_heard(&r, None, Some(&on), Some(&stop)).unwrap();
     assert!(o.stopped);
     assert!(b.read(".quiet/format.json").is_some() && b.read(".quiet/meta/aaaa/device.json").is_some(), "{:?}", b.files());
+}
+
+/// A first download tells the remote each next batch as soon as the one before has come, before
+/// that one is written: the remote fetches it meanwhile, and is asked for just that batch next.
+#[test]
+fn a_first_download_tells_the_remote_its_next_batch_before_writing() {
+    struct Told<'a>(&'a FakeRemote, &'a Device, RefCell<Vec<(&'static str, Vec<Sha>, usize)>>);
+    impl SyncRemote for Told<'_> {
+        fn head(&self, b: &str) -> Result<Option<Sha>> { self.0.head(b) }
+        fn changed(&self, f: &str, t: &str) -> Result<Vec<super::super::Change>> { self.0.changed(f, t) }
+        fn tree(&self, c: &str) -> Result<Vec<super::super::Entry>> { self.0.tree(c) }
+        fn blob(&self, s: &str) -> Result<Vec<u8>> { self.0.blob(s) }
+        fn blobs(&self, s: &[Sha]) -> Result<std::collections::HashMap<Sha, Vec<u8>>> { self.2.borrow_mut().push(("blobs", s.to_vec(), self.1.files().len())); self.0.blobs(s) }
+        fn prefetch(&self, s: &[Sha]) { self.2.borrow_mut().push(("prefetch", s.to_vec(), self.1.files().len())) }
+        fn snapshot(&self, c: &str) -> Result<Vec<(String, Vec<u8>)>> { self.0.snapshot(c) }
+        fn commit(&self, b: &str, p: Option<&str>, c: &[(String, Option<Vec<u8>>)], m: &str) -> Result<Sha> { self.0.commit(b, p, c, m) }
+    }
+    let (r, a, b) = (FakeRemote::new(), Device::new("MacBook"), Device::new("Chrome"));
+    let n = BATCH_COUNT * 2 + 10;
+    for i in 0..n { a.write(&format!("n{i:04}.md"), &format!("第 {i} 篇")); }
+    a.sync(&r);
+    let told = Told(&r, &b, RefCell::new(vec![]));
+    b.cloud_sync(&told, &RefCell::new(vec![]), false).unwrap();
+    assert_eq!(b.files().len(), n);
+    let log = told.2.into_inner();
+    let kinds: Vec<_> = log.iter().map(|(k, s, _)| (*k, s.len())).collect();
+    assert_eq!(kinds, [("blobs", BATCH_COUNT), ("prefetch", BATCH_COUNT), ("blobs", BATCH_COUNT), ("prefetch", 10), ("blobs", 10)]);
+    // Each told batch is the one asked for next, told before the batch before it was written.
+    for w in log.windows(2) { if w[0].0 == "prefetch" { assert_eq!(w[0].1, w[1].1) } }
+    assert_eq!(log.iter().map(|(_, _, on_disk)| *on_disk).collect::<Vec<_>>(), [0, 0, BATCH_COUNT, BATCH_COUNT, BATCH_COUNT * 2]);
 }
 
 // ------------------------------------------------------------ a push whose answer was lost

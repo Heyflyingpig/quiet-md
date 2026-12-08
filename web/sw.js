@@ -7,6 +7,9 @@
 // - Its files (/a/ and /z/, named by content) come from here, or once from the site and then here.
 //   A new build is a new copy of this script (web/build-cloud.sh writes BUILD and FILES):
 //   it takes them while this one serves, and takes over once no tab uses the old one.
+// - A file opened in a tab of its own (a PDF, a picture) is at /view/<when>-<n>/<its name>, put
+//   in "quiet-view" by the page (src/web.rs `kept_for_view`): the tab and the PDF viewer show
+//   the name, not a blob link's UUID. Kept half an hour, as the blob link was.
 // - Nothing else is touched: the service (/v1), signing in, the account page, other sites.
 const BUILD = "__BUILD__";
 const FILES = __FILES__;
@@ -38,7 +41,17 @@ self.addEventListener("fetch", (e) => {
   // The page itself; one with a message or an error on it is the site's start page.
   if (r.mode === "navigate" && u.pathname === "/" && !["msg", "error", "next"].some((k) => u.searchParams.has(k))) return e.respondWith(page(e));
   if (u.pathname.startsWith("/a/") || u.pathname.startsWith("/z/")) return e.respondWith(file(e));
+  if (u.pathname.startsWith("/view/")) return e.respondWith(view(e));
 });
+
+const VIEW = "quiet-view", VIEW_KEPT = 30 * 60 * 1000;
+
+async function view(e) {
+  const c = await caches.open(VIEW);
+  // older ones go (their <when> is the first part of the path)
+  e.waitUntil(c.keys().then((ks) => Promise.all(ks.filter((k) => Date.now() - parseInt(new URL(k.url).pathname.split("/")[2], 10) > VIEW_KEPT).map((k) => c.delete(k)))));
+  return (await c.match(e.request)) || new Response("This file is no longer open here: open it again from Quiet.", { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8" } });
+}
 
 async function page(e) {
   const c = await caches.open(SHELL);

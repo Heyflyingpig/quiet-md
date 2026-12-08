@@ -37,6 +37,10 @@ if "wasm32-unknown-unknown" in targets:
     cargo("clippy", "--locked", "--target", "wasm32-unknown-unknown", "-p", "quiet_web_sync")
 else:
     print("Skipping the web (wasm32) check: rustup target add wasm32-unknown-unknown", file=sys.stderr)
+# The web sync worker's own script (web/*.test.mjs, node's test runner).
+try: tested = subprocess.run(["node", "--test", *map(str, sorted(Path("web").glob("*.test.mjs")))]).returncode == 0
+except OSError: tested = None; print("Skipping the web script tests: no node", file=sys.stderr)
+if tested is False: failed.append("node --test web/*.test.mjs")
 
 if failed:
     print("\nFailed:\n" + "\n".join(f"  {f}" for f in failed), file=sys.stderr)

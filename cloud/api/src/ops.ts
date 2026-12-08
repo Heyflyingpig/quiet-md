@@ -68,8 +68,9 @@ const LAST = "WITH last AS (SELECT path, sha, size, MAX(seq) AS seq FROM file_ve
 /** What only older versions hold: each kept version (by id) not among the current files. */
 const OLD = `${LAST}, cur AS (SELECT sha FROM last WHERE sha IS NOT NULL),
   old AS (SELECT DISTINCT path, sha, size FROM file_versions WHERE library_id = ?1 AND sha IS NOT NULL AND sha NOT IN (SELECT sha FROM cur))`;
+/** Pictures and PDFs count as attachments wherever a folder keeps them (an Obsidian vault's `attachments/` as much as `.assets/`), as clients sync them (`shown::ATTACHMENTS`). */
 const KIND = `CASE WHEN path LIKE '.quiet/trash/%' THEN 'trash' WHEN path LIKE '.quiet/%' THEN 'other'
-  WHEN path LIKE '.assets/%' OR path LIKE '%/.assets/%' THEN 'attachments' ELSE 'documents' END`;
+  WHEN path LIKE '.assets/%' OR path LIKE '%/.assets/%' OR ${["png", "jpg", "jpeg", "gif", "webp", "bmp", "pdf"].map((e) => `lower(path) LIKE '%.${e}'`).join(" OR ")} THEN 'attachments' ELSE 'documents' END`;
 /** The largest files and kept versions a folder lists. */
 const LARGEST = 20;
 

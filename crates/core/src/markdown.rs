@@ -49,6 +49,8 @@ pub struct Options<'a> {
     /// and files it uses are copied where the vault keeps attachments and linked
     /// the way the vault links (`Attach::of`). Written as `Export::files`.
     pub attach: Option<&'a Attach>,
+    /// `original`'s link definitions (`paste::link_defs`), which its blocks read alone link by (#598).
+    pub refs: Option<&'a std::collections::HashMap<String, String>>,
 }
 
 /// Where and how an Obsidian vault keeps new attachments (`.obsidian/app.json`):
@@ -1326,7 +1328,8 @@ pub fn write_file(doc: &Document, front: &str, base: Option<&Path>) -> String {
 /// `write_file` with the copies to make beside a 本机文件 (`Export::files`,
 /// relative to the file's folder).
 pub fn write_file_with(doc: &Document, front: &str, opts: &Options) -> Export {
-    let opts = Options { in_place: true, file: true, library_dir: opts.library_dir, base: opts.base, name: opts.name, copied: opts.copied, original: opts.original, wiki: opts.wiki, dir: opts.dir, mentions: opts.mentions, attach: opts.attach, ..Default::default() };
+    let refs = opts.original.filter(|o| o.contains("]:")).map(|o| crate::paste::link_defs(&o.lines().collect::<Vec<_>>())).filter(|d| !d.is_empty());
+    let opts = Options { in_place: true, file: true, library_dir: opts.library_dir, base: opts.base, name: opts.name, copied: opts.copied, original: opts.original, wiki: opts.wiki, dir: opts.dir, mentions: opts.mentions, attach: opts.attach, refs: refs.as_ref(), ..Default::default() };
     let mut w = Writer { opts: &opts, files: vec![], generated: vec![], missing: 0, nest: None };
     let mut pieces = w.pieces(&doc.blocks);
     w.lines(&mut pieces);
@@ -1364,7 +1367,18 @@ pub fn write_file_with(doc: &Document, front: &str, opts: &Options) -> Export {
 fn preserve(original: &str, pieces: &[Piece], opts: &Options, strict: bool, least: bool) -> String {
     let (_, body) = front_matter(original.trim_start_matches('\u{feff}'));
     let crlf = body.contains("\r\n");
-    let out = preserve_body(&body.replace("\r\n", "\n"), pieces, opts, strict, least);
+    let norm = body.replace("\r\n", "\n");
+    let mut out = preserve_body(&norm, pieces, opts, strict, least);
+    // Link definitions show nothing, so nothing in the editor removes them: those the
+    // blocks around them took away go last, for the kept lines that link to them (#598).
+    let lines: Vec<&str> = norm.lines().collect();
+    let kept: std::collections::HashSet<&str> = out.lines().collect();
+    let lost: Vec<&str> = crate::paste::unfenced(&lines).filter(|l| crate::paste::link_def(l).is_some() && !kept.contains(l)).collect();
+    if !lost.is_empty() {
+        let n = out.trim_end().len();
+        out.truncate(n);
+        out = format!("{out}{}{}\n", if out.is_empty() { "" } else { "\n\n" }, lost.join("\n"));
+    }
     if crlf { out.replace('\n', "\r\n") } else { out }
 }
 
@@ -1575,6 +1589,17 @@ fn as_written(text: &str, was: &str, opts: &Options) -> String {
         }
         try_it(&mut out, next);
     }
+    // Reference links as the file wrote them (`[text][label]`), not as `[text](url)` (#598).
+    if let Some(refs) = opts.refs {
+        for (raw, text, url) in crate::paste::with_refs(refs, || crate::paste::ref_links(was)) {
+            let head = format!("[{text}](");
+            let Some(at) = out.find(&head) else { continue };
+            let Some(end) = out[at + head.len()..].find(')').map(|e| at + head.len() + e + 1) else { continue };
+            if !out[at + head.len()..end - 1].trim_matches(['<', '>']).contains(url.as_str()) { continue }
+            let next = format!("{}{raw}{}", &out[..at], &out[end..]);
+            try_it(&mut out, next);
+        }
+    }
     out
 }
 
@@ -1629,7 +1654,8 @@ fn joined(pieces: &[Piece]) -> String {
 
 /// Whether `body` reads back as the blocks that were written as `canonical`.
 fn reads_as(body: &str, canonical: &str, opts: &Options) -> bool {
-    let mut blocks = crate::paste::markdown_to_blocks(body, crate::paste::Off { file: true, alt: true, ..Default::default() });
+    let read = || crate::paste::markdown_to_blocks(body, crate::paste::Off { file: true, alt: true, ..Default::default() });
+    let mut blocks = match opts.refs { Some(r) => crate::paste::with_refs(r, read), None => read() };
     if let Some(dir) = opts.base { resolve_images(&mut blocks, dir); }
     if let Some(dir) = opts.dir { resolve_present(&mut blocks, dir); }
     if let Some((dir, vault)) = opts.wiki { wiki_images(&mut blocks, dir, vault); }
@@ -2268,6 +2294,64 @@ mod tests {
         let mut t = RichText::plain("a");
         t.push(crate::editor::core::EQUATION, Marks { inline: Some(crate::docxml::to_inline(InlineKind::Footnote("1".into()))), ..Default::default() });
         assert_eq!(to_markdown(&Document { blocks: vec![Block::new(BlockKind::Text, t)], ..Default::default() }), "a[^1]\n");
+    }
+
+    /// Reference links (#598): `[text][label]`, `[text][]` and `[label]` link to the file's
+    /// `[label]: url "title"` lines, which show nothing; the file is written back as it is,
+    /// and its definitions stay when the blocks around them change.
+    #[test]
+    fn reference_links() {
+        let link = |b: &Block| -> Vec<(String, String)> { b.text.spans().filter_map(|(r, m)| Some((b.text.text[r].to_string(), m.link.clone()?))).collect() };
+        let src = "See the [syntax][df-links], the [Docs][] and [Home] or [home].\n\n---\n\n[df-links]: https://daringfireball.net/projects/markdown/syntax#link\n[docs]: <https://docs.example.com/a> \"The docs\"\n  [HOME]: https://example.com \u{27}Home\u{27}\n";
+        let doc = parse_file(src, "t", None);
+        assert_eq!(doc.blocks.len(), 2, "{:?}", doc.blocks);
+        assert_eq!(doc.blocks[0].text.text, "See the syntax, the Docs and Home or home.");
+        assert_eq!(link(&doc.blocks[0]), [
+            ("syntax".into(), "https://daringfireball.net/projects/markdown/syntax#link".into()),
+            ("Docs".into(), "https://docs.example.com/a".into()),
+            ("Home".into(), "https://example.com".into()),
+            ("home".into(), "https://example.com".into()),
+        ]);
+        assert_eq!(doc.blocks[1].kind, BlockKind::Divider);
+        // Untouched, the file as it was; every block edited, the definitions stay for the links.
+        let opts = Options { original: Some(src), ..Default::default() };
+        assert_eq!(write_file_with(&doc, "", &opts).text, src);
+        let mut edited = doc.clone();
+        edited.blocks[0].text.push(" x", Marks::default());
+        let out = write_file_with(&edited, "", &opts).text;
+        assert_eq!(out, src.replacen("[home].", "[home]. x", 1), "edited, its links as written");
+        assert_eq!(parse_file(&out, "t", None).blocks.iter().map(&link).collect::<Vec<_>>(), edited.blocks.iter().map(&link).collect::<Vec<_>>());
+        // A paragraph added after them, or the one using them gone: still kept.
+        let mut more = doc.clone();
+        more.blocks.push(Block::text("added"));
+        let out = write_file_with(&more, "", &opts).text;
+        assert!(out.starts_with("See the [syntax][df-links]") && out.contains("[docs]: <https://docs.example.com/a>") && out.contains("added"), "{out}");
+        assert_eq!(parse_file(&out, "t", None).blocks.len(), 3, "{out}");
+        // A picture by reference, alone on its line.
+        let pic = parse_file("![A cat][cat]\n\n[cat]: cat.png\n", "t", None);
+        assert!(matches!(&pic.blocks[0].kind, BlockKind::Image { src, .. } if src == "cat.png"), "{:?}", pic.blocks);
+        assert_eq!(pic.blocks.len(), 1);
+        // Not references: no definition, a footnote, code, a definition in a fence or indented
+        // as code, an address no link may have; their lines stay words.
+        for (t, words) in [
+            ("[a][b] and [c]\n", vec!["[a][b] and [c]"]),
+            ("x[^1]\n\n[^1]: note\n", vec!["x\u{fffc}", "[^1]: note"]),
+            ("`[a]`\n\n[a]: https://a.b\n", vec!["[a]"]),
+            ("[a]\n\n```\n[a]: https://a.b\n```\n", vec!["[a]", "[a]: https://a.b"]),
+            ("[a]\n\n    [a]: https://a.b\n", vec!["[a]", "    [a]: https://a.b"]),
+            ("[a]\n\n[a]: javascript:alert(1)\n", vec!["[a]", "[a]: javascript:alert(1)"]),
+            ("[a]\n\n[a]: https://a.b trailing\n", vec!["[a]", "[a]: https://a.b trailing"]),
+        ] {
+            let d = parse_file(t, "t", None);
+            assert_eq!(d.blocks.iter().map(|b| b.text.text.as_str()).collect::<Vec<_>>(), words, "{t}");
+            assert!(d.blocks.iter().all(|b| link(b).is_empty()), "{t}");
+            assert_eq!(write_file_with(&d, "", &Options { original: Some(t), ..Default::default() }).text, t);
+        }
+        // A paste of Markdown reads them too; a link typed in the editor keeps its inline form.
+        let pasted = crate::paste::markdown_to_blocks("Read [this][1].\n\n[1]: https://a.b/c\n", Default::default());
+        assert_eq!(link(&pasted[0]), [("this".into(), "https://a.b/c".into())]);
+        assert!(pasted.iter().all(|b| !b.text.text.contains("https://a.b/c")), "{pasted:?}");
+        assert_eq!(to_markdown(&parse_file(src, "t", None)).lines().find(|l| l.starts_with("See")), Some("See the [syntax](https://daringfireball.net/projects/markdown/syntax#link), the [Docs](https://docs.example.com/a) and [Home](https://example.com) or [home](https://example.com)."));
     }
 
     /// Obsidian / Typora pictures: a `file://` link with `?lastModify=…` (and a relative one with

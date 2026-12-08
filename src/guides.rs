@@ -43,11 +43,14 @@ pub(crate) fn pristine(root: &Path) -> bool {
     found.iter().all(|(rel, path)| bundle.get(rel.as_str()).is_some_and(|v| fs::read(path).is_ok_and(|b| v.iter().any(|g| **g == *b))))
 }
 
-/// Puts the folder `pristine` found out of the way, where it can be had back, for a cloud folder
-/// of its name to come in its place: the Trash on the Mac, the app's own `removed/` on a phone
-/// (`removed/<date> <time> <name>` beside its settings; the Files app doesn't reach it, nor
-/// another app). Elsewhere it stays (Unsupported), and the cloud folder takes a new name.
+/// Puts the folder `pristine` found (or one the cloud's copy holds all of, `cloud::twins`) out of
+/// the way, where it can be had back, for a cloud folder of its name to come in its place: the
+/// Trash on the Mac, elsewhere the app's own `removed/<date> <time> <name>` beside its settings (on
+/// a phone the Files app doesn't reach it, nor another app). An error leaves it where it was.
+/// `QUIET_REMOVED_DIR` (test runs) names another folder to put it in, the Trash left alone.
 pub(crate) fn put_away(root: &Path) -> std::io::Result<()> {
+    #[cfg(not(target_family = "wasm"))]
+    if let Some(dir) = std::env::var_os("QUIET_REMOVED_DIR").filter(|d| !d.is_empty()) { return move_into(root, Path::new(&dir)) }
     #[cfg(target_os = "macos")]
     {
         use objc::runtime::{BOOL, NO, Object};
@@ -65,16 +68,20 @@ pub(crate) fn put_away(root: &Path) -> std::io::Result<()> {
         if ok == NO || root.fs_exists() { return Err(std::io::Error::other("not moved to the Trash")) }
         Ok(())
     }
-    #[cfg(mobile)]
-    {
-        let (y, mo, d, h, mi) = fdl_core::time::civil(fdl_core::time::now());
-        let name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let dir = dirs::data_local_dir().unwrap_or_else(fs::temp_dir).join("quiet-md").join("removed");
-        fs::create_dir_all(&dir)?;
-        fs::rename(root, dir.join(format!("{y:04}-{mo:02}-{d:02} {h:02}{mi:02} {name}")))
-    }
-    #[cfg(not(any(target_os = "macos", mobile)))]
+    #[cfg(not(any(target_os = "macos", target_family = "wasm")))]
+    { move_into(root, &dirs::data_local_dir().unwrap_or_else(fs::temp_dir).join("quiet-md").join("removed")) }
+    #[cfg(target_family = "wasm")]
     { let _ = root; Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "no Trash to put it in")) }
+}
+
+/// `root` moved into `dir` as `<date> <time> <name>`.
+#[cfg(not(target_family = "wasm"))]
+fn move_into(root: &Path, dir: &Path) -> std::io::Result<()> {
+    let (y, mo, d, h, mi) = fdl_core::time::civil(fdl_core::time::now());
+    let name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    fs::create_dir_all(dir)?;
+    let to = (1..).map(|n| dir.join(if n == 1 { format!("{y:04}-{mo:02}-{d:02} {h:02}{mi:02} {name}") } else { format!("{y:04}-{mo:02}-{d:02} {h:02}{mi:02} {name} ({n})") })).find(|p| !p.exists()).unwrap();
+    fs::rename(root, to)
 }
 
 /// The device folder build.py writes the guides' metadata under (its

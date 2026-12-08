@@ -1484,6 +1484,13 @@ impl Workspace {
         // (Or the view may have let it go already, its file gone: the folder's page all the same.)
         let back_to = self.current.as_ref().filter(|c| going(self, c)).map(|c| self.row_of(c))
             .and_then(|r| self.entries.iter().find(|e| e.id == r).and_then(|e| e.meta.parent.clone()).or_else(|| self.store.top_of(&r).map(|k| crate::shared_store::top_row(&k))));
+        // The folder page in front going (or a folder holding it): the folder it is in comes after,
+        // or its top-level folder's page, never another top-level folder's (the first row).
+        let folder_back = self.folder_current.as_ref().filter(|f| going(self, f)).and_then(|f| {
+            let mut up = self.entries.iter().find(|e| e.id == *f).and_then(|e| e.meta.parent.clone());
+            while let Some(p) = up.clone().filter(|p| going(self, p)) { up = self.entries.iter().find(|e| e.id == p).and_then(|e| e.meta.parent.clone()) }
+            up.or_else(|| self.store.top_of(f).map(|k| crate::shared_store::top_row(&k)))
+        });
         if self.current.as_ref().is_some_and(|c| going(self, c)) {
             let retry = ids.to_vec();
             if !self.save_before(cx, move |w, window, cx| w.delete_docs(&retry, window, cx)) {
@@ -1546,9 +1553,10 @@ impl Workspace {
                 }
                 w.sync_peers(cx, &listed.entries, Some(&listed.trash));
                 w.entries.set(listed.entries); w.trash = listed.trash;
+                let mut back_to = back_to;
                 if w.folder_current.as_ref().is_some_and(|id| done.deleted.contains(id)) {
                     w.folder_current = None;
-                    if w.view == View::Folder { w.view = View::Default; }
+                    if w.view == View::Folder { w.view = View::Default; back_to = folder_back.or(back_to); }
                 }
                 w.row_menu = None;
                 let folder_left = back_to.filter(|f| matches!(w.view, View::Doc | View::Default) && (w.entries.iter().any(|e| e.id == *f) || crate::shared_store::top_of_row(f).is_some_and(|k| w.store.top_path(k).is_some())));

@@ -50,31 +50,91 @@ pub struct QuietCloud {
     tried: Mutex<Option<Sha>>,
     /// Set: requests are given up the moment it is (the person paused).
     stop: Option<Arc<std::sync::atomic::AtomicBool>>,
+    /// Contents fetched ahead (the browser's first download), taken first.
+    ahead: Option<Ahead>,
+    /// A first download's next batch, being fetched meanwhile ([`SyncRemote::prefetch`]): its shas and the answer to come.
+    next: Mutex<Option<(Vec<Sha>, std::sync::mpsc::Receiver<Result<HashMap<Sha, Vec<u8>>>>)>>,
 }
 
 /// Services (by address) that answered `no route` to `/commit` or `/changes`: not asked again in this process.
 static LEGACY: Mutex<Option<HashSet<String>>> = Mutex::new(None);
 
-/// Downloads at once in a batch of files ([`QuietCloud::blobs`]).
-#[cfg(not(target_family = "wasm"))]
-const PARALLEL: usize = 4;
+/// Downloads at once in a batch of files ([`QuietCloud::blobs`]): each request is a Worker of its
+/// own on the service, whose R2 reads go six at a time (32 files ~1 s), so side by side is what
+/// makes a first download fast. A computer eight (the engine's batch, 32 MB at most, split eight
+/// ways), a phone four.
+#[cfg(not(any(target_family = "wasm", target_os = "ios", target_os = "android")))]
+pub const PARALLEL: usize = 8;
+#[cfg(any(target_os = "ios", target_os = "android"))]
+pub const PARALLEL: usize = 4;
 /// A first upload's requests carry about this much (a larger object goes alone): on a slow link
 /// each is there in a few minutes, and one cut short costs that much, not 32 MB; what went up
 /// stays (the next try asks what's missing).
 const UPLOAD_PART_BYTES: u64 = 4 * 1024 * 1024;
 
+/// A first upload's requests side by side ([`QuietCloud::upload_all`]): each is a Worker of its
+/// own on the service, whose R2 writes go six at a time, so 40 small objects take ~1.7 s whatever
+/// their bytes; eight at once go about seven times as fast (staging, 2026-12-08). Fewer on a phone
+/// (its radio and memory), one in the browser (a worker's requests are synchronous there).
+#[cfg(not(any(target_family = "wasm", target_os = "ios", target_os = "android")))]
+pub const UPLOAD_PARALLEL: usize = 8;
+#[cfg(any(target_os = "ios", target_os = "android"))]
+pub const UPLOAD_PARALLEL: usize = 3;
+#[cfg(target_family = "wasm")]
+pub const UPLOAD_PARALLEL: usize = 1;
+
+/// Contents fetched ahead by blob id, taken (and let go of) by the next [`QuietCloud::blobs`] that
+/// wants them. The browser's sync worker can't make requests side by side from the engine (its
+/// requests are synchronous), so it fetches a first download's next batches with several async
+/// requests between the engine's steps ([`Ahead::keep`]) and the engine finds them here. One per
+/// [`Home`](super::local::Home), shared by its clones; blobs are named by their contents, so one is
+/// right for any of its libraries.
+#[derive(Clone, Default)]
+pub struct Ahead(Arc<Mutex<HashMap<Sha, Vec<u8>>>>);
+
+impl std::fmt::Debug for Ahead {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "Ahead({} blobs)", self.0.lock().unwrap().len()) }
+}
+
+impl Ahead {
+    /// Keeps the blobs of a `/v1/objects/batch` answer; how many came.
+    pub fn keep(&self, body: &[u8]) -> Result<usize> {
+        let objs = api::decode_batch(body)?;
+        let mut map = self.0.lock().unwrap();
+        let mut n = 0;
+        for (sha, kind, bytes) in objs {
+            if kind != Kind::Blob || blob_sha(&bytes) != sha { return Err(Error::Other(format!("object {sha} came back different"))) }
+            map.insert(sha, bytes);
+            n += 1;
+        }
+        Ok(n)
+    }
+    /// Whether `sha` is waiting here.
+    pub fn has(&self, sha: &str) -> bool { self.0.lock().unwrap().contains_key(sha) }
+    /// The bytes waiting here in all.
+    pub fn bytes(&self) -> u64 { self.0.lock().unwrap().values().map(|b| b.len() as u64).sum() }
+    /// Lets go of what wasn't taken.
+    pub fn clear(&self) { self.0.lock().unwrap().clear() }
+    fn take(&self, sha: &str) -> Option<Vec<u8>> { self.0.lock().unwrap().remove(sha) }
+}
+
 /// What a one-request push came to when it didn't move the head.
 enum Pushed { Moved, Unsupported, Missing }
 
+/// How a request of [`QuietCloud::upload_all`] is getting on: part `i`, `w` bytes of its body out; part `i` stored.
+enum Up { Sent(usize, u64), Done(usize) }
+
 impl QuietCloud {
     pub fn new(http: Arc<dyn Http + Send + Sync>, session: Session, library: &str) -> Self {
-        QuietCloud { http, session, library: library.into(), cache: Mutex::default(), disk: None, chunked: Mutex::default(), primed: Mutex::default(), pulled: Mutex::default(), inline: Mutex::default(), tried: Mutex::default(), stop: None }
+        QuietCloud { http, session, library: library.into(), cache: Mutex::default(), disk: None, chunked: Mutex::default(), primed: Mutex::default(), pulled: Mutex::default(), inline: Mutex::default(), tried: Mutex::default(), stop: None, ahead: None, next: Mutex::default() }
     }
 
     /// Keeps trees and commits in `dir` too, so a restart doesn't fetch them again.
     pub fn with_cache(mut self, dir: PathBuf) -> Self { self.disk = Some(dir); self }
     /// Gives requests up as soon as `stop` is set, and fails the rest of the sync ([`Http::send_until`]).
     pub fn with_stop(mut self, stop: Option<Arc<std::sync::atomic::AtomicBool>>) -> Self { self.stop = stop; self }
+    /// Takes blobs from `ahead` before asking the service ([`Ahead`]).
+    pub fn with_ahead(mut self, ahead: Ahead) -> Self { self.ahead = Some(ahead); self }
     fn stopped(&self) -> bool { self.stop.as_ref().is_some_and(|s| s.load(std::sync::atomic::Ordering::SeqCst)) }
 
     pub fn library(&self) -> &str { &self.library }
@@ -282,6 +342,58 @@ impl QuietCloud {
     /// can't be told either (the next sync finds out, `engine::State::sending`).
     fn landed(&self, commit: &str) -> bool { self.head_seq().ok().and_then(|h| h.commit).as_deref() == Some(commit) }
 
+    /// `parts`, [`UPLOAD_PARALLEL`] requests at a time (a part only once the one before it was
+    /// taken, so a dropped upload resumes much where it stopped: the next asks what's missing);
+    /// `on` told on this thread how each goes, `counted` how far its body is. The first failure
+    /// ends it, the requests under way let finish (or given up, paused); a pause between requests too.
+    fn upload_all(&self, parts: &[Vec<(&str, Kind, &[u8])>], counted: bool, on: &mut dyn FnMut(Up)) -> Result<()> {
+        let n = UPLOAD_PARALLEL.min(parts.len());
+        #[cfg(not(target_family = "wasm"))]
+        if n > 1 {
+            use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+            enum Ev { Sent(usize, u64), Done(usize, Result<()>) }
+            let (next, failed) = (&AtomicUsize::new(0), &AtomicBool::new(false));
+            let (tx, rx) = std::sync::mpsc::channel::<Ev>();
+            return std::thread::scope(|s| {
+                for _ in 0..n {
+                    let tx = tx.clone();
+                    s.spawn(move || loop {
+                        if failed.load(SeqCst) || self.stopped() { break }
+                        let i = next.fetch_add(1, SeqCst);
+                        let Some(p) = parts.get(i) else { break };
+                        let t = tx.clone();
+                        let tell = move |w: u64| { let _ = t.send(Ev::Sent(i, w)); };
+                        let r = self.upload(p, counted.then_some(&tell as &dyn Fn(u64)));
+                        if r.is_err() { failed.store(true, SeqCst) }
+                        if tx.send(Ev::Done(i, r)).is_err() { break }
+                    });
+                }
+                drop(tx);
+                let (mut done, mut err) = (0, None);
+                for e in rx {
+                    match e {
+                        Ev::Sent(i, w) => if err.is_none() { on(Up::Sent(i, w)) },
+                        Ev::Done(i, Ok(())) => { done += 1; if err.is_none() { on(Up::Done(i)) } }
+                        Ev::Done(_, Err(e)) => { err.get_or_insert(e); }
+                    }
+                }
+                match err {
+                    Some(e) => Err(e),
+                    None if done < parts.len() => Err(Error::Offline(super::super::PAUSED.into())),
+                    None => Ok(()),
+                }
+            });
+        }
+        let _ = n;
+        let on = std::cell::RefCell::new(on);
+        for (i, p) in parts.iter().enumerate() {
+            let tell = |w: u64| (on.borrow_mut())(Up::Sent(i, w));
+            self.upload(p, counted.then_some(&tell as &dyn Fn(u64)))?;
+            (on.borrow_mut())(Up::Done(i));
+        }
+        Ok(())
+    }
+
     /// Uploads in requests of up to [`api::MAX_UPLOAD_OBJECTS`] / [`UPLOAD_PART_BYTES`], in order.
     fn parts<'a>(objs: &[(&'a str, Kind, &'a [u8])]) -> Vec<Vec<(&'a str, Kind, &'a [u8])>> {
         let mut out = vec![];
@@ -305,6 +417,7 @@ impl QuietCloud {
         {
             let inline = self.inline.lock().unwrap();
             for s in shas { if let Some(b) = inline.get(s) { got.insert(s.clone(), b.clone()); } }
+            if let Some(a) = &self.ahead { for s in shas { if !got.contains_key(s) && let Some(b) = a.take(s) { got.insert(s.clone(), b); } } }
         }
         let rest: Vec<Sha> = shas.iter().filter(|s| !got.contains_key(*s)).cloned().collect();
         // Several requests side by side (a request's answer carries at most `MAX_BATCH_BYTES`,
@@ -417,9 +530,33 @@ impl SyncRemote for QuietCloud {
             let ch = self.chunked.lock().unwrap();
             shas.iter().cloned().partition(|s| ch.contains_key(s))
         };
-        let mut got = self.small_blobs(&small)?;
+        // Fetched meanwhile: waited for. Failed (or another batch): asked for again here as before.
+        let next = self.next.lock().unwrap().take();
+        let early = next.filter(|(s, _)| *s == small).and_then(|(_, rx)| rx.recv().ok()).and_then(|r| r.ok());
+        let mut got = early.unwrap_or_default();
+        let rest: Vec<Sha> = small.iter().filter(|s| !got.contains_key(*s)).cloned().collect();
+        got.extend(self.small_blobs(&rest)?);
         for s in chunked { let b = self.blob(&s)?; got.insert(s, b); }
         Ok(got)
+    }
+
+    /// On a thread of its own, by a copy of this client (no caches; the same pause), the answer kept
+    /// for the [`blobs`](SyncRemote::blobs) that asks for these. Not in a browser (no threads there)
+    /// nor where contents come [`Ahead`]: whoever gives them fetches ahead itself.
+    fn prefetch(&self, shas: &[Sha]) {
+        #[cfg(not(target_family = "wasm"))]
+        if self.ahead.is_none() {
+            let small: Vec<Sha> = { let ch = self.chunked.lock().unwrap(); shas.iter().filter(|s| !ch.contains_key(*s)).cloned().collect() };
+            let c = QuietCloud::new(self.http.clone(), self.session.clone(), &self.library).with_stop(self.stop.clone());
+            let (tx, rx) = std::sync::mpsc::channel();
+            // What came with `/changes` is here already (blobs takes it then).
+            let want: Vec<Sha> = { let inline = self.inline.lock().unwrap(); small.iter().filter(|s| !inline.contains_key(*s)).cloned().collect() };
+            if std::thread::Builder::new().name("quiet-prefetch".into()).spawn(move || { let _ = tx.send(c.small_blobs(&want)); }).is_ok() {
+                *self.next.lock().unwrap() = Some((small, rx));
+            }
+        }
+        #[cfg(target_family = "wasm")]
+        let _ = shas;
     }
 
     fn blob_parts(&self, sha: &str, part: &mut dyn FnMut(&[u8]) -> Result<()>) -> Result<()> {
@@ -543,22 +680,29 @@ impl QuietCloud {
                     (end, b.len() as u64, files.get(*s).copied().unwrap_or(0))
                 }).collect::<Vec<_>>()
             };
-            let going = |marks: &[(u64, u64, u64)], w: u64| {
-                let base = at.get();
+            // A request `w` bytes into its body: the files it has passed, and its bytes.
+            let partial = |marks: &[(u64, u64, u64)], w: u64| {
                 let (mut f, mut b, mut prev) = (0, 0, 0);
                 for &(end, size, n) in marks {
                     if w >= end { f += n; b += size } else { b += size * w.saturating_sub(prev).min(end - prev) / (end - prev).max(1); break }
                     prev = end;
                 }
+                (f, b)
+            };
+            let going = |marks: &[(u64, u64, u64)], w: u64| {
+                let (base, (f, b)) = (at.get(), partial(marks, w));
                 tell(Sent { files: (base.files.0 + f, all_files), bytes: (base.bytes.0 + b, total) });
             };
             let finished = |p: &[(&str, Kind, &[u8])]| { let a = at.get(); at.set(Sent { files: (a.files.0 + up_files(p), all_files), bytes: (a.bytes.0 + len(p), total) }); tell(at.get()) };
-            for p in &parts {
-                let marks = request(p, 0);
-                let counted = |w: u64| going(&marks, w);
-                self.upload(p, sent.map(|_| &counted as &dyn Fn(u64)))?;
-                finished(p);
-            }
+            // Several requests side by side (`upload_all`): what is done, plus how far each under way has got.
+            let marks: Vec<_> = parts.iter().map(|p| request(p, 0)).collect();
+            let mut flying: HashMap<usize, u64> = HashMap::new();
+            self.upload_all(&parts, sent.is_some(), &mut |e| {
+                match e { Up::Sent(i, w) => { flying.insert(i, w); } Up::Done(i) => { flying.remove(&i); finished(&parts[i]); } }
+                let base = at.get();
+                let (f, b) = flying.iter().map(|(&i, &w)| partial(&marks[i], w)).fold((0, 0), |(f, b), (g, c)| (f + g, b + c));
+                tell(Sent { files: (base.files.0 + f, all_files), bytes: (base.bytes.0 + b, total) });
+            })?;
             let head = serde_json::to_vec(&Push { expect: expect.map(Into::into), commit: commit.clone() }).map_or(0, |v| v.len() as u64 + 1);
             let marks = request(&last, head);
             let counted = |w: u64| going(&marks, w);

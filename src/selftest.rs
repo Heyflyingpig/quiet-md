@@ -13,7 +13,7 @@
 //! time; a failed scenario adds a PNG of the window beside it. Exit code 0
 //! means everything passed.
 
-use crate::app::Workspace;
+use crate::app::{View, Workspace};
 use gpui::*;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -195,6 +195,7 @@ impl Run {
         scenario!(self, "search", self.search());
         scenario!(self, "import-markdown-and-folder", self.import());
         scenario!(self, "trash-and-restore", self.trash_restore());
+        scenario!(self, "delete-open-folder", self.delete_open_folder());
         scenario!(self, "board-opens", self.board());
         scenario!(self, "update-check-and-signature", self.update());
         self.carry.entries = self.ws(|w, _, _| w.entries.len()).unwrap_or(0);
@@ -388,6 +389,23 @@ impl Run {
         self.until("the restored document", 10, move |w, _, _| w.entries.iter().any(|e| e.id == i) && !w.trash.iter().any(|t| t.id == i)).await?;
         let back = self.file_of(&id)?;
         if !std::fs::read_to_string(&back).is_ok_and(|s| s.contains("importedfilemarker")) { return Err(format!("{} not restored", back.display())) }
+        Ok(())
+    }
+
+    /// The folder page in front deleted (子目录 Sub, its page in it): the folder it was in shows
+    /// after, not another top-level folder (the web went to the first row's).
+    async fn delete_open_folder(&mut self) -> Step {
+        let parent = self.carry.folder.clone();
+        let p = parent.clone();
+        let sub = self.ws(move |w, _, _| w.entries.iter().find(|e| e.meta.folder.as_deref() == Some("子目录 Sub") && e.meta.parent.as_deref() == Some(&p)).map(|e| e.id.clone()))?.ok_or("no 子目录 Sub")?;
+        let s = sub.clone();
+        self.ws(move |w, window, cx| w.open_folder(&s, window, cx))?;
+        let s = sub.clone();
+        self.until("the sub-folder's page", 10, move |w, _, _| w.view == View::Folder && w.folder_current.as_deref() == Some(&s)).await?;
+        let s = sub.clone();
+        self.ws(move |w, window, cx| w.delete_docs(std::slice::from_ref(&s), window, cx))?;
+        let (s, p) = (sub.clone(), parent.clone());
+        self.until("the folder it was in", 10, move |w, _, _| !w.entries.iter().any(|e| e.id == s) && w.view == View::Folder && w.folder_current.as_deref() == Some(&p)).await?;
         Ok(())
     }
 

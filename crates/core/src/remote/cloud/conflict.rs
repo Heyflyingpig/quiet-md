@@ -132,6 +132,23 @@ pub fn apply(current: &[u8], c: &Conflict, pick: Pick) -> Option<Vec<u8>> {
     Some(merge_file::write_doc(&doc, std::str::from_utf8(current).unwrap_or(""), kind).into_bytes())
 }
 
+/// Whether a reversed record has nothing left to tell: the blocks of ours it says lost are in
+/// `current` again, every one (the device that kept its own over them then picked 都保留, or
+/// took them). A whole-file one when the file is ours again. Other records are the person's to pick.
+pub fn settled(c: &Conflict, current: &[u8]) -> bool {
+    if !c.reverse { return false }
+    let regions: Vec<&Region> = c.regions.iter().filter(|r| !r.head).collect();
+    if regions.is_empty() { return current == c.theirs.as_slice() }
+    let Some(doc) = merge_file::parse_doc(current, Kind::of_name(&c.path)) else { return false };
+    fn holds(list: &[Block], run: &str, n: usize) -> bool {
+        (n <= list.len() && (0..=list.len() - n).any(|i| fragment(&list[i..i + n]) == run)) || list.iter().any(|b| holds(&b.children, run, n))
+    }
+    regions.iter().all(|r| {
+        let lost = blocks_of(&r.theirs);
+        !lost.is_empty() && holds(&doc.blocks, &fragment(&lost), lost.len())
+    })
+}
+
 // ------------------------------------------------------------ on disk
 
 /// The folder that holds one top-level folder's records.

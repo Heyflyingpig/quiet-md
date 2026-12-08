@@ -390,7 +390,9 @@ impl TopFolders {
         let same = |a: &Path, b: &Path| a.file_name().map(|n| n.to_string_lossy().to_lowercase()) == b.file_name().map(|n| n.to_string_lossy().to_lowercase()) && canonical(a) == canonical(b);
         if crate::vfs::symlink_metadata(&to).is_ok() && !same(&r.path, &to) { return Err(RenameError::Taken(name)); }
         store.flush_view_state().map_err(|e| RenameError::Other(e.to_string()))?;
-        crate::vfs::rename(&r.path, &to).map_err(|e| match e.kind() {
+        // Unnoted on the web: the sync worker moves its copy itself (`cloud::web::moved`); noted, the
+        // old place would go to it as removed.
+        crate::vfs::unjournaled(|| crate::vfs::rename(&r.path, &to)).map_err(|e| match e.kind() {
             std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem => RenameError::Denied,
             std::io::ErrorKind::AlreadyExists | std::io::ErrorKind::DirectoryNotEmpty => RenameError::Taken(name.clone()),
             _ => RenameError::Other(e.to_string()),
@@ -402,6 +404,16 @@ impl TopFolders {
         if was_default && std::env::var_os("QUIET_MD_HOME").is_none() { let _ = Store::remember_dir(to.clone()); }
         let _ = self.save();
         Ok(to)
+    }
+
+    /// Top-level folder `key`'s folder is at `to` now, moved by someone else (the web's sync worker
+    /// following a library renamed elsewhere): the key stays, as for [`TopFolders::rename`].
+    pub fn moved_elsewhere(&mut self, key: &str, to: &Path) {
+        let Some(r) = self.folders.iter_mut().find(|r| r.key == key) else { return };
+        if r.path == to { return }
+        r.path = to.to_path_buf();
+        if let Some(s) = r.store.as_mut() { s.moved_to(to.to_path_buf()); }
+        let _ = self.save();
     }
 
     /// Whether top-level folder `key` may be renamed from the sidebar: open, not the folder a
@@ -418,8 +430,10 @@ impl TopFolders {
     /// it is where the run's library lives (a preview's is the real one), and renaming it would
     /// move that.
     fn can_rename_beside(&self, key: &str, started_on: Option<&Path>) -> bool {
-        if cfg!(target_family = "wasm") { return false; }
         let Some(r) = self.folder(key).filter(|r| r.store.is_some()) else { return false };
+        // On the web, a cloud library's folder (its name the library's, followed everywhere); not
+        // a folder only in this browser (its key is its name) or the demo's.
+        if cfg!(target_family = "wasm") { return web_listed() && r.path.starts_with("/Cloud") && r.path.parent() == Some(Path::new("/Cloud")); }
         if started_on.is_some_and(|h| canonical(h) == canonical(&r.path)) { return false; }
         let system = [dirs::home_dir(), dirs::desktop_dir(), dirs::document_dir(), dirs::download_dir(), dirs::picture_dir(), dirs::audio_dir(), dirs::video_dir(), dirs::public_dir()];
         r.path.parent().is_some() && !system.into_iter().flatten().any(|d| canonical(&d) == canonical(&r.path))

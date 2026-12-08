@@ -174,14 +174,14 @@ describe("managing space", () => {
     const user = await userOf(t);
     const lib = await newLibrary(t, "Notes");
     const pic = "p".repeat(5000), pic2 = "q".repeat(3000);
-    const c1 = await commit(t, { "a.md": "doc", ".assets": { "p.png": pic, "q.png": pic2 }, ".quiet": { "trash": { "x": { "old.md": "trashed" } }, "format.json": "{}" } }, null);
+    const c1 = await commit(t, { "a.md": "doc", "attachments": { "s.PDF": "pdf" }, ".assets": { "p.png": pic, "q.png": pic2 }, ".quiet": { "trash": { "x": { "old.md": "trashed" } }, "format.json": "{}" } }, null);
     await move(t, lib, null, c1);
     // The pictures' pages went: one picture removed, the page edited.
-    const c2 = await commit(t, { "a.md": "doc, edited", ".assets": { "q.png": pic2 }, ".quiet": { "trash": { "x": { "old.md": "trashed" } }, "format.json": "{}" } }, c1);
+    const c2 = await commit(t, { "a.md": "doc, edited", "attachments": { "s.PDF": "pdf" }, ".assets": { "q.png": pic2 }, ".quiet": { "trash": { "x": { "old.md": "trashed" } }, "format.json": "{}" } }, c1);
     await move(t, lib, c1, c2);
     // Uploaded and never committed: history (nothing reaches it), not current files.
     await put(t, "blob", enc.encode("stray upload"));
-    await eventually(async () => (await E.DB.prepare("SELECT COUNT(*) AS n FROM file_versions WHERE library_id = ?").bind(lib).first()).n, (n) => n >= 7);
+    await eventually(async () => (await E.DB.prepare("SELECT COUNT(*) AS n FROM file_versions WHERE library_id = ?").bind(lib).first()).n, (n) => n >= 8);
     await accountStub(user).scheduleGc(user, 0, true);
     await drain(user, gcDone);
 
@@ -190,7 +190,8 @@ describe("managing space", () => {
     const l = sp.libraries[0];
     expect(l.name).toBe("Notes");
     expect(l.kinds.documents).toEqual({ bytes: "doc, edited".length, files: 1 });
-    expect(l.kinds.attachments).toEqual({ bytes: pic2.length, files: 1 });
+    // A vault's `attachments/` counts as attachments as much as `.assets/`.
+    expect(l.kinds.attachments).toEqual({ bytes: pic2.length + "pdf".length, files: 2 });
     expect(l.kinds.trash).toEqual({ bytes: "trashed".length, files: 1 });
     expect(l.kinds.other.files).toBe(1);
     expect(l.largest[0]).toEqual({ path: ".assets/q.png", size: pic2.length });

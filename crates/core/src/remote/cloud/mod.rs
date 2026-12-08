@@ -31,7 +31,7 @@ pub mod object;
 pub mod signin;
 pub mod status;
 
-pub use client::{QuietCloud, Session, now};
+pub use client::{Ahead, QuietCloud, Session, now};
 pub use fake::FakeCloud;
 pub use object::Kind;
 

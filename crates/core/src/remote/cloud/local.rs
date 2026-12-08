@@ -267,6 +267,8 @@ pub struct Home {
     pub base: String,
     /// The token goes in the system keychain (the real app data), else in a file here.
     keychain: bool,
+    /// Contents the browser's worker fetched ahead for its libraries' first downloads ([`super::Ahead`]).
+    pub ahead: super::Ahead,
 }
 
 impl Home {
@@ -275,13 +277,13 @@ impl Home {
     pub fn new() -> Home { Home::for_base(&api_base()) }
 
     /// This computer's, for the service at `base`.
-    pub fn for_base(base: &str) -> Home { let (data, keychain) = data_dir(); Home { data, base: base.into(), keychain } }
+    pub fn for_base(base: &str) -> Home { let (data, keychain) = data_dir(); Home { data, base: base.into(), keychain, ahead: Default::default() } }
 
     /// A server of the person's own (not Quiet's service).
     pub fn self_hosted(&self) -> bool { !is_official(&self.base) }
 
     /// A home in `data` for `base`, the token kept in a file (tests).
-    pub fn at(data: &Path, base: &str) -> Home { Home { data: data.into(), base: base.into(), keychain: false } }
+    pub fn at(data: &Path, base: &str) -> Home { Home { data: data.into(), base: base.into(), keychain: false, ahead: Default::default() } }
 
     pub fn dir(&self) -> PathBuf { self.data.join("cloud").join(host(&self.base)) }
     fn config_file(&self) -> PathBuf { self.dir().join("config.json") }
@@ -507,6 +509,8 @@ impl Api {
     pub fn libraries(&self) -> Result<Vec<Library>> { self.call::<Libraries>("GET", "/v1/libraries", None).map(|l| l.libraries) }
     pub fn create(&self, name: &str) -> Result<Library> { self.call("POST", "/v1/libraries", Some(serde_json::to_value(NewLibrary { name: name.into(), format: api::FORMAT }).expect("encodes"))) }
     pub fn remove(&self, id: &str) -> Result<()> { self.call::<serde_json::Value>("DELETE", &format!("/v1/libraries/{id}"), None).map(|_| ()) }
+    /// The library's name, on every device that names its folder after it (the web, a phone's first download).
+    pub fn rename(&self, id: &str, name: &str) -> Result<Library> { self.call("PATCH", &format!("/v1/libraries/{id}"), Some(serde_json::to_value(api::RenameLibrary { name: name.into() }).expect("encodes"))) }
     /// Libraries removed in the last 30 days, newest first.
     pub fn deleted(&self) -> Result<Vec<api::DeletedLibrary>> { self.call::<api::DeletedLibraries>("GET", "/v1/libraries?deleted=1", None).map(|l| l.libraries) }
     pub fn undelete(&self, id: &str) -> Result<Library> { self.call("POST", &format!("/v1/libraries/{id}/undelete"), None) }
@@ -640,7 +644,10 @@ pub struct Run<'a> {
 impl Run<'_> {
     pub fn remote(&self, library: &str) -> QuietCloud {
         let s = Session { base: self.home.base.clone(), token: self.token.clone(), device_id: self.device.id.clone(), device_name: self.device.name.clone(), app: self.app.clone() };
-        QuietCloud::new(self.http.clone(), s, library).with_cache(self.home.objects(&self.user)).with_stop(self.stop.clone())
+        let c = QuietCloud::new(self.http.clone(), s, library).with_cache(self.home.objects(&self.user)).with_stop(self.stop.clone());
+        // Contents fetched ahead waiting (a browser's step): taken first, and nothing fetched ahead
+        // here besides; none (a computer, a phone): the next batch is fetched while one is written.
+        if self.home.ahead.bytes() > 0 { c.with_ahead(self.home.ahead.clone()) } else { c }
     }
     fn api(&self) -> Api { Api { http: self.http.clone(), base: self.home.base.clone(), token: Some(self.token.clone()), app: self.app.clone() } }
 }
@@ -703,7 +710,16 @@ pub fn sync_in(run: &Run, link: &Link, folder: &dyn Folder, assume: bool, paused
     };
     match sync_inner(run, link, folder, assume, paused, &told) {
         Err(_) if paused() => { let (done, total) = at.get(); Ok((Done::Paused { done, total }, Outcome::default())) }
-        r => r,
+        r => { if r.is_ok() { settle_reversed(run, link, folder) } r }
+    }
+}
+
+/// This device's reversed records whose blocks are back in the file (`conflict::settled`: the
+/// device that kept its own over them picked 都保留 since) go: else the folder kept saying a
+/// change of its waited to be looked at, the other way round from what happened.
+fn settle_reversed(run: &Run, link: &Link, folder: &dyn Folder) {
+    for (f, c) in conflict::all(&run.home.data, &link.key) {
+        if c.reverse && folder.read(&c.path).is_ok_and(|b| conflict::settled(&c, &b)) { let _ = conflict::resolve(&f); }
     }
 }
 

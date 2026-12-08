@@ -85,7 +85,16 @@ struct Page {
     token: Option<String>,
     /// Connecting to one, a link to add a device with, or why that didn't work (Settings › Sync).
     setup: Option<Setup>,
+    /// Library folders renamed this visit (from, to): what the journal still names at the old
+    /// place (written just before) goes to the worker at the new one (`send_edits`).
+    moves: Vec<(PathBuf, PathBuf)>,
+    /// Folders renamed by the worker (elsewhere, then followed): the top-level folder's new place,
+    /// for the windows (`follow_renames`).
+    renamed: Vec<(String, PathBuf)>,
 }
+
+/// `p` under `from` is at `to` now.
+fn moved_under(p: &Path, from: &Path, to: &Path) -> Option<PathBuf> { p.strip_prefix(from).ok().map(|r| if r.as_os_str().is_empty() { to.to_path_buf() } else { to.join(r) }) }
 
 impl Page {
     /// The libraries open here that are listed as folders.
@@ -282,6 +291,17 @@ fn handle(msg: &JsValue) {
             PAGE.with(|p| { let mut p = p.borrow_mut(); p.arrived = true; p.status_changed = true; });
             if top > 0 { post("ack", |o| set(o, "gen", &(top as f64).into())) }
         }
+        // A library's folder renamed (here, the worker answering; or elsewhere, followed): the
+        // copy here moves too, unnoted (the worker has it there), with what is known of its files.
+        "renamed" => {
+            let (Some(id), Some(from), Some(to)) = (get(msg, "id").as_string(), get(msg, "from").as_string().map(PathBuf::from), get(msg, "to").as_string().map(PathBuf::from)) else { return };
+            follow_rename(&id, &from, &to);
+            // Pictures not read yet are read from the new place in OPFS (the worker moved them there).
+            for p in vfs::lazy_under(&to) {
+                if let Some(at) = vfs::lazy_url(&p).and_then(|u| moved_under(Path::new(&u), &from, &to)) { vfs::add_lazy(&p, at.to_string_lossy().into_owned()) }
+            }
+            PAGE.with(|p| { let mut p = p.borrow_mut(); p.renamed.push((id, to)); p.status_changed = true; });
+        }
         "ready" | "status" => {
             if let Some(d) = json::<serde_json::Value>(&get(msg, "device")) { use_device(&d) }
             PAGE.with(|p| {
@@ -445,6 +465,7 @@ pub fn pump(cx: &mut App) {
         let Some(m) = m else { break };
         handle(&m);
     }
+    follow_renames(cx);
     send_edits();
     account_tick();
     notice_closed(cx);
@@ -519,7 +540,9 @@ fn tidy_devices(cx: &mut App) {
 fn send_edits() {
     // The folders and their conflict records; the page's own files (settings, locks) stay here.
     let roots = fdl_core::store::local_data_dir().join("roots");
-    let mut journal: Vec<PathBuf> = vfs::take_journal().into_iter().filter(|p| p.starts_with(CLOUD_ROOT) || p.starts_with(LOCAL_ROOT) || p.starts_with(&roots)).collect();
+    let moves = PAGE.with(|p| p.borrow().moves.clone());
+    let mut journal: Vec<PathBuf> = vfs::take_journal().into_iter().map(|p| moves.iter().fold(p, |p, (a, b)| moved_under(&p, a, b).unwrap_or(p)))
+        .filter(|p| p.starts_with(CLOUD_ROOT) || p.starts_with(LOCAL_ROOT) || p.starts_with(&roots)).collect();
     // What the app still wrote into a library that just left this browser (closed, removed from
     // the cloud) before its folder left the sidebar: dropped here as in the worker, so nothing of
     // it lingers unseen or takes the name when the library comes back.
@@ -929,6 +952,43 @@ pub fn download(library: &str, _into: PathBuf, _: &mut App) { post("open", |o| s
 /// The worker removes it and lists the account's folders again; 最近从云端删除 is asked again here.
 pub fn remove_from_cloud(key: &str, cx: &mut App) { let t = request("remove", &[key]); cx.spawn(async move |_| { let _ = t.await; refresh_account(); }).detach(); }
 pub fn merge_first(_: &str, _: &mut App) {}
+/// The app renamed library `key`'s folder (`TopFolders::rename`, unnoted): the worker moves its
+/// copy and tells the service the name; meanwhile what the journal names at the old place goes
+/// to the new one.
+pub fn moved(key: &str, path: &std::path::Path, _: &mut App) {
+    let Some(from) = PAGE.with(|p| p.borrow().opened.iter().find(|o| o.id == key).map(|o| o.path.clone())) else { return };
+    if from == path { return }
+    follow_rename(key, &from, path);
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    post("rename", |o| { set(o, "id", &key.into()); set(o, "to", &path.to_string_lossy().as_ref().into()); set(o, "name", &name.as_str().into()); });
+}
+
+/// Library `id`'s folder is at `to` now, not `from`: moved here if it isn't yet, and listed there.
+fn follow_rename(id: &str, from: &Path, to: &Path) {
+    if from == to { return }
+    if from.fs_exists() && !to.fs_exists() { let _ = vfs::unjournaled(|| vfs::rename(from, to)); }
+    PAGE.with(|p| {
+        let mut p = p.borrow_mut();
+        if !p.moves.iter().any(|(a, b)| a == from && b == to) { p.moves.push((from.to_path_buf(), to.to_path_buf())) }
+        let ks: Vec<PathBuf> = p.vers.keys().filter(|k| k.starts_with(from)).cloned().collect();
+        for k in ks { if let (Some(v), Some(n)) = (p.vers.remove(&k), moved_under(&k, from, to)) { p.vers.insert(n, v); } }
+        let name = to.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        if let Some(o) = p.opened.iter_mut().find(|o| o.id == id) { o.path = to.to_path_buf(); o.name = name }
+        list_folders(&p.shown_opened());
+    });
+}
+
+/// Folders the worker renamed (followed from elsewhere): the top-level folder takes its new place
+/// in every window, as one renamed here does.
+fn follow_renames(cx: &mut App) {
+    let moved = PAGE.with(|p| std::mem::take(&mut p.borrow_mut().renamed));
+    for (key, to) in moved {
+        let store = cx.global::<crate::shared_store::SharedStore>().clone();
+        if store.top_path(&key).is_none_or(|p| p == to) { continue }
+        store.moved_elsewhere(&key, &to);
+        for h in cx.windows().into_iter().filter_map(|w| w.downcast::<crate::app::Workspace>()) { let _ = h.update(cx, |w, _, cx| w.top_renamed(&key, cx)); }
+    }
+}
 pub fn focused(_: &mut App) { post("focus", |_| {}); refresh_account() }
 
 pub fn conflicts(key: &str, path: &str) -> Vec<(PathBuf, Conflict)> { conflict::load(&fdl_core::store::local_data_dir(), key, path) }

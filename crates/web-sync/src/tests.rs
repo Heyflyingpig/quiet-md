@@ -280,9 +280,10 @@ fn a_first_download_comes_in_steps_and_a_reload_goes_on_from_there() {
     assert_eq!(count(), 451);
     for i in 0..450 { assert_eq!(vfs::read(path.join(format!(".assets/p{i:03}.png"))).unwrap(), vec![i as u8; 64 << 10]); }
     let fetched: usize = cloud.requests()[asked..].iter().filter(|r| r.1.contains("/objects/batch")).count();
-    // The page came first, in a batch of its own: three of pictures left, each up to four
-    // requests side by side (one at a time in a browser).
-    assert!(fetched <= 12, "only what hadn't come: {fetched} batch requests");
+    // The page came first, in a batch of its own: two of pictures left (256 files a batch here,
+    // natively), each up to eight requests side by side (one at a time in a browser, where the
+    // script fetches ahead instead).
+    assert!(fetched <= 16, "only what hadn't come: {fetched} batch requests");
     // Up to date: nothing went up, nothing is left over.
     assert!(!web.sync(&lib.id, false, Some(0), &|_| {}).more);
 }
@@ -393,4 +394,107 @@ fn a_server_of_ones_own_pairs_and_syncs_with_a_token() {
     assert!(vfs::read_to_string(dest.join("note.xml")).unwrap().contains("from the browser"));
     web.forget_all().unwrap();
     assert!(web.home.token().is_none(), "the session goes with the copies");
+}
+
+/// A first download fetched ahead (the script's requests side by side, `Worker::ahead`): each step
+/// takes what came and asks the service for none of it itself; requests of at most 32 files and
+/// about 4 MB, no more ahead than the room given; once synced, nothing to fetch ahead.
+#[test]
+fn a_first_download_fetched_ahead_takes_it_and_asks_for_none_itself() {
+    let cloud = Arc::new(FakeCloud::new());
+    let desk = Home::at(&temp("desk-home"), BASE);
+    sign_in(&desk, cloud.clone(), "fake:a@example.com", "macos").unwrap();
+    let desk_root = temp("desk");
+    let pic = |i: usize| { let mut v = vec![i as u8; 64 << 10]; v[1] = (i >> 8) as u8; v };
+    for i in 0..400 { Dir(desk_root.clone()).write(&format!(".assets/p{i:03}.png"), &pic(i)).unwrap(); }
+    Dir(desk_root.clone()).write("note.xml", doc(&["one"]).as_bytes()).unwrap();
+    let link = turn_on(&desk, &desk.api(cloud.clone(), "macos"), "k", &desk_root, "Pictures", None).unwrap();
+    desk_sync(&cloud, &desk, &link);
+    let browser = Cookie { cloud: cloud.clone(), token: cloud.sign_in("a@example.com") };
+    let mut web = Worker::new(&temp("web-data"), &temp("web-root"), BASE, Arc::new(Cookie { cloud: cloud.clone(), token: cloud.sign_in("a@example.com") }), "Chrome on macOS").unwrap();
+    let (_, _, libs) = web.boot().unwrap();
+    let lib = libs.into_iter().find(|l| l.name == "Pictures").unwrap();
+    let path = web.open(&lib).unwrap().path;
+    // Room for one batch of pictures (256 files of 64 KB here, natively), not two.
+    let room = 20 << 20;
+    let mut steps = 0;
+    loop {
+        let a = web.ahead(&lib.id, room).unwrap();
+        // As the script does: each group a request of its own, its answer kept.
+        let mut size = 0;
+        for g in &a.groups {
+            assert!(g.len() <= 32, "{} files in a request", g.len());
+            let body = serde_json::to_vec(&serde_json::json!({ "shas": g })).unwrap();
+            let r = browser.send(Request { method: "POST".into(), url: a.url.clone(), headers: a.headers.clone(), body: Some(body) }).unwrap();
+            assert_eq!(r.status, 200);
+            let got = fdl_core::remote::cloud::api::decode_batch(&r.body).unwrap();
+            let bytes: usize = got.iter().map(|(_, _, b)| b.len()).sum();
+            assert!(bytes <= (4 << 20) + (64 << 10), "{bytes} bytes in a request");
+            size += bytes;
+            assert_eq!(web.home.ahead.keep(&r.body).unwrap(), g.len());
+        }
+        assert!(size as u64 <= room + (64 << 10), "{size} bytes ahead");
+        let asked = cloud.requests().len();
+        let s = web.sync(&lib.id, false, Some(60_000), &|_| {});
+        let own = cloud.requests()[asked..].iter().filter(|r| r.1.contains("/objects/batch") || r.1.contains("/objects/") && !r.1.contains("/objects/missing")).count();
+        if !a.groups.is_empty() { assert_eq!(own, 0, "the step asked for {own} itself") }
+        steps += 1;
+        if !s.more { assert!(matches!(s.state, SyncState::Synced { .. }), "{s:?}"); break }
+        assert!(steps < 20);
+    }
+    assert!(steps >= 2, "{steps} steps: the room is one batch's worth");
+    assert_eq!(files_under(&path).len(), 401);
+    for i in 0..400 { assert_eq!(vfs::read(path.join(format!(".assets/p{i:03}.png"))).unwrap(), pic(i)); }
+    assert!(web.ahead(&lib.id, room).unwrap().groups.is_empty());
+    assert_eq!(web.home.ahead.bytes(), 0);
+}
+
+/// A library's folder renamed in the browser: the service has the name (a computer's
+/// 「云端的其他文件夹」 and another browser show it), what the page still wrote for the old
+/// place goes to the new one, and it syncs on from there both ways. Renamed elsewhere (the
+/// account's list says another name), the folder here follows; a name not taken yet (offline)
+/// isn't undone by the list still saying the old one.
+#[test]
+fn a_folder_renamed_here_or_elsewhere_syncs_on_under_its_new_name() {
+    let mut s = setup();
+    let id = s.lib.id.clone();
+    let from = s.web.opened[0].path.clone();
+    let to = from.with_file_name("工作");
+    // The page renamed it, and wrote one more paragraph just before (its edit names the old place).
+    let (a, b) = s.web.rename(&id, Some(to.clone()), "工作").unwrap();
+    assert_eq!((a, b), (from.clone(), to.clone()));
+    s.web.tell_name(&id, "工作").unwrap();
+    assert!(!from.fs_exists() && to.join("note.xml").fs_is_file());
+    s.web.apply(vec![Edit { path: from.join("note.xml"), ver: 0, bytes: Some(doc(&["one", "two", "three", "web"]).into_bytes()), dir: false }]).unwrap();
+    assert!(!from.fs_exists(), "nothing comes back at the old place");
+    let r = s.web.sync(&id, true, None, &|_| {});
+    assert!(matches!(r.state, SyncState::Synced { .. }), "{r:?}");
+    assert_eq!(s.web.home.load().link(&id).unwrap().path, to);
+    // The service has the name; the computer gets the paragraph.
+    let api = s.desk.api(s.cloud.clone(), "macos");
+    assert_eq!(api.libraries().unwrap().iter().find(|l| l.id == id).unwrap().name, "工作");
+    let link = s.desk.load().link("k").unwrap().clone();
+    desk_sync(&s.cloud, &s.desk, &link);
+    assert!(vfs::read_to_string(s.desk_root.join("note.xml")).unwrap().contains("<p>web</p>"));
+    // And back: the computer's edit reaches the folder at its new place.
+    Dir(s.desk_root.clone()).write("note.xml", doc(&["one", "two", "three", "web", "mac"]).as_bytes()).unwrap();
+    desk_sync(&s.cloud, &s.desk, &link);
+    s.web.sync(&id, false, None, &|_| {});
+    assert!(vfs::read_to_string(to.join("note.xml")).unwrap().contains("<p>mac</p>"));
+    // Renamed elsewhere: followed here.
+    api.rename(&id, "Work").unwrap();
+    let moves = s.web.follow_names(&api.libraries().unwrap());
+    let work = from.with_file_name("Work");
+    assert_eq!(moves, [(id.clone(), to.clone(), work.clone())]);
+    assert!(work.join("note.xml").fs_is_file() && !to.fs_exists());
+    assert_eq!(s.web.opened[0].name, "Work");
+    let r = s.web.sync(&id, false, None, &|_| {});
+    assert!(matches!(r.state, SyncState::Synced { .. }), "{r:?}");
+    // A name the service hasn't taken (asked again later) stays, the list's old one aside.
+    let stale = api.libraries().unwrap();
+    s.web.rename(&id, Some(from.with_file_name("Later")), "Later").unwrap();
+    s.web.naming.insert(id.clone(), "Later".into());
+    let moves = s.web.follow_names(&stale);
+    assert!(moves.is_empty());
+    assert_eq!(api.libraries().unwrap().iter().find(|l| l.id == id).unwrap().name, "Later");
 }

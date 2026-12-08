@@ -342,7 +342,14 @@ function webDevice(req: Request): string {
   return /^[A-Za-z0-9-]{8,64}$/.test(d) ? d : "web";
 }
 
-/** The session behind `Authorization: Bearer` (or the web client's cookie), its expiry slid forward (at most once an hour). */
+/**
+ * How stale a session's `last_seen` (设置 › 同步's 上次使用) may get before a request writes it again,
+ * with its expiry slid forward. Once an hour, a device syncing every few minutes (the CLI's
+ * `sync now`) kept showing the time it signed in.
+ */
+const SEEN_EVERY = 60_000;
+
+/** The session behind `Authorization: Bearer` (or the web client's cookie), its expiry slid forward (at most once a minute, `SEEN_EVERY`). */
 export async function authenticate(env: Env, req: Request, ctx: ExecutionContext): Promise<Who> {
   const bearer = req.headers.get("Authorization")?.match(/^Bearer (qs_[a-z2-7]+)$/)?.[1] ?? (env.MODE === "selfhost" ? socketBearer(req) : undefined);
   const web = bearer ? null : webToken(env, req);
@@ -352,7 +359,7 @@ export async function authenticate(env: Env, req: Request, ctx: ExecutionContext
   const s = await env.DB.prepare("SELECT s.user_id, s.kind, s.device_id, s.device_name, s.last_seen, s.expires_at, s.revoked_at, u.deleted_at FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?").bind(hash).first<any>();
   const t = now();
   if (!s || s.revoked_at || s.deleted_at || s.expires_at < t || (web && s.kind !== "web")) return fail("unauthorized", "the sign-in ran out; sign in again");
-  if (t - s.last_seen > 3_600_000) {
+  if (t - s.last_seen > SEEN_EVERY) {
     ctx.waitUntil(env.DB.prepare("UPDATE sessions SET last_seen = ?, expires_at = ? WHERE token_hash = ?").bind(t, t + LIFETIME[s.kind as string], hash).run());
   }
   return { user: s.user_id, session: hash, device: web ? webDevice(req) : s.device_id, device_name: s.device_name ?? "", web: !!web };

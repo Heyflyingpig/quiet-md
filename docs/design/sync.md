@@ -224,7 +224,7 @@ FORMAT 5 以后，大部分本机文件已经不在库里了，这些规则主�
 **c 模式**（以后的高级选项，本机已有 git 仓库）：
 - 用户选的库目录**本身就是仓库根目录**：直接用，不 `git init`，用当前分支和它的 upstream。没有 upstream 就让用户选一个 remote 或分支。
 - 库目录在**仓库的子目录**里（比如整个 dotfiles 仓库的一部分）：所有 git 操作都加 pathspec 限定在库目录里，提交时只包含库里的改动。
-- **只 `git add` Quiet 管理的文件**：文档（`.xml`、`.md`、`.excalidraw`）、`.assets/`、需要同步的 `.quiet/` 文件。用户放在库里的其他东西（比如 `.obsidian/`）不碰，避免替用户提交不想提交的内容（决策点 D10）。
+- **只 `git add` Quiet 管理的文件**：按应用唯一的文件类型白名单（`shown.rs`）：文件夹列出的文档（`.xml`、`.md`/`.markdown`/`.mdown`、`.excalidraw`、`.sqlite`）和页面里显示的附件（图片、PDF，在 `.assets/` 里或任何普通文件夹里，比如 Obsidian 库的 `attachments/`）、需要同步的 `.quiet/` 文件，以及 Obsidian 库的 `.obsidian/app.json`（附件放哪、`![[…]]` 在整个库里找图都靠它）。跳过隐藏文件夹和永远不放笔记的文件夹（`node_modules` 等，`shown::skips_name`）。用户放在库里的其他东西（`.obsidian/` 其余部分、代码、配置）不碰，避免替用户提交不想提交的内容（决策点 D10；2026-12-08 起附件不再只限 `.assets/`）。
 - 开启 Git 同步时，如果工作区已经有未提交的改动，先给出说明并请用户确认：要么由我们提交一次"开始用 Quiet 同步"，要么让用户自己先处理。
 - 不改用户的 hooks、分支保护和签名设置；commit 签名照用户的 git 配置走。
 - 从零开始：可以 `git init` 加填 remote URL，也可以从已有的远端克隆一个库下来（新设备加入时）。

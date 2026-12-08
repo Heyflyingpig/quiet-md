@@ -76,7 +76,7 @@ impl Dev {
     fn write(&self, p: &str, s: &[u8]) { Dir(self.root.clone()).write(p, s).unwrap() }
     fn files(&self) -> BTreeMap<String, Vec<u8>> {
         let f = Dir(self.root.clone());
-        f.list().unwrap().into_iter().map(|l| (l.path.clone(), f.read(&l.path).unwrap())).collect()
+        f.list().unwrap().into_iter().filter(|l| engine::marked_folder(&l.path).is_none()).map(|l| (l.path.clone(), f.read(&l.path).unwrap())).collect()
     }
     fn sync(&self) -> Result<engine::Outcome> { self.sync_first(engine::First::Merge) }
     fn sync_first(&self, first: engine::First) -> Result<engine::Outcome> {
@@ -112,6 +112,8 @@ fn two_devices_sync() {
     a.sync().unwrap();
     assert_eq!(a.files(), b.files());
     assert_eq!(a.files().keys().cloned().collect::<Vec<_>>(), [".assets/图.png", "周报.md", "新.md"]);
+    // 项目, emptied on the PC, is a folder still, on both (engine::FOLDER_MARK).
+    assert!(a.root.join("项目").is_dir() && b.root.join("项目").is_dir());
     // Both change one file: nothing is lost.
     a.write("周报.md", b"mine");
     b.write("周报.md", b"yours");
@@ -120,6 +122,40 @@ fn two_devices_sync() {
     a.sync().unwrap();
     assert_eq!(a.files()["周报.md"], b"yours");
     assert_eq!(b.files()["周报.md.conflict"], b"mine");
+}
+
+/// An Obsidian vault's attachments/ (pictures and PDFs outside .assets) and an empty folder
+/// reach the other device through the real service; the folder removed goes there too; and the
+/// device's 上次使用 moves on as it syncs (it was written at most once an hour).
+#[test]
+#[ignore]
+fn attachments_and_empty_folders_come_along() {
+    let acct = sign_in(&format!("{}@test.quiet.md", unique("vault")));
+    let lib = acct.library();
+    let (a, b) = (Dev::new(&acct, &lib, "Mac"), Dev::new(&acct, &lib, "CLI"));
+    let png = [0x89, b'P', b'N', b'G', 13, 10, 26, 10, 0, 255];
+    a.write("Notes/Page.md", b"![](../attachments/a%20b.png) ![[shot.png]]");
+    a.write("attachments/a b.png", &png);
+    a.write("attachments/shot.png", &png[2..]);
+    a.write("attachments/paper.pdf", b"%PDF-1.4");
+    a.write("node_modules/x/readme.md", b"no");
+    std::fs::create_dir_all(a.root.join("空的")).unwrap();
+    a.sync().unwrap();
+    b.sync().unwrap();
+    assert_eq!(b.files(), a.files().into_iter().filter(|(p, _)| !p.starts_with("node_modules/")).collect::<BTreeMap<_, _>>());
+    assert_eq!(b.files()["attachments/a b.png"], png);
+    assert!(b.root.join("空的").is_dir() && !b.root.join("node_modules").exists());
+    std::fs::remove_dir(a.root.join("空的")).unwrap();
+    a.sync().unwrap();
+    b.sync().unwrap();
+    assert!(!b.root.join("空的").exists());
+    // 上次使用: the session's last_seen is recent (well within the hour the old throttle held it).
+    let r = call(&*curl(), Some(&acct.token), "GET", "/v1/sessions", None);
+    assert_eq!(r.status, 200);
+    let v: serde_json::Value = serde_json::from_slice(&r.body).unwrap();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+    let seen = v["sessions"].as_array().unwrap().iter().filter_map(|s| s["last_seen"].as_i64()).max().unwrap();
+    assert!(now - seen < 120_000, "last seen {} s ago", (now - seen) / 1000);
 }
 
 /// 0.2.3's web opened a computer's new library while its first upload was going and put

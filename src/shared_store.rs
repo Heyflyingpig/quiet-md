@@ -195,6 +195,10 @@ impl SharedStore {
         if let Some(p) = front { Store::set_active_dir(&p); }
         r
     }
+    /// Top-level folder `key` is at `path` now, moved by someone else (the web's sync worker
+    /// following a library renamed elsewhere): it follows (`TopFolders::moved_elsewhere`).
+    #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
+    pub fn moved_elsewhere(&self, key: &str, path: &Path) { self.0.borrow_mut().tops.moved_elsewhere(key, path); }
     pub fn can_rename_folder_top(&self, key: &str) -> bool { self.0.borrow().tops.can_rename(key) }
     pub fn folder_top_keeps_name(&self, key: &str) -> bool { self.0.borrow().tops.keeps_name(key) }
     /// Where a 快速笔记 goes: the top-level folder picked in Settings while it is open, else the first open one.

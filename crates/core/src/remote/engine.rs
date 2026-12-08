@@ -24,13 +24,25 @@ pub const TOO_LARGE: u64 = 100 * 1024 * 1024;
 pub const LARGE: u64 = 50 * 1024 * 1024;
 /// A first download's batches: files up to `BATCH_SMALL` come together, up to
 /// `BATCH_BYTES` and `BATCH_COUNT` a request (and that much in memory); larger ones alone, in pieces.
-const BATCH_SMALL: u64 = 8 << 20;
-// The cloud fetches a batch in four requests side by side, about 4 MB each: on a slow link
-// (a phone at 50 KB/s) each still comes inside a request's time, and a batch cut short costs
-// 16 MB, not the 64 MB that 0.2.1's phones fetched again and again and never got (stuck at 9%).
-// In a browser a batch is also one step of the page's sync.
-const BATCH_BYTES: u64 = 16 << 20;
-const BATCH_COUNT: usize = 200;
+pub const BATCH_SMALL: u64 = 8 << 20;
+// The cloud fetches a batch in several requests side by side (`client::PARALLEL`), up to 32
+// files and about 4 MB each: on a slow link (a phone at 50 KB/s) each still comes inside a
+// request's time, and a batch cut short costs 16 MB, not the 64 MB that 0.2.1's phones fetched
+// again and again and never got (stuck at 9%). A computer takes eight at once (32 MB in memory
+// at most); a phone four; a browser six, where a batch is also one step of the page's sync and
+// its pictures show once it is written: 12 MB (24 MB held a pictures library's first picture back ~25 s).
+#[cfg(not(any(target_family = "wasm", target_os = "ios", target_os = "android")))]
+pub const BATCH_BYTES: u64 = 32 << 20;
+#[cfg(not(any(target_family = "wasm", target_os = "ios", target_os = "android")))]
+pub const BATCH_COUNT: usize = 8 * 32;
+#[cfg(any(target_os = "ios", target_os = "android"))]
+pub const BATCH_BYTES: u64 = 16 << 20;
+#[cfg(any(target_os = "ios", target_os = "android"))]
+pub const BATCH_COUNT: usize = 200;
+#[cfg(target_family = "wasm")]
+pub const BATCH_BYTES: u64 = 12 << 20;
+#[cfg(target_family = "wasm")]
+pub const BATCH_COUNT: usize = 6 * 32;
 
 // ------------------------------------------------------------ what is synced
 
@@ -49,12 +61,18 @@ fn stub_of(path: &str) -> String {
 }
 
 /// Whether `path` (relative to the library, with `/`) is a file Quiet
-/// manages and so goes to the remote (D10): documents, `.assets/` but its
-/// thumbnails, and the shared parts of `.quiet/` (format, per-device metadata,
-/// trash, themes). Never the history (D3), locks, temporary files, system
-/// litter or anything in a folder of another app (`.git/`, `.obsidian/` …).
+/// manages and so goes to the remote (D10): what a folder lists or a page shows,
+/// by the app's one list of file types (`crate::shown`: documents, and the pictures
+/// and PDFs pages show wherever they are, an Obsidian vault's `attachments/` as much
+/// as `.assets/`), `.assets/` but its thumbnails, and the shared parts of `.quiet/`
+/// (format, per-device metadata, trash, themes). Never the history (D3), locks,
+/// temporary files, system litter, folders that never hold notes (`node_modules` …,
+/// `shown::skips_name`) or anything in a folder of another app (`.git/`, `.obsidian/` …)
+/// but an Obsidian vault's `.obsidian/app.json`: where the vault keeps attachments, and
+/// what makes `![[…]]` look for them across the whole vault on the other device too.
 pub fn synced(path: &str) -> bool {
     if placeholder(path).is_some() { return false }
+    if let Some(dir) = marked_folder(path) { return !dir.split('/').any(|p| p.starts_with('.') || crate::shown::skips_name(p)) }
     let parts: Vec<&str> = path.split('/').collect();
     let name = parts[parts.len() - 1];
     if matches!(name, ".DS_Store" | "Thumbs.db" | "desktop.ini") || [".lock", ".tmp", ".sqlite-journal"].iter().any(|s| name.ends_with(s)) { return false }
@@ -73,9 +91,28 @@ pub fn synced(path: &str) -> bool {
         [".quiet", ..] => false,
         [".assets", "thumbs", ..] => false,
         [".assets", _, ..] => true,
-        _ => !parts.iter().any(|p| p.starts_with('.')) && is_document(name),
+        [.., ".obsidian", "app.json"] => !parts[..parts.len() - 2].iter().any(|p| p.starts_with('.') || crate::shown::skips_name(p)),
+        _ => !parts.iter().any(|p| p.starts_with('.') || crate::shown::skips_name(p)) && (is_document(name) || crate::shown::is_attachment(name)),
     }
 }
+
+/// An empty folder goes to the remote as this file in it (`<folder>/.quiet-folder`, empty), so the
+/// folder is there on every device: git and the cloud keep files, not folders. On disk there is
+/// no such file ([`Dir`] lists one for each empty folder, writing it makes the folder, removing it
+/// takes the folder away if it is still empty); builds before it skip the name (a dot), leaving
+/// the remote's as it is.
+pub const FOLDER_MARK: &str = ".quiet-folder";
+
+/// Where `path` comes in a first download (`round`'s order, which the browser's fetching ahead
+/// follows): the library's own records first, then pages and tables, pictures and attachments
+/// ([`attachment`], in batches of their own) last, empty folders' marks after everything.
+pub fn take_order(path: &str) -> (bool, bool, bool) { (marked_folder(path).is_some(), !path.starts_with(".quiet/"), attachment(path)) }
+
+/// The folder `path` marks ([`FOLDER_MARK`]), if it is one's mark.
+pub fn marked_folder(path: &str) -> Option<&str> { path.strip_suffix(FOLDER_MARK)?.strip_suffix('/').filter(|d| !d.is_empty()) }
+
+/// What a folder may hold and still be empty: what the system leaves (Finder's, Explorer's).
+fn litter(name: &str) -> bool { matches!(name, ".DS_Store" | "Thumbs.db" | "desktop.ini") }
 
 /// Quiet's own bookkeeping, there as soon as a device opens a library: its marker and the
 /// devices' metadata (not the trash, nor themes: someone put those there).
@@ -111,14 +148,18 @@ fn skipped_dir(path: &str) -> bool {
         [".quiet"] | [".assets"] | [".quiet", "meta" | "trash" | "themes" | "comments", ..] => false,
         [".assets", "thumbs", ..] => true,
         [".assets", ..] => false,
-        _ => parts.iter().any(|p| p.starts_with('.')),
+        // An Obsidian vault's settings, for its `app.json` alone.
+        [.., ".obsidian"] => parts[..parts.len() - 1].iter().any(|p| p.starts_with('.') || crate::shown::skips_name(p)),
+        _ => parts.iter().any(|p| p.starts_with('.') || crate::shown::skips_name(p)),
     }
 }
 
-fn is_document(name: &str) -> bool {
-    let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
-    matches!(ext.as_str(), "xml" | "md" | "excalidraw" | "sqlite")
-}
+/// A picture or attachment, in `.assets/` or wherever a page keeps it (an Obsidian vault's `attachments/`):
+/// a first download brings them after the pages.
+pub fn attachment(path: &str) -> bool { path.starts_with(".assets/") || crate::shown::is_attachment(path.rsplit('/').next().unwrap_or(path)) }
+
+/// A document a folder lists (`shown::LIBRARY_FILES`, `.markdown` and `.mdown` too).
+fn is_document(name: &str) -> bool { crate::shown::kind_of_name(name).is_some() }
 
 /// The titles of the documents among `paths`, for a commit message
 /// (`周报、提案 (MacBook)`): file names without extension, each once.
@@ -209,6 +250,15 @@ pub struct Dir(pub PathBuf);
 fn local(path: &Path, e: std::io::Error) -> Error { Error::Local(format!("{}: {e}", path.display())) }
 
 impl Dir {
+    /// An empty folder's mark coming in ([`FOLDER_MARK`]): the folder, and no file. False for
+    /// anything else (a mark with something in it is a file someone put there, kept as it is).
+    fn make_folder(&self, path: &str, bytes: &[u8]) -> Result<bool> {
+        let Some(d) = marked_folder(path).filter(|_| bytes.is_empty()) else { return Ok(false) };
+        let d = self.0.join(d);
+        vfs::create_dir_all(&d).map_err(|e| local(&d, e))?;
+        Ok(true)
+    }
+
     /// A file coming from the remote in the place of an iCloud placeholder: the placeholder goes
     /// first, or iCloud keeps both (`name 2`). Its file was unchanged here ([`scan`]), so what
     /// iCloud held is what the remote replaces.
@@ -222,8 +272,10 @@ impl Folder for Dir {
     fn list(&self) -> Result<Vec<Local>> {
         fn walk(root: &Path, rel: &str, out: &mut Vec<Local>) -> Result<()> {
             let dir = if rel.is_empty() { root.to_path_buf() } else { root.join(rel) };
+            let mut empty = !rel.is_empty();
             for e in vfs::read_dir(&dir).map_err(|e| local(&dir, e))? {
                 let e = e.map_err(|e| local(&dir, e))?;
+                if !e.file_name().to_str().is_some_and(litter) { empty = false }
                 let Some(name) = e.file_name().to_str().map(str::to_string) else { continue };
                 let path = if rel.is_empty() { name } else { format!("{rel}/{name}") };
                 let kind = e.file_type().map_err(|e| local(&dir, e))?;
@@ -235,6 +287,8 @@ impl Folder for Dir {
                     out.push(Local { path, size: m.len(), modified });
                 }
             }
+            // An empty folder: its mark, read every time (it is nothing to read).
+            if empty { out.push(Local { path: format!("{rel}/{FOLDER_MARK}"), size: 0, modified: 0 }) }
             Ok(())
         }
         let mut out = vec![];
@@ -244,10 +298,12 @@ impl Folder for Dir {
 
     fn read(&self, path: &str) -> Result<Vec<u8>> {
         let p = self.0.join(path);
+        if let Some(d) = marked_folder(path) && !p.fs_exists() && self.0.join(d).fs_is_dir() { return Ok(vec![]) }
         vfs::read(&p).map_err(|e| local(&p, e))
     }
 
     fn write(&self, path: &str, bytes: &[u8]) -> Result<()> {
+        if self.make_folder(path, bytes)? { return Ok(()) }
         let p = self.0.join(path);
         if let Some(dir) = p.parent() { vfs::create_dir_all(dir).map_err(|e| local(dir, e))? }
         self.unstub(path);
@@ -257,6 +313,7 @@ impl Folder for Dir {
     /// Ordered before its rename (a power cut leaves no file or the whole one, never a torn one),
     /// without waiting for the drive: that is `settle`'s, once for the batch.
     fn write_batched(&self, path: &str, bytes: &[u8]) -> Result<()> {
+        if self.make_folder(path, bytes)? { return Ok(()) }
         let p = self.0.join(path);
         if let Some(dir) = p.parent() { vfs::create_dir_all(dir).map_err(|e| local(dir, e))? }
         self.unstub(path);
@@ -270,13 +327,18 @@ impl Folder for Dir {
     fn settle(&self, _paths: &[String]) -> Result<()> { Ok(()) }
     #[cfg(unix)]
     fn settle(&self, paths: &[String]) -> Result<()> {
-        let dirs: BTreeSet<PathBuf> = paths.iter().filter_map(|p| self.0.join(p).parent().map(Path::to_path_buf)).collect();
+        let dirs: BTreeSet<PathBuf> = paths.iter().filter_map(|p| self.0.join(p).parent().map(Path::to_path_buf)).filter(|d| d.fs_is_dir()).collect();
         let sync = |d: &Path, flush| vfs::File::open(d).and_then(|f| crate::store::sync_file(&f, flush)).map_err(|e| local(d, e));
         for d in &dirs { sync(d, crate::store::Flush::Ordered)? }
         sync(&self.0, crate::store::Flush::Full)
     }
 
     fn write_parts(&self, path: &str, fill: &mut dyn FnMut(&mut dyn FnMut(&[u8]) -> Result<()>) -> Result<()>) -> Result<()> {
+        if marked_folder(path).is_some() {
+            let mut all = vec![];
+            fill(&mut |b| { all.extend_from_slice(b); Ok(()) })?;
+            return self.write(path, &all)
+        }
         let p = self.0.join(path);
         if let Some(dir) = p.parent() { vfs::create_dir_all(dir).map_err(|e| local(dir, e))? }
         self.unstub(path);
@@ -292,9 +354,16 @@ impl Folder for Dir {
         r.map_err(|e| Error::Local(format!("{}: {e}", p.display())))
     }
 
-    /// Folders left empty go too, as git has no empty folders.
+    /// Folders left empty go too, unless they are to stay ([`FOLDER_MARK`]: written after the
+    /// round's removals). A mark removed takes its folder if nothing but litter is left in it.
     fn remove(&self, path: &str) -> Result<()> {
         let p = self.0.join(path);
+        if let Some(d) = marked_folder(path) && !p.fs_exists() {
+            let d = self.0.join(d);
+            let left: Vec<_> = vfs::read_dir(&d).into_iter().flatten().flatten().collect();
+            if !left.iter().all(|e| e.file_name().to_str().is_some_and(litter)) { return Ok(()) }
+            for e in left { let _ = vfs::remove_file(e.path()); }
+        }
         self.unstub(path);
         match vfs::remove_file(&p) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(local(&p, e)),
@@ -305,7 +374,9 @@ impl Folder for Dir {
         Ok(())
     }
 
-    fn exists(&self, path: &str) -> bool { self.0.join(path).fs_exists() || self.0.join(stub_of(path)).fs_is_file() }
+    fn exists(&self, path: &str) -> bool {
+        self.0.join(path).fs_exists() || self.0.join(stub_of(path)).fs_is_file() || marked_folder(path).is_some_and(|d| self.0.join(d).fs_is_dir())
+    }
 }
 
 // ------------------------------------------------------------ what this device remembers
@@ -684,7 +755,9 @@ fn round(folder: &dyn Folder, remote: &dyn SyncRemote, dir: &Path, state: &mut S
     // them, so a folder shown while the rest comes is the library's from the start. Then the
     // pages and tables, the pictures and attachments last: a phone with 450 MB of pictures to
     // come has every page to read in the first seconds, not once the pictures are all there.
-    acts.sort_by_key(|(p, _)| (!p.starts_with(".quiet/"), p.starts_with(".assets/")));
+    // Empty folders' marks after everything: a removal tidying away the folder it left empty
+    // doesn't take one that is to stay.
+    acts.sort_by_key(|(p, _)| take_order(p));
 
     // A first download takes small files in batches, each written as soon as its batch is
     // here, and large ones a piece at a time: the folder is never in memory at once (a phone
@@ -696,7 +769,7 @@ fn round(folder: &dyn Folder, remote: &dyn SyncRemote, dir: &Path, state: &mut S
     {
         let (mut start, mut cur, mut paths, mut size, mut queued) = (0, Vec::<Sha>::new(), Vec::<String>::new(), 0u64, HashSet::new());
         // The pages in batches of their own: on disk before the first pictures come.
-        let picture = |p: &str| p.starts_with(".assets/");
+        let picture = attachment;
         for (i, (p, act)) in acts.iter().enumerate() {
             let Act::Take(Some(sha)) = act else { continue };
             let Some(&n) = sizes.get(sha) else { continue };
@@ -737,6 +810,8 @@ fn round(folder: &dyn Folder, remote: &dyn SyncRemote, dir: &Path, state: &mut S
         if let Some((shas, paths)) = batches.remove(&i) {
             settle(state)?;
             known.extend(remote.blobs(&shas)?);
+            // The next batch fetched while this one is written (on a computer one is ~1.5 s each way).
+            if let Some(next) = batches.keys().filter(|&&k| k > i).min() { remote.prefetch(&batches[next].0) }
             state.writing = paths.into_iter().collect();
             state.save(dir)?;
         }
@@ -838,7 +913,11 @@ fn round(folder: &dyn Folder, remote: &dyn SyncRemote, dir: &Path, state: &mut S
     state.sending.retain(|s| s.parent == head);
     state.sending.push(Sending { commit: None, parent: head.clone(), files: changes.iter().map(|(p, b)| (p.clone(), b.as_deref().map(blob_sha))).collect() });
     if state.sending.len() > 8 { state.sending.remove(0); }
-    for (p, b) in &changes { if let Some(b) = b { keep_base(dir, o, p, &blob_sha(b), b) } }
+    // One file (an edit): its base synced. Many (a first upload's 500): ordered, not each pushed through
+    // the drive's cache (two full syncs a file cost 4–20 s a thousand); state.save's full sync follows,
+    // and a base a power cut still lost is fetched again (`base_blob`).
+    let many = changes.len() > 1;
+    for (p, b) in &changes { if let Some(b) = b { if many { keep_base_batched(dir, o, p, &blob_sha(b), b) } else { keep_base(dir, o, p, &blob_sha(b), b) } } }
     state.save(dir)?;
     let paths: Vec<String> = changes.iter().map(|(p, _)| p.clone()).collect();
     let mut message = (o.message)(&paths);
@@ -862,7 +941,7 @@ fn round(folder: &dyn Folder, remote: &dyn SyncRemote, dir: &Path, state: &mut S
         match bytes {
             Some(b) => {
                 let sha = blob_sha(&b);
-                keep_base(dir, o, &p, &sha, &b);
+                if !many { keep_base(dir, o, &p, &sha, &b) }
                 let before = state.files.insert(p.clone(), sha.clone());
                 if o.record_conflict.is_some() { state.mine.insert(p, (before, sha)); }
             }

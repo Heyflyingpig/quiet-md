@@ -19,9 +19,15 @@ pub const LIBRARY_FILES: [(&str, DocKind, bool); 6] = [
 ];
 
 /// Attachments a document shows in place: pictures, and a PDF's first page in 预览视图
-/// (src/editor/image.rs, src/editor/file.rs). A folder does not list them; they are
-/// here so that the day it does, there is still one list.
+/// (src/editor/image.rs, src/editor/file.rs). A folder does not list them, but sync takes
+/// them wherever they are (`is_attachment`), so there is one list for both.
 pub const ATTACHMENTS: [&str; 7] = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "pdf"];
+
+/// An attachment by its file name (`ATTACHMENTS`, in any case): synced wherever it is in a
+/// folder, as documents are (`remote::engine::synced`), so a page's pictures show on every device.
+pub fn is_attachment(name: &str) -> bool {
+    name.rsplit_once('.').filter(|(s, _)| !s.is_empty()).is_some_and(|(_, ext)| ATTACHMENTS.iter().any(|p| p.eq_ignore_ascii_case(ext)))
+}
 
 /// Pictures: a folder holding some shows as a folder (`layout::scan`), opened as a 瀑布流.
 pub const PICTURES: [&str; 6] = ["png", "jpg", "jpeg", "gif", "webp", "bmp"];
@@ -75,10 +81,15 @@ const BESIDE: &[(&str, &[&str])] = &[
     ("coverage", &["package.json", "pyproject.toml", "setup.py", "Cargo.toml", "go.mod"]),
 ];
 
+/// Whether folder `name` is left alone wherever it is, whatever is beside it (`SKIP`,
+/// `cmake-build-*`, `*.egg-info`): what sync goes by, which sees paths and not what is
+/// beside them, so that every device agrees on the same files.
+pub fn skips_name(name: &str) -> bool { SKIP.contains(&name) || name.starts_with("cmake-build-") || name.ends_with(".egg-info") }
+
 /// Whether a scan leaves folder `name` alone: `beside` are the names next to it,
 /// `parent` the name of the folder it is in.
 pub fn skips_dir(name: &str, parent: &str, beside: &[String]) -> bool {
-    SKIP.contains(&name) || name.starts_with("cmake-build-") || name.ends_with(".egg-info")
+    skips_name(name)
         || (name == "Caches" && parent == "Library")
         || BESIDE.iter().any(|(n, marks)| *n == name && beside.iter().any(|b| marks.iter().any(|m| match m.strip_prefix('*') { Some(ext) => b.ends_with(ext) && b.len() > ext.len(), None => b == m })))
 }

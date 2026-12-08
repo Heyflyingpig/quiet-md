@@ -22,6 +22,8 @@ mod auth;
 mod desktop;
 #[cfg(not(target_family = "wasm"))]
 mod runtime;
+#[cfg(not(target_family = "wasm"))]
+mod twins;
 #[cfg(target_family = "wasm")]
 pub mod web;
 #[cfg(not(target_family = "wasm"))]
@@ -249,6 +251,8 @@ impl Cloud {
     }
     /// For a folder in `Attention(FirstChoice)`: put the two together.
     pub fn merge_first(key: &str, cx: &mut App) { real!(cx, backend::merge_first(key, cx)); }
+    /// The top-level folder `key` is at `path` now (renamed in the app): its sync goes on there.
+    pub fn moved(key: &str, path: &std::path::Path, cx: &mut App) { real!(cx, backend::moved(key, path, cx)); }
     /// A window came forward: every synced library checks its head.
     pub fn focused(cx: &mut App) { real!(cx, backend::focused(cx)); }
 

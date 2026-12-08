@@ -12,7 +12,7 @@
 //! keeps a conflict record where they changed the same blocks.
 
 use fdl_core::merge_file::{self, FileMerge, Kind};
-use fdl_core::remote::cloud::api::{FileVersion, Library, Usage, User};
+use fdl_core::remote::cloud::api::{self, FileVersion, Library, Usage, User};
 use fdl_core::remote::cloud::conflict;
 use fdl_core::remote::cloud::local::{self, Api, Device, Done, Home, Link, Run};
 use fdl_core::remote::cloud::status::{Phase, SyncState};
@@ -52,6 +52,11 @@ pub struct Synced {
     pub more: bool,
 }
 
+/// What [`Worker::ahead`] wants fetched: `POST url` with `headers` and `{"shas": group}` for each group,
+/// each answer handed to the home's [`fdl_core::remote::cloud::Ahead::keep`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Ahead { pub url: String, pub headers: Vec<(String, String)>, pub groups: Vec<Vec<String>> }
+
 pub struct Worker {
     pub home: Home,
     /// Where libraries open as folders (`/` in the browser's memory).
@@ -73,6 +78,12 @@ pub struct Worker {
     resend: HashSet<PathBuf>,
     /// Libraries a sync has gone through here (this run): an empty one is shown all the same.
     done: HashSet<String>,
+    /// Library folders renamed here this run (from, to): what the page still sends for the old
+    /// place (written before it heard) goes to the new one, not dropped as a closed library's.
+    moves: Vec<(PathBuf, PathBuf)>,
+    /// Names given here the service hasn't taken yet (offline): asked again, and not undone by
+    /// the account's list still saying the old one ([`Worker::follow_names`]).
+    naming: HashMap<String, String>,
 }
 
 fn other(e: impl std::fmt::Display) -> Error { Error::Local(e.to_string()) }
@@ -102,7 +113,7 @@ impl Worker {
         let opened = vfs::read(home.dir().join("web").join("opened.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         let user = home.load().user;
         Ok(Worker { home, root: root.into(), http, device: Device { id, name: device_name.into() }, user, opened, gens: HashMap::new(), next_ver: 1, replaced: HashMap::new(),
-            states: HashMap::new(), failures: HashMap::new(), from_page: HashSet::new(), resend: HashSet::new(), done: HashSet::new() })
+            states: HashMap::new(), failures: HashMap::new(), from_page: HashSet::new(), resend: HashSet::new(), done: HashSet::new(), moves: vec![], naming: HashMap::new() })
     }
 
     /// The account's calls with the browser's session: a cookie for Quiet's service (app.quiet.md's
@@ -149,6 +160,72 @@ impl Worker {
         self.opened.push(o.clone());
         self.save_opened()?;
         Ok(o)
+    }
+
+    /// Library `id`'s folder is at `to` from now on (by default the library's `name`, `Notes (2)`
+    /// beside another `Notes`), named `name`: moved here in memory, unnoted (the script moves
+    /// the copy in OPFS, `files_under`), with what this browser knows of it. (from, to); the same
+    /// for both when it stays where it is.
+    pub fn rename(&mut self, id: &str, to: Option<PathBuf>, name: &str) -> Result<(PathBuf, PathBuf)> {
+        let o = self.opened.iter().find(|o| o.id == id).cloned().ok_or_else(|| other(format!("{id} isn't open here")))?;
+        let to = match to {
+            Some(t) => t,
+            None => {
+                let base = sanitize(name);
+                (1..).map(|n| self.root.join(if n == 1 { base.clone() } else { format!("{base} ({n})") }))
+                    .find(|p| *p == o.path || (!p.fs_exists() && !self.opened.iter().any(|x| &x.path == p))).expect("a free name")
+            }
+        };
+        if to != o.path {
+            if to.fs_exists() || self.opened.iter().any(|x| x.path == to) { return Err(other(format!("{} is taken", to.display()))) }
+            vfs::unjournaled(|| vfs::rename(&o.path, &to)).map_err(other)?;
+            let (from, at) = (o.path.clone(), to.clone());
+            let re = |p: &Path| p.strip_prefix(&from).ok().map(|r| if r.as_os_str().is_empty() { at.clone() } else { at.join(r) });
+            let ks: Vec<PathBuf> = self.gens.keys().filter(|k| k.starts_with(&from)).cloned().collect();
+            for k in ks { if let (Some(v), Some(n)) = (self.gens.remove(&k), re(&k)) { self.gens.insert(n, v); } }
+            let ks: Vec<PathBuf> = self.replaced.keys().filter(|k| k.starts_with(&from)).cloned().collect();
+            for k in ks { if let (Some(v), Some(n)) = (self.replaced.remove(&k), re(&k)) { self.replaced.insert(n, v); } }
+            for set in [&mut self.from_page, &mut self.resend] { *set = set.drain().map(|p| re(&p).unwrap_or(p)).collect(); }
+            self.home.update(|c| if let Some(l) = c.link_mut(id) { l.path = at.clone() })?;
+            self.moves.push((from, at));
+        }
+        if let Some(x) = self.opened.iter_mut().find(|x| x.id == id) { x.path = to.clone(); x.name = name.into(); }
+        self.save_opened()?;
+        Ok((o.path, to))
+    }
+
+    /// Tells the service library `id` is called `name` now (its folder renamed here): kept to
+    /// ask again when it can't be told now.
+    pub fn tell_name(&mut self, id: &str, name: &str) -> Result<()> {
+        self.naming.insert(id.into(), name.into());
+        self.api().rename(id, name)?;
+        self.naming.remove(id);
+        Ok(())
+    }
+
+    /// The account's libraries as listed now: one renamed elsewhere (another browser, a computer)
+    /// has its folder here renamed too ([`Worker::rename`]); names given here and not taken yet
+    /// are asked again first. The moves made: (library, from, to).
+    pub fn follow_names(&mut self, libraries: &[Library]) -> Vec<(String, PathBuf, PathBuf)> {
+        // told now, after the list was asked for: the list's name for them is the old one
+        let told: Vec<String> = self.naming.keys().cloned().collect();
+        for (id, name) in self.naming.clone() { let _ = self.tell_name(&id, &name); }
+        let mut out = vec![];
+        for lib in libraries {
+            if told.contains(&lib.id) || self.naming.contains_key(&lib.id) { continue }
+            let Some(o) = self.opened.iter().find(|o| o.id == lib.id) else { continue };
+            if o.name == lib.name { continue }
+            // A name that can't be had here (taken by a folder of this browser's): left as it is.
+            if let Ok((a, b)) = self.rename(&lib.id, None, &lib.name) && a != b { out.push((lib.id.clone(), a, b)) }
+        }
+        out
+    }
+
+    /// Where `p` is now: under a library folder renamed here this run, the new place.
+    fn moved(&self, p: &Path) -> PathBuf {
+        let mut p = p.to_path_buf();
+        for (from, to) in &self.moves { if let Ok(r) = p.strip_prefix(from) { p = if r.as_os_str().is_empty() { to.clone() } else { to.join(r) } } }
+        p
     }
 
     /// Closes `id` here: its folder, what this browser knew of it and its conflict records go (the cloud keeps it).
@@ -277,7 +354,8 @@ impl Worker {
     /// The page's edits, in the order made. Files whose result differs from the page's (merged
     /// with a change it hadn't got yet) go back to it with the next [`Worker::for_page`].
     pub fn apply(&mut self, edits: Vec<Edit>) -> Result<()> {
-        for e in edits {
+        for mut e in edits {
+            e.path = self.moved(&e.path);
             if self.private(&e.path) || e.path.parent().is_none() || self.orphan(&e.path) { continue }
             self.from_page.insert(e.path.clone());
             let in_folder = self.folder_of(&e.path).is_some();
@@ -327,6 +405,57 @@ impl Worker {
         }
     }
 
+    /// A first download's next files to fetch ahead, side by side, before its next step ([`Ahead`]):
+    /// none once the library has synced. The engine's next batches, whole, up to `room` bytes (less
+    /// what is already waiting; one batch at least), in its order (the library's records, the pages,
+    /// the pictures last), in requests of at most 32 files and about 4 MB; larger files the engine
+    /// fetches itself, in pieces, and files already in the folder (a step that came) not again.
+    pub fn ahead(&self, id: &str, room: u64) -> Result<Ahead> {
+        let link = self.home.load().link(id).cloned().ok_or_else(|| Error::NotFound(format!("{id} isn't open here")))?;
+        let none = Ahead { url: String::new(), headers: vec![], groups: vec![] };
+        let state = fdl_core::remote::engine::State::load(&self.home.state_dir(&link.key))?;
+        // Synced already, or the folder's state another library's (the engine starts over: none yet).
+        if state.commit.is_some() || !state.repo.is_empty() && state.repo != link.library { return Ok(none) }
+        let room = room.saturating_sub(self.home.ahead.bytes());
+        let run = self.run()?;
+        let remote = run.remote(&link.library);
+        let Some(head) = remote.head("main")? else { return Ok(none) };
+        use fdl_core::remote::engine::{BATCH_BYTES, BATCH_COUNT, BATCH_SMALL};
+        let mut tree: Vec<_> = remote.tree(&head)?.into_iter().filter(|e| fdl_core::remote::engine::synced(&e.path)).collect();
+        tree.sort_by(|a, b| a.path.cmp(&b.path));
+        tree.sort_by_key(|e| fdl_core::remote::engine::take_order(&e.path));
+        // The engine's batches as it will make them (`engine::round`), whole ones only, up to the room
+        // (one at least): a step ends once what came ahead is taken, so it ends at a batch's end.
+        let picture = fdl_core::remote::engine::attachment;
+        let mut batches: Vec<(Vec<(String, u64)>, u64)> = vec![];
+        let (mut cur, mut size, mut last, mut seen): (Vec<(String, u64)>, u64, Option<bool>, HashSet<String>) = (vec![], 0, None, HashSet::new());
+        for e in tree {
+            if e.size > BATCH_SMALL || link.path.join(&e.path).fs_exists() || self.home.ahead.has(&e.sha) || !seen.insert(e.sha.clone()) { continue }
+            let turn = last.is_some_and(|l| l != picture(&e.path));
+            if !cur.is_empty() && (turn || cur.len() == BATCH_COUNT || size + e.size > BATCH_BYTES) { batches.push((std::mem::take(&mut cur), size)); size = 0 }
+            last = Some(picture(&e.path));
+            cur.push((e.sha, e.size));
+            size += e.size;
+        }
+        if !cur.is_empty() { batches.push((cur, size)) }
+        let mut groups: Vec<Vec<String>> = vec![];
+        let mut all = 0;
+        for (batch, bytes) in batches {
+            if all > 0 && all + bytes > room { break }
+            all += bytes;
+            // Each batch in requests of at most 32 files (the service reads 32 a request) and about 4 MB.
+            let (mut g, mut n): (Vec<String>, u64) = (vec![], 0);
+            for (sha, size) in batch {
+                if !g.is_empty() && (g.len() == 32 || n + size > 4 << 20) { groups.push(std::mem::take(&mut g)); n = 0 }
+                g.push(sha);
+                n += size;
+            }
+            if !g.is_empty() { groups.push(g) }
+        }
+        let headers = vec![(api::H_PROTOCOL.to_string(), api::PROTOCOL.to_string()), (api::H_APP.to_string(), run.app.clone()), ("Content-Type".into(), "application/json".into())];
+        Ok(Ahead { url: format!("{}/v1/objects/batch", self.home.base), headers, groups })
+    }
+
     /// One sync of library `id` (`edit`: right after edits here, one request when nothing moved).
     /// A first download stops after about `budget` ms (`more`), so the script can keep what came
     /// in OPFS (a reload goes on from there) and let other libraries and the page's edits have a
@@ -335,7 +464,11 @@ impl Worker {
         let prev = self.states.get(id).cloned().unwrap_or_default();
         let last = RefCell::new(None);
         let started = now();
-        let stop = || budget.is_some_and(|b| now() >= started + b);
+        // Fetched ahead (`ahead`): the step ends once that is all taken, and the next fetches more
+        // side by side, rather than going on one request at a time.
+        let ahead = self.home.ahead.clone();
+        let primed = ahead.bytes() > 0;
+        let stop = || budget.is_some_and(|b| now() >= started + b) || primed && ahead.bytes() == 0;
         let on = |phase: Phase, done: u64, total: u64, bytes: Option<(u64, u64)>| {
             if total == 0 || phase != Phase::FirstDownload { return }
             let s = SyncState::Syncing { phase, done, total, bytes };
@@ -348,9 +481,14 @@ impl Worker {
             let state = last.into_inner().unwrap_or(SyncState::Syncing { phase: Phase::FirstDownload, done: 0, total: 0, bytes: None });
             self.failures.insert(id.into(), 0);
             self.states.insert(id.into(), state.clone());
+            // Ended with what was fetched ahead taken but nothing written: not a step that came (a
+            // failure reads as a pause here); tried again later, not straight away over and over.
+            if primed && *n == 0 { return Synced { state, retry_in: Some(5_000), signed_out: false, changed: 0, more: false } }
             return Synced { state, retry_in: None, signed_out: false, changed: *n, more: true }
         }
         if r.is_ok() { self.done.insert(id.into()); }
+        // What was fetched ahead and not wanted after all (the files were here) isn't kept.
+        if primed { self.home.ahead.clear() }
         let failures = self.failures.entry(id.into()).or_default();
         let retry_in = match &r { Ok(_) => { *failures = 0; None } Err(e) => { *failures += 1; local::retry_at(e, *failures).map(|t| t.saturating_sub(now())) } };
         let signed_out = matches!(r, Err(Error::Auth(_)));

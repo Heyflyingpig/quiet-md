@@ -1,5 +1,5 @@
 # web/build-cloud.sh's second half: the built files (wasm-bindgen's output, fonts/,
-# assets-late.bin) and web/'s (cloud.html, cloud.css, boot.js, sync-worker.js, sw.js)
+# assets-late.bin) and web/'s (cloud.html, cloud.css, boot.js, sync-worker.js, ahead.js, sw.js)
 # into the site's layout, each under a name by its content.
 # usage: python3 web/hash-cloud.py <built dir> <web dir> <out dir> [--fast]
 import hashlib, json, re, subprocess, sys
@@ -27,8 +27,9 @@ def text(p): return Path(p).read_text()
 # The sync worker: its engine, then the script that names it.
 put("quiet_sync_bg.wasm", (raw / "quiet_sync_bg.wasm").read_bytes(), packed=True)
 put("quiet_sync.js", (raw / "quiet_sync.js").read_bytes())
+put("ahead.js", (web / "ahead.js").read_bytes())
 w = text(web / "sync-worker.js")
-for n in ("quiet_sync.js", "quiet_sync_bg.wasm"):
+for n in ("quiet_sync.js", "quiet_sync_bg.wasm", "ahead.js"):
     assert f'"./{n}"' in w, n
     w = w.replace(f'"./{n}"', f'"{urls[n]}"')
 put("sync-worker.js", w.encode())

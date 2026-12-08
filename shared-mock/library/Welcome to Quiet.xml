@@ -5,7 +5,7 @@
 <h1>A look around</h1>
 <img src=".assets/guides/home.jpg" caption="A folder: your documents at a glance" align="center"/>
 <p>The window has two main areas.</p>
-<ol><li><b>The sidebar</b> contains Pinned, your folders, and Settings. Press <code>⌘ ⌥ B</code> to hide or show it.</li><li><b>The document</b> is the white writing surface. Its header contains the page path and title, with More, Search and New controls on the right.</li></ol>
+<ol><li><b>The sidebar</b> contains Pinned, your folders, and Settings. Press <code>⌘ ⌥ B</code> to hide or show it.</li><li><b>The document</b> is the white writing surface. Its header contains the page path and title, with New, Search, Comments and More on the right.</li></ol>
 <p>Documents with headings also have an <b>outline</b> near the top left of the page. Click a heading to jump to it; the current section is highlighted as you scroll.</p>
 <h1>Your first five minutes</h1>
 <p>Work through this list. Click a checkbox to mark an item complete, or place the cursor on it and press <code>⌘ Enter</code>.</p>

@@ -800,7 +800,143 @@ pub fn markdown_to_blocks(text: &str, off: Off) -> Vec<Block> {
     let text = text.replace("\r\n", "\n").replace('\r', "\n");
     let lines: Vec<&str> = text.trim_end_matches('\n').split('\n').collect();
     let _file = FileRules::set(off.file);
+    let _refs = Refs::set(defs_with_outer(&lines));
     md_blocks(&lines, off, None)
+}
+
+thread_local! { static REFS: std::cell::RefCell<std::collections::HashMap<String, String>> = std::cell::RefCell::new(Default::default()); }
+/// The link reference definitions (`[label]: url "title"`) of the text being
+/// read, which `[text][label]`, `[text][]` and `[label]` link to (#598).
+/// Restores the previous ones when dropped.
+struct Refs(std::collections::HashMap<String, String>);
+impl Refs {
+    fn set(defs: std::collections::HashMap<String, String>) -> Self { Refs(REFS.with(|r| r.replace(defs))) }
+}
+impl Drop for Refs { fn drop(&mut self) { REFS.with(|r| *r.borrow_mut() = std::mem::take(&mut self.0)) } }
+
+/// `lines`' own definitions, and those of `with_refs` around the read for labels it lacks.
+fn defs_with_outer(lines: &[&str]) -> std::collections::HashMap<String, String> {
+    let mut defs = link_defs(lines);
+    REFS.with(|r| for (k, v) in r.borrow().iter() { defs.entry(k.clone()).or_insert_with(|| v.clone()); });
+    defs
+}
+
+/// `f` with `defs` in force: a piece of a file read alone (one edited block) links as it does in
+/// the whole file.
+pub fn with_refs<T>(defs: &std::collections::HashMap<String, String>, f: impl FnOnce() -> T) -> T {
+    let _refs = Refs::set(defs.clone());
+    f()
+}
+
+/// The reference links in `s` (one block as written), each as written, its text and its
+/// address, by the definitions in force (`with_refs`).
+pub fn ref_links(s: &str) -> Vec<(String, String, String)> {
+    let mut out = vec![];
+    let mut i = 0;
+    while i < s.len() {
+        let rest = &s[i..];
+        if rest.starts_with('`') { i = code_span_end(s.as_bytes(), i).max(i + 1); continue }
+        if rest.starts_with('[') && !escaped(s.as_bytes(), i) {
+            if let Some((_, _, used)) = link_at(rest) { i += used; continue }
+            if let Some((text, url, used)) = ref_link_at(rest) { out.push((rest[..used].to_string(), text.to_string(), url)); i += used; continue }
+        }
+        i += rest.chars().next().map_or(1, char::len_utf8);
+    }
+    out
+}
+
+/// The definition lines of `lines` outside fenced code: each label (as
+/// `ref_label` matches it) and address. The first of a label holds (CommonMark).
+pub fn link_defs(lines: &[&str]) -> std::collections::HashMap<String, String> {
+    let mut defs = std::collections::HashMap::new();
+    for l in unfenced(lines) {
+        if let Some((label, url)) = link_def(l) { defs.entry(label).or_insert_with(|| url.to_string()); }
+    }
+    defs
+}
+
+/// The lines of `lines` outside fenced code.
+pub fn unfenced<'a>(lines: &'a [&'a str]) -> impl Iterator<Item = &'a str> + 'a {
+    let mut fenced: Option<(char, usize)> = None;
+    lines.iter().copied().filter(move |l| match (fenced, fence(l)) {
+        (None, Some((c, n, _))) => { fenced = Some((c, n)); false }
+        (Some((c, n)), Some((c2, n2, rest))) if c == c2 && n2 >= n && rest.is_empty() => { fenced = None; false }
+        (Some(_), _) => false,
+        _ => true,
+    })
+}
+
+/// A link label as references match it: case and runs of spaces don't count (CommonMark).
+pub fn ref_label(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+}
+
+/// The label in brackets `s` starts with (`[label]`): its words and the bytes used. No
+/// bracket inside unless escaped, not empty, not a footnote's `[^id]` (CommonMark, GFM).
+fn ref_label_at(s: &str) -> Option<(&str, usize)> {
+    let b = s.as_bytes();
+    if b.first() != Some(&b'[') { return None }
+    let mut k = 1;
+    while k < b.len() {
+        match b[k] {
+            b'\\' => k += 1,
+            b'[' => return None,
+            b']' => break,
+            _ => {}
+        }
+        k += 1;
+    }
+    let label = s.get(1..k).filter(|_| k < b.len())?;
+    (!label.trim().is_empty() && !label.starts_with('^') && label.len() < 1000).then_some((label, k + 1))
+}
+
+/// `[label]: url "title"` (up to three spaces in, the address maybe in `<…>`, a title in
+/// `"…"`, `'…'` or `(…)`): the label as `ref_label` matches it, and the address. Only an
+/// address a link may have, as `link_at` takes it.
+pub fn link_def(line: &str) -> Option<(String, &str)> {
+    let t = line.trim_start_matches(' ');
+    if line.len() - t.len() > 3 { return None }
+    let (label, n) = ref_label_at(t)?;
+    let rest = t[n..].strip_prefix(':')?.trim_start();
+    let (url, after) = match rest.strip_prefix('<') {
+        Some(r) => { let e = r.find('>')?; (&r[..e], &r[e + 1..]) }
+        None => { let e = rest.find(char::is_whitespace).unwrap_or(rest.len()); (&rest[..e], &rest[e..]) }
+    };
+    let title = after.trim();
+    let titled = title.is_empty() || (after.starts_with(char::is_whitespace) && title.len() >= 2
+        && [('"', '"'), ('\'', '\''), ('(', ')')].iter().any(|&(a, b)| title.starts_with(a) && title.ends_with(b)));
+    (titled && !url.is_empty() && (link_ok(url) || relative_link(url) || url.starts_with("www."))).then(|| (ref_label(label), url))
+}
+
+/// A reference link at the start of `s` to a definition of the text being read:
+/// `[text][label]`, `[text][]` or `[label]`. Its text, address and the bytes used.
+fn ref_link_at(s: &str) -> Option<(&str, String, usize)> {
+    if REFS.with(|r| r.borrow().is_empty()) { return None }
+    let find = |label: &str| REFS.with(|r| r.borrow().get(&ref_label(label)).cloned());
+    // `[text][label]`: the text may hold brackets in pairs, as a link's does.
+    let b = s.as_bytes();
+    let (mut depth, mut k, mut close) = (0, 0, None);
+    while k < b.len() {
+        let c = b[k];
+        k += 1;
+        match c {
+            b'[' | b']' if escaped(b, k - 1) => {}
+            b'`' if !escaped(b, k - 1) => k = code_span_end(b, k - 1),
+            b'[' => depth += 1,
+            b']' => { depth -= 1; if depth == 0 { close = Some(k - 1); break } }
+            _ => {}
+        }
+    }
+    let close = close?;
+    let text = &s[1..close];
+    let after = &s[close + 1..];
+    if let Some((label, n)) = ref_label_at(after) {
+        return find(label).map(|url| (text, url, close + 1 + n));
+    }
+    // `[text][]` and `[label]`: the text is the label (and holds no bracket).
+    let (label, n) = ref_label_at(s).filter(|(_, n)| *n == close + 1)?;
+    let n = if after.starts_with("[]") { n + 2 } else { n };
+    find(label).map(|url| (label, url, n))
 }
 
 thread_local! { static FILE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
@@ -820,6 +956,7 @@ pub fn markdown_to_blocks_with_lines(text: &str, off: Off) -> (Vec<Block>, Vec<(
     let lines: Vec<&str> = text.trim_end_matches('\n').split('\n').collect();
     let mut spans = vec![];
     let _file = FileRules::set(off.file);
+    let _refs = Refs::set(defs_with_outer(&lines));
     let blocks = md_blocks(&lines, off, Some(&mut spans));
     (blocks, spans)
 }
@@ -1075,6 +1212,12 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
             i += 1;
             continue;
         }
+        // A link's definition shows nothing (`ref_link_at`).
+        if let Some((label, _)) = link_def(line) && REFS.with(|r| r.borrow().contains_key(&label)) {
+            last_list = false;
+            i += 1;
+            continue;
+        }
         if let Some((b, n)) = display_math(&lines[i..]) {
             out.push(b);
             i += n;
@@ -1212,7 +1355,7 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
             i += n;
             continue;
         }
-        if off.file && let Some((alt, src, width)) = image_line(body).map(|(a, s)| { let (a, w) = alt_width(a); (md_inline(a).text, s.to_string(), w) }).or_else(|| html_image_line(body)) {
+        if off.file && let Some((alt, src, width)) = image_line(body).map(|(a, s)| { let (a, w) = alt_width(a); (md_inline(a).text, s.to_string(), w) }).or_else(|| html_image_line(body)).or_else(|| ref_image_line(body)) {
             let caption = (off.alt && !alt.is_empty()).then_some(alt);
             let mut b = Block::new(
                 BlockKind::Image { src_kind: "src".into(), src, width, height: None, caption, crop: None },
@@ -1229,6 +1372,15 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
         i += 1;
     }
     out
+}
+
+/// `![alt][label]` (or `![alt][]`, `![alt]`) filling the whole line, to a definition of the
+/// text being read: its alt, src and width, as `image_line`'s.
+fn ref_image_line(s: &str) -> Option<(String, String, Option<f32>)> {
+    let r = s.strip_prefix('!')?;
+    let (alt, src, _) = ref_link_at(r).filter(|l| l.2 == r.len())?;
+    let (alt, width) = alt_width(alt);
+    Some((md_inline(alt).text, src, width))
 }
 
 /// `![alt](src "title")` filling the whole line: its alt and src.
@@ -1642,7 +1794,7 @@ pub fn md_inline(s: &str) -> RichText {
             }
         }
         // Links `[text](url)`.
-        if c == '!' && rest.starts_with("![") && let Some((_, _, used)) = link_at(&rest[1..]) {
+        if c == '!' && rest.starts_with("![") && let Some(used) = link_at(&rest[1..]).map(|l| l.2).or_else(|| ref_link_at(&rest[1..]).map(|l| l.2)) {
             plain.push_str(&rest[..used + 1]);
             i += used + 1;
             continue;
@@ -1659,6 +1811,16 @@ pub fn md_inline(s: &str) -> RichText {
                 t.update_marks(0..len, |m| m.link = Some(url.to_string()));
                 out.append(&t);
                 i += open + used;
+                continue;
+            }
+            if let Some((label, url, used)) = ref_link_at(rest) {
+                flush(&mut plain, &mut out);
+                let mut t = md_inline(label);
+                if t.is_empty() { t = RichText::plain(&url); }
+                let len = t.len();
+                t.update_marks(0..len, |m| m.link = Some(url.clone()));
+                out.append(&t);
+                i += used;
                 continue;
             }
         }

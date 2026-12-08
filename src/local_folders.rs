@@ -231,7 +231,9 @@ impl Workspace {
         self.settle_tree_writes(cx);
         for peer in Self::other_workspaces(cx) { peer.update(cx, |w, cx| w.settle_tree_writes(cx)); }
         match self.store.rename_folder_top(key, name) {
-            Ok(_) => {
+            Ok(path) => {
+                // A synced folder syncs on at its new place (its threads watched the old one).
+                crate::cloud::Cloud::moved(key, &path, cx);
                 self.top_renamed(key, cx);
                 // Every window shows the top-level folder by its new name.
                 let me = window.window_handle().window_id();
@@ -287,7 +289,7 @@ impl Workspace {
         }
     }
 
-    fn top_renamed(&mut self, key: &str, cx: &mut Context<Self>) {
+    pub(crate) fn top_renamed(&mut self, key: &str, cx: &mut Context<Self>) {
         let row = crate::shared_store::top_row(key);
         if let Some(name) = self.store.top_folders().into_iter().find(|r| r.0 == key).map(|r| r.1) && let Some(e) = self.entries.edit().iter_mut().find(|e| e.id == row) {
             e.meta.folder = Some(name.clone());

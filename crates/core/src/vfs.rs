@@ -149,6 +149,10 @@ pub fn lazy(path: &Path) -> bool {
     #[cfg(not(target_family = "wasm"))] { let _ = path; false }
 }
 
+/// Natively nothing is noted: `f` as it is (the web build's [`mem::unjournaled`]).
+#[cfg(not(target_family = "wasm"))]
+pub fn unjournaled<R>(f: impl FnOnce() -> R) -> R { f() }
+
 #[cfg(target_family = "wasm")]
 pub use mem::{add_lazy, finish_lazy, set_fetcher, lazy_under, lazy_url, journal, take_journal, unjournaled, set_loader, seed_backed, evict};
 

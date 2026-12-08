@@ -1,6 +1,6 @@
 [package]
 name = "quiet_md"
-version = "0.2.3"
+version = "0.2.4"
 edition = "2024"
 description = "A fast, local-first rich text notes app for macOS and Windows, drawn with GPUI and compatible with Feishu DocxXML"
 license = "MIT"
@@ -94,7 +94,7 @@ futures = "0.3"
 uuid = { version = "1.28.0", features = ["v4", "js"] }
 sys-locale = { version = "0.3.2", features = ["js"] }
 wasm-bindgen = "0.2"
-web-sys = { version = "0.3", features = ["Blob", "BlobPropertyBag", "History", "PopStateEvent", "Window", "Navigator", "Location", "Document", "Element", "Request", "RequestInit", "Response", "Url", "UrlSearchParams", "Worker", "WorkerOptions", "WorkerType", "MessageEvent", "Storage", "Performance", "HtmlImageElement", "OffscreenCanvas", "OffscreenCanvasRenderingContext2d", "ImageData", "TextMetrics"] }
+web-sys = { version = "0.3", features = ["Blob", "BlobPropertyBag", "History", "PopStateEvent", "Window", "Navigator", "Location", "Document", "Element", "Request", "RequestInit", "Response", "ResponseInit", "Headers", "CacheStorage", "Cache", "ServiceWorker", "ServiceWorkerContainer", "Url", "UrlSearchParams", "Worker", "WorkerOptions", "WorkerType", "MessageEvent", "Storage", "Performance", "HtmlImageElement", "OffscreenCanvas", "OffscreenCanvasRenderingContext2d", "ImageData", "TextMetrics"] }
 js-sys = "0.3"
 wasm-bindgen-futures = "0.4"
 

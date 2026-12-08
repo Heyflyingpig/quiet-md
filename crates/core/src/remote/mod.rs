@@ -166,6 +166,9 @@ pub trait SyncRemote {
     fn blobs(&self, shas: &[Sha]) -> Result<std::collections::HashMap<Sha, Vec<u8>>> {
         shas.iter().map(|s| Ok((s.clone(), self.blob(s)?))).collect()
     }
+    /// The batch a first download will ask [`blobs`](Self::blobs) for next, told as soon as the
+    /// one before it has come: a remote that can fetches it while that one is being written.
+    fn prefetch(&self, _shas: &[Sha]) {}
     /// A blob handed to `part` in pieces (a large file chunk by chunk, never whole in
     /// memory), checked against its id before the last piece returns.
     fn blob_parts(&self, sha: &str, part: &mut dyn FnMut(&[u8]) -> Result<()>) -> Result<()> { part(&self.blob(sha)?) }
