@@ -384,3 +384,119 @@ pub fn restore_at(a: &Args, out: &mut String) -> R<()> {
     if !dry { *out += &format!("as it was at {} ({}); the change went up as a new version\n", crate::sync::fmt_time(c.time_ms), &c.id[..12]); }
     Ok(())
 }
+
+/// Who made change `c` to `path`: the agents its `Quiet-By:` lines name for it, else the device.
+fn who_of(c: &Commit, path: &str) -> String {
+    let mut who: Vec<String> = fdl_core::writers::parse(&c.message).into_iter().filter(|l| l.2.iter().any(|p| p == path || under(path, p))).map(|l| l.0).collect();
+    who.dedup();
+    if who.is_empty() { c.device_name.clone() } else { format!("{} · {}", who.join("、"), c.device_name) }
+}
+
+/// `quiet blame DOC [--limit N]`: who last changed each block, from which device, when.
+pub fn blame(a: &Args, out: &mut String) -> R<()> {
+    let home = Home::new();
+    let (link, rel) = locate(&home, a.pos.first().map(String::as_str), a.get("in"))?;
+    if rel.is_empty() || link.path.join(&rel).is_dir() { return Err(fail("usage", "quiet blame DOC: a page, not a folder")) }
+    let h = open(&home, link)?;
+    let mut vs = api(&home).history(&h.link.library, &rel).map_err(crate::sync::err)?;
+    // Since it was last made again after a removal, the newest N.
+    if let Some(i) = vs.iter().position(|v| v.sha.is_none()) { vs.truncate(i) }
+    vs.truncate(a.get("limit").and_then(|n| n.parse().ok()).unwrap_or(60usize));
+    vs.reverse();
+    let by_id: std::collections::HashMap<&str, &Commit> = h.commits.iter().map(|c| (c.id.as_str(), c)).collect();
+    let mut docs = vec![];
+    let mut labels = vec![];
+    for v in &vs {
+        let Some(sha) = &v.sha else { continue };
+        let Some(bytes) = h.src.blob(sha).map_err(io)? else { continue };
+        let Some(d) = fdl_core::file_diff::page(&rel, &bytes) else { return Err(fail("usage", format!("{rel} isn't a page: blame reads pages (DocxXML, Markdown)"))) };
+        docs.push(d);
+        let who = by_id.get(v.commit.as_str()).map(|c| who_of(c, &rel)).unwrap_or_else(|| v.device_name.clone());
+        labels.push(json!({ "commit": v.commit, "time": v.time, "who": who }));
+    }
+    // What is on disk and not in the cloud yet.
+    if let Ok(now) = std::fs::read(h.link.path.join(&rel)) && vs.last().and_then(|v| v.sha.as_deref()) != Some(fdl_core::sync_base::blob_sha(&now).as_str()) && let Some(d) = fdl_core::file_diff::page(&rel, &now) {
+        docs.push(d);
+        labels.push(json!({ "commit": null, "time": fdl_core::time::now_ms(), "who": "not synced yet" }));
+    }
+    if docs.is_empty() { return Err(fail("no_history", format!("{rel} has no versions in the cloud yet"))) }
+    let rows = fdl_core::changes::blame(&docs);
+    if a.has("json") {
+        *out += &format!("{}\n", json!({ "path": rel, "blocks": rows.iter().map(|(t, v)| json!({ "text": t, "change": labels[*v] })).collect::<Vec<_>>() }));
+        return Ok(())
+    }
+    for (t, v) in &rows {
+        let l = &labels[*v];
+        let id = l["commit"].as_str().map_or("············".to_string(), |c| c[..12].to_string());
+        *out += &format!("{id}  {}  {:<20} │ {}\n", crate::sync::fmt_time(l["time"].as_u64().unwrap_or(0)), l["who"].as_str().unwrap_or(""), cut(t));
+    }
+    Ok(())
+}
+
+/// `quiet revert CHANGE [PATH] [--take PATH]… [--dry-run]` or `quiet revert --batch ID`: undo a change, or every
+/// change an agent's round (its `Quiet-By:` batch) made, as a new change. A file changed since is merged
+/// block by block (a page); where that can't be done it is listed and left, unless --take names it.
+pub fn revert(a: &Args, out: &mut String) -> R<()> {
+    let home = Home::new();
+    let batch = a.get("batch");
+    let spec = if batch.is_some() { a.pos.first() } else { a.pos.get(1) };
+    let (link, rel) = locate(&home, spec.map(String::as_str), a.get("in"))?;
+    let h = open(&home, link)?;
+    // The commits, oldest first, and the files to put back.
+    let (first, last, files): (usize, usize, Vec<String>) = match batch {
+        Some(b) => {
+            let hits: Vec<usize> = (0..h.commits.len()).filter(|&i| fdl_core::writers::parse(&h.commits[i].message).iter().any(|l| l.1 == b)).collect();
+            let (Some(&f), Some(&l)) = (hits.first(), hits.last()) else { return Err(fail("not_found", format!("no change of batch {b:?}")).hint("`quiet log --json` shows each change's batches")) };
+            let mut files: Vec<String> = hits.iter().flat_map(|&i| fdl_core::writers::parse(&h.commits[i].message).into_iter().filter(|l| l.1 == b).flat_map(|l| l.2)).collect();
+            files.sort();
+            files.dedup();
+            (f, l, files)
+        }
+        None => {
+            let which = a.pos.first().ok_or_else(|| fail("usage", "quiet revert CHANGE [PATH] | quiet revert --batch ID").hint("CHANGE: an id from `quiet log`, @0 for the last"))?;
+            let i = h.find(which)?;
+            (i, i, h.changed(i)?)
+        }
+    };
+    let files: Vec<String> = files.into_iter().filter(|p| shown(a, p, &rel)).collect();
+    let (before_c, after_c) = (h.parent(first).map(str::to_string), h.commits[last].id.clone());
+    let take: Vec<&String> = a.all("take").iter().collect();
+    let taken = |p: &str| take.iter().any(|t| p == t.as_str() || under(p, t));
+    let (mut put, mut left) = (vec![], vec![]);
+    let mut writes: Vec<(String, Option<Vec<u8>>)> = vec![];
+    for p in &files {
+        let (before, after) = (h.bytes(before_c.as_deref(), p)?, h.bytes(Some(&after_c), p)?);
+        let now = std::fs::read(h.link.path.join(p)).ok();
+        if now == before { continue }
+        if now == after || taken(p) { writes.push((p.clone(), before)); put.push(p.clone()); continue }
+        // Changed since: a DocxXML page merges block by block (the change's own blocks undone, later edits kept).
+        let merged = match (p.ends_with(".xml"), &before, &after, &now) {
+            (true, Some(b), Some(x), Some(n)) => match (fdl_core::file_diff::page(p, x), fdl_core::file_diff::page(p, n), fdl_core::file_diff::page(p, b)) {
+                (Some(base), Some(ours), Some(theirs)) => match fdl_core::merge::merge3(&base, &ours, &theirs) { fdl_core::merge::Merge::Clean(d) => Some(fdl_core::docxml::serialize(&d).into_bytes()), _ => None },
+                _ => None,
+            },
+            _ => None,
+        };
+        match merged { Some(m) => { writes.push((p.clone(), Some(m))); put.push(p.clone()) } None => left.push(p.clone()) }
+    }
+    let dry = a.has("dry-run");
+    if !dry && !writes.is_empty() {
+        if let Some(l) = fdl_core::writers::library_of(&h.link.path) { fdl_core::writers::watch(&h.link.path, &l) }
+        let dir = fdl_core::remote::engine::Dir(h.link.path.clone());
+        for (p, b) in &writes {
+            match b { Some(b) => fdl_core::remote::engine::Folder::write(&dir, p, b), None => fdl_core::remote::engine::Folder::remove(&dir, p) }.map_err(crate::sync::err)?;
+        }
+        fdl_core::writers::flush(&h.link.path);
+        let r = run(&home)?;
+        let mut t = String::new();
+        crate::sync::sync_one(&r, &h.link, &mut t)?;
+    }
+    let range = if first == last { h.commits[last].id[..12].to_string() } else { format!("{}..{}", &h.commits[first].id[..12], &h.commits[last].id[..12]) };
+    if a.has("json") { *out += &format!("{}\n", json!({ "reverted": range, "put_back": put, "changed_since": left, "dry_run": dry })); return Ok(()) }
+    if put.is_empty() && left.is_empty() { *out += &format!("nothing to undo: {range} is undone already\n"); return Ok(()) }
+    for p in &put { *out += &format!("{}\t{p}\n", if dry { "would undo" } else { "undid" }); }
+    for p in &left { *out += &format!("changed since, left as it is\t{p}\n"); }
+    if !left.is_empty() { *out += "hint: --take PATH undoes one anyway (the later changes to it are lost; they stay in the history)\n"; }
+    if !dry && !put.is_empty() { *out += &format!("undid {range}; the undoing went up as a new change\n"); }
+    Ok(())
+}

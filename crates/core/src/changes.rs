@@ -81,14 +81,41 @@ pub fn block_diff(old: &Document, new: &Document) -> Vec<Hunk> {
     let name = |k: u8| ["text", "heading", "list", "code", "other"][k as usize].to_string();
     let all = if a.len() > MAX_BLOCKS || b.len() > MAX_BLOCKS { (0..a.len()).map(Step::Removed).chain((0..b.len()).map(Step::Added)).collect() } else { steps(&a, &b) };
     all.into_iter().filter_map(|s| match s {
-        Step::Same => None,
+        Step::Same(..) => None,
         Step::Added(j) => Some(Hunk::Added { kind: name(b[j].kind), text: b[j].text.clone() }),
         Step::Removed(i) => Some(Hunk::Removed { kind: name(a[i].kind), text: a[i].text.clone() }),
         Step::Changed(i, j) => Some(Hunk::Changed { kind: name(b[j].kind), before: a[i].text.clone(), after: b[j].text.clone() }),
     }).collect()
 }
 
-enum Step { Same, Added(usize), Removed(usize), Changed(usize, usize) }
+/// For each text block of the newest of `versions` (oldest first): its text, and the
+/// version it last changed in (a block the same since the first version: 0).
+pub fn blame(versions: &[Document]) -> Vec<(String, usize)> {
+    if versions.is_empty() { return vec![] }
+    let mut rows_of: Vec<Vec<Row>> = vec![];
+    for v in versions { let mut r = vec![]; rows(&v.blocks, &mut r); rows_of.push(r) }
+    let n = rows_of[rows_of.len() - 1].len();
+    // Where each of the newest blocks sits in the version being looked at, while it is the same there.
+    let mut at: Vec<Option<usize>> = (0..n).map(Some).collect();
+    let mut since = vec![versions.len() - 1; n];
+    for k in (1..versions.len()).rev() {
+        let (a, b) = (&rows_of[k - 1], &rows_of[k]);
+        let back: Vec<Option<usize>> = if a.len() > MAX_BLOCKS || b.len() > MAX_BLOCKS { vec![None; b.len()] } else {
+            let mut m = vec![None; b.len()];
+            for s in steps(a, b) { if let Step::Same(i, j) = s { m[j] = Some(i) } }
+            m
+        };
+        let mut any = false;
+        for (r, pos) in at.iter_mut().enumerate() {
+            let Some(j) = *pos else { continue };
+            match back[j] { Some(i) => { *pos = Some(i); since[r] = k - 1; any = true } None => *pos = None }
+        }
+        if !any { break }
+    }
+    rows_of[rows_of.len() - 1].iter().zip(since).map(|(r, v)| (r.text.clone(), v)).collect()
+}
+
+enum Step { Same(usize, usize), Added(usize), Removed(usize), Changed(usize, usize) }
 
 /// The LCS of `a` and `b` by kind and text; removed and added runs at the same
 /// spot paired by kind, so a rewritten paragraph reads as changed rather than
@@ -117,7 +144,7 @@ fn steps(a: &[Row], b: &[Row]) -> Vec<Step> {
     };
     let (mut i, mut j) = (0, 0);
     while i < n && j < m {
-        if same(i, j) { flush(&mut removed, &mut added, &mut out); out.push(Step::Same); i += 1; j += 1 }
+        if same(i, j) { flush(&mut removed, &mut added, &mut out); out.push(Step::Same(i, j)); i += 1; j += 1 }
         else if dp[(i + 1) * w + j] >= dp[i * w + j + 1] { removed.push(i); i += 1 }
         else { added.push(j); j += 1 }
     }
@@ -130,6 +157,15 @@ fn steps(a: &[Row], b: &[Row]) -> Vec<Step> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn blame_finds_where_each_block_last_changed() {
+        let v0 = doc(&[("a", ""), ("b", "")]);
+        let v1 = doc(&[("a", ""), ("b2", ""), ("c", "")]);
+        let v2 = doc(&[("x", ""), ("a", ""), ("b2", ""), ("c", "")]);
+        let got = blame(&[v0, v1, v2]);
+        assert_eq!(got, vec![("x".into(), 2), ("a".into(), 0), ("b2".into(), 1), ("c".into(), 1)]);
+    }
     use crate::model::{Block, BlockKind, RichText};
 
     fn doc(paras: &[(&str, &str)]) -> Document {

@@ -148,7 +148,7 @@ C 用客户端导出和单向镜像拿到了 B 最实在的好处（数据能以
 
 `--json` 都支持，输出给 Agent 用。
 
-**做到哪了（2026-12-09，分支 `claude/git-foundation-design-5bc3e8`）**：`log`、`show`、`diff`、`restore --at` 已实现，现在读开了同步的文件夹的云端历史（本机历史等第 5 节），在 staging 上端到端验过：按块显示加、删、改，作者从 `Quiet-By:` 读，删掉的文件能 `log` 和恢复，恢复本身也是一次带作者的改动。和上表的差别：`--device` 已经是 `sync login` 的开关，所以设备并进 `--by`（作者名或设备名里含这个词都算）；`.quiet/` 里 Quiet 自己的文件（置顶、创建时间等）默认不列，`--all` 才列；块对齐复用 `changes.rs` 的做法（磁盘上的块没有固定 id，按内容对齐），新增 `changes::block_diff` 和 `file_diff.rs`。`blame`、`revert` 和 GUI 入口还没做。
+**做到哪了（2026-12-09，分支 `claude/git-foundation-design-5bc3e8`）**：`log`、`show`、`diff`、`restore --at` 已实现，现在读开了同步的文件夹的云端历史（本机历史等第 5 节），在 staging 上端到端验过：按块显示加、删、改，作者从 `Quiet-By:` 读，删掉的文件能 `log` 和恢复，恢复本身也是一次带作者的改动。和上表的差别：`--device` 已经是 `sync login` 的开关，所以设备并进 `--by`（作者名或设备名里含这个词都算）；`.quiet/` 里 Quiet 自己的文件（置顶、创建时间等）默认不列，`--all` 才列；块对齐复用 `changes.rs` 的做法（磁盘上的块没有固定 id，按内容对齐），新增 `changes::block_diff` 和 `file_diff.rs`。`blame` 和 `revert` 也已实现：`blame` 用文件的云端版本列表（`/history`，一次请求）往回走，按块找最后一次变化（`changes::blame`），未同步的改动单列；`revert CHANGE` 撤回一次改动，`revert --batch ID` 撤回一轮 Agent（按 `Quiet-By:` 的批次，跨几个提交也行，只动这一轮写过的文件），之后又被改过的 DocxXML 页面按块三方合并（`merge::merge3`，这一轮的块撤回、之后的改动保留），合不了的列出来不动，`--take` 指定的照样还原。GUI 入口还没做（要动 `app.rs`，先报总控）。
 
 **块级计算的做法**：两个版本的同一文档，按块 id 对齐，块文本相同的跳过，其余标成加、删、改、移动（复用 `diff.rs` 的有界 LCS 对块内文字做细比较）。`blame` 从最新版本往回走，每个块停在它的内容最后一次变化的那次改动；为了不每次都重新解析几十个旧版本，本机维护一张块索引（每个版本里每个块的 id 和内容哈希），按需补算、可以删了重建。
 

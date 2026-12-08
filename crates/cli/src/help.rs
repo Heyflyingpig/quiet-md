@@ -46,6 +46,8 @@ pub const HELP: &str = "quiet — read, search, edit and script a Quiet library
   quiet log [PATH] [--by WHO] [--since T] a synced folder's changes: who (which agent), which device, what
   quiet show CHANGE [PATH]               one change, block by block
   quiet diff [PATH] [FROM [TO]]          what differs, block by block, from a change or time to another or to now
+  quiet blame DOC                        who last changed each block, from which device, when
+  quiet revert CHANGE | --batch ID       undo a change, or an agent's whole round, as a new change
   quiet trash [purge NAME…|empty] | quiet untrash NAME…   the trash
   quiet import PATH… [--in FOLDER]       files, a folder of notes, 思源笔记
   quiet settings [--trash-days N] [--history-limit N]   a top-level folder's settings
@@ -390,6 +392,28 @@ the one before …, or a TIME (the last change by then).
 What one change (see `quiet help log`) did: for each file, a page's blocks
 added (+), removed (-) and changed (~, before → after); other text by line;
 anything else by size. PATH keeps one file or folder."),
+    (&["blame"], "quiet blame DOC [--limit N] [--json]
+
+Each block of a synced page (DocxXML or Markdown) with the change it last
+changed in: its id, when, who (the agent, or the device for your own edits).
+Blocks changed on disk and not synced yet say so. It looks back over the
+newest N versions (60); a block the same in all of them names the oldest.
+
+  quiet blame Notes/周报"),
+    (&["revert"], "quiet revert CHANGE [PATH] [--take PATH]… [--dry-run] [--json]
+quiet revert --batch ID [PATH] [--take PATH]… [--dry-run]
+
+Undo a change (see `quiet help log`), or with --batch every change one
+round of an agent made (a CLI, MCP or script process is one round, or what
+QUIET_BATCH named; `quiet log --json` shows each change's batches), as a new
+change, which can itself be undone. PATH keeps one file or folder. A file
+changed since is merged block by block where it is a DocxXML page (the
+round's blocks undone, later edits kept); where that can't be done it is
+left as it is and listed, unless --take names it (then the later changes to
+it are undone too; they stay in the history).
+
+  quiet revert --batch 3f9a1c2b7d0e --dry-run
+  quiet revert @0"),
     (&["diff"], "quiet diff [PATH] [FROM [TO]] [--in FOLDER] [--all] [--json]
 
 What differs in a synced folder or one of its files, from FROM (a change or

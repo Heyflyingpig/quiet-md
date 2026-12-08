@@ -570,6 +570,8 @@ pub fn execute(raw: Vec<String>, mut input: Input, out: &mut String) -> R<()> {
         "log" => return history::log(&a, out),
         "show" => return history::show(&a, out),
         "diff" => return history::diff(&a, out),
+        "blame" => return history::blame(&a, out),
+        "revert" => return history::revert(&a, out),
         "restore" if a.get("at").is_some() => return history::restore_at(&a, out),
         // Feishu sync: the account, and folders whose libraries it opens itself.
         _ => {}
