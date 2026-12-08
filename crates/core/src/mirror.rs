@@ -17,6 +17,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+#[cfg(not(any(target_family = "wasm", target_os = "ios", target_os = "android")))]
 const KEYCHAIN_SERVICE: &str = "quiet-mirror";
 /// GitHub refuses files past 100 MiB; GitHub asks for no more than 6 pushes a minute.
 pub const GITHUB_MAX_FILE: u64 = 100 << 20;
