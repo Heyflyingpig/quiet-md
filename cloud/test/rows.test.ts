@@ -14,6 +14,9 @@ function counted(o: any, tally: Map<string, number>) {
     if (c.rowsWritten) { const k = q.replace(/\s+/g, " ").slice(0, 60); tally.set(k, (tally.get(k) ?? 0) + c.rowsWritten); }
     return c;
   };
+  // An alarm is a write too (a row of the object's own).
+  const storage = o.ctx?.storage ?? o.state?.storage;
+  if (storage) { const set = storage.setAlarm.bind(storage); storage.setAlarm = (at: number) => { tally.set("setAlarm", (tally.get("setAlarm") ?? 0) + 1); return set(at); }; }
 }
 
 describe("rows written", () => {

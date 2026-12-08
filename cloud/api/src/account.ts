@@ -359,7 +359,11 @@ export class Account extends DurableObject<Env> {
     if (this.gone) return;
     const r = this.sql.exec("SELECT MIN(due) AS due FROM jobs").one().due as number | null;
     if (r === null) await this.ctx.storage.deleteAlarm();
-    else await this.ctx.storage.setAlarm(Math.max(r, Date.now()));
+    else {
+      // Every commit of a new account asks (the first older version's collection): the alarm is written only when it moves.
+      const at = Math.max(r, Date.now());
+      if ((await this.ctx.storage.getAlarm()) !== at || r < Date.now()) await this.ctx.storage.setAlarm(at);
+    }
   }
 
   /**
