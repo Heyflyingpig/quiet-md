@@ -18,7 +18,7 @@ Hidden details. Z
 An autolink <https://example.com/garden> and a bare one https://example.com/a_b_c and www.example.org. Z
 A [reference link][ref] here. Z
 
-[ref]: https://example.com/ref Z
+[ref]: https://example.com/ref
 
 Escapes: \*not emphasis\*, \_not\_, \<b>not a tag\</b>. Z
 1\. not a list Z
