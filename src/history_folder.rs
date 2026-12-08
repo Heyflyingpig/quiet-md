@@ -80,7 +80,7 @@ impl Workspace {
         let Some(root) = self.history.as_ref().and_then(|h| h.folder.as_ref()).map(|f| f.root.clone()) else { return };
         let full = root.join(rel);
         let Some(id) = self.entries.iter().find(|e| self.store.file_path(&e.id).as_deref() == Some(full.as_path())).map(|e| e.id.clone()) else {
-            return self.set_history_error(crate::settings::tr("这个文件现在不在了", "This file isn’t here any more").to_string(), cx);
+            return self.set_history_error(crate::settings::tr("这个文件已经不在了", "This file isn’t here any more").to_string(), cx);
         };
         self.close_history(cx);
         self.open(&id, window, cx);
@@ -243,7 +243,7 @@ impl Workspace {
                     .label(if round { crate::settings::tr("撤回这一轮", "Undo this round") } else { crate::settings::tr("撤回这次改动", "Undo this change") })
                     .on_click(cx.listener(move |w, _, window, cx| w.undo_folder_change(round, false, window, cx))))
                 .child(div().flex_1())
-                .child(Button::ghost("history-restore-folder").sized(ButtonSize::Tool).disabled(!ready).label(crate::settings::tr("恢复到此版本", "Restore this version"))
+                .child(Button::outline("history-restore-folder").sized(ButtonSize::Tool).disabled(!ready).label(crate::settings::tr("恢复到此版本", "Restore this version"))
                     .on_click(cx.listener(|w, _, _, cx| { w.confirm = Some(Confirm::RestoreFolder); cx.notify() }))));
         Some(
             Popover::new("history-drawer").absolute().top(px(HEADER_H + 8.)).right(px(8.)).bottom(px(8.)).w(px(DRAWER_W))
