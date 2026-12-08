@@ -493,6 +493,7 @@ struct Gate<'a> { inner: &'a dyn Folder, hidden: HashSet<String> }
 const GATED: &str = "a held-back file changed remotely";
 
 impl Folder for Gate<'_> {
+    fn root(&self) -> Option<&Path> { self.inner.root() }
     fn list(&self) -> Result<Vec<Local>> { Ok(self.inner.list()?.into_iter().filter(|f| !self.hidden.contains(&f.path)).collect()) }
     fn read(&self, path: &str) -> Result<Vec<u8>> { self.inner.read(path) }
     fn write(&self, path: &str, bytes: &[u8]) -> Result<()> { if self.hidden.contains(path) { return Err(Error::Other(GATED.into())) } self.inner.write(path, bytes) }
@@ -694,6 +695,7 @@ fn sync_inner(run: &Run, link: &Link, folder: &dyn Folder, assume: bool, paused:
 struct Borrowing<'a> { inner: &'a dyn Folder, extra: BTreeMap<String, PathBuf> }
 
 impl Folder for Borrowing<'_> {
+    fn root(&self) -> Option<&Path> { self.inner.root() }
     fn list(&self) -> Result<Vec<Local>> {
         let mut out = self.inner.list()?;
         let own: HashSet<String> = out.iter().map(|f| f.path.clone()).collect();

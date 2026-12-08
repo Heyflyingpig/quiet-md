@@ -525,7 +525,7 @@ struct PendingView {
 }
 
 impl Drop for Store {
-    fn drop(&mut self) { let _ = self.flush_view_state(); }
+    fn drop(&mut self) { let _ = self.flush_view_state(); crate::writers::flush(&self.top_dir); }
 }
 
 /// How far a `list_with` on another thread has got: documents gone through
@@ -596,10 +596,14 @@ fn parsed_cache_path(root: &Path, key: &str) -> PathBuf {
 /// (builds tested side by side), so this is a short mutex, not a
 /// single-instance guard. Released when the write is done.
 /// Empty: the lock a batch already holds.
-struct WriteLock(Vec<crate::vfs::File>);
+/// The lock files held, and the library whose writes are noted when it goes (`writers::flush`: one batch a lock).
+struct WriteLock(Vec<crate::vfs::File>, Option<PathBuf>);
 
 impl Drop for WriteLock {
-    fn drop(&mut self) { for f in self.0.iter().rev() { let _ = f.unlock(); } }
+    fn drop(&mut self) {
+        for f in self.0.iter().rev() { let _ = f.unlock(); }
+        if let Some(dir) = &self.1 { crate::writers::flush(dir) }
+    }
 }
 
 /// `path` opened (made if missing) and locked, waiting for whoever holds it.
@@ -1666,6 +1670,13 @@ impl Store {
     }
 
     /// The library's own id (`format.json`); empty in the old flat layout.
+    /// Note who writes this library's files (`writers`), from its first write on.
+    fn noting(&self) -> Option<PathBuf> {
+        if self.flat { return None }
+        if !crate::writers::watching(&self.top_dir) { crate::writers::watch(&self.top_dir, &self.library_id()); }
+        Some(self.top_dir.clone())
+    }
+
     pub fn library_id(&self) -> String { reread::<FormatMarker>(&self.internal().join("format.json")).map(|m| m.id).unwrap_or_default() }
 
     /// A new library id: this folder was copied whole from another top-level folder.
@@ -1842,7 +1853,7 @@ impl Store {
     /// FORMAT 4 → 5 under the locks a FORMAT 4 write takes: a copy opening
     /// the top-level folder at the same time waits, then finds it done.
     fn upgrade_meta(root: &Path, me: &Device, warnings: &mut Vec<String>) -> Result<()> {
-        let _locks = WriteLock(vec![lock_file(&lock_path_at(root))?, lock_file(&root.join(INTERNAL).join(".lock"))?]);
+        let _locks = WriteLock(vec![lock_file(&lock_path_at(root))?, lock_file(&root.join(INTERNAL).join(".lock"))?], None);
         if Self::format_at(root) < 5 { meta::upgrade(root, me, warnings)?; }
         if Self::format_at(root) == 5 && Self::newest() >= 6 { meta::upgrade6(root, me, warnings)?; }
         Ok(())
@@ -1852,7 +1863,7 @@ impl Store {
     /// file (as the development builds wrote it) to shards (sync.md 3.3).
     fn tend_meta(root: &Path, me: &Device, key: &str, warnings: &mut Vec<String>) -> Result<()> {
         if !meta::needs_shards(root, &me.id) { return Ok(()) }
-        let _lock = WriteLock(vec![lock_file(&lock_path_at(root))?]);
+        let _lock = WriteLock(vec![lock_file(&lock_path_at(root))?], None);
         if meta::to_shards(root, me, warnings)? {
             let mut here = meta::Here::read(root, key, &me.id);
             here.converted = meta::now_ms();
@@ -1865,7 +1876,7 @@ impl Store {
     /// device's shards cleaned, and its `.single` copy removed once 30 days
     /// are up. About 30 ms for 15,000 entries, so `list` does it, not opening.
     fn clean_meta(&mut self) -> Result<()> {
-        let _lock = WriteLock(self.lock_files(self.v5)?);
+        let _lock = WriteLock(self.lock_files(self.v5)?, None);
         meta::clean_all(&self.top_dir, &self.me, &mut self.warnings)?;
         meta::tend_single(&self.top_dir, &self.me.id, &mut self.here)?;
         self.here.cleaned = meta::now_ms();
@@ -2598,9 +2609,9 @@ impl Store {
     fn begin_write(&mut self) -> Result<WriteLock> {
         self.writes.set(self.writes.get() + 1);
         // Inside a batch the lock is held and memory is what the disk will be.
-        if self.batch.lock.is_some() { return Ok(WriteLock(vec![])); }
+        if self.batch.lock.is_some() { return Ok(WriteLock(vec![], None)); }
         crate::vfs::create_dir_all(self.internal())?;
-        let lock = WriteLock(self.lock_files(self.v5)?);
+        let lock = WriteLock(self.lock_files(self.v5)?, self.noting());
         // Another copy moved it to the new layout meanwhile: nothing more is written here.
         anyhow::ensure!(!self.flat || !self.top_dir.join(INTERNAL).join("format.json").fs_exists(), "文档库已升级到新格式，请重新打开 Quiet");
         let marker: FormatMarker = serde_json::from_slice(&crate::vfs::read(self.internal().join("format.json"))?)?;
@@ -3639,11 +3650,6 @@ impl Store {
     pub fn save_editor_since(&mut self, id: &str, doc: &Document, since: Option<web_time::SystemTime>) -> Result<Meta> {
         let _ = since;
         let _lock = self.begin_write()?;
-        // an agent's save is remembered by file, so a page open in Quiet names who changed it (`outside_author`)
-        #[cfg(not(target_family = "wasm"))]
-        if crate::provenance::actor().kind.is_agent() && let Some(rel) = self.index.get(id).map(|m| m.rel.clone()) {
-            crate::provenance::note_writer(&self.library_id(), &rel, &crate::provenance::actor().writer_name());
-        }
         // Changed outside since the editor read it (an agent, a script, another app): neither side
         // is written over. The two are merged by block (`merge::merge3`, the read text the base);
         // where both changed the same blocks the editor's stay and a conflict record keeps theirs
@@ -3684,10 +3690,10 @@ impl Store {
     }
 
     /// Who changed `id` outside: the agent that last saved it through the CLI or MCP
-    /// (`provenance::note_writer`), else 「另一个程序」.
+    /// (`writers`), else 「另一个程序」.
     fn outside_author(&self, id: &str) -> String {
         #[cfg(not(target_family = "wasm"))]
-        if let Some(rel) = self.index.get(id).map(|m| m.rel.clone()) && let Some(who) = crate::provenance::last_writer(&self.library_id(), &rel) { return who }
+        if let Some(rel) = self.index.get(id).map(|m| m.rel.clone()) && let Some(who) = crate::writers::last_writer(&self.library_id(), &rel) { return who }
         let _ = id;
         "另一个程序".into()
     }
@@ -4630,7 +4636,7 @@ impl Store {
             for id in was.scroll_top.keys() { if !s.scroll_top.contains_key(id) { changes.push((id.clone(), "scroll".into(), serde_json::Value::Null)); } }
             if changes.is_empty() { return Ok(()) }
             // Not inside `begin_write`: the lock is taken here, so two copies never write this device's file at once.
-            let _lock = if self.batch.lock.is_some() { WriteLock(vec![]) } else { WriteLock(self.lock_files(true)?) };
+            let _lock = if self.batch.lock.is_some() { WriteLock(vec![], None) } else { WriteLock(self.lock_files(true)?, self.noting()) };
             meta::commit_over(&self.top_dir, &self.me, &self.clock, &mut self.merged.borrow_mut(), changes, &mut vec![])?;
             return Ok(())
         }
@@ -5799,8 +5805,8 @@ mod tests {
         let (rel, lib_id) = (s.index[&id].rel.clone(), s.library_id());
         let agent_writes = |from: &str, to: &str| {
             let disk = crate::vfs::read_to_string(&path).unwrap().replace(from, to);
-            crate::vfs::write(&path, &disk).unwrap();
-            crate::provenance::note_writer(&lib_id, &rel, "Claude Code");
+            crate::writers::unrecorded(|| crate::vfs::write(&path, &disk)).unwrap();
+            crate::writers::note(&lib_id, &rel, "Claude Code");
         };
         // another paragraph: merged, no bar
         let mut editor = s.load_for_edit(&id, false).unwrap();

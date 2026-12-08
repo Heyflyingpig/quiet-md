@@ -229,6 +229,8 @@ pub trait Folder {
     fn write(&self, path: &str, bytes: &[u8]) -> Result<()>;
     fn remove(&self, path: &str) -> Result<()>;
     fn exists(&self, path: &str) -> bool;
+    /// Where it is on disk, if it is a folder there (`writers` names who wrote its files).
+    fn root(&self) -> Option<&Path> { None }
     /// [`write`](Self::write) of contents that come in pieces: `fill` hands each to the
     /// writer it gets. A folder on disk writes them as they come (a large download).
     /// [`write`](Self::write) as one of a batch: whole or not at all, but not yet pushed to the
@@ -269,6 +271,7 @@ impl Dir {
 }
 
 impl Folder for Dir {
+    fn root(&self) -> Option<&Path> { Some(&self.0) }
     fn list(&self) -> Result<Vec<Local>> {
         fn walk(root: &Path, rel: &str, out: &mut Vec<Local>) -> Result<()> {
             let dir = if rel.is_empty() { root.to_path_buf() } else { root.join(rel) };
@@ -625,6 +628,11 @@ pub struct Outcome {
 
 /// Pull, merge, push: one sync of `folder` with `remote`, remembering in `dir`.
 pub fn sync(folder: &dyn Folder, remote: &dyn SyncRemote, dir: &Path, o: &Options) -> Result<Outcome> {
+    // What sync writes is another device's: no one here wrote it (`writers`).
+    crate::writers::unrecorded(|| sync_inner(folder, remote, dir, o))
+}
+
+fn sync_inner(folder: &dyn Folder, remote: &dyn SyncRemote, dir: &Path, o: &Options) -> Result<Outcome> {
     let mut state = State::load(dir)?;
     let mut out = Outcome::default();
     for _ in 0..=o.retries {
@@ -644,6 +652,7 @@ pub fn sync(folder: &dyn Folder, remote: &dyn SyncRemote, dir: &Path, o: &Option
 enum Act { Take(Option<Sha>), Push, Merge(Sha) }
 
 fn round(folder: &dyn Folder, remote: &dyn SyncRemote, dir: &Path, state: &mut State, o: &Options, out: &mut Outcome) -> Result<()> {
+    let started = crate::time::now_ms();
     let mut ours = scan(folder, state)?;
     // A batch a power cut may have left unsettled: as if not here yet, so it comes again.
     for p in &state.writing { ours.remove(p); }
@@ -926,6 +935,9 @@ fn round(folder: &dyn Folder, remote: &dyn SyncRemote, dir: &Path, state: &mut S
         message += "\n";
         for k in kept { message += &format!("\n{KEPT_MINE}{k}") }
     }
+    // Who wrote what (an agent's files): `Quiet-By:` lines.
+    let by = folder.root().map(|r| crate::writers::trailer_for(r, &paths)).unwrap_or_default();
+    if !by.is_empty() { message = format!("{}\n\n{}", message.trim_end(), by.trim_end()); }
     let sent = match o.on_sent { Some(f) => remote.commit_sent(&state.branch, head.as_deref(), &changes, &message, f), None => remote.commit(&state.branch, head.as_deref(), &changes, &message) };
     let commit = match sent {
         Ok(c) => c,
@@ -950,6 +962,7 @@ fn round(folder: &dyn Folder, remote: &dyn SyncRemote, dir: &Path, state: &mut S
     }
     state.commit = Some(commit.clone());
     out.commit = Some(commit);
+    if !by.is_empty() && let Some(r) = folder.root() { crate::writers::committed(r, &paths, started); }
     out.uploaded.extend(paths);
     finish(dir, state)
 }

@@ -13,6 +13,38 @@ use std::path::{Path, PathBuf};
 #[cfg(not(target_family = "wasm"))]
 pub use std::fs::*;
 
+// The calls that change a library tell `writers` who changed what (shadowing `std::fs`'s).
+#[cfg(not(target_family = "wasm"))]
+pub fn write<P: AsRef<Path>, C: AsRef<[u8]>>(p: P, contents: C) -> io::Result<()> {
+    std::fs::write(p.as_ref(), contents)?;
+    crate::writers::saw(crate::writers::Op::Write(p.as_ref().to_path_buf()));
+    Ok(())
+}
+#[cfg(not(target_family = "wasm"))]
+pub fn copy<P: AsRef<Path>, Q: AsRef<Path>>(from: P, to: Q) -> io::Result<u64> {
+    let n = std::fs::copy(from, to.as_ref())?;
+    crate::writers::saw(crate::writers::Op::Write(to.as_ref().to_path_buf()));
+    Ok(n)
+}
+#[cfg(not(target_family = "wasm"))]
+pub fn rename<P: AsRef<Path>, Q: AsRef<Path>>(from: P, to: Q) -> io::Result<()> {
+    std::fs::rename(from.as_ref(), to.as_ref())?;
+    crate::writers::saw(crate::writers::Op::Rename(from.as_ref().to_path_buf(), to.as_ref().to_path_buf()));
+    Ok(())
+}
+#[cfg(not(target_family = "wasm"))]
+pub fn remove_file<P: AsRef<Path>>(p: P) -> io::Result<()> {
+    std::fs::remove_file(p.as_ref())?;
+    crate::writers::saw(crate::writers::Op::Remove(p.as_ref().to_path_buf()));
+    Ok(())
+}
+#[cfg(not(target_family = "wasm"))]
+pub fn remove_dir_all<P: AsRef<Path>>(p: P) -> io::Result<()> {
+    std::fs::remove_dir_all(p.as_ref())?;
+    crate::writers::saw(crate::writers::Op::Remove(p.as_ref().to_path_buf()));
+    Ok(())
+}
+
 #[cfg(target_family = "wasm")]
 pub use mem::*;
 

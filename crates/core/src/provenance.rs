@@ -2,8 +2,7 @@
 //! (Claude Code, Codex …), an MCP client, a script, a sync, or a program we
 //! cannot name. Each process says once who it is (`set_actor`). Nothing here is
 //! threaded through `Store`'s methods: the library asks `actor()` when it
-//! writes. An agent's save is remembered by file (`note_writer`), so a page
-//! open in Quiet whose save merges that change names who made it.
+//! writes; `writers` notes who wrote each file.
 
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
@@ -94,31 +93,18 @@ static ACTOR: Mutex<Option<Actor>> = Mutex::new(None);
 /// is `Actor::app()` without saying).
 pub fn set_actor(actor: Actor) { *ACTOR.lock().unwrap() = Some(actor); }
 
-/// Who writes now.
-pub fn actor() -> Actor { ACTOR.lock().unwrap().clone().unwrap_or_else(Actor::app) }
+thread_local! { static HERE: std::cell::RefCell<Option<Actor>> = const { std::cell::RefCell::new(None) }; }
 
-#[cfg(not(target_family = "wasm"))]
-fn writers_path(library_id: &str) -> std::path::PathBuf { crate::store::local_data_dir().join("writers").join(format!("{library_id}.json")) }
+/// Who writes now: this thread's (`as_actor`), else the process's.
+pub fn actor() -> Actor { HERE.with(|h| h.borrow().clone()).unwrap_or_else(|| ACTOR.lock().unwrap().clone().unwrap_or_else(Actor::app)) }
 
-/// Remembers `author` as the last to save `rel` in the library `library_id` (the newest 200 files kept).
-#[cfg(not(target_family = "wasm"))]
-pub fn note_writer(library_id: &str, rel: &str, author: &str) {
-    use std::collections::BTreeMap;
-    if library_id.is_empty() { return }
-    let path = writers_path(library_id);
-    let mut all: BTreeMap<String, (String, u64)> = crate::vfs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-    let now = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    all.insert(rel.to_string(), (author.to_string(), now));
-    while all.len() > 200 { let Some(oldest) = all.iter().min_by_key(|(_, (_, t))| *t).map(|(k, _)| k.clone()) else { break }; all.remove(&oldest); }
-    if let Some(dir) = path.parent() { let _ = crate::vfs::create_dir_all(dir); }
-    if let Ok(b) = serde_json::to_vec(&all) { let _ = crate::store::write_atomic(&path, &b); }
-}
-
-/// Who last saved `rel` as an agent (`note_writer`), if anyone did.
-#[cfg(not(target_family = "wasm"))]
-pub fn last_writer(library_id: &str, rel: &str) -> Option<String> {
-    let all: std::collections::BTreeMap<String, (String, u64)> = serde_json::from_slice(&crate::vfs::read(writers_path(library_id)).ok()?).ok()?;
-    all.get(rel).map(|(who, _)| who.clone())
+/// Run `f` as `actor` on this thread (an MCP client's call, a test).
+pub fn as_actor<R>(actor: Actor, f: impl FnOnce() -> R) -> R {
+    let before = HERE.with(|h| h.replace(Some(actor)));
+    struct Back(Option<Option<Actor>>);
+    impl Drop for Back { fn drop(&mut self) { let b = self.0.take().flatten(); HERE.with(|h| *h.borrow_mut() = b) } }
+    let _back = Back(Some(before));
+    f()
 }
 
 #[cfg(test)]
