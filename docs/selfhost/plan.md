@@ -34,7 +34,7 @@
 - **接到 Quiet**：链接页有「在 Quiet 中打开」按钮（`quietmd://open?view=sync&connect=…`），浏览器问一次「打开 Quiet？」，Quiet 问「连接到这台服务器？」，点「连接」。按钮没反应时，复制页面上的链接粘贴进设置页。
 - 页面按浏览器语言显示中文或英文。
 
-本机实测（12-09）：用 `wrangler dev` 原样跑按钮部署的那个包（`cloud/selfhost`，没有 QUIET_KEY）。首页出现「设置这台服务器」，点后拿到链接，`quiet sync connect` 用它连上并同步了一个文件夹，第二次设置回 409。真实 Cloudflare 账号上的按钮全流程还没走（见 §5 第 1 条）。
+实测（12-09）：真实 Cloudflare 免费账号 + GitHub 上从点按钮走到两台设备同步成功，不用绑卡、不用 Workers Paid。点「Deploy」后约 40 秒上线，坑和截图见 [button-walkthrough.md](button-walkthrough.md)。
 
 用户的完整路径：
 
@@ -42,8 +42,8 @@
 |---|---|---|---|---|
 | 1 | README、quiet.md 自部署页、或 Quiet 设置 › 同步 › 自己的服务器 | 「Deploy to Cloudflare」 | — | 是 |
 | 2 | Cloudflare | 登录；没有账号就注册并点验证邮件 | 收邮件 | 是（已有账号跳过） |
-| 3 | Cloudflare | 连接 GitHub 或 GitLab，授权 Cloudflare 建一个仓库 | — | 是（只第一次） |
-| 4 | 部署设置页 | 什么都不改，点「Create and deploy」 | 约 1–3 分钟（待实测） | 是 |
+| 3 | Cloudflare → GitHub | 连接 GitHub：Authorize → Install（All repositories）→ 开了两步验证的要输码；回到 Cloudflare 若落在「Select a repository」，重新点按钮链接，在 Git account 里选自己 | 约 1 分钟 | 是（只第一次） |
+| 4 | 部署设置页 | 其余不改，点「Deploy」 | 实测约 40 秒 | 是 |
 | 5 | 部署完成页 | 打开 Worker 网址（一小时内） | — | 是 |
 | 6 | Worker 网页 | 「设置这台服务器」→「在 Quiet 中打开」→ 浏览器确认 → Quiet 里「连接」 | 几秒 | 是 |
 | 7 | Quiet | 手机：「添加设备」扫码 | — | 是 |

@@ -7,12 +7,16 @@ Sync your Quiet folders through a server that runs on your own Cloudflare accoun
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/s1dashu/quiet-md/tree/main/cloud/selfhost)
 
 1. Click the button. Sign in to Cloudflare, or sign up for free and confirm your email.
-2. Connect GitHub or GitLab when Cloudflare asks: it copies this folder into a repository of yours, which is how it updates later.
-3. On the setup page, leave everything as it is: the D1 database and the Durable Objects are made for you, and there is no secret to fill in. No payment method is needed. Choose **Create and deploy**.
-4. When it's done, open the Worker's address (`https://quiet-sync.<your-subdomain>.workers.dev`) **within an hour** and choose **Set up this server**. It makes the server's key.
+2. Connect GitHub or GitLab when Cloudflare asks: it copies this folder into a repository of yours, which is how it updates later. On GitHub, keep **All repositories** so it can make the new one. If Cloudflare then shows **Select a repository**, don't pick one of yours: open the button's link again and choose your account under **Git account**.
+3. On the setup page, leave everything else as it is (tick **Create private Git repository** if you like): the D1 database and the Durable Objects are made for you, and there is no secret to fill in. No payment method is needed. Choose **Create and deploy**.
+4. It takes about a minute. When it's done, open the Worker's address (`https://quiet-sync.<your-subdomain>.workers.dev`) **within an hour** and choose **Set up this server**. It makes the server's key.
 5. Choose **Open in Quiet**. Quiet asks whether to connect: choose **Connect**. To add a phone, choose **Add Device** in Quiet and scan the QR code with the Camera.
 
 In mainland China, `workers.dev` addresses can't be reached: in Cloudflare, add a custom domain to the Worker (Workers & Pages › quiet-sync › Settings › Domains & Routes) and open that address instead.
+
+Cloudflare says **Invalid repository URL** for this button? Its page reads the repository from GitHub without signing in, and GitHub allows 60 such reads an hour per network address. On a shared network (an office, a VPN) they may be used up: try again within the hour, or from another network. Connecting GitHub in Cloudflare doesn't help here: the page still reads this repository without signing in.
+
+To remove it later, delete the Worker and the D1 database `quiet-sync` in Cloudflare, and the API token `quiet-sync build token` under My Profile › API Tokens.
 
 Missed the hour? In Cloudflare, add a secret `QUIET_KEY` (16+ characters) to the Worker, then enter it on the Worker's page for the link.
 
