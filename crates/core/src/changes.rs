@@ -52,53 +52,79 @@ pub fn block_changes(old: &Document, new: &Document) -> Vec<(BlockId, Change)> {
     let (mut a, mut b) = (vec![], vec![]);
     rows(&old.blocks, &mut a);
     rows(&new.blocks, &mut b);
-    let (n, m) = (a.len(), b.len());
-    if n == 0 || m == 0 || n > MAX_BLOCKS || m > MAX_BLOCKS {
-        return if n == 0 { b.iter().map(|r| (r.id, Change::Added)).collect() } else { vec![] };
+    if a.is_empty() || b.is_empty() || a.len() > MAX_BLOCKS || b.len() > MAX_BLOCKS {
+        return if a.is_empty() { b.iter().map(|r| (r.id, Change::Added)).collect() } else { vec![] };
     }
+    steps(&a, &b).into_iter().filter_map(|s| match s {
+        Step::Added(j) => Some((b[j].id, Change::Added)),
+        Step::Changed(_, j) => Some((b[j].id, Change::Changed)),
+        _ => None,
+    }).collect()
+}
+
+/// One text block's fate between two versions (`block_diff`).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(tag = "change", rename_all = "snake_case")]
+pub enum Hunk {
+    Added { kind: String, text: String },
+    Removed { kind: String, text: String },
+    Changed { kind: String, before: String, after: String },
+}
+
+/// What changed from `old` to `new`, block by block in reading order: blocks
+/// with text, aligned as `block_changes` aligns them, with what they said.
+/// Past `MAX_BLOCKS` either side, every block of each is listed as removed and added.
+pub fn block_diff(old: &Document, new: &Document) -> Vec<Hunk> {
+    let (mut a, mut b) = (vec![], vec![]);
+    rows(&old.blocks, &mut a);
+    rows(&new.blocks, &mut b);
+    let name = |k: u8| ["text", "heading", "list", "code", "other"][k as usize].to_string();
+    let all = if a.len() > MAX_BLOCKS || b.len() > MAX_BLOCKS { (0..a.len()).map(Step::Removed).chain((0..b.len()).map(Step::Added)).collect() } else { steps(&a, &b) };
+    all.into_iter().filter_map(|s| match s {
+        Step::Same => None,
+        Step::Added(j) => Some(Hunk::Added { kind: name(b[j].kind), text: b[j].text.clone() }),
+        Step::Removed(i) => Some(Hunk::Removed { kind: name(a[i].kind), text: a[i].text.clone() }),
+        Step::Changed(i, j) => Some(Hunk::Changed { kind: name(b[j].kind), before: a[i].text.clone(), after: b[j].text.clone() }),
+    }).collect()
+}
+
+enum Step { Same, Added(usize), Removed(usize), Changed(usize, usize) }
+
+/// The LCS of `a` and `b` by kind and text; removed and added runs at the same
+/// spot paired by kind, so a rewritten paragraph reads as changed rather than
+/// as two unrelated blocks.
+fn steps(a: &[Row], b: &[Row]) -> Vec<Step> {
+    let (n, m) = (a.len(), b.len());
     let w = m + 1;
     let mut dp = vec![0u32; (n + 1) * w];
     let same = |i: usize, j: usize| a[i].kind == b[j].kind && a[i].text == b[j].text;
     for i in (0..n).rev() {
         for j in (0..m).rev() {
-            dp[i * w + j] = if same(i, j) {
-                dp[(i + 1) * w + j + 1] + 1
-            } else {
-                dp[(i + 1) * w + j].max(dp[i * w + j + 1])
-            };
+            dp[i * w + j] = if same(i, j) { dp[(i + 1) * w + j + 1] + 1 } else { dp[(i + 1) * w + j].max(dp[i * w + j + 1]) };
         }
     }
     let mut out = vec![];
     let (mut removed, mut added): (Vec<usize>, Vec<usize>) = (vec![], vec![]);
+    let flush = |removed: &mut Vec<usize>, added: &mut Vec<usize>, out: &mut Vec<Step>| {
+        // The k-th added with the k-th removed, when of the same kind.
+        let mut paired = vec![false; removed.len()];
+        for (k, &j) in added.iter().enumerate() {
+            match removed.get(k) { Some(&i) if a[i].kind == b[j].kind => { paired[k] = true; out.push(Step::Changed(i, j)) } _ => out.push(Step::Added(j)) }
+        }
+        out.extend(removed.iter().zip(&paired).filter(|(_, p)| !**p).map(|(&i, _)| Step::Removed(i)));
+        removed.clear();
+        added.clear();
+    };
     let (mut i, mut j) = (0, 0);
     while i < n && j < m {
-        if same(i, j) {
-            flush(&a, &b, &mut removed, &mut added, &mut out);
-            i += 1;
-            j += 1;
-        } else if dp[(i + 1) * w + j] >= dp[i * w + j + 1] {
-            removed.push(i);
-            i += 1;
-        } else {
-            added.push(j);
-            j += 1;
-        }
+        if same(i, j) { flush(&mut removed, &mut added, &mut out); out.push(Step::Same); i += 1; j += 1 }
+        else if dp[(i + 1) * w + j] >= dp[i * w + j + 1] { removed.push(i); i += 1 }
+        else { added.push(j); j += 1 }
     }
-    while i < n { removed.push(i); i += 1 }
-    while j < m { added.push(j); j += 1 }
-    flush(&a, &b, &mut removed, &mut added, &mut out);
+    removed.extend(i..n);
+    added.extend(j..m);
+    flush(&mut removed, &mut added, &mut out);
     out
-}
-
-/// Removed and added runs at the same spot: pair by kind so a rewritten
-/// paragraph reads as changed rather than as two unrelated blocks.
-fn flush(a: &[Row], b: &[Row], removed: &mut Vec<usize>, added: &mut Vec<usize>, out: &mut Vec<(BlockId, Change)>) {
-    for (k, &j) in added.iter().enumerate() {
-        let paired = removed.get(k).is_some_and(|&i| a[i].kind == b[j].kind);
-        out.push((b[j].id, if paired { Change::Changed } else { Change::Added }));
-    }
-    removed.clear();
-    added.clear();
 }
 
 #[cfg(test)]

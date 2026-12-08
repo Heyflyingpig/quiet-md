@@ -43,7 +43,7 @@ pub struct Args {
     flags: Vec<String>,
 }
 
-const FLAGS: &[&str] = &["force", "json", "dry-run", "section", "no-heading", "recursive", "done", "undone", "markdown", "start", "end", "help", "version", "replace", "full", "any", "create-fields", "two-way", "single", "stats", "open", "trash", "seq-auto", "no-seq-auto", "relative", "all", "regex", "device", "merge", "everywhere", "page", "solved", "history", "duplicates", "deleted", "internal", "off", "now"];
+const FLAGS: &[&str] = &["force", "json", "dry-run", "section", "no-heading", "recursive", "done", "undone", "markdown", "start", "end", "help", "version", "replace", "full", "any", "create-fields", "two-way", "single", "stats", "open", "trash", "seq-auto", "no-seq-auto", "relative", "all", "regex", "device", "merge", "everywhere", "page", "solved", "history", "duplicates", "deleted", "internal", "off", "now", "exact"];
 
 pub fn parse(raw: Vec<String>) -> R<Args> {
     let a = parse_as(raw.clone(), false)?;
@@ -566,6 +566,11 @@ pub fn execute(raw: Vec<String>, mut input: Input, out: &mut String) -> R<()> {
         "sync" => return sync::sync(&a, out),
         // A folder's history as a Git repository: the cloud's or the local one, no library to open.
         "export" if a.get("git").is_some() => return history::export_git(&a, out),
+        // A synced folder's cloud history, by block (docs/design/history-and-sync.md §4).
+        "log" => return history::log(&a, out),
+        "show" => return history::show(&a, out),
+        "diff" => return history::diff(&a, out),
+        "restore" if a.get("at").is_some() => return history::restore_at(&a, out),
         // Feishu sync: the account, and folders whose libraries it opens itself.
         _ => {}
     }

@@ -42,6 +42,10 @@ pub const HELP: &str = "quiet — read, search, edit and script a Quiet library
   quiet history DOC [VERSION]            saved versions, or what changed since one
   quiet history save|label|delete|copy DOC …   版本历史's buttons
   quiet restore DOC VERSION              put a document back as it was
+  quiet restore PATH --at TIME [--exact] a synced file or folder as it was then (removed files too)
+  quiet log [PATH] [--by WHO] [--since T] a synced folder's changes: who (which agent), which device, what
+  quiet show CHANGE [PATH]               one change, block by block
+  quiet diff [PATH] [FROM [TO]]          what differs, block by block, from a change or time to another or to now
   quiet trash [purge NAME…|empty] | quiet untrash NAME…   the trash
   quiet import PATH… [--in FOLDER]       files, a folder of notes, 思源笔记
   quiet settings [--trash-days N] [--history-limit N]   a top-level folder's settings
@@ -354,9 +358,46 @@ from it to now. The rest are 版本历史's buttons: save (保存当前版本, n
 or not), label (重命名; no NAME clears it), delete, copy (另存为副本: a new
 document from that version, \"<title>（<name or time>）\" by default)."),
     (&["restore"], "quiet restore DOC VERSION
+quiet restore PATH --at TIME [--exact] [--all] [--dry-run]
 
 DOC put back as it was at VERSION. What it has now is kept as a version
-first, so a restore can itself be undone."),
+first, so a restore can itself be undone.
+--at: a file or folder of a synced folder (FOLDER/path, or a path on disk;
+FOLDER alone for all of it) as the cloud's history had it at TIME (see
+`quiet help log`), files removed since put back too; files made since stay
+unless --exact. The restoring goes up as a new change, so it can be undone
+the same way. Quiet's own files (.quiet/) stay as they are unless --all.
+
+  quiet restore Notes/周报 --at yesterday
+  quiet restore Notes --at \"2026-12-08 15:00\" --dry-run"),
+    (&["log"], "quiet log [PATH] [--in FOLDER] [--by WHO] [--since TIME] [--limit N] [--all] [--json]
+
+A synced folder's changes, newest first, from the cloud's history: each with
+its id, time, who made it (the agent, from the CLI or MCP; your own edits
+just name the device) and from which device, and the files it touched. PATH
+(FOLDER/path, a path on disk, or FOLDER) keeps the changes that touched it,
+a file removed since included; without it, --in FOLDER or the only synced
+folder. --by keeps those whose writer or device has WHO in it. Quiet's own
+files (.quiet/) are left out unless --all.
+TIME: 2h, 3d, 1w (ago), yesterday, 15:00 (today), 2026-12-08 15:00.
+A CHANGE (show, diff, restore --at): an id or its start, @0 the newest, @1
+the one before …, or a TIME (the last change by then).
+
+  quiet log Notes/周报 --by claude
+  quiet show @0"),
+    (&["show"], "quiet show CHANGE [PATH] [--in FOLDER] [--all] [--json]
+
+What one change (see `quiet help log`) did: for each file, a page's blocks
+added (+), removed (-) and changed (~, before → after); other text by line;
+anything else by size. PATH keeps one file or folder."),
+    (&["diff"], "quiet diff [PATH] [FROM [TO]] [--in FOLDER] [--all] [--json]
+
+What differs in a synced folder or one of its files, from FROM (a change or
+time, see `quiet help log`; the last change without it) to TO (another; the
+files as they are now without it), as `quiet show` shows it.
+
+  quiet diff Notes/周报 yesterday
+  quiet diff Notes @3 @0"),
     (&["trash"], "quiet trash [--in FOLDER]
 quiet trash purge NAME… --force  |  quiet trash empty --force
 

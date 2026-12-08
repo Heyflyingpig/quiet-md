@@ -110,7 +110,7 @@ fn ago(ms: u64) -> String {
 fn size(b: u64) -> String { if b >= 1 << 30 { format!("{:.1} GB", b as f64 / (1u64 << 30) as f64) } else { format!("{:.1} MB", b as f64 / (1u64 << 20) as f64) } }
 
 /// One sync of a linked folder, its progress on stderr; the status it leaves is kept for the app and `status`.
-fn sync_one(run: &Run, link: &Link, out: &mut String) -> R<SyncState> {
+pub(crate) fn sync_one(run: &Run, link: &Link, out: &mut String) -> R<SyncState> {
     let last = std::cell::Cell::new(0u64);
     let progress = |p: Phase, done: u64, total: u64, _: Option<(u64, u64)>| if total > 0 && done != last.get() { last.set(done); eprintln!("{} {done}/{total}", if p == Phase::FirstDownload { "downloading" } else { "uploading" }) };
     let r = local::sync_folder(run, link, &|| false, &progress);
@@ -513,7 +513,7 @@ fn age(s: &str) -> R<u64> {
 }
 
 /// A time (ms since 1970) where the person is: `civil` puts it in the local zone itself.
-fn fmt_time(ms: u64) -> String {
+pub(crate) fn fmt_time(ms: u64) -> String {
     let (y, mo, d, h, mi) = fdl_core::time::civil(ms / 1000);
     format!("{y}-{mo:02}-{d:02} {h:02}:{mi:02}")
 }

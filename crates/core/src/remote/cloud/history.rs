@@ -102,6 +102,57 @@ impl Source for CloudHistory {
     }
 }
 
+impl CloudHistory {
+    /// The files whose contents differ from commit `a` (None: nothing) to `b`, sorted; a
+    /// folder the same in both isn't looked into.
+    pub fn changed(&self, a: Option<&str>, b: &str) -> Result<Vec<String>> {
+        fn go(r: &super::QuietCloud, a: Option<&str>, b: Option<&str>, prefix: &str, out: &mut Vec<String>) -> std::result::Result<(), Error> {
+            if a == b { return Ok(()) }
+            let items = |t: Option<&str>| -> std::result::Result<BTreeMap<String, (ItemKind, String)>, Error> {
+                Ok(match t { Some(t) => r.tree_items(t)?.into_iter().map(|i| (i.name, (i.kind, i.sha))).collect(), None => BTreeMap::new() })
+            };
+            let (x, y) = (items(a)?, items(b)?);
+            let names: std::collections::BTreeSet<&String> = x.keys().chain(y.keys()).collect();
+            for n in names {
+                let p = if prefix.is_empty() { n.clone() } else { format!("{prefix}/{n}") };
+                let (u, v) = (x.get(n), y.get(n));
+                if u == v { continue }
+                fn dir(e: Option<&(ItemKind, String)>) -> Option<&str> { e.filter(|e| matches!(e.0, ItemKind::Dir)).map(|e| e.1.as_str()) }
+                let file = |e: Option<&(ItemKind, String)>| e.is_some_and(|e| matches!(e.0, ItemKind::File));
+                if file(u) || file(v) { out.push(p.clone()) }
+                if dir(u).is_some() || dir(v).is_some() { go(r, dir(u), dir(v), &p, out)? }
+            }
+            Ok(())
+        }
+        let root = |c: &str| self.remote.root(c).map_err(err);
+        let (ra, rb) = (a.map(root).transpose()?, root(b)?);
+        let mut out = vec![];
+        go(&self.remote, ra.as_deref(), Some(&rb), "", &mut out).map_err(err)?;
+        out.sort();
+        out.dedup();
+        Ok(out)
+    }
+
+    /// `path`'s blob id in `commit`, if it has the file.
+    pub fn blob_at(&self, commit: &str, path: &str) -> Result<Option<String>> {
+        let mut t = self.remote.root(commit).map_err(err)?;
+        let parts: Vec<&str> = path.split('/').collect();
+        for (i, part) in parts.iter().enumerate() {
+            let items = self.remote.tree_items(&t).map_err(err)?;
+            let Some(it) = items.into_iter().find(|it| it.name == *part) else { return Ok(None) };
+            match (it.kind, i + 1 == parts.len()) {
+                (ItemKind::File, true) => return Ok(Some(it.sha)),
+                (ItemKind::Dir, false) => t = it.sha,
+                _ => return Ok(None),
+            }
+        }
+        Ok(None)
+    }
+
+    /// One blob's contents, from the folder on disk when it has them.
+    pub fn blob(&self, sha: &str) -> Result<Option<Vec<u8>>> { Ok(self.blobs(&[sha.to_string()])?.remove(sha)) }
+}
+
 /// Who wrote a commit, from its first `Quiet-By: <author>\t<path>\t…` line; empty when it has none.
 pub fn by(message: &str) -> String {
     message.lines().find_map(|l| l.strip_prefix("Quiet-By: ")).map(|r| r.split('\t').next().unwrap_or("").trim().to_string()).unwrap_or_default()
