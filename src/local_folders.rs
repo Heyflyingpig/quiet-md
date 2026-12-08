@@ -307,6 +307,7 @@ impl Workspace {
         let open = self.store.top_folders().into_iter().find(|r| r.0 == key);
         let (name, path, missing) = open.map(|r| (r.1, r.2, r.3.is_some())).unwrap_or_default();
         let (doc, folder, rename, k1, k2, k3, top_row, win, cm) = (m.id.clone(), m.id.clone(), m.id.clone(), key.to_string(), key.to_string(), key.to_string(), m.id.clone(), m.id.clone(), m.id.clone());
+        let k4 = key.to_string();
         // from its page's header "…": 批量管理 over that page, as its header's own button did
         let page = m.from.as_deref() == Some(crate::folder_page::header::TB_MORE);
         let sub = crate::folder_page::row_sort_sub();
@@ -342,6 +343,9 @@ impl Workspace {
                 .when(!cfg!(target_family = "wasm"), |m| m.child(row("rr-window", "copy", crate::settings::text("在新窗口中打开")).on_click(cx.listener(move |w, _, window, cx| w.open_in_new_window(win.clone(), window, cx)))))
                 // 所有评论 in it (comments.md 6)
                 .child(row("rr-comments", "comment", tr("查看评论", "Comments")).on_click(cx.listener(move |w, _, window, cx| w.open_comments_page(Some(cm.clone()), window, cx))))
+                // the folder's 版本历史: its changes, who made them, undone or put back (history_folder)
+                .when(crate::history::folder_history_offered(key, cx), |m| m.child(row("rr-history", "restore", tr("版本历史", "Version history"))
+                    .on_click(cx.listener(move |w, _, window, cx| { w.row_menu = None; w.folder_history(&k4, window, cx) }))))
                 // A top-level folder is the folder on disk, not a name for it (#561).
                 .when(self.store.can_rename_folder_top(key), |m| m.child(row("rr-rename", "pen-line", tr("重命名", "Rename")).description(tr("改的是磁盘上的文件夹", "Renames the folder on disk")).on_click(cx.listener(move |w, _, window, cx| { w.row_menu = None; w.start_rename(&rename.clone(), window, cx); }))))
                 // A folder the system names, or a preview's own: in sight, greyed, saying why.

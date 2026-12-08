@@ -56,7 +56,30 @@ pub struct HistoryView {
     pub expanded: HashSet<String>,
     /// An undo that met later edits: (the round's, the commit) — 仍然撤回 does it anyway.
     pub blocked: Option<(bool, String)>,
+    /// The folder's own history instead of a page's (a top-level folder's 版本历史): `history_folder`.
+    #[cfg_attr(target_family = "wasm", allow(dead_code))]
+    pub folder: Option<Folder>,
+    /// The cloud version to show once the list is read, by commit (a folder's change, one of its files opened).
+    pub pending: Option<String>,
 }
+
+/// A top-level folder's 版本历史: its changes newest first, each with who made it and the files it touched.
+#[cfg_attr(target_family = "wasm", allow(dead_code))]
+pub struct Folder {
+    pub key: String,
+    pub root: std::path::PathBuf,
+    pub name: String,
+    /// Read yet (the list is empty until then).
+    pub read: bool,
+    pub changes: Vec<FolderChange>,
+    /// The change shown, by commit.
+    pub selected: Option<String>,
+    /// Working in the background (undo, restore, export): its buttons wait.
+    pub busy: bool,
+}
+
+#[cfg_attr(target_family = "wasm", allow(dead_code))]
+pub struct FolderChange { pub index: usize, pub commit: String, pub ms: u64, pub who: String, pub round: Option<String>, pub files: Vec<String> }
 
 /// What a cloud version is called in `selected` (local snapshots go by their file name).
 const CLOUD: &str = "cloud:";
@@ -85,12 +108,28 @@ pub struct VersionRename {
     _subs: Vec<Subscription>,
 }
 
-fn day_key(secs: u64) -> (i64, u32, u32) {
+/// Whether a top-level folder's menus offer 版本历史 (`history_folder`): the desktop, for a folder that
+/// syncs (its history is the cloud's until the folder keeps its own, history-and-sync.md §5).
+pub(crate) fn folder_history_offered(key: &str, cx: &App) -> bool {
+    UNDO && cx.has_global::<crate::cloud::Cloud>() && crate::cloud::Cloud::folder(key, cx).is_some()
+}
+
+impl Workspace {
+    /// A top-level folder's 版本历史 (never offered on the web).
+    pub(crate) fn folder_history(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(not(target_family = "wasm"))]
+        self.open_folder_history(key, window, cx);
+        #[cfg(target_family = "wasm")]
+        let _ = (key, window, cx);
+    }
+}
+
+pub(crate) fn day_key(secs: u64) -> (i64, u32, u32) {
     let (y, m, d, _, _) = crate::time::civil(secs);
     (y, m, d)
 }
 
-fn day_label(secs: u64) -> SharedString {
+pub(crate) fn day_label(secs: u64) -> SharedString {
     let now = crate::time::now();
     let day = day_key(secs);
     if day == day_key(now) {
@@ -102,7 +141,7 @@ fn day_label(secs: u64) -> SharedString {
     }
 }
 
-fn hhmm(secs: u64) -> String {
+pub(crate) fn hhmm(secs: u64) -> String {
     let (_, _, _, h, mi) = crate::time::civil(secs);
     format!("{h:02}:{mi:02}")
 }
@@ -147,6 +186,8 @@ impl Workspace {
             authors: HashMap::new(),
             expanded: HashSet::new(),
             blocked: None,
+            folder: None,
+            pending: None,
         });
         self.read_cloud_versions(id, window, cx);
         self.doc_menu = false;
@@ -448,7 +489,7 @@ impl Workspace {
         cx.notify();
     }
 
-    fn set_history_error(&mut self, msg: String, cx: &mut Context<Self>) {
+    pub(crate) fn set_history_error(&mut self, msg: String, cx: &mut Context<Self>) {
         if let Some(h) = self.history.as_mut() { h.error = Some(msg) }
         cx.notify();
     }
@@ -494,6 +535,8 @@ impl Workspace {
     /// 保存当前版本 and, for the version being previewed, 另存副本 and 删除.
     pub(crate) fn render_history(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let h = self.history.as_ref()?;
+        #[cfg(not(target_family = "wasm"))]
+        if h.folder.is_some() { return self.render_folder_history(cx) }
         let selected = h.selected.clone();
         let renaming = self.version_rename.as_ref().map(|r| (r.name.clone(), r.field.clone()));
         let visible: Vec<Version> = h.versions.iter().filter(|v| !h.named_only || v.label.is_some()).cloned().collect();
@@ -671,13 +714,15 @@ impl Workspace {
         let want = id.to_string();
         cx.spawn_in(window, async move |this, cx| {
             let r = task.await;
-            let _ = this.update(cx, |w, cx| {
+            let _ = this.update_in(cx, |w, window, cx| {
                 let Some(h) = w.history.as_mut().filter(|h| h.id == want) else { return };
                 match r {
                     // a version that removed the file has nothing to show
                     Ok(list) => h.cloud = list.into_iter().filter(|v| v.sha.is_some()).collect(),
                     Err(e) => h.error = Some(crate::localized_format!("读不到云端版本：{}", "Couldn’t read the cloud versions: {}", e)),
                 }
+                let shown = h.pending.take().and_then(|c| h.cloud.iter().find(|v| v.commit == c)).and_then(|v| v.sha.clone());
+                if let Some(sha) = shown { w.preview_cloud(sha, window, cx) }
                 cx.notify();
             });
         }).detach();
@@ -703,6 +748,13 @@ impl Workspace {
                 cx.notify();
             });
         }).detach();
+    }
+
+    /// The page's 版本历史 with the cloud version of `commit` shown, once the cloud's list is read.
+    #[cfg_attr(target_family = "wasm", allow(dead_code))]
+    pub fn open_history_at(&mut self, id: &str, commit: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_history(id, window, cx);
+        if let Some(h) = self.history.as_mut() { h.pending = Some(commit.to_string()) }
     }
 
     /// A cloud version on the page, read-only, as a snapshot is shown.
@@ -816,7 +868,7 @@ impl Workspace {
 
 /// Who made a cloud version as the drawer names them: the writers a commit records (in Chinese, as
 /// `provenance` words them) in the interface's language, an agent by its own name, the device after.
-fn writers_named(who: &str) -> String {
+pub(crate) fn writers_named(who: &str) -> String {
     let word = |w: &str| match w {
         "你" => crate::settings::tr("你", "You").to_string(),
         "命令行" => crate::settings::tr("命令行", "Command line").to_string(),

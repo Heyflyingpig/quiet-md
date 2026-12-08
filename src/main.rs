@@ -52,6 +52,8 @@ mod docmenu;
 mod editor;
 mod highlight;
 mod history;
+#[cfg(not(target_family = "wasm"))]
+mod history_folder;
 mod folder_page;
 mod masonry;
 mod html;

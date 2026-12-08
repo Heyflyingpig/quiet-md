@@ -466,6 +466,10 @@ impl Workspace {
             Confirm::EmptyTrash => self.empty_trash(cx),
             Confirm::EmptyTrashOf(key, _, _) => self.empty_trash_of(&key, cx),
             Confirm::Space(a) => a.run(cx),
+            #[cfg(not(target_family = "wasm"))]
+            Confirm::RestoreFolder => self.restore_folder(window, cx),
+            #[cfg(target_family = "wasm")]
+            Confirm::RestoreFolder => {}
             Confirm::RemoveUnused(root, files) => self.remove_unused_assets(root, files, cx),
             Confirm::Refs { show, no_ask } => {
                 if no_ask {
@@ -596,6 +600,12 @@ impl Workspace {
                 true,
             ),
             Confirm::Space(a) => { let (t, b, ok, danger) = a.text(); (t, b, ok, danger) }
+            Confirm::RestoreFolder => (
+                crate::settings::tr("恢复到此版本？", "Restore this version?").to_string(),
+                crate::settings::tr("改过的文件会回到那时的样子，之后新建的文件会留着。这次恢复会记成一次新的改动，可以撤回。", "Changed files go back to how they were. Files made since stay. The restore is kept as a new change you can undo.").to_string(),
+                crate::settings::tr("恢复到此版本", "Restore this version"),
+                false,
+            ),
             Confirm::Purge(_) => (crate::settings::text("确认彻底删除？").to_string(), crate::settings::text("彻底删除后，该页面及其子页面将无法恢复").to_string(), crate::settings::text("删除"), true),
             Confirm::RemoveUnused(_, files) => (
                 crate::settings::text("清理未使用资源").to_string(),

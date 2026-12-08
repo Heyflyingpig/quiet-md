@@ -371,6 +371,9 @@ pub enum Confirm {
     EmptyTrashOf(String, String, usize),
     /// 云端空间's asks (清除历史版本 by time or file, 从云端删除, 永久删除): words and action in `cloud::ui::space`.
     Space(crate::cloud::ui::space::Ask),
+    /// A folder's 版本历史 → 恢复到此版本 for the change selected there (`history_folder`).
+    #[cfg_attr(target_family = "wasm", allow(dead_code))]
+    RestoreFolder,
     /// The web client's session ended (signed out elsewhere, run out, the account deleted) with
     /// these files not in the cloud: 重新登录 / 下载这些文件 / 清除 this browser's copies.
     #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
