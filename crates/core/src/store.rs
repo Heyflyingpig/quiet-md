@@ -1669,7 +1669,6 @@ impl Store {
         v
     }
 
-    /// The library's own id (`format.json`); empty in the old flat layout.
     /// Note who writes this library's files (`writers`), from its first write on.
     fn noting(&self) -> Option<PathBuf> {
         if self.flat { return None }
@@ -1677,6 +1676,7 @@ impl Store {
         Some(self.top_dir.clone())
     }
 
+    /// The library's own id (`format.json`); empty in the old flat layout.
     pub fn library_id(&self) -> String { reread::<FormatMarker>(&self.internal().join("format.json")).map(|m| m.id).unwrap_or_default() }
 
     /// A new library id: this folder was copied whole from another top-level folder.
