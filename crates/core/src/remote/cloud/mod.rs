@@ -18,6 +18,8 @@ mod client;
 pub mod conflict;
 mod fake;
 #[cfg(not(target_family = "wasm"))]
+pub mod history;
+#[cfg(not(target_family = "wasm"))]
 pub mod live;
 pub mod local;
 pub mod object;

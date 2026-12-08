@@ -18,7 +18,7 @@ use crate::fail::{Fail, R, fail};
 
 const PLATFORM: &str = "cli";
 
-fn err(e: Error) -> Fail {
+pub(crate) fn err(e: Error) -> Fail {
     match e {
         Error::Auth(m) if m == api::CLOSED_BETA => fail("closed_beta", m).hint("sign in with another Google account, or ask to join the beta"),
         Error::Auth(m) => fail("signed_out", format!("not signed in: {m}")).hint("`quiet sync login` signs in"),
@@ -33,10 +33,10 @@ fn err(e: Error) -> Fail {
 
 fn http(home: &Home) -> std::sync::Arc<dyn fdl_core::remote::Http + Send + Sync> { local::http_for(&home.base, None) }
 
-fn api(home: &Home) -> Api { home.api(http(home), PLATFORM) }
+pub(crate) fn api(home: &Home) -> Api { home.api(http(home), PLATFORM) }
 
 /// The session's run, or "sign in".
-fn run(home: &Home) -> R<Run<'_>> {
+pub(crate) fn run(home: &Home) -> R<Run<'_>> {
     let c = home.load();
     let (Some(token), Some(user)) = (home.token(), c.user) else { return Err(fail("signed_out", "not signed in to Quiet's cloud").hint("`quiet sync login` signs in")) };
     if c.expired { return Err(fail("signed_out", format!("the sign-in of {} ran out", user.email)).hint("`quiet sync login` signs in again")) }
@@ -49,7 +49,7 @@ fn noting(home: &Home, e: Error) -> Fail {
     err(e)
 }
 
-fn name_of(p: &Path) -> String { p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.display().to_string()) }
+pub(crate) fn name_of(p: &Path) -> String { p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.display().to_string()) }
 
 /// The top-level folder `spec` names: its name, path or key.
 fn top(spec: &str) -> R<TopFolderEntry> {
@@ -302,9 +302,12 @@ pub fn sync(a: &Args, out: &mut String) -> R<()> {
                 };
                 states.insert(k, json!(st));
             }
+            let keys: Vec<String> = states.keys().cloned().collect();
+            if !json_out { crate::history::mirror_after_sync(&home, &keys, &mut text); }
             *out += &if json_out { format!("{}\n", Value::Object(states)) } else { text };
             Ok(())
         }
+        "mirror" => crate::history::mirror(&home, a, out),
         "list-remote" | "ls" => {
             run(&home)?;
             let libs = api(&home).libraries().map_err(|e| noting(&home, e))?;

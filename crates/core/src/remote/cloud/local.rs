@@ -152,6 +152,8 @@ impl Home {
     pub fn at(data: &Path, base: &str) -> Home { Home { data: data.into(), base: base.into(), keychain: false, ahead: Default::default() } }
 
     pub fn dir(&self) -> PathBuf { self.data.join("cloud").join(host(&self.base)) }
+    /// Whether secrets go to the system keychain (not under `QUIET_CLOUD_HOME`, in tests or scripted runs).
+    pub fn keychain(&self) -> bool { self.keychain }
     fn config_file(&self) -> PathBuf { self.dir().join("config.json") }
     /// The engine's state and the last status of folder `key`.
     pub fn state_dir(&self, key: &str) -> PathBuf { self.dir().join("folders").join(key) }
@@ -378,6 +380,11 @@ impl Api {
         self.call::<api::History>("POST", &format!("/v1/libraries/{library}/history"), Some(serde_json::json!({ "path": path }))).map(|h| h.versions)
     }
     pub fn log(&self, library: &str, limit: usize) -> Result<Log> { self.call("GET", &format!("/v1/libraries/{library}/log?limit={limit}"), None) }
+    /// The log before `before` (a seq; None: from the head), newest first, at most 500.
+    pub fn log_before(&self, library: &str, before: Option<u64>, limit: usize) -> Result<Log> {
+        let b = before.map(|b| format!("&before={b}")).unwrap_or_default();
+        self.call("GET", &format!("/v1/libraries/{library}/log?limit={limit}{b}"), None)
+    }
 }
 
 /// What Sign in with Apple's sheet gave (the identity token and code as text, the raw nonce).

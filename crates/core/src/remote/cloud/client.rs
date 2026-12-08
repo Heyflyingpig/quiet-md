@@ -265,7 +265,11 @@ impl QuietCloud {
     /// Who made `commit`: the device's id and name.
     pub fn author(&self, commit: &str) -> Result<(String, String)> { let c = self.commit_obj(commit)?; Ok((c.device, c.device_name)) }
 
-    fn tree_items(&self, sha: &str) -> Result<Vec<Item>> {
+    /// A commit's root tree.
+    pub fn root(&self, commit: &str) -> Result<Sha> { Ok(self.commit_obj(commit)?.tree) }
+
+    /// One directory's entries.
+    pub fn tree_items(&self, sha: &str) -> Result<Vec<Item>> {
         let items = object::decode_tree(&self.meta(sha, Kind::Tree)?)?;
         let mut ch = self.chunked.lock().unwrap();
         for it in &items { if let Some(c) = &it.chunks { ch.insert(it.sha.clone(), c.clone()); } }

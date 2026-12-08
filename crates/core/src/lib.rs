@@ -21,6 +21,10 @@ pub mod editor;
 pub mod emoji;
 pub mod file_ids;
 pub mod find;
+#[cfg(not(target_family = "wasm"))]
+pub mod git_export;
+#[cfg(not(target_family = "wasm"))]
+pub mod git_push;
 #[cfg(test)]
 mod format_fuzz_tests;
 pub mod guides;
@@ -28,6 +32,8 @@ pub mod lang;
 pub mod markdown;
 pub mod merge;
 pub mod merge_file;
+#[cfg(not(target_family = "wasm"))]
+pub mod mirror;
 pub mod model;
 pub mod natural;
 pub mod palette;

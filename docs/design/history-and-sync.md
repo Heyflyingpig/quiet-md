@@ -9,7 +9,7 @@
 ## 0. 结论速览
 
 - **路线**：现有协议和对象格式不动。CLI 补齐 `log` / `show` / `diff` / `blame` / `revert` / `restore --at` / `export --git` / `sync mirror`，这些命令都按块工作，能分出是哪个 Agent、哪台设备改的；GUI 都有对应入口。
-- **本机历史**：现在有三份：逐篇快照、Agent 安全网的 Git、云端提交历史。建议本机改用和云端同一套按内容寻址的对象，同步的文件夹本机和云端提交 id 一致，只剩一条历史线（第 5 节）。Agent 安全网要不要从 Git 迁过来，待用户拍板。
+- **本机历史**：现在有三份：逐篇快照、Agent 安全网的 Git、云端提交历史。本机改用和云端同一套按内容寻址的对象，同步的文件夹本机和云端提交 id 一致，只剩一条历史线（第 5 节）。Agent 安全网已定按这条路重做（2026-12-09，见 §5.2）。
 - **Git 出口**：`export --git` 和 `sync mirror` 在客户端把我们的历史转成真正的 Git 仓库。镜像的推送用 **gix 管对象 + 我们自己在 ureq 上写的 smart HTTP**：gix 0.91 不能推送，原型已经对本机 `git http-backend` 和 GitHub 推送、拉取成功，体积只多约 0.9 MB（§1.1）。
 - **同步延迟**：从现在约 3 秒压到约 1 秒（第 7 节）。
 - **成本**：按 Cloudflare 公开价目，照现在的写法，1 万用户每月约 360 美元，10 万用户约 4,100 美元；大头是 DO 的写行数和 R2 的写请求。做两项和路线无关的优化后，分别约 110 和 1,600 美元（§1.3）。
@@ -116,7 +116,7 @@ C 用客户端导出和单向镜像拿到了 B 最实在的好处（数据能以
 | 历史 | 在哪 | 粒度和作者 | 局限 |
 |---|---|---|---|
 | 逐篇快照（`crates/core/src/versions.rs`） | `.quiet/history/<文档 id>/<毫秒>-*`，原样副本 | 每篇最多 20 份、至少隔 5 分钟、整库 200 MB；没有作者 | 只有 `.xml`、`.md`、`.sqlite`；不认文件夹；看不出谁改的 |
-| Agent 安全网（`git_history.rs`） | `<文件夹>/.git` 或应用数据里的外置仓库，`refs/quiet/history/<库 id>` | Agent 一轮一个提交、停笔一段一个提交；作者是 Agent 名或「你」 | 要用户同意才建；超过 20 MB 的文件不进；同步来的改动不分设备 |
+| Agent 安全网（`git_history.rs`，12-09 起不在 main，见 §5.2） | `<文件夹>/.git` 或应用数据里的外置仓库，`refs/quiet/history/<库 id>` | Agent 一轮一个提交、停笔一段一个提交；作者是 Agent 名或「你」 | 要用户同意才建；超过 20 MB 的文件不进；同步来的改动不分设备 |
 | 云端提交历史（`cloud-sync.md` §5.2） | 云端；本机只缓存 tree 和 commit（`<app data>/cloud/<user>/objects/`） | 每次推送一个提交；记了设备（`device`、`device_name`），**没记是哪个 Agent**（说明只写文件标题，`local.rs:562`） | 只有开了同步的文件夹；看历史要联网 |
 
 另外：CLI 已有 `quiet history`（快照）、`quiet log` / `quiet revert`（安全网）、`quiet sync history` / `quiet sync restore`（云端）、`quiet restore DOC VERSION`（快照）。同一件事三套命令。
@@ -129,7 +129,7 @@ C 用客户端导出和单向镜像拿到了 B 最实在的好处（数据能以
 
 - **一套命令、一条时间线**：命令不再区分快照、安全网和云端，统一读第 5 节的本机历史（没统一之前，由一个合并层把三份历史按时间合起来读，见第 11 节 P1）。旧命令 `quiet history`、`quiet sync history`、`quiet sync restore` 保留为别名两个版本。
 - **按块**：DocxXML 文档按块 id 比较（块 id 已经存在，`quiet read` 的 `#3~k7f2` 就是）；画板按元素 id；数据表按行；Markdown 和其他文本按段落、按行。
-- **作者两层**：谁（你、Claude Code、Codex、命令行、MCP、脚本，`provenance::Actor`）和哪台设备（设备名）。云端提交现在没记 Agent，要在提交说明末尾加尾注 `Quiet-By: <路径> <作者>`（取 `git_history::note_writer` 已经在记的每个文件的写入者），旧客户端读不懂尾注也不受影响，所以协议和格式都不用改。
+- **作者两层**：谁（你、Claude Code、Codex、命令行、MCP、脚本，`provenance::Actor`）和哪台设备（设备名）。云端提交现在没记 Agent，要在提交说明末尾加尾注 `Quiet-By: <作者>\t<路径>\t<路径>…`，每个作者一行、写的文件多的在前（取 `git_history::note_writer` 已经在记的每个文件的写入者；用制表符分隔，因为作者名和路径里都可能有空格），旧客户端读不懂尾注也不受影响，所以协议和格式都不用改。
 - **不需要提交 id 也能用**：时间（`--at 昨天 15:00`、`--at 2h`）、「上一次」（`@1`、`@2`）、Agent 名（`--by codex`）、设备（`--device 公司电脑`）都能当定位。
 - **GUI 和 CLI 对等**：下表每个命令都有 GUI 入口，参数和行为一致。
 
@@ -164,7 +164,9 @@ C 用客户端导出和单向镜像拿到了 B 最实在的好处（数据能以
 - **逐篇快照**（`.quiet/history/`）并进来：新版本第一次打开文件夹时，在后台把快照按时间导成提交，挂在一条只在本机的导入线上，快照的名字导成命名版本。不改文档库格式，旧版本照样读写 `.quiet/history/`，新版本下次打开时补导新增的。
 - **命名版本**：给某个提交起名，存在对象库里的一个小表；同步的文件夹把名字作为一个 `Quiet-Name:` 尾注的空提交推上去，其他设备也能看到。
 
-### 5.2 Agent 安全网迁不迁（待用户拍板）
+### 5.2 Agent 安全网迁不迁（已定：迁）
+
+**2026-12-09 已定**：安全网不随 0.2.4 发，Git 版连同 `git_history.rs`、gix 依赖、`quiet git` / `log` / `revert` 和设置里的「改动记录」移出 main（474359fe，留在 `feat/agent-safety-net-v1`），按本文的路线在我们的对象上重做。下面是当时的比较，留作记录。
 
 Agent 安全网是用户 2026-12-06 点名用 Git 做的。两个选项：
 
@@ -190,6 +192,8 @@ Agent 安全网是用户 2026-12-06 点名用 Git 做的。两个选项：
 ---
 
 ## 6. `export --git` 和 `sync mirror`
+
+**做到哪了（2026-12-09，分支 `claude/git-foundation-design-5bc3e8`）**：CLI 两条命令都已实现并在 staging 上端到端验过：`crates/core/src/git_export.rs`（转换）、`git_push.rs`（推送，对 `git http-backend` 有测试）、`mirror.rs`（镜像的设置、钥匙串里的令牌、`--force` 从头重建）、`remote/cloud/history.rs`（云端历史作为来源，内容先从本机文件夹取，没有的再向云端要）、`crates/cli/src/history.rs`。和下文的差别：作者只写 `Quiet-By:` 的第一个（`Co-authored-by:` 还没做）；镜像现在挂在 `quiet sync now` 后面，同一个文件夹至少隔 10 秒推一次，应用里的自动镜像和设置页入口要动 `src/cloud/runtime.rs` 和设置页，单独排；没开同步的文件夹要等第 5 节的本机历史才有来源（安全网的 Git 已移出 main）。
 
 ### 6.1 导出成 Git 仓库
 
@@ -346,7 +350,7 @@ P1、P2、P3 可以三条线并行，P4 在 P1 之后。合计约 11 人月 ≈ 
 
 ## 12. 待用户拍板
 
-1. **Agent 安全网迁不迁到我们的对象**（§5.2）。建议迁，同时保留「同时写进这个文件夹的 Git」选项。
+1. ~~Agent 安全网迁不迁到我们的对象~~（§5.2）：2026-12-09 已定迁，Git 版移出 main。「同时写进这个文件夹的 Git」选项还没定。
 2. **自部署**：继续做部署到自己的 Cloudflare，还是只提供镜像（第 10 节）。建议先只做镜像。
 3. **本机历史默认开、不再弹「用 Git 记录这个文件夹？」**（§5.1，跟第 1 项一起定）。
 4. **以 Quiet 的名义注册 GitHub App**（名字、图标，权限 Contents 读写、Metadata 只读，开 device flow），给镜像用；不注册的话只用细粒度 PAT（§6.2）。
