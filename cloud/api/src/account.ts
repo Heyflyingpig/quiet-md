@@ -228,7 +228,7 @@ export class Account extends DurableObject<Env> {
       const changes = d.map(([path, , after]) => ({ path, sha: after?.sha ?? null, size: after?.size ?? 0 }));
       let bytes = 0, files = 0;
       for (const [, before, after] of d) { bytes += (after?.size ?? 0) - (before?.size ?? 0); files += (after ? 1 : 0) - (before ? 1 : 0); }
-      this.set("dirty", 1);
+      if (this.get("dirty") !== 1) this.set("dirty", 1);   // a read, not a row written, on every commit after the first
       // A lot removed (a folder's pictures, the 回收站 emptied): current files and history show it within minutes.
       if (user && bytes < -BIG_REMOVAL) await this.scheduleGc(user, 10 * 60_000);
       return { ok: true, time: c.time, device_name: c.device_name, message: c.message, parent: c.parent, changes, bytes, files };
@@ -313,17 +313,27 @@ export class Account extends DurableObject<Env> {
 
   /**
    * A token bucket per account: holds `capacity`, refills `capacity` every
-   * `periodMs`. False when `name` is spent for now.
+   * `periodMs`. False when `name` is spent for now. Kept in memory and written to `meta` at most
+   * once a minute: every request takes from one, and a row per request was the most a commit
+   * wrote (history-and-sync.md §1.3). An object put away after a quiet spell picks up the
+   * written state, so a restart gives back at most a minute's worth.
    */
   take(name: string, cost: number, capacity: number, periodMs: number): boolean {
     const t = Date.now();
-    const b = (this.get(`bucket:${name}`) as string | null)?.split(":").map(Number) ?? [capacity, t];
-    let [tokens, at] = b;
-    tokens = Math.min(capacity, tokens + ((t - at) / periodMs) * capacity);
-    if (tokens < cost) { this.set(`bucket:${name}`, `${tokens}:${t}`); return false; }
-    this.set(`bucket:${name}`, `${tokens - cost}:${t}`);
-    return true;
+    let b = this.buckets.get(name);
+    if (!b) {
+      const [tokens, at] = (this.get(`bucket:${name}`) as string | null)?.split(":").map(Number) ?? [capacity, t];
+      b = { tokens, at, saved: t };
+      this.buckets.set(name, b);
+    }
+    b.tokens = Math.min(capacity, b.tokens + ((t - b.at) / periodMs) * capacity);
+    b.at = t;
+    const ok = b.tokens >= cost;
+    if (ok) b.tokens -= cost;
+    if (t - b.saved >= 60_000) { this.set(`bucket:${name}`, `${b.tokens}:${t}`); b.saved = t; }
+    return ok;
   }
+  private buckets = new Map<string, { tokens: number; at: number; saved: number }>();
 
   // ---- Jobs: one alarm, several kinds of work, one step per alarm. ----
 
