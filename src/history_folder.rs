@@ -8,7 +8,7 @@
 
 use crate::app::{Workspace, HEADER_H, Confirm};
 use crate::design::{Button, ButtonSize, Popover, menu as dmenu};
-use crate::history::{Folder, FolderChange, HistoryView, DRAWER_W, day_key, day_label, hhmm, writers_named};
+use crate::history::{Folder, FolderChange, HistoryView, DRAWER_W, change_file_row, change_row, day_key, day_label, hhmm, writers_named};
 use crate::theme::Theme;
 use crate::ui::ToastKind;
 use fdl_core::history_ops as ops;
@@ -198,26 +198,14 @@ impl Workspace {
                 many => crate::localized_format!("改了 {} 个文件", "Changed {} files", many.len()).to_string(),
             };
             let commit = c.commit.clone();
-            rows.push(div().id(("folder-history-row", i)).flex_none().mx(px(dmenu::PAD)).h(px(48.)).px(px(8.))
-                .flex().flex_row().items_center().gap(px(10.)).rounded(px(crate::design::G.menu_row_r))
-                .when(on, |d| d.bg(crate::design::color::accent()))
-                .when(!on, |d| d.hover(|s| s.bg(Theme::fill_hover())))
-                .cursor_default().on_click(cx.listener(move |w: &mut Workspace, _, _, cx| w.select_folder_change(&commit, cx)))
-                .child(div().flex_none().w(px(40.)).text_size(px(13.)).text_color(crate::design::color::foreground()).when(on, |d| d.font_weight(FontWeight::MEDIUM)).child(hhmm(c.ms / 1000)))
-                .child(div().flex_1().min_w_0().flex().flex_col().justify_center()
-                    .child(div().text_size(px(13.)).line_height(px(20.)).text_color(Theme::text()).overflow_hidden().whitespace_nowrap().text_ellipsis().child(c.who.clone()))
-                    .child(div().text_size(px(12.)).line_height(px(18.)).text_color(Theme::text_caption()).overflow_hidden().whitespace_nowrap().text_ellipsis().child(what)))
-                .into_any_element());
+            rows.push(change_row(("folder-history-row", i), hhmm(c.ms / 1000), c.who.clone(), what, on)
+                .on_click(cx.listener(move |w: &mut Workspace, _, _, cx| w.select_folder_change(&commit, cx))).into_any_element());
             // the change selected: its files, each opening that page at this change
             if on && !c.files.is_empty() {
                 for (j, file) in c.files.iter().enumerate() {
                     let (rel, commit) = (file.clone(), c.commit.clone());
-                    rows.push(div().id(("folder-history-file", i * 1000 + j)).flex_none().mx(px(dmenu::PAD)).h(px(30.)).pl(px(58.)).pr(px(8.))
-                        .flex().items_center().gap(px(6.)).rounded(px(crate::design::G.menu_row_r)).hover(|s| s.bg(Theme::fill_hover())).cursor_default()
-                        .on_click(cx.listener(move |w: &mut Workspace, _, window, cx| w.open_change_file(&rel, &commit, window, cx)))
-                        .child(crate::design::icon("file-text", 12., Theme::text_caption()))
-                        .child(div().min_w_0().text_size(px(12.)).text_color(Theme::text_caption()).overflow_hidden().whitespace_nowrap().text_ellipsis().child(file.trim_end_matches(".xml").to_string()))
-                        .into_any_element());
+                    rows.push(change_file_row(("folder-history-file", i * 1000 + j), file)
+                        .on_click(cx.listener(move |w: &mut Workspace, _, window, cx| w.open_change_file(&rel, &commit, window, cx))).into_any_element());
                 }
             }
         }

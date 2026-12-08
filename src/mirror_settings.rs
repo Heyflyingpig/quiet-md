@@ -108,6 +108,50 @@ fn push(key: &str, force: bool, cx: &mut App) {
     }).detach();
 }
 
+/// A mirror's line under its folder's row, drawn from this alone (the 组件库 panel shows each state).
+pub struct Line {
+    /// `github.com/a/b · main`
+    pub place: String,
+    pub busy: bool,
+    /// When it last pushed (ms); 0: not yet.
+    pub pushed_at: u64,
+    /// Why the last push failed, and whether overwriting the remote branch would do.
+    pub failed: Option<(String, bool)>,
+    pub too_big: usize,
+}
+
+/// 立即推送 / 重试 (false) or 覆盖远端分支 (true).
+pub type OnPush = std::rc::Rc<dyn Fn(bool, &mut Window, &mut App)>;
+
+pub fn line(key: &str, l: &Line, on: OnPush) -> AnyElement {
+    let g = geo();
+    let text = if l.busy { crate::localized_format!("正在推送到 {}…", "Pushing to {}…", l.place) }
+        else if l.pushed_at == 0 { crate::localized_format!("镜像到 {} · 还没推送", "Mirrored to {} · not pushed yet", l.place) }
+        else { crate::localized_format!("镜像到 {} · {}推送", "Mirrored to {} · pushed {}", l.place, crate::cloud::ui::ago(l.pushed_at)) };
+    let id = |s: &str| SharedString::from(format!("mirror-{s}-{key}"));
+    let small = |s: &str| div().text_size(px(g.text_xs)).line_height(px(g.text_xs * 1.5)).child(crate::ui::ui_para(SharedString::from(s.to_string())));
+    let act = |force: bool| { let on = on.clone(); move |_: &ClickEvent, window: &mut Window, cx: &mut App| on(force, window, cx) };
+    div().w_full().px(px(g.item_px)).pb(px(g.item_py)).flex().flex_col().gap(px(6.))
+        .child(div().w_full().flex().items_center().gap(px(8.))
+            .when(l.busy, |d| d.child(Spinner::new(12.).id(id("spin"))))
+            .child(div().flex_1().min_w_0().text_color(color::muted_foreground()).child(small(&text)))
+            .when(!l.busy && l.failed.is_none(), |d| d.child(Button::outline(id("now")).sized(ButtonSize::Xs).label(tr("立即推送", "Push Now")).on_click(act(false)))))
+        .when(l.too_big > 0, |d| d.child(div().text_color(color::muted_foreground()).child(small(&crate::localized_count!(l.too_big, "{} 个文件超过 100 MB，没有推送", "{} file over 100 MB was left out", "{} files over 100 MB were left out", l.too_big)))))
+        .when_some(l.failed.clone().filter(|_| !l.busy), |d, (text, force)| d
+            .child(div().text_color(color::destructive()).child(small(&text)))
+            .child(div().flex().gap(px(8.))
+                .child(Button::outline(id("retry")).sized(ButtonSize::Xs).label(tr("重试", "Try Again")).on_click(act(false)))
+                .when(force, |d| d.child(Button::destructive(id("force")).sized(ButtonSize::Xs).label(tr("覆盖远端分支", "Overwrite Remote Branch")).on_click(act(true))))))
+        .into_any_element()
+}
+
+/// A failure as the line says it (the 组件库 panel's samples).
+pub fn sample_failure(diverged: bool) -> (String, bool) {
+    let e: anyhow::Error = if diverged { Diverged { remote: "0".repeat(40) }.into() } else { Refused::Login(401).into() };
+    let f = failure(&e);
+    (f.text, f.force)
+}
+
 impl Workspace {
     /// The folder's ⋯ › 镜像到 Git 仓库…: the form under its row, filled with the mirror it has.
     pub(crate) fn open_mirror_form(&mut self, key: &str, cx: &mut Context<Self>) {
@@ -187,31 +231,11 @@ impl Workspace {
     }
 
     fn mirror_line(&self, key: &str, m: &Mirror, cx: &mut Context<Self>) -> AnyElement {
-        let g = geo();
         let st = cx.default_global::<Mirrors>();
         let busy = st.busy.contains(key) || st.waiting.contains(key) && m.pushed_at == 0;
-        let failed = st.failed.get(key).map(|f| (f.text.clone(), f.force));
-        let too_big = st.too_big.get(key).copied().unwrap_or(0);
-        let place = format!("{} · {}", short(&m.url), m.branch);
-        let line = if busy { crate::localized_format!("正在推送到 {}…", "Pushing to {}…", place) }
-            else if m.pushed_at == 0 { crate::localized_format!("镜像到 {} · 还没推送", "Mirrored to {} · not pushed yet", place) }
-            else { crate::localized_format!("镜像到 {} · {}推送", "Mirrored to {} · pushed {}", place, crate::cloud::ui::ago(m.pushed_at)) };
-        let id = |s: &str| SharedString::from(format!("mirror-{s}-{key}"));
-        let (k1, k2) = (key.to_string(), key.to_string());
-        let small = |s: &str| div().text_size(px(g.text_xs)).line_height(px(g.text_xs * 1.5)).child(crate::ui::ui_para(SharedString::from(s.to_string())));
-        div().w_full().px(px(g.item_px)).pb(px(g.item_py)).flex().flex_col().gap(px(6.))
-            .child(div().w_full().flex().items_center().gap(px(8.))
-                .when(busy, |d| d.child(Spinner::new(12.).id(id("spin"))))
-                .child(div().flex_1().min_w_0().text_color(color::muted_foreground()).child(small(&line)))
-                .when(!busy && failed.is_none(), |d| d.child(Button::outline(id("now")).sized(ButtonSize::Xs).label(tr("立即推送", "Push Now"))
-                    .on_click(cx.listener(move |_, _, _, cx| push(&k1, false, cx))))))
-            .when(too_big > 0, |d| d.child(div().text_color(color::muted_foreground()).child(small(&crate::localized_count!(too_big, "{} 个文件超过 100 MB，没有推送", "{} file over 100 MB was left out", "{} files over 100 MB were left out", too_big)))))
-            .when_some(failed.filter(|_| !busy), |d, (text, force)| d
-                .child(div().text_color(color::destructive()).child(small(&text)))
-                .child(div().flex().gap(px(8.))
-                    .child(Button::outline(id("retry")).sized(ButtonSize::Xs).label(tr("重试", "Try Again")).on_click(cx.listener(move |_, _, _, cx| push(&k2, false, cx))))
-                    .when(force, |d| { let k = key.to_string(); d.child(Button::destructive(id("force")).sized(ButtonSize::Xs).label(tr("覆盖远端分支", "Overwrite Remote Branch")).on_click(cx.listener(move |_, _, _, cx| push(&k, true, cx)))) })))
-            .into_any_element()
+        let shown = Line { place: format!("{} · {}", short(&m.url), m.branch), busy, pushed_at: m.pushed_at, failed: st.failed.get(key).map(|f| (f.text.clone(), f.force)), too_big: st.too_big.get(key).copied().unwrap_or(0) };
+        let k = key.to_string();
+        line(key, &shown, std::rc::Rc::new(move |force, _, cx| push(&k, force, cx)))
     }
 
     fn mirror_form(&self, cx: &mut Context<Self>) -> AnyElement {

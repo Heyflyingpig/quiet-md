@@ -590,20 +590,11 @@ impl Workspace {
                     let text = match &head { Some(_) => crate::localized_format!("{}的一轮 · {} 次保存", "{}’s round · {} saves", spaced(who.split(" · ").next().unwrap_or(&who)), n), None => who };
                     let toggle = head.clone();
                     rows.push(
-                        div().id(("history-row", i)).flex_none().mx(px(dmenu::PAD)).h(px(36.)).px(px(8.)).when(member, |d| d.pl(px(24.)))
-                            .flex().flex_row().items_center().gap(px(10.)).rounded(px(crate::design::G.menu_row_r))
-                            .when(on, |d| d.bg(crate::design::color::accent()))
-                            .when(!on, |d| d.hover(|s| s.bg(Theme::fill_hover())))
-                            .cursor_default().on_click(cx.listener(move |w: &mut Workspace, _, window, cx| {
+                        cloud_row(("history-row", i), hhmm(c.time / 1000), text, on, member, head.is_some().then_some(open))
+                            .on_click(cx.listener(move |w: &mut Workspace, _, window, cx| {
                                 if let (Some(b), Some(h)) = (&toggle, w.history.as_mut()) && !h.expanded.remove(b) { h.expanded.insert(b.clone()); }
                                 w.preview_version(&name, window, cx)
                             }))
-                            .child(div().flex_none().w(px(40.)).text_size(px(13.)).text_color(crate::design::color::foreground())
-                                .when(on, |d| d.font_weight(FontWeight::MEDIUM)).child(hhmm(c.time / 1000)))
-                            .child(div().flex_1().min_w_0().flex().items_center().gap(px(6.)).text_size(px(12.)).line_height(px(18.)).text_color(Theme::text_caption())
-                                .child(crate::design::icon("cloud", 12., Theme::text_caption()))
-                                .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(text)))
-                            .when(head.is_some(), |d| d.child(crate::design::icon(if open { "chevron-down" } else { "chevron-right" }, 12., Theme::text_caption())))
                             .into_any_element(),
                     );
                     continue;
@@ -706,6 +697,42 @@ impl Workspace {
                 .into_any_element(),
         )
     }
+}
+
+/// A cloud version's row in the 版本历史 drawer: its time, then who (a round's head says how many saves and
+/// has a chevron, `Some(open)`), lit when selected; `member`: one save of an opened round, under its head.
+pub(crate) fn cloud_row(id: impl Into<ElementId>, time: String, text: String, on: bool, member: bool, chevron: Option<bool>) -> Stateful<Div> {
+    div().id(id).flex_none().mx(px(dmenu::PAD)).h(px(36.)).px(px(8.)).when(member, |d| d.pl(px(24.)))
+        .flex().flex_row().items_center().gap(px(10.)).rounded(px(crate::design::G.menu_row_r))
+        .when(on, |d| d.bg(crate::design::color::accent()))
+        .when(!on, |d| d.hover(|s| s.bg(Theme::fill_hover())))
+        .cursor_default()
+        .child(div().flex_none().w(px(40.)).text_size(px(13.)).text_color(crate::design::color::foreground()).when(on, |d| d.font_weight(FontWeight::MEDIUM)).child(time))
+        .child(div().flex_1().min_w_0().flex().items_center().gap(px(6.)).text_size(px(12.)).line_height(px(18.)).text_color(Theme::text_caption())
+            .child(crate::design::icon("cloud", 12., Theme::text_caption()))
+            .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(text)))
+        .when_some(chevron, |d, open| d.child(crate::design::icon(if open { "chevron-down" } else { "chevron-right" }, 12., Theme::text_caption())))
+}
+
+/// A folder's change in its 版本历史 drawer: the time, who, and the file it touched or how many.
+pub(crate) fn change_row(id: impl Into<ElementId>, time: String, who: String, what: String, on: bool) -> Stateful<Div> {
+    div().id(id).flex_none().mx(px(dmenu::PAD)).h(px(48.)).px(px(8.))
+        .flex().flex_row().items_center().gap(px(10.)).rounded(px(crate::design::G.menu_row_r))
+        .when(on, |d| d.bg(crate::design::color::accent()))
+        .when(!on, |d| d.hover(|s| s.bg(Theme::fill_hover())))
+        .cursor_default()
+        .child(div().flex_none().w(px(40.)).text_size(px(13.)).text_color(crate::design::color::foreground()).when(on, |d| d.font_weight(FontWeight::MEDIUM)).child(time))
+        .child(div().flex_1().min_w_0().flex().flex_col().justify_center()
+            .child(div().text_size(px(13.)).line_height(px(20.)).text_color(Theme::text()).overflow_hidden().whitespace_nowrap().text_ellipsis().child(who))
+            .child(div().text_size(px(12.)).line_height(px(18.)).text_color(Theme::text_caption()).overflow_hidden().whitespace_nowrap().text_ellipsis().child(what)))
+}
+
+/// A file of the change selected, under its row (a click opens that page at the change).
+pub(crate) fn change_file_row(id: impl Into<ElementId>, path: &str) -> Stateful<Div> {
+    div().id(id).flex_none().mx(px(dmenu::PAD)).h(px(30.)).pl(px(58.)).pr(px(8.))
+        .flex().items_center().gap(px(6.)).rounded(px(crate::design::G.menu_row_r)).hover(|s| s.bg(Theme::fill_hover())).cursor_default()
+        .child(crate::design::icon("file-text", 12., Theme::text_caption()))
+        .child(div().min_w_0().text_size(px(12.)).text_color(Theme::text_caption()).overflow_hidden().whitespace_nowrap().text_ellipsis().child(path.trim_end_matches(".xml").to_string()))
 }
 
 // ---- cloud versions (cloud sync): the drawer lists the file's versions in the cloud beside the
