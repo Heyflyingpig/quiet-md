@@ -154,6 +154,19 @@ strip = "symbols"
 debug = "line-tables-only"
 split-debuginfo = "packed"
 
+# scripts/check.py's quick tiers (--dev and the push check): the workspace at opt-level 1 and incremental, so a
+# change rebuilds in seconds; dependencies at full speed, so the CPU-heavy sync and fuzz tests stay quick.
+[profile.quick]
+inherits = "release"
+opt-level = 1
+incremental = true
+codegen-units = 256
+
+[profile.quick.package."*"]
+opt-level = 3
+codegen-units = 16
+incremental = false
+
 # The web demo (web/build.sh): small over fast, then wasm-opt -Oz.
 [profile.web]
 inherits = "release"

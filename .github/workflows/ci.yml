@@ -68,7 +68,7 @@ jobs:
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      # Debug profile: only type-checks and lints, so it is much faster than check.py's release clippy.
+      # Debug profile: only type-checks and lints, so it is much faster than check.py --full's release clippy.
       - name: Clippy
         env:
           # mingw on 22.04 targets an old Windows by default; sqlite needs Vista+ APIs (GetTickCount64).
@@ -154,7 +154,7 @@ jobs:
 
       - name: Tests, bundled guides and clippy
         if: steps.filter.outputs.skip != 'true'
-        run: scripts/check.sh
+        run: scripts/check.sh --full
 
       # Three devices syncing through a bad network, many more seeds than check.sh's four
       # (docs/testing/cloud-sync-matrix.md).
@@ -264,7 +264,7 @@ jobs:
           Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
           & cargo build --release --locked
           if ($LASTEXITCODE -ne 0) { throw 'Windows build failed' }
-          & python scripts/check.py
+          & python scripts/check.py --full
           if ($LASTEXITCODE -ne 0) { throw 'Windows checks failed' }
           & scripts/package-windows.ps1 -Iscc "${env:ProgramFiles(x86)}/Inno Setup 6/ISCC.exe"
           if ($LASTEXITCODE -ne 0) { throw 'Windows packaging failed' }
@@ -349,7 +349,7 @@ jobs:
 
       - name: Tests, bundled guides and clippy
         if: steps.filter.outputs.skip != 'true'
-        run: python3 scripts/check.py
+        run: python3 scripts/check.py --full
 
       # The website's demo and the web client (web/README.md) build the app and the sync worker for wasm32; type-check it so it can't break unnoticed.
       - name: Web (wasm32) check
