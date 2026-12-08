@@ -1555,6 +1555,7 @@ mod sort_tests {
             title: title.into(),
             icon: None,
             body: "".into(),
+            props: None,
             reminders: vec![],
             links: vec![],
             note: None,

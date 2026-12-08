@@ -403,6 +403,9 @@ pub struct Entry {
     pub icon: Option<String>,
     /// Plain text body, used for search and the list snippet.
     pub body: std::sync::Arc<str>,
+    /// Its 属性: the YAML between a Markdown file's `---` lines (a Quiet page's
+    /// `<properties>`), as `props::parse` reads it. None for anything else.
+    pub props: Option<std::sync::Arc<str>>,
     /// Its 日期提醒, for the system notifications.
     pub reminders: Vec<crate::model::InlineReminder>,
     /// Its @文档 mentions, for the 反向引用 of the documents they point at.
@@ -556,7 +559,7 @@ pub struct ListProgress { pub done: std::sync::atomic::AtomicUsize, pub total: s
 
 /// The parts of an `Entry` that come from the document file.
 #[derive(Clone, Default)]
-struct Parsed { title: String, icon: Option<String>, body: std::sync::Arc<str>, reminders: Vec<crate::model::InlineReminder>, links: Vec<crate::model::DocLink>,
+struct Parsed { title: String, icon: Option<String>, body: std::sync::Arc<str>, props: Option<std::sync::Arc<str>>, reminders: Vec<crate::model::InlineReminder>, links: Vec<crate::model::DocLink>,
     /// Plain links to files, as written (`layout::file_link`), and the pictures and attachments
     /// a move can break, as paths from the file (`Store::file_refs`): what a move may have to rewrite.
     files: Vec<String>,
@@ -569,7 +572,7 @@ struct Parsed { title: String, icon: Option<String>, body: std::sync::Arc<str>, 
 /// are this machine's mtimes, so it lives in the cache folder, not in the
 /// (possibly synced) library. Bump `PARSED_CACHE` when what `list` takes from
 /// a file changes; a release discards it anyway.
-const PARSED_CACHE: u32 = 9;
+const PARSED_CACHE: u32 = 10;
 
 #[derive(Serialize, Deserialize)]
 struct ParsedCache { version: String, docs: HashMap<PathBuf, CachedDoc> }
@@ -587,6 +590,8 @@ struct CachedDoc {
     files: Vec<String>,
     #[serde(default)]
     comments: usize,
+    #[serde(default)]
+    props: Option<String>,
     #[serde(default)]
     tags: Vec<String>,
     #[serde(default)]
@@ -2929,7 +2934,7 @@ impl Store {
                     let Ok(text) = (if table { Ok(String::new()) } else { crate::vfs::read_to_string(&p) }) else { continue };
                     let doc = if table { Document::default() } else { self.parse_doc(&id, &text).unwrap_or_default() };
                     let body = if table { crate::table::block_text(&self.top_dir, &crate::table::TableRef::new(p.strip_prefix(&self.top_dir).map(|r| r.to_string_lossy().into_owned()).unwrap_or_default())) } else { doc.plain_text() };
-                    let parsed = Parsed { title: doc.title.text.clone(), icon: doc.icon.clone(), body: body.into(), reminders: doc.reminders(), links: doc.doc_links(), files: self.file_refs(&id, &doc), comments: doc.comments.len(), tags: doc.tags(), aliases: doc.aliases() };
+                    let parsed = Parsed { title: doc.title.text.clone(), icon: doc.icon.clone(), body: body.into(), props: doc.props.clone().map(Into::into), reminders: doc.reminders(), links: doc.doc_links(), files: self.file_refs(&id, &doc), comments: doc.comments.len(), tags: doc.tags(), aliases: doc.aliases() };
                     if let Some((t, len)) = stamp { self.parsed.insert(id.clone(), (t, len, parsed.clone())); }
                     parsed
                 }
@@ -2939,14 +2944,14 @@ impl Store {
                 self.index.insert(id.clone(), Meta { created: t, modified: t, ..Default::default() });
                 dirty = true;
             }
-            let Parsed { mut title, icon, body, reminders, links, tags, aliases, .. } = parsed;
+            let Parsed { mut title, icon, body, props, reminders, links, tags, aliases, .. } = parsed;
             if self.index[&id].named_by_file() { title = self.markdown_title(&id); }
-            out.push(Entry { id: id.clone(), meta: self.index[&id].clone(), title, icon, body, reminders, links, note: None, top: String::new(), tags, aliases });
+            out.push(Entry { id: id.clone(), meta: self.index[&id].clone(), title, icon, body, props, reminders, links, note: None, top: String::new(), tags, aliases });
         }
         let mut folders: Vec<(&String, &Meta)> = self.index.iter().filter(|(_, m)| m.folder.is_some()).collect();
         folders.sort_by(|a, b| a.0.cmp(b.0));
         for (id, meta) in folders {
-            out.push(Entry { id: id.clone(), meta: meta.clone(), title: meta.folder.clone().unwrap_or_default(), icon: None, body: Default::default(), reminders: vec![], links: vec![], note: None, top: String::new(), tags: vec![], aliases: vec![] });
+            out.push(Entry { id: id.clone(), meta: meta.clone(), title: meta.folder.clone().unwrap_or_default(), icon: None, body: Default::default(), props: None, reminders: vec![], links: vec![], note: None, top: String::new(), tags: vec![], aliases: vec![] });
         }
         let seen: HashSet<&str> = out.iter().map(|e| e.id.as_str()).collect();
         self.parsed.retain(|id, _| seen.contains(id.as_str()));
@@ -3438,7 +3443,7 @@ impl Store {
                 // Not downloaded yet: listed by its name, read once it is here.
                 if let Some(ph) = layout::placeholder(&p) { layout::download(&ph); }
                 let title = stem_of(base_name(&m.rel)).to_string();
-                out.push(Entry { id: id.clone(), meta: m.clone(), title, icon: None, body: Default::default(), reminders: vec![], links: vec![], note: None, top: String::new(), tags: vec![], aliases: vec![] });
+                out.push(Entry { id: id.clone(), meta: m.clone(), title, icon: None, body: Default::default(), props: None, reminders: vec![], links: vec![], note: None, top: String::new(), tags: vec![], aliases: vec![] });
                 continue;
             }
             let md = crate::vfs::metadata(&p).ok();
@@ -3457,14 +3462,14 @@ impl Store {
                     let Ok(text) = (if table { Ok(String::new()) } else { crate::vfs::read_to_string(&p) }) else { continue };
                     let doc = if table { Document::default() } else { self.parse_doc(&id, &text).unwrap_or_default() };
                     let body = if table { crate::table::block_text(&self.top_dir, &crate::table::TableRef::new(p.strip_prefix(&self.top_dir).map(|r| r.to_string_lossy().into_owned()).unwrap_or_default())) } else { doc.plain_text() };
-                    let parsed = Parsed { title: doc.title.text.clone(), icon: doc.icon.clone(), body: body.into(), reminders: doc.reminders(), links: doc.doc_links(), files: self.file_refs(&id, &doc), comments: doc.comments.len(), tags: doc.tags(), aliases: doc.aliases() };
+                    let parsed = Parsed { title: doc.title.text.clone(), icon: doc.icon.clone(), body: body.into(), props: doc.props.clone().map(Into::into), reminders: doc.reminders(), links: doc.doc_links(), files: self.file_refs(&id, &doc), comments: doc.comments.len(), tags: doc.tags(), aliases: doc.aliases() };
                     if let Some((t, len)) = stamp { self.parsed.insert(id.clone(), (t, len, parsed.clone())); reparsed = true; }
                     parsed
                 }
             };
-            let Parsed { mut title, icon, body, reminders, links, tags, aliases, .. } = parsed;
+            let Parsed { mut title, icon, body, props, reminders, links, tags, aliases, .. } = parsed;
             if m.named_by_file() { title = self.markdown_title(&id); }
-            out.push(Entry { id, meta: m.clone(), title, icon, body, reminders, links, note: None, top: String::new(), tags, aliases });
+            out.push(Entry { id, meta: m.clone(), title, icon, body, props, reminders, links, note: None, top: String::new(), tags, aliases });
         }
         // Folders in id order: the index is a HashMap, whose order changes every time it is re-read.
         let mut folders: Vec<(&String, &Meta)> = self.index.iter().filter(|(_, m)| m.folder.is_some() && shown(&format!("{}/", m.rel))).collect();
@@ -3473,7 +3478,7 @@ impl Store {
             let p = self.abs(&meta.rel);
             if let Some(f) = crate::vfs::metadata(&p).ok().and_then(|md| crate::file_ids::look(self.inodes.get(id), &meta.rel, &p, &md)) { inodes.insert(id.clone(), f); }
             let title = meta.folder.clone().unwrap_or_default();
-            out.push(Entry { id: id.clone(), meta: meta.clone(), title, icon: None, body: Default::default(), reminders: vec![], links: vec![], note: None, top: String::new(), tags: vec![], aliases: vec![] });
+            out.push(Entry { id: id.clone(), meta: meta.clone(), title, icon: None, body: Default::default(), props: None, reminders: vec![], links: vec![], note: None, top: String::new(), tags: vec![], aliases: vec![] });
         }
         if inodes != self.inodes { self.inodes = inodes; self.inodes_due.set(true); }
         self.save_inodes();
@@ -3593,7 +3598,7 @@ impl Store {
             let Some(d) = docs.remove(&self.path(&id)) else { continue };
             let reminders = d.reminders.into_iter().map(|(expire, notify, should_notify, whole_day)| crate::model::InlineReminder { expire, notify, should_notify, whole_day }).collect();
             let links = d.links.into_iter().map(|(target, block, line)| crate::model::DocLink { target, block, line }).collect();
-            self.parsed.insert(id, (d.modified, d.len, Parsed { title: d.title, icon: d.icon, body: d.body.into(), reminders, links, files: d.files, comments: d.comments, tags: d.tags, aliases: d.aliases }));
+            self.parsed.insert(id, (d.modified, d.len, Parsed { title: d.title, icon: d.icon, body: d.body.into(), props: d.props.map(Into::into), reminders, links, files: d.files, comments: d.comments, tags: d.tags, aliases: d.aliases }));
         }
     }
 
@@ -3604,7 +3609,7 @@ impl Store {
             links: p.links.iter().map(|l| (l.target.clone(), l.block, l.line.clone())).collect(),
             files: p.files.clone(),
             comments: p.comments,
-            tags: p.tags.clone(),
+            props: p.props.as_deref().map(str::to_string), tags: p.tags.clone(),
             aliases: p.aliases.clone(),
         })).collect();
         let path = parsed_cache_path(&self.top_dir, &self.key);

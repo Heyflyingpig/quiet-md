@@ -105,9 +105,10 @@ fn find_opt(hay: &str, lower: &str, q: &str, o: SearchOptions, mut from: usize) 
 
 /// The query's terms (#467): words set apart by spaces are each to be found,
 /// anywhere in the document; text written without them (CJK) is one term.
+/// A `key:value` word is not one of them: it narrows by 属性, not by text.
 fn terms(q: &str) -> Vec<&str> {
     let mut ts: Vec<&str> = vec![];
-    for t in q.split_whitespace() { if tag_term(t).is_none() && !ts.contains(&t) { ts.push(t) } }
+    for t in q.split_whitespace() { if tag_term(t).is_none() && prop_filter(t).is_none() && !ts.contains(&t) { ts.push(t) } }
     ts
 }
 
@@ -157,6 +158,40 @@ fn complete_tag(raw: &str, t: &str) -> String {
 
 fn has_tag(tags: &[String], t: &str) -> bool {
     tags.iter().any(|g| { let g = g.to_lowercase(); g == t || g.strip_prefix(t).is_some_and(|r| r.starts_with('/')) })
+}
+
+/// `word` as a 属性 filter, if it is one: a name the panel can write (letters
+/// and digits of any script, `_`, `-`, a dot), a `:`, and a value that is not
+/// a URL's `//rest` — `tags:work/a` and `状态:在读` are filters, `https://a.b`
+/// is text as it was.
+fn prop_filter(word: &str) -> Option<(&str, &str)> {
+    let (key, value) = word.split_once(':')?;
+    let key_ok = !key.is_empty() && key.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'));
+    (key_ok && !value.is_empty() && !value.starts_with("//")).then_some((key, value))
+}
+
+/// The 属性 filters of `q`, each key and value lowercased once. A `tag:` word is
+/// [`tag_term`]'s, the tag filter, not a property named `tag`.
+fn prop_filters(q: &str) -> Vec<(String, String)> {
+    q.split_whitespace().filter(|w| tag_term(w).is_none()).filter_map(prop_filter).map(|(key, value)| (key.to_lowercase(), value.to_lowercase())).collect()
+}
+
+/// A page's 属性 as [`props_match`] reads them: each key and the texts it
+/// holds, lowercased. Parsed once, not on every keystroke (#332).
+fn fold_props(src: &str) -> Vec<(String, Vec<String>)> {
+    fdl_core::props::parse(src)
+        .into_iter()
+        .map(|p| (p.key.to_lowercase(), p.value.items().into_iter().chain(std::iter::once(p.value.display())).map(|t| t.to_lowercase()).collect()))
+        .collect()
+}
+
+/// Whether a page's folded 属性 answer every filter: a key is found whatever
+/// the case it was written in, and the value is part of the property's text or
+/// of one of a list's items.
+fn props_match(fields: &[(String, Vec<String>)], filters: &[(String, String)]) -> bool {
+    filters.iter().all(|(key, value)| {
+        fields.iter().filter(|(k, _)| k == key).any(|(_, texts)| texts.iter().any(|t| t.contains(value.as_str())))
+    })
 }
 
 /// [`find_opt`] for whichever term of `q` comes first (the longer at a tie).
@@ -308,6 +343,18 @@ fn summary_lines(s: &str, style: &TextStyle, hits: &[Range<usize>], width: f32, 
         .unwrap_or(1)
 }
 
+/// Whether `a` is `b` or reads the same (a new allocation of the same text).
+fn same(a: &Arc<str>, b: &Arc<str>) -> bool { Arc::ptr_eq(a, b) || a == b }
+
+/// [`same`] for the 属性 a page may not have.
+fn same_props(a: &Option<Arc<str>>, b: &Option<Arc<str>>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => same(a, b),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
 /// A library document's title and body, lowercased once (`None` when that
 /// changes nothing): lowercasing all of them on every keystroke, several
 /// times a frame, made typing in 搜索 lag on big libraries (#332).
@@ -322,6 +369,10 @@ struct Folded {
     /// Its tags and 属性 aliases (an alias is found as the title is).
     tags: Vec<String>,
     aliases: Vec<String>,
+    /// Its 属性 as written, to tell when [`Self::props`] is out of date.
+    props_src: Option<Arc<str>>,
+    /// Its 属性, folded: parsed once here rather than on every keystroke.
+    props: Arc<[(String, Vec<String>)]>,
 }
 
 impl Folded {
@@ -337,13 +388,15 @@ impl Folded {
             spelling: fdl_core::spell::spelling(&e.title),
             tags: e.tags.clone(),
             aliases: e.aliases.clone(),
+            props_src: e.props.clone(),
+            props: e.props.as_deref().map(fold_props).unwrap_or_default().into(),
         }
     }
     fn title_l(&self) -> &str { self.title_l.as_deref().unwrap_or(&self.title) }
     fn body_l(&self) -> &str { self.body_l.as_deref().unwrap_or(&self.body) }
     /// Still describes `e`'s text.
     fn holds(&self, e: &Entry) -> bool {
-        self.id == e.id && self.title == e.title && self.tags == e.tags && self.aliases == e.aliases && (Arc::ptr_eq(&self.body, &e.body) || self.body == e.body)
+        self.id == e.id && self.title == e.title && self.tags == e.tags && self.aliases == e.aliases && same(&self.body, &e.body) && same_props(&self.props_src, &e.props)
     }
 }
 
@@ -381,14 +434,14 @@ impl SearchCache {
     fn sync(&mut self, entries: &[Entry]) {
         if self.docs.len() == entries.len() && self.docs.iter().zip(entries).all(|(d, e)| d.holds(e)) {
             // Same text in a new allocation: keep the new one so the next check is a pointer compare.
-            for (d, e) in self.docs.iter_mut().zip(entries) { d.body = e.body.clone(); }
+            for (d, e) in self.docs.iter_mut().zip(entries) { d.body = e.body.clone(); d.props_src = e.props.clone(); }
             return;
         }
         let mut old: HashMap<String, Folded> = std::mem::take(&mut self.docs).into_iter().map(|d| (d.id.clone(), d)).collect();
         self.docs = entries
             .iter()
             .map(|e| match old.remove(&e.id) {
-                Some(d) if d.holds(e) => Folded { body: e.body.clone(), ..d },
+                Some(d) if d.holds(e) => Folded { body: e.body.clone(), props_src: e.props.clone(), ..d },
                 _ => Folded::new(e),
             })
             .collect();
@@ -400,7 +453,8 @@ impl SearchCache {
         self.sync(entries);
         let o = self.options;
         if !matches!(&self.hits, Some(h) if h.generation == self.generation && h.q == q && h.options == o && h.twins == twins) {
-            // No toggle on: a plain `contains` on the lowercased text.
+            // `key:value` words narrow by 属性; `terms` leaves them out of the text.
+            let filters = prop_filters(q);
             let plain = o == SearchOptions::default();
             let ts = terms(q);
             let tags: Vec<String> = q.split_whitespace().filter_map(tag_term).map(str::to_lowercase).collect();
@@ -412,6 +466,7 @@ impl SearchCache {
                 if entries[i].note.is_some() || twins[i] { continue; }
                 // `tag:读书`: only pages with that tag; with nothing else asked, all of them.
                 if !tags.iter().all(|t| has_tag(&d.tags, t)) { continue; }
+                if !filters.is_empty() && !props_match(&d.props, &filters) { continue; }
                 if ts.is_empty() { rows.push(i); continue; }
                 // Every term, each in the title or the body (#467).
                 // A Chinese title by its 拼音 too, where case doesn't count, from two letters on (one would find most titles) (#563).
@@ -1070,11 +1125,16 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{SearchCache, SearchOptions, body_hit, find_all, hit_anchor, hit_line, more_hits, snippet, complete_tag, tag_counts, tag_matches, tag_prefix};
+    use super::{SearchCache, SearchOptions, body_hit, find_all, hit_anchor, hit_line, more_hits, snippet, complete_tag, tag_counts, tag_matches, tag_prefix, terms};
     use crate::store::Entry;
 
     fn entry(id: &str, title: &str, body: &str) -> Entry {
-        Entry { id: id.into(), meta: Default::default(), title: title.into(), icon: None, body: body.into(), reminders: vec![], links: vec![], note: None, top: String::new(), tags: vec![], aliases: vec![] }
+        Entry { id: id.into(), meta: Default::default(), title: title.into(), icon: None, body: body.into(), props: None, reminders: vec![], links: vec![], note: None, top: String::new(), tags: vec![], aliases: vec![] }
+    }
+
+    /// A page with 属性.
+    fn page(id: &str, title: &str, body: &str, props: &str) -> Entry {
+        Entry { props: Some(props.into()), ..entry(id, title, body) }
     }
 
     /// The pre-#332 ranking: lowercase each title, then each body.
@@ -1302,5 +1362,36 @@ mod tests {
         assert_eq!(hit_anchor(body, 20, "apple", d), Some(("apple".into(), "an apple, apple".into(), 1)));
         assert_eq!(hit_anchor(body, 26, "pie", d), Some(("pie".into(), "APPLE PIE".into(), 0)));
         assert_eq!(hit_anchor(body, 46, "apple", d), Some(("apple".into(), "an apple, apple".into(), 3)));
+    }
+
+    /// A `key:value` word narrows by 属性: it is not looked for in the text,
+    /// and what is left of the query still is.
+    #[test]
+    fn key_value_words_filter_by_property() {
+        let entries = vec![
+            page("a", "周会", "the weekly sync", "tags:\n  - work/team\n  - rust\n状态: 在读\n"),
+            page("b", "读书", "a book about rust", "tags:\n  - life\n状态: 在读\n"),
+            page("c", "Groceries", "milk", "tags: [life]\n"),
+            entry("d", "Plain", "nothing here"),
+        ];
+        let mut cache = SearchCache::default();
+        let rows = |cache: &mut SearchCache, q: &str| cache.rows(&entries, q, vec![false; entries.len()]).rows.clone();
+        // A list's item, and the key in the case it was written.
+        assert_eq!(rows(&mut cache, "tags:work"), [0]);
+        assert_eq!(rows(&mut cache, "TAGS:rust"), [0]);
+        // The rest of the query narrows further.
+        assert_eq!(rows(&mut cache, "tags:rust weekly"), [0]);
+        assert_eq!(rows(&mut cache, "tags:rust milk"), Vec::<usize>::new());
+        // Two filters must both hold; a value is part of the text.
+        assert_eq!(rows(&mut cache, "状态:在读"), [0, 1]);
+        assert_eq!(rows(&mut cache, "状态:在读 tags:life"), [1]);
+        // No 属性, no hit; a filter alone is enough of a query.
+        assert_eq!(rows(&mut cache, "tags:life"), [1, 2]);
+        assert_eq!(rows(&mut cache, "tags:nothing"), Vec::<usize>::new());
+        // A key that is not a property narrows to nothing, without looking in the text.
+        assert_eq!(rows(&mut cache, "tag:life"), Vec::<usize>::new());
+        // A URL is text as it was, not a property.
+        assert_eq!(terms("see https://a.b/x now"), ["see", "https://a.b/x", "now"]);
+        assert_eq!(rows(&mut cache, "https://a.b"), Vec::<usize>::new());
     }
 }
