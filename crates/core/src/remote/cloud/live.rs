@@ -13,7 +13,8 @@ use std::time::Duration;
 use tungstenite::stream::MaybeTlsStream;
 use tungstenite::{Message, WebSocket, client::IntoClientRequest};
 
-pub struct Feed { ws: WebSocket<MaybeTlsStream<TcpStream>> }
+/// `base` and `library` say whose the changes are that come with a head ([`super::client::fed`]).
+pub struct Feed { ws: WebSocket<MaybeTlsStream<TcpStream>>, base: String, library: String }
 
 /// How long one [`Feed::next`] waits for a message.
 pub const TICK: Duration = Duration::from_secs(5);
@@ -26,7 +27,8 @@ pub fn connect(base: &str, token: &str, app: &str, library: &str) -> Result<Feed
     let tls = scheme == "https";
     let hostport = rest.split('/').next().unwrap_or(rest);
     let addr = if hostport.contains(':') { hostport.to_string() } else { format!("{hostport}:{}", if tls { 443 } else { 80 }) };
-    let url = format!("{}://{rest}/v1/libraries/{library}/live", if tls { "wss" } else { "ws" });
+    // Heads come with their changes, for a pull without a request ([`api::Fed`]).
+    let url = format!("{}://{rest}/v1/libraries/{library}/live?caps={}", if tls { "wss" } else { "ws" }, api::CAPS_CHANGES);
     let mut req = url.as_str().into_client_request().map_err(|e| Error::Other(e.to_string()))?;
     let h = req.headers_mut();
     let val = |s: &str| s.parse().map_err(|_| Error::Other("bad header".into()));
@@ -45,9 +47,10 @@ pub fn connect(base: &str, token: &str, app: &str, library: &str) -> Result<Feed
         },
         e => offline(e),
     })?;
-    let sock = match ws.get_ref() { MaybeTlsStream::Plain(s) => s, MaybeTlsStream::Rustls(s) => s.get_ref(), _ => return Ok(Feed { ws }) };
+    let feed = |ws| Feed { ws, base: base.to_string(), library: library.to_string() };
+    let sock = match ws.get_ref() { MaybeTlsStream::Plain(s) => s, MaybeTlsStream::Rustls(s) => s.get_ref(), _ => return Ok(feed(ws)) };
     let _ = sock.set_read_timeout(Some(TICK));
-    Ok(Feed { ws })
+    Ok(feed(ws))
 }
 
 /// A connection to `addr` the way sync's requests go ([`proxy::route`]): each proxy in turn,
@@ -159,6 +162,8 @@ impl Feed {
     pub fn read(&mut self) -> Result<Option<Live>> {
         match self.ws.read() {
             Ok(Message::Text(t)) => Ok(serde_json::from_str(t.as_str()).ok()),
+            // A head with its changes, kept for the pull it sets off.
+            Ok(Message::Binary(b)) => Ok(super::client::fed(&self.base, &self.library, &b).ok().map(|h| Live::Head { commit: h.commit, seq: h.seq })),
             Ok(Message::Close(_)) => Err(Error::Offline("the live feed closed".into())),
             Ok(_) => Ok(None),
             Err(tungstenite::Error::Io(e)) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => Ok(None),
@@ -185,6 +190,31 @@ mod tests {
     }
     fn take(s: &mut TcpStream, n: usize) -> Vec<u8> { let mut b = vec![0; n]; s.read_exact(&mut b).unwrap(); b }
     fn hello(mut s: TcpStream) -> String { let mut b = [0u8; 5]; s.read_exact(&mut b).unwrap(); String::from_utf8_lossy(&b).into() }
+
+    /// The feed asks for heads with their changes; one that comes so is kept for the pull and read as a head.
+    #[test]
+    #[allow(clippy::result_large_err)] // tungstenite's handshake callback
+    fn a_head_with_its_changes_is_kept_for_the_pull() {
+        let l = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = l.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (s, _) = l.accept().unwrap();
+            let mut asked = String::new();
+            let mut ws = tungstenite::accept_hdr(s, |r: &tungstenite::handshake::server::Request, a| { asked = r.uri().to_string(); Ok(a) }).unwrap();
+            ws.send(Message::Text(r#"{"type":"head","commit":null,"seq":0}"#.into())).unwrap();
+            let c = api::Changes { head: api::Head { commit: Some("c".repeat(40)), seq: 7 }, to: Some("c".repeat(40)), changes: Some(vec![]) };
+            ws.send(Message::Binary(api::encode_framed(&api::Fed { from: Some("b".repeat(40)), changes: c }, &[]).into())).unwrap();
+            let _ = ws.read();
+            asked
+        });
+        let lib = format!("lib-{}", uuid::Uuid::new_v4().simple());
+        let mut feed = connect(&format!("http://127.0.0.1:{port}"), "t", "0.0.0/test", &lib).unwrap();
+        let mut got = vec![];
+        while got.len() < 2 { if let Some(m) = feed.read().unwrap() { got.push(m) } }
+        assert_eq!(got, [Live::Head { commit: None, seq: 0 }, Live::Head { commit: Some("c".repeat(40)), seq: 7 }]);
+        feed.close();
+        assert_eq!(server.join().unwrap(), format!("/v1/libraries/{lib}/live?caps=changes"));
+    }
 
     #[test]
     fn the_live_feed_tunnels_through_socks5_socks4a_and_http_proxies() {

@@ -463,6 +463,14 @@ pub struct ChangesFrom {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Changes { pub head: Head, pub to: Option<Sha>, pub changes: Option<Vec<ChangedFile>> }
 
+/// The live feed opened with `?caps=changes` sends another device's head move
+/// as a binary message: `/changes`' answer from the head's parent `from` to it,
+/// so the pull it sets off needs no request (the plain [`Live::Head`] when it
+/// would be past about 1 MB).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Fed { pub from: Option<Sha>, #[serde(flatten)] pub changes: Changes }
+pub const CAPS_CHANGES: &str = "changes";
+
 /// A file that differs: its blob id before and after (None: not there), the new side's size and chunk list.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChangedFile {

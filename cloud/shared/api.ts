@@ -160,6 +160,15 @@ export interface Shas { shas: string[] }
 export interface Missing { missing: string[] }
 export interface Status { ok: boolean; protocol: number; min_protocol: number; min_app: string | null; message: string | null }
 export type Live = { type: "head"; commit: string | null; seq: number } | { type: "ping" } | { type: "pong" };
+/**
+ * A device that opens the live feed with `?caps=changes` gets another device's
+ * head move as a binary message instead: `/changes`' answer from the head's
+ * parent `from` to it (`head`, `to`, `changes`, then the commit, its new trees
+ * and small contents in the batch framing), so its pull needs no request. Past
+ * about 1 MB, or when working it out fails, the plain `head` comes.
+ */
+export interface Fed extends Changes { from: string | null }
+export const CAPS_CHANGES = "changes";
 
 /** A line of JSON, then objects in the batch framing: `/commit`'s body and `/changes`' answer. */
 export function encodeFramed(head: unknown, objects: [string, Kind, Uint8Array][]): Uint8Array {

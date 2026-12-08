@@ -361,6 +361,42 @@ fn the_service_holds_its_rules() {
 
 struct Dev { root: PathBuf, state: PathBuf, remote: QuietCloud }
 
+/// The live feed brings a head with its changes (`?caps=changes`): the pull it
+/// sets off makes no request; a stale or other library's one is left alone.
+#[test]
+fn a_head_fed_with_its_changes_pulls_without_a_request() {
+    let (cloud, token, lib) = setup();
+    let (a, b) = (Dev::new(&cloud, &token, &lib, "Mac"), Dev::new(&cloud, &token, &lib, "PC"));
+    a.write("d/1.md", "one");
+    a.sync().unwrap();
+    b.sync().unwrap();
+    let from = State::load(&b.state).unwrap().commit;
+    a.write("d/1.md", "two");
+    a.write("new.md", "n");
+    a.sync_assuming().unwrap();
+    // What the service would send on the feed: `/changes` from the head's parent, with `from`.
+    let q = serde_json::to_vec(&api::ChangesFrom { from: from.clone(), to: None, budget: None }).unwrap();
+    let r = crate::remote::Http::send(&*cloud, crate::remote::Request { method: "POST".into(), url: format!("https://api.test/v1/libraries/{lib}/changes"), headers: vec![("Authorization".into(), format!("Bearer {token}")), (api::H_PROTOCOL.into(), api::PROTOCOL.to_string())], body: Some(q) }).unwrap();
+    let (c, objs): (api::Changes, Vec<(String, Kind, Vec<u8>)>) = api::decode_framed(&r.body).unwrap();
+    let objs: Vec<(&str, Kind, &[u8])> = objs.iter().map(|(s, k, b)| (s.as_str(), *k, b.as_slice())).collect();
+    let body = api::encode_framed(&api::Fed { from: from.clone(), changes: c.clone() }, &objs);
+    // Another library's, and one from elsewhere in the history, aren't taken.
+    super::client::fed("https://api.test", "another", &body).unwrap();
+    let wrong = api::encode_framed(&api::Fed { from: Some("0".repeat(40)), changes: c.clone() }, &objs);
+    super::client::fed("https://api.test", &lib, &wrong).unwrap();
+    assert_eq!(super::client::fed("https://api.test", &lib, &body).unwrap(), c.head);
+    let n = cloud.requests().len();
+    let mut got = b.sync_since().unwrap().downloaded;
+    got.sort();
+    assert_eq!(got, ["d/1.md", "new.md"]);
+    assert!(cloud.requests()[n..].is_empty(), "{:?}", &cloud.requests()[n..]);
+    assert_eq!(b.files(), a.files());
+    // Taken once: the next pull asks again.
+    let n = cloud.requests().len();
+    b.sync_since().unwrap();
+    assert_eq!(paths(&cloud.requests()[n..]), [format!("/v1/libraries/{lib}/changes")]);
+}
+
 fn temp(what: &str) -> PathBuf {
     let p = vfs::temp_dir().join(format!("quiet-cloud-{what}-{}", uuid::Uuid::new_v4()));
     vfs::create_dir_all(&p).unwrap();

@@ -56,6 +56,34 @@ pub struct QuietCloud {
     next: Mutex<Option<(Vec<Sha>, std::sync::mpsc::Receiver<Result<HashMap<Sha, Vec<u8>>>>)>>,
 }
 
+/// What the live feed brought with recent head moves ([`api::Fed`]): (service,
+/// library, from, when, the answer), for the pull each sets off. A few, newest
+/// last; one is taken once, within [`FED_FOR`].
+type Fed = (String, String, Option<Sha>, u64, Changes, Vec<(Sha, Kind, Vec<u8>)>);
+static FED: Mutex<Vec<Fed>> = Mutex::new(Vec::new());
+const FED_FOR: u64 = 30_000;
+
+/// Keeps what the live feed of `library` on `base` sent with a head (a binary message); the head it moved to.
+#[cfg(not(target_family = "wasm"))] // the browser's feed is the page's
+pub fn fed(base: &str, library: &str, body: &[u8]) -> Result<Head> {
+    let (f, objs): (api::Fed, _) = api::decode_framed(body)?;
+    let head = f.changes.head.clone();
+    let mut all = FED.lock().unwrap();
+    let t = now();
+    all.retain(|e| t.saturating_sub(e.3) < FED_FOR && !(e.0 == base && e.1 == library && e.2 == f.from));
+    if all.len() >= 8 { all.remove(0); }
+    all.push((base.into(), library.into(), f.from, t, f.changes, objs));
+    Ok(head)
+}
+
+fn take_fed(base: &str, library: &str, from: Option<&str>) -> Option<(Changes, Vec<(Sha, Kind, Vec<u8>)>)> {
+    let mut all = FED.lock().unwrap();
+    let t = now();
+    let i = all.iter().rposition(|e| e.0 == base && e.1 == library && e.2.as_deref() == from && t.saturating_sub(e.3) < FED_FOR)?;
+    let e = all.remove(i);
+    Some((e.4, e.5))
+}
+
 /// Services (by address) that answered `no route` to `/commit` or `/changes`: not asked again in this process.
 static LEGACY: Mutex<Option<HashSet<String>>> = Mutex::new(None);
 
@@ -211,12 +239,19 @@ impl QuietCloud {
 
     /// `/changes` from `from` to `to` (None: the head); None when the service predates it.
     fn changes_from(&self, from: Option<&str>, to: Option<&str>) -> Result<Option<Changes>> {
-        if self.legacy() { return Ok(None) }
-        let q = ChangesFrom { from: from.map(Into::into), to: to.map(Into::into), budget: None };
-        let r = self.raw("POST", &self.lib("/changes"), Some(serde_json::to_vec(&q).expect("a request encodes")), None)?;
-        if self.no_route(&r) { return Ok(None) }
-        if !(200..300).contains(&r.status) { return Err(self.failed(&r)) }
-        let (c, objs): (Changes, _) = api::decode_framed(&r.body)?;
+        // Up to the head and the live feed brought it: no request.
+        let fed = if to.is_none() { take_fed(&self.session.base, &self.library, from) } else { None };
+        let (c, objs): (Changes, _) = match fed {
+            Some(f) => f,
+            None => {
+                if self.legacy() { return Ok(None) }
+                let q = ChangesFrom { from: from.map(Into::into), to: to.map(Into::into), budget: None };
+                let r = self.raw("POST", &self.lib("/changes"), Some(serde_json::to_vec(&q).expect("a request encodes")), None)?;
+                if self.no_route(&r) { return Ok(None) }
+                if !(200..300).contains(&r.status) { return Err(self.failed(&r)) }
+                api::decode_framed(&r.body)?
+            }
+        };
         // The new commit and its new trees (kept, for building on it), then contents.
         for (sha, kind, bytes) in objs {
             if object::object_sha(kind, &bytes) != sha { return Err(Error::Other(format!("object {sha} came back different"))) }

@@ -248,6 +248,13 @@ Agent 安全网是用户 2026-12-06 点名用 Git 做的。两个选项：
 
 成本：提交次数会变多，要和 §1.3 的两项优化一起上线。
 
+**实现状态（12-09）**：
+
+- 第 5 项做完（分支上，待进 main 后部署 staging 实测）。客户端连实时通道时带 `?caps=changes`，服务端给这条连接打 `caps:changes` 标记。别的设备推上来以后，Library DO 先回推送方，再在 `waitUntil` 里算一份和 `/changes` 一样的答复（从新 commit 的父提交起，带 commit、新 tree 和最多 256 KB 小文件内容），作为二进制消息发给带标记的连接；超过约 1 MB 或算的时候出错，就发原来的 JSON head。没带标记的旧客户端和网页照旧收 JSON。
+- 客户端（`live.rs`）收到二进制消息就交给 `client::fed` 存起来（按服务地址、库和父提交，30 秒内有效，只用一次），照常发 head 事件。runtime 照旧触发拉取，`head_since` → `changes_from` 先看有没有对得上的存货，对得上就不发请求。这样不用改 `src/cloud/runtime.rs`。
+- 父提交对不上（这台设备落后不止一步）就照旧请求 `/changes`。
+- 第 4 项（推送走 WebSocket）和客户端 1–3 项还没做：1–3 要改 `app.rs` 和 `src/cloud/runtime.rs`，先报总控。
+
 ---
 
 ## 8. 升级到实时协同编辑的路径

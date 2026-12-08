@@ -6,13 +6,14 @@
 // accounts' Durable Objects; the `Internal` entrypoint serves the web Worker.
 
 import { WorkerEntrypoint } from "cloudflare:workers";
-import { P, decodeBatch, decodeFramed, encodeBatch, encodeFramed, type Changes, type ChangesFrom, type DeleteAccount, type Head, type HistoryOf, type LinkSignIn, type MoveHead, type NewExport, type NewLibrary, type Push, type RenameLibrary, type Restore, type Shas, type ClearHistory } from "../../shared/api";
+import { P, decodeBatch, decodeFramed, encodeBatch, encodeFramed, type ChangesFrom, type DeleteAccount, type Head, type HistoryOf, type LinkSignIn, type MoveHead, type NewExport, type NewLibrary, type Push, type RenameLibrary, type Restore, type Shas, type ClearHistory } from "../../shared/api";
 import { isKind, isSha, objectSha, type Kind } from "../../shared/objects";
 import { authenticate, emailStart, link, signIn, signInApple, signInEmail, unlink, type Who } from "./auth";
 import type { Env } from "./env";
 import { ApiError, body, errorResponse, fail, json, newId, now } from "./http";
 import { INLINE_BLOB } from "./account";
 import { blobKey } from "./jobs";
+import { pull } from "./pull";
 import type { Moved } from "./library";
 import * as ops from "./ops";
 import { zoneOf, type Zone } from "./zip";
@@ -353,29 +354,5 @@ async function store(env: Env, who: Who, account: AccountStub, objs: [string, Ki
  * Chunked files are never inlined.
  */
 async function changes(env: Env, who: Who, account: AccountStub, head: Head, from: string | null, to: string | null | undefined, budget: number): Promise<Response> {
-  const target = to === undefined ? head.commit : to;
-  const got = from === target ? { changes: [], objects: [] } : await account.changes(from, target);
-  const list = got.changes;
-  // The new commit and its new trees first, then contents.
-  const out: [string, Kind, Uint8Array][] = got.objects.map((o) => [o.sha, o.kind, new Uint8Array(o.bytes)]);
-  if (list) {
-    const want = new Map<string, number>();
-    for (const c of list) if (c.sha && !c.chunks && c.size <= budget) want.set(c.sha, c.size);
-    let size = 0, reads = 0;
-    // Small blobs are in the account: no R2 read for them.
-    const held = new Map((await account.getSmall([...want.keys()].filter((s) => want.get(s)! <= INLINE_BLOB))).map((o) => [o.sha, new Uint8Array(o.bytes)]));
-    for (const [sha, n] of [...want].sort((a, b) => a[1] - b[1])) {
-      if (size + n > budget) break;
-      const h = held.get(sha);
-      if (h) { size += h.length; out.push([sha, "blob", h]); continue; }
-      if (++reads > 32) break;
-      const o = await env.OBJECTS.get(blobKey(who.user, sha));
-      if (!o) continue;
-      const b = new Uint8Array(await o.arrayBuffer());
-      size += b.length;
-      out.push([sha, "blob", b]);
-    }
-  }
-  const answer: Changes = { head, to: target, changes: list };
-  return new Response(encodeFramed(answer, out), { headers: { "Content-Type": "application/octet-stream" } });
+  return new Response(await pull(env, who.user, account, head, from, to, budget), { headers: { "Content-Type": "application/octet-stream" } });
 }

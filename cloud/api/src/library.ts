@@ -6,9 +6,10 @@
 // without walking the tree.
 
 import { DurableObject } from "cloudflare:workers";
-import { P, type Head, type Live, type LogEntry } from "../../shared/api";
+import { CAPS_CHANGES, P, type Fed, type Head, type Live, type LogEntry } from "../../shared/api";
 import type { Env } from "./env";
 import type { PathChange } from "./account";
+import { pull } from "./pull";
 
 export type Moved =
   | { ok: true; head: Head; entry: LogEntry; changes: PathChange[]; bytes: number; files: number }
@@ -21,6 +22,9 @@ export type Moved =
  * before `since`; `seq` the head's.
  */
 export interface Thinned { head: string | null; retained: string[]; recent: string[]; seq: number; removed: number[] }
+
+/** Contents sent along with a head on the live feed, and the most a message may be (a WebSocket message is at most 1 MiB). */
+const LIVE_INLINE_BYTES = 256 * 1024, LIVE_MAX_BYTES = 1000 * 1024;
 
 const HOUR = 3_600_000, DAY = 24 * HOUR;
 
@@ -100,12 +104,26 @@ export class Library extends DurableObject<Env> {
     this.sql.exec("INSERT INTO log (seq, commit_sha, parent, time, device_name, message, device, at, bytes, files) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       seq, commit, v.parent, v.time, v.device_name, v.message, device, Date.now(), bytes, files);
     const moved: Head = { commit, seq };
-    const msg: Live = { type: "head", ...moved };
+    const msg = JSON.stringify({ type: "head", ...moved } satisfies Live), fed: WebSocket[] = [];
     for (const ws of this.ctx.getWebSockets()) {
-      if (this.ctx.getTags(ws).includes(`device:${device}`)) continue;
-      try { ws.send(JSON.stringify(msg)); } catch { /* closing */ }
+      const tags = this.ctx.getTags(ws);
+      if (tags.includes(`device:${device}`)) continue;
+      if (tags.includes(`caps:${CAPS_CHANGES}`)) { fed.push(ws); continue; }
+      try { ws.send(msg); } catch { /* closing */ }
     }
+    // After answering: the pushing device isn't kept waiting for the others' contents.
+    if (fed.length) this.ctx.waitUntil(this.feed(fed, account, user, moved, v.parent, msg));
     return { ok: true, head: moved, entry: { seq, commit, parent: v.parent, time: v.time, device_name: v.device_name, message: v.message }, changes: v.changes, bytes, files };
+  }
+
+  /** Sends `moved` to devices that take it with its changes ([`Fed`]); the plain head when that can't be. */
+  private async feed(to: WebSocket[], account: DurableObjectStub<import("./account").Account>, user: string, moved: Head, from: string | null, plain: string) {
+    let out: Uint8Array | string = plain;
+    try {
+      const b = await pull(this.env, user, account, moved, from, moved.commit, LIVE_INLINE_BYTES, { from } satisfies Partial<Fed>);
+      if (b.length <= LIVE_MAX_BYTES) out = b;
+    } catch { /* the plain head: the device pulls as before */ }
+    for (const ws of to) try { ws.send(out); } catch { /* closing */ }
   }
 
   /**
@@ -204,7 +222,8 @@ export class Library extends DurableObject<Env> {
     if (req.headers.get("Upgrade") !== "websocket") return new Response("expected a WebSocket", { status: 426 });
     const q = new URL(req.url).searchParams;
     const [client, server] = Object.values(new WebSocketPair());
-    this.ctx.acceptWebSocket(server, [`device:${q.get("device") ?? ""}`, `session:${q.get("session") ?? ""}`]);
+    const caps = (q.get("caps") ?? "").split(",").filter((c) => c === CAPS_CHANGES).map((c) => `caps:${c}`);
+    this.ctx.acceptWebSocket(server, [`device:${q.get("device") ?? ""}`, `session:${q.get("session") ?? ""}`, ...caps]);
     server.send(JSON.stringify({ type: "head", ...this.head() } satisfies Live));
     return new Response(null, { status: 101, webSocket: client });
   }
