@@ -435,7 +435,7 @@ App Store 审核 4.8：有 Google 登录的 iOS 应用必须同时提供 Sign in
 
 - **状态模型**（运行时和界面之间的契约）：`CloudStatus { account: Option<Account>, folders: Vec<FolderSync { key, library_id, state: Synced{at} | Syncing{done, total} | Offline | Attention(Reason) | Paused }> }`。运行时改了状态就发事件，界面只读它。
 - **要做的页面和部件**：
-  - 设置 › 同步；
+  - 设置 › 同步（2026-12-09 起是首页加四个子页面，云端空间是其中一页，见 docs/design/cloud-space.md）；
   - 侧栏状态图标；
   - 文件夹菜单里的三项；
   - 冲突提示条；
@@ -462,6 +462,9 @@ quiet sync clone <库> <位置>   把云端的库下载到本机
 quiet sync history <文档>      一个文档的云端版本
 quiet sync restore <文档> <版本>
 quiet sync export <位置>       导出全部云端数据
+quiet sync space [<库>]        云端空间：总用量、各库按类型拆分；给库名列出明细（docs/design/cloud-space.md）
+quiet sync space clear <库>    清历史版本：全部 / --older-than 30d / --deleted / --internal / --path
+quiet sync space remove|purge <库>
 ```
 
 CLI 和应用在同一台机器上算同一台设备，共用钥匙串里的会话和本机的同步状态。同时开着时用现有的本机写锁协调。

@@ -14,6 +14,7 @@ pub mod email;
 pub mod mobile;
 pub mod page;
 pub mod sidebar;
+pub mod space;
 
 use super::Cloud;
 use crate::app::Workspace;
@@ -46,12 +47,22 @@ pub enum Act {
     SignOutDevice(String),
     /// Settings › Sync, where the account's space is (from a folder's full-space message).
     ManageAccount,
-    /// 管理空间: where the account's space goes, by folder.
-    ManageSpace,
-    /// Ask, then clear a cloud folder's version history (library id, name, the bytes it holds).
-    ClearHistory(String, String, u64),
-    /// Ask, then delete a folder removed from the cloud for good (library id, name).
-    PurgeLibrary(String, String),
+    /// Ask, then do (云端空间: clearing history by time or by file, removing or deleting a folder for good).
+    Ask(space::Ask),
+    /// A ⋯ (or a picker) measured at `at`: its menu, hung off it; its last item in red when `danger`.
+    Menu { id: SharedString, at: Bounds<Pixels>, items: Vec<(String, Act)>, danger: bool },
+    /// 云端空间: a folder's list opened, or closed when it is open (library id).
+    SpaceOpen(String),
+    /// The open list shows this list, of this type, in this order.
+    SpaceList(fdl_core::remote::cloud::api::SpaceList, Option<fdl_core::remote::cloud::api::SpaceType>, fdl_core::remote::cloud::api::SpaceSort),
+    /// 查看全部, then a page more.
+    SpaceMore,
+    /// Ask, then move a folder's unused pictures and attachments out (library id; what this device found).
+    CleanUnused(String),
+    /// A deleted file back from its last version in the cloud (library id, path in the folder).
+    RestoreFile(String, String),
+    /// A document in a top-level folder opened (key, path in it).
+    OpenFile(String, String),
     /// Ask, then empty a top-level folder's 回收站 (key, name); its unused assets are checked after.
     EmptyTrashOf(String, String),
     /// A top-level folder's 检查未使用资源 (key).
@@ -84,6 +95,10 @@ pub enum Act {
     Reveal(String, String),
     /// Get the new version of Quiet.
     Update,
+    /// To one of 设置 › 同步's pages, or back to its home (None).
+    Go(Option<page::Sub>),
+    /// Open or close one of the home's folded rows.
+    Fold(page::Fold),
 }
 
 /// Where a piece sends its acts.
@@ -119,6 +134,24 @@ pub fn size(n: u64) -> String {
 }
 
 fn count(n: u64) -> String { crate::loading::grouped(n as usize) }
+
+/// What went wrong with a request to the cloud, in plain words for a toast; the raw message goes to the log.
+/// (The web client says its own: it has no `Error`s, only the service's words.)
+#[cfg(not(target_family = "wasm"))]
+pub fn error_text(e: &fdl_core::remote::Error) -> String {
+    use fdl_core::remote::Error as E;
+    match e {
+        E::Offline(_) => tr("连不上云端，检查网络后再试。", "Couldn’t reach the cloud. Check your connection and try again."),
+        E::Auth(_) => tr("登录已失效，重新登录后再试。", "Your sign-in has expired. Sign in again and try once more."),
+        e if fdl_core::remote::cloud::api::unsupported(e) => tr("云端服务器还不支持这项操作，等它更新后再试。", "The cloud server doesn’t support this yet. Try again once it’s updated."),
+        E::NotFound(_) => tr("云端找不到要处理的内容，可能已经删除了。", "That isn’t in the cloud any more; it may have been removed."),
+        E::RateLimited { .. } => tr("操作太频繁了，稍等一会儿再试。", "Too many requests. Wait a moment and try again."),
+        E::Quota(_) => tr("云端空间不够了。", "Your cloud storage is full."),
+        E::Upgrade => tr("请更新 Quiet 后继续同步。", "Update Quiet to keep syncing."),
+        E::Local(_) => tr("这台设备上的文件读写失败。", "Files on this device couldn’t be read or written."),
+        E::Rejected | E::Other(_) => tr("云端出了点问题，稍后再试。", "Something went wrong in the cloud. Try again later."),
+    }.to_string()
+}
 
 /// The line under a folder's name: where its sync stands.
 pub fn state_line(f: &FolderSync) -> String {
@@ -238,6 +271,24 @@ pub fn fix_buttons(id: &str, fixes: Vec<Fix>, on: &OnAct) -> Vec<AnyElement> {
 // ---- the app's end
 
 impl Workspace {
+    /// 管理空间 opened: each synced folder here is checked for unused pictures and attachments off the
+    /// UI thread (as 检查未使用资源), so 快速释放 can say how much they take. Not on the web.
+    pub(crate) fn find_unused_for_space(&mut self, cx: &mut Context<Self>) {
+        if crate::cloud::web_client() { return }
+        let dirs = self.store.top_keys_dirs();
+        let linked: Vec<(String, String, PathBuf)> = Cloud::status(cx).folders.iter()
+            .filter_map(|f| { let lib = f.library.clone().filter(|l| !l.is_empty())?; let dir = dirs.iter().find(|(k, _)| *k == f.key)?.1.clone(); Some((lib, f.key.clone(), dir)) }).collect();
+        for (lib, key, dir) in linked {
+            let (live, outside) = self.sweep_inputs(cx);
+            cx.spawn(async move |_, cx| {
+                let found = cx.background_executor().spawn(async move { crate::store::Store::unused_assets_at(dir, live, outside) }).await;
+                // a sweep that couldn't read everything offers nothing
+                let files = found.unwrap_or_default();
+                cx.update(|cx| Cloud::note_unused(&lib, &key, files, cx));
+            }).detach();
+        }
+    }
+
     /// The handler the app's pieces send to.
     pub(crate) fn cloud_on(&self, cx: &mut Context<Self>) -> OnAct {
         let me = cx.entity().downgrade();
@@ -264,17 +315,73 @@ impl Workspace {
             Act::SignOut => Cloud::sign_out(cx),
             Act::SignOutEverywhere => Cloud::sign_out_everywhere(cx),
             Act::SignOutDevice(id) => Cloud::revoke_session(&id, cx),
-            Act::ManageAccount => { self.open_settings(crate::settings::Page::Sync, cx); Cloud::load_space(cx) }
-            Act::ManageSpace => Cloud::load_space(cx),
-            Act::ClearHistory(lib, name, bytes) => self.confirm = Some(crate::app::Confirm::ClearHistory(lib, name, bytes)),
-            Act::PurgeLibrary(lib, name) => self.confirm = Some(crate::app::Confirm::PurgeLibrary(lib, name)),
+            Act::ManageAccount => {
+                self.open_settings(crate::settings::Page::Sync, cx);
+                Cloud::set_view(cx, |v| v.sub = Some(page::Sub::Space));
+                Cloud::load_space(cx);
+                self.find_unused_for_space(cx)
+            }
+            Act::Ask(a) => self.confirm = Some(crate::app::Confirm::Space(a)),
+            Act::Menu { id, at, items, danger } => {
+                if self.pref_menu.as_ref().is_some_and(|m| m.id() == &id) { self.pref_menu = None } else {
+                    self.pref_anchors.borrow_mut().insert(id.clone(), at);
+                    // what was picked runs as a click would, with the window (a menu's pick has none)
+                    let handle = window.window_handle().downcast::<Workspace>();
+                    let n = items.len();
+                    let (labels, acts): (Vec<SharedString>, Vec<Act>) = items.into_iter().map(|(l, a)| (SharedString::from(l), a)).unzip();
+                    self.pref_menu = Some(crate::settings::PrefMenu::actions(id, labels, danger.then(|| n.saturating_sub(1)), Rc::new(move |_, i, cx| {
+                        if let (Some(h), Some(a)) = (handle, acts.get(i).cloned()) { cx.defer(move |cx| { let _ = h.update(cx, |w, window, cx| w.cloud_act(a, window, cx)); }); }
+                    })));
+                }
+            }
+            Act::SpaceOpen(lib) => {
+                let open = Cloud::status(cx).space.as_ref().and_then(|v| v.open.as_ref()).is_some_and(|o| o.library == lib);
+                if open { Cloud::close_space_list(cx) } else { Cloud::space_list(&lib, Default::default(), None, Default::default(), false, cx) }
+            }
+            Act::SpaceList(list, kind, sort) => if let Some(o) = Cloud::status(cx).space.as_ref().and_then(|v| v.open.clone()) { Cloud::space_list(&o.library, list, kind, sort, false, cx) },
+            Act::SpaceMore => if let Some(o) = Cloud::status(cx).space.as_ref().and_then(|v| v.open.clone()) { Cloud::space_list(&o.library, o.list, o.kind, o.sort, true, cx) },
+            Act::CleanUnused(lib) => {
+                let found = Cloud::status(cx).space.as_ref().and_then(|v| v.unused.get(&lib).cloned());
+                if let Some((key, files)) = found && let Some((_, dir)) = self.store.top_keys_dirs().into_iter().find(|(k, _)| *k == key) {
+                    // asked again as it is done (the sweep runs once more before anything moves)
+                    Cloud::note_unused(&lib, &key, vec![], cx);
+                    self.confirm = Some(crate::app::Confirm::RemoveUnused(dir, files));
+                }
+            }
+            Act::RestoreFile(lib, path) => {
+                let task = Cloud::restore_file(&lib, &path, cx);
+                let name = space::display_name(&path);
+                cx.spawn(async move |this, cx| {
+                    let r = task.await;
+                    let _ = this.update(cx, |w, cx| match r {
+                        Ok(()) => { w.show_toast_kind(crate::ui::ToastKind::Success, &crate::localized_format!("已恢复「{}」", "Restored “{}”", name), cx) }
+                        Err(e) => w.show_toast_kind(crate::ui::ToastKind::Error, &format!("{}{e}", tr("没能恢复：", "Couldn’t restore it: ")), cx),
+                    });
+                }).detach();
+            }
+            Act::OpenFile(key, path) => {
+                if let Some((_, dir)) = self.store.top_keys_dirs().into_iter().find(|(k, _)| *k == key) {
+                    let p = dir.join(&path);
+                    let id = self.entries.iter().map(|e| e.id.clone()).find(|id| self.store.file_path(id).is_some_and(|f| f == p));
+                    match id { Some(id) => self.open(&id, window, cx), None => self.show_toast_kind(crate::ui::ToastKind::Info, tr("这个文件不在文档列表里", "That file isn’t in your documents"), cx) }
+                }
+            }
             Act::EmptyTrashOf(key, name) => {
                 let n = self.trash.iter().filter(|t| self.store.trash_top(&t.id).as_deref() == Some(key.as_str())).count();
                 self.confirm = Some(crate::app::Confirm::EmptyTrashOf(key, name, n))
             }
             Act::CheckUnused(key) => if let Some((_, dir)) = self.store.top_keys_dirs().into_iter().find(|(k, _)| *k == key) { self.check_unused(dir, cx) },
             // signed out, the menu's 同步到云端 leads to signing in first
-            Act::Toggle(key, on) => if on && !matches!(Cloud::status(cx).account, AccountState::SignedIn { .. }) { self.open_settings(crate::settings::Page::Sync, cx) } else { Cloud::set_folder(&key, on, cx) },
+            Act::Toggle(key, on) => {
+                let s = Cloud::status(cx);
+                if on && !matches!(s.account, AccountState::SignedIn { .. }) { self.open_settings(crate::settings::Page::Sync, cx) }
+                // a folder of the same name already in the cloud, synced nowhere here: it may be this one (synced
+                // from another computer) or another of that name; the person says which
+                else if let Some(l) = s.folders.iter().find(|f| f.key == key).filter(|_| on).and_then(|f| s.elsewhere.iter().find(|l| l.name == f.name)) {
+                    self.confirm = Some(crate::app::Confirm::Space(space::Ask::Join { key: key.clone(), lib: l.id.clone(), name: l.name.clone() }));
+                }
+                else { Cloud::set_folder(&key, on, cx) }
+            }
             Act::SyncHere(lib, name) => {
                 // the web client opens it in this browser: nowhere to put it
                 let into = if crate::cloud::web_client() { PathBuf::new() } else { crate::devtools::take_pick().and_then(|p| p.into_iter().next()).unwrap_or_else(|| super::default_place(&name, cx)) };
@@ -299,6 +406,14 @@ impl Workspace {
             Act::Pause(key, paused) => Cloud::pause(&key, paused, cx),
             Act::SyncNow(key) => Cloud::sync_now(Some(&key), cx),
             Act::Merge(key) => Cloud::merge_first(&key, cx),
+            Act::Go(sub) => {
+                self.pref_menu = None;
+                Cloud::set_view(cx, |v| v.sub = sub);
+                // 云端空间 counts the space as it opens, and what this device has unused
+                if sub == Some(page::Sub::Space) { Cloud::load_space(cx); self.find_unused_for_space(cx) }
+                self.settings_scroll.set_offset(Default::default());
+            }
+            Act::Fold(which) => Cloud::set_view(cx, |v| match which { page::Fold::Elsewhere => v.elsewhere = !v.elsewhere, page::Fold::Deleted => v.deleted = !v.deleted }),
             Act::Reveal(key, path) => {
                 if let Some((_, dir)) = self.store.top_keys_dirs().into_iter().find(|(k, _)| *k == key) {
                     let p = dir.join(&path);

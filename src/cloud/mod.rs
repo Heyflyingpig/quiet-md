@@ -63,6 +63,8 @@ pub struct Cloud {
     conflicts: HashMap<String, usize>,
     /// The site's demo (wasm, not the web client): nothing behind the interface.
     off: bool,
+    /// Where 设置 › 同步 is: its home or one of its pages, and which of the home's folded rows are open.
+    view: ui::page::View,
 }
 
 impl Global for Cloud {}
@@ -71,7 +73,7 @@ pub fn init(cx: &mut App) {
     let fake = std::env::var("QUIET_CLOUD_FAKE").ok();
     let status = fake.as_deref().map(fake_status).unwrap_or_default();
     let off = cfg!(target_family = "wasm") && !web_client();
-    cx.set_global(Cloud { status, fake: fake.is_some(), conflicts: HashMap::new(), off });
+    cx.set_global(Cloud { status, fake: fake.is_some(), conflicts: HashMap::new(), off, view: Default::default() });
     if fake.is_none() && !off { backend::init(cx) }
 }
 
@@ -99,6 +101,10 @@ macro_rules! real {
 #[allow(dead_code)]
 impl Cloud {
     pub fn status(cx: &App) -> &CloudStatus { &cx.global::<Cloud>().status }
+
+    /// 设置 › 同步's page and folds (`ui::page::View`).
+    pub fn view(cx: &App) -> ui::page::View { cx.global::<Cloud>().view }
+    pub fn set_view(cx: &mut App, f: impl FnOnce(&mut ui::page::View)) { cx.update_global::<Cloud, _>(|c, _| f(&mut c.view)) }
 
     /// The folder's sync, if sync is on for it.
     pub fn folder<'a>(key: &str, cx: &'a App) -> Option<&'a FolderSync> { Self::status(cx).folders.iter().find(|f| f.key == key && f.library.is_some()) }
@@ -213,6 +219,16 @@ impl Cloud {
         if cx.global::<Cloud>().fake { return Self::set_folder(key, true, cx) }
         real!(cx, backend::set_folder(key, true, Some(library.to_string()), cx));
     }
+    /// Turns sync on by joining `library` with what the folder has put together (the person said it is this one).
+    pub fn join_together(key: &str, library: &str, cx: &mut App) {
+        if cx.global::<Cloud>().fake { return Self::set_folder(key, true, cx) }
+        real!(cx, backend::set_folder(key, true, Some(format!("+{library}")), cx));
+    }
+    /// Turns sync on with a new library named like the folder, whatever the cloud has of that name.
+    pub fn upload_new(key: &str, cx: &mut App) {
+        if cx.global::<Cloud>().fake { return Self::set_folder(key, true, cx) }
+        real!(cx, backend::set_folder(key, true, Some(String::new()), cx));
+    }
     /// Syncs now (one folder, or all).
     pub fn sync_now(key: Option<&str>, cx: &mut App) { real!(cx, backend::sync_now(key, cx)); }
     /// Pauses or resumes a first upload or download.
@@ -228,6 +244,22 @@ impl Cloud {
     pub fn load_space(cx: &mut App) { real!(cx, backend::load_space(cx)); }
     pub fn clear_history(library: &str, cx: &mut App) { real!(cx, backend::clear_history(library, cx)); }
     pub fn purge_library(library: &str, cx: &mut App) { real!(cx, backend::purge_library(library, cx)); }
+    /// 清除历史版本 by time or by file (docs/design/cloud-space.md).
+    pub fn clear_space(library: &str, what: fdl_core::remote::cloud::api::ClearHistory, cx: &mut App) { real!(cx, backend::clear_space(library, what, cx)); }
+    /// 云端空间's list of one folder (`all`: 查看全部, a page more each time it is asked again).
+    pub fn space_list(library: &str, list: fdl_core::remote::cloud::api::SpaceList, kind: Option<fdl_core::remote::cloud::api::SpaceType>, sort: fdl_core::remote::cloud::api::SpaceSort, all: bool, cx: &mut App) {
+        real!(cx, backend::space_list(library, list, kind, sort, all, cx));
+    }
+    pub fn close_space_list(cx: &mut App) { real!(cx, backend::close_space_list(cx)); }
+    /// What this device found unused in folder `key` (library `library`).
+    pub fn note_unused(library: &str, key: &str, files: Vec<(String, u64)>, cx: &mut App) { real!(cx, backend::note_unused(library, key, files, cx)); }
+    /// 从云端删除 a folder of the account by its library (one not on this device): restorable for 30 days.
+    pub fn remove_library(library: &str, cx: &mut App) { real!(cx, backend::remove_library(library, cx)); }
+    /// A deleted file brought back from its last version in the cloud, to where it was in the folder here.
+    pub fn restore_file(library: &str, path: &str, cx: &mut App) -> Task<anyhow::Result<()>> {
+        if cx.global::<Cloud>().fake || cx.global::<Cloud>().off { return Task::ready(Ok(())) }
+        backend::restore_file(library, path, cx)
+    }
     /// Removes the folder's library from the cloud (restorable for 30 days from the account page); the folder stays here.
     pub fn remove_from_cloud(key: &str, cx: &mut App) {
         if cx.global::<Cloud>().fake { return Self::set_folder(key, false, cx) }
@@ -295,17 +327,26 @@ fn fake_status(state: &str) -> CloudStatus {
         "offline" => CloudStatus { account, usage, folders: vec![folder("k1", "Quiet.md", SyncState::Offline, true)], elsewhere: vec![], ..Default::default() },
         "full" => {
             // 管理空间 open: a folder whose deleted pages left their pictures behind, and one removed from the cloud
-            use fdl_core::remote::cloud::api::{Amount, Kept, Kinds, LibrarySpace, Sized, Space};
+            use fdl_core::remote::cloud::api::{Ages, Amount, Duplicates, Kept, Kinds, LibrarySpace, Sized, Space, SpaceFile, Types};
             let am = |mb: u64, files: u64| Amount { bytes: mb << 20, files };
             let notes = LibrarySpace { id: "lib-k1".into(), name: "Quiet.md".into(), deleted: None, current: am(1900, 1331),
                 kinds: Kinds { documents: am(1, 8), attachments: am(1897, 655), trash: am(2, 602), other: Amount { bytes: 40 << 10, files: 66 } },
                 history: am(148, 37),
                 largest: vec![Sized { path: ".assets/旅行视频.mov".into(), size: 210 << 20 }, Sized { path: ".assets/IMG_2041.HEIC".into(), size: 18 << 20 }, Sized { path: ".assets/扫描件.pdf".into(), size: 12 << 20 }],
-                largest_history: vec![Kept { path: ".assets/旧封面.png".into(), bytes: 96 << 20, versions: 1, deleted: true }, Kept { path: "周报.md".into(), bytes: 2 << 20, versions: 14, deleted: false }] };
+                largest_history: vec![Kept { path: ".assets/旧封面.png".into(), bytes: 96 << 20, versions: 1, deleted: true }, Kept { path: "周报.md".into(), bytes: 2 << 20, versions: 14, deleted: false }],
+                types: Types { known: true, documents: am(1, 8), pictures: am(1610, 540), files: am(287, 115), tables: Amount { bytes: 300 << 10, files: 3 }, internal: Amount { bytes: 40 << 10, files: 66 }, trash: am(2, 602) },
+                history_deleted: am(97, 3), history_internal: Amount { bytes: 12 << 10, files: 9 }, history_age: Ages { d7: 140 << 20, d30: 112 << 20, d90: 20 << 20 },
+                duplicates: Duplicates { groups: 2, files: 5, bytes: 24 << 20 } };
             let old = LibrarySpace { id: "lib-old".into(), name: "Old drafts".into(), deleted: Some(now - 2 * 86_400_000), current: am(3, 214), ..Default::default() };
             let usage = Usage { current: 1900 << 20, history: 148 << 20, quota: 2 << 30 };
+            let file = |path: &str, mb: f64, versions: u64, history: u64| SpaceFile { path: path.into(), size: (mb * 1048576.) as u64, sha: Some("s".into()), time: now - 3 * 86_400_000, versions, history_bytes: history, deleted: false, copies: 1, group: None };
+            let open = fdl_core::remote::cloud::status::SpaceOpen { library: "lib-k1".into(), total: 655,
+                items: vec![file(".assets/9a1c04e2-旅行视频.mov", 210., 1, 0), file(".assets/IMG_2041.HEIC", 18.4, 2, 16 << 20), file(".assets/files/7c21e9/扫描件.pdf", 12.3, 1, 0), file(".assets/6191bdf9-研究地图.png", 4.3, 3, 9 << 20)],
+                users: [(".assets/IMG_2041.HEIC".to_string(), vec!["旅行/京都.md".to_string()]), (".assets/files/7c21e9/扫描件.pdf".to_string(), vec!["合同.xml".to_string()]), (".assets/6191bdf9-研究地图.png".to_string(), vec!["研究地图.xml".to_string(), "周报.md".to_string()])].into(),
+                ..Default::default() };
+            let unused = [("lib-k1".to_string(), ("k1".to_string(), vec![("旧封面.png".to_string(), 6 << 20), ("截图 3.png".to_string(), 2 << 20)]))].into();
             CloudStatus { account, usage: Some(usage), folders: vec![folder("k1", "Quiet.md", SyncState::Attention(Reason::QuotaFull), true)], elsewhere: vec![],
-                space: Some(SpaceView { space: Some(Space { usage, libraries: vec![notes], deleted: vec![old] }), busy: None }), ..Default::default() }
+                space: Some(SpaceView { space: Some(Space { usage, libraries: vec![notes], deleted: vec![old] }), open: Some(open), unused, ..Default::default() }), ..Default::default() }
         }
         _ => CloudStatus { account, usage, folders: vec![
             folder("k1", "Quiet.md", SyncState::Synced { at: now - 120_000 }, true),

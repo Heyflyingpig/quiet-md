@@ -467,7 +467,7 @@ pub fn account_action(home: Home, http: Arc<dyn Http + Send + Sync>, token: Stri
         match f(&api) {
             Ok(Some(e)) => { let _ = tx.send(e); }
             Ok(None) => {}
-            Err(e) => { log(&format!("cloud: {name}: {e}")); let _ = tx.send(Event::Failed(e.to_string())); }
+            Err(e) => { log(&format!("cloud: {name}: {e}")); let _ = tx.send(Event::Failed(super::ui::error_text(&e))); }
         }
     });
 }
@@ -480,7 +480,7 @@ pub fn space_action(home: Home, http: Arc<dyn Http + Send + Sync>, token: String
         api.token = Some(token);
         match f(&api) {
             Ok(s) => { let _ = tx.send(Event::Space(s)); }
-            Err(e) => { log(&format!("cloud: {name}: {e}")); let _ = tx.send(Event::Failed(e.to_string())); if let Ok(s) = api.space() { let _ = tx.send(Event::Space(s)); } return }
+            Err(e) => { log(&format!("cloud: {name}: {e}")); let _ = tx.send(Event::Failed(super::ui::error_text(&e))); if let Ok(s) = api.space() { let _ = tx.send(Event::Space(s)); } return }
         }
         for wait in [4, 15, 45] {
             std::thread::sleep(Duration::from_secs(wait));

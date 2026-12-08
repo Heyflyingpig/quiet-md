@@ -465,8 +465,7 @@ impl Workspace {
             Confirm::Purge(id) => self.purge_doc(&id, cx),
             Confirm::EmptyTrash => self.empty_trash(cx),
             Confirm::EmptyTrashOf(key, _, _) => self.empty_trash_of(&key, cx),
-            Confirm::ClearHistory(lib, _, _) => crate::cloud::Cloud::clear_history(&lib, cx),
-            Confirm::PurgeLibrary(lib, _) => crate::cloud::Cloud::purge_library(&lib, cx),
+            Confirm::Space(a) => a.run(cx),
             Confirm::RemoveUnused(root, files) => self.remove_unused_assets(root, files, cx),
             Confirm::Refs { show, no_ask } => {
                 if no_ask {
@@ -596,18 +595,7 @@ impl Workspace {
                 crate::settings::tr("清空", "Empty"),
                 true,
             ),
-            Confirm::ClearHistory(_, name, bytes) => (
-                crate::localized_format!("清除「{}」的历史版本？", "Clear the version history of “{}”?", name),
-                crate::localized_format!("云端会只保留这个文件夹现在的文件，旧版本和删掉的文件（{}）会立即删除，无法找回；各设备上的文件不受影响。", "The cloud keeps only the folder’s files as they are now; older versions and deleted files ({}) are removed at once and can’t be restored. Files on your devices are not affected.", crate::cloud::ui::size(*bytes)),
-                crate::settings::tr("清除历史版本", "Clear History"),
-                true,
-            ),
-            Confirm::PurgeLibrary(_, name) => (
-                crate::localized_format!("永久删除「{}」？", "Delete “{}” permanently?", name),
-                crate::settings::tr("云端的这个文件夹和它的历史版本会立即删除，无法找回；各设备上已有的文件不受影响。", "This folder and its version history are deleted from the cloud at once and can’t be restored. Files already on your devices are not affected.").to_string(),
-                crate::settings::tr("永久删除", "Delete Permanently"),
-                true,
-            ),
+            Confirm::Space(a) => { let (t, b, ok, danger) = a.text(); (t, b, ok, danger) }
             Confirm::Purge(_) => (crate::settings::text("确认彻底删除？").to_string(), crate::settings::text("彻底删除后，该页面及其子页面将无法恢复").to_string(), crate::settings::text("删除"), true),
             Confirm::RemoveUnused(_, files) => (
                 crate::settings::text("清理未使用资源").to_string(),
@@ -765,7 +753,7 @@ impl Workspace {
             .on_action(cx.listener(move |w, _: &ConfirmOk, window, cx| if crate::design::focus::on_button(window) { cx.propagate() } else if danger { w.dismiss_confirm(cx) } else { w.confirm_ok(window, cx) }))
             .on_action(cx.listener(|w, _: &ConfirmCancel, _, cx| w.dismiss_confirm(cx)))
             .w(px({
-                let w: f32 = if matches!(c, Confirm::SaveFailed | Confirm::Migrate(_) | Confirm::ClearBrowser(_)) { 520. } else { 400. };
+                let w: f32 = if matches!(c, Confirm::SaveFailed | Confirm::Migrate(_) | Confirm::ClearBrowser(_) | Confirm::Space(crate::cloud::ui::space::Ask::Join { .. })) { 520. } else { 400. };
                 // A phone keeps 16pt clear on each side.
                 let vw = f32::from(window.viewport_size().width);
                 if theme::compact(vw) { w.min(vw - 32.) } else { w }
@@ -800,6 +788,11 @@ impl Workspace {
                         if matches!(w.confirm, Some(Confirm::Migrate(_))) { crate::settings::migrate_later(); }
                         w.dismiss_confirm(cx);
                     })))
+                    .when_some(match c { Confirm::Space(a) => a.alt(), _ => None }, |d, (label, run)| d.child(Button::outline("confirm-alt").label(label).relative().children(crate::devtools::anchor_probe("confirm-alt")).on_click(cx.listener(move |w, _, _, cx| {
+                        w.confirm = None;
+                        run(cx);
+                        cx.notify();
+                    }))))
                     .when(matches!(c, Confirm::ClearBrowser(_)), |d| {
                         d.child(Button::outline("confirm-download").label(crate::settings::tr("下载这些文件", "Download these files")).on_click(cx.listener(|_, _, _, cx| crate::cloud::Cloud::export_unsynced(cx))))
                         .child(Button::destructive("confirm-clear").label(crate::settings::tr("清除", "Clear")).on_click(cx.listener(|w, _, _, cx| {

@@ -301,6 +301,94 @@ pub struct LibrarySpace {
     pub largest: Vec<Sized>,
     #[serde(default)]
     pub largest_history: Vec<Kept>,
+    /// Current files as people sort them (docs/design/cloud-space.md); a service before 2026-12-09 leaves them out.
+    #[serde(default)]
+    pub types: Types,
+    /// What only the history of files no longer there holds.
+    #[serde(default)]
+    pub history_deleted: Amount,
+    /// What only the history of `.quiet/`'s own files holds (索引和设置).
+    #[serde(default)]
+    pub history_internal: Amount,
+    /// About what clearing the history older than 7, 30, 90 days frees.
+    #[serde(default)]
+    pub history_age: Ages,
+    /// Current files sharing contents: groups, files, and the bytes of the copies past the first (the cloud keeps one).
+    #[serde(default)]
+    pub duplicates: Duplicates,
+}
+
+/// Current files by type: documents (boards too), pictures, other attachments, 数据表, `.quiet/`'s own, the 回收站.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Types {
+    /// Whether the service sent them (2026-12-09 on): an older one leaves `types` out, and with it the lists,
+    /// the duplicates and clearing by time or file (`unsupported`); the page keeps to what it had then.
+    #[serde(default = "sent")] pub known: bool,
+    #[serde(default)] pub documents: Amount, #[serde(default)] pub pictures: Amount, #[serde(default)] pub files: Amount,
+    #[serde(default)] pub tables: Amount, #[serde(default)] pub internal: Amount, #[serde(default)] pub trash: Amount,
+}
+
+fn sent() -> bool { true }
+
+/// A route the service doesn't have yet (one before 2026-12-09, a self-hosted one not updated, an app ahead of
+/// its service): what asked it isn't offered, not said as an error.
+pub fn unsupported(e: &Error) -> bool { matches!(e, Error::NotFound(m) if m.starts_with("no route")) }
+
+/// Bytes freed by clearing the history older than 7, 30 and 90 days.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ages { #[serde(default)] pub d7: u64, #[serde(default)] pub d30: u64, #[serde(default)] pub d90: u64 }
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Duplicates { #[serde(default)] pub groups: u64, #[serde(default)] pub files: u64, #[serde(default)] pub bytes: u64 }
+
+/// What `GET /v1/libraries/:id/space/files` lists.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpaceList { #[default] Files, History, Duplicates }
+/// The type a list keeps to (None: all).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpaceType { Documents, Pictures, Files, Tables }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpaceSort { #[default] Size, Name, Time, Versions }
+
+impl SpaceList { pub fn key(self) -> &'static str { match self { Self::Files => "files", Self::History => "history", Self::Duplicates => "duplicates" } } }
+impl SpaceType { pub fn key(self) -> &'static str { match self { Self::Documents => "documents", Self::Pictures => "pictures", Self::Files => "files", Self::Tables => "tables" } } }
+impl SpaceSort { pub fn key(self) -> &'static str { match self { Self::Size => "size", Self::Name => "name", Self::Time => "time", Self::Versions => "versions" } } }
+
+/// A row of a folder's list: its current size (history: the latest version's), when it last changed, the older
+/// versions kept and what only they hold, whether it is gone, how many current files share its contents, and
+/// (duplicates) the group it is in.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpaceFile {
+    pub path: String,
+    #[serde(default)] pub size: u64,
+    #[serde(default)] pub sha: Option<String>,
+    #[serde(default)] pub time: u64,
+    #[serde(default)] pub versions: u64,
+    #[serde(default)] pub history_bytes: u64,
+    #[serde(default)] pub deleted: bool,
+    #[serde(default)] pub copies: u64,
+    #[serde(default)] pub group: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpaceFiles { pub total: u64, pub items: Vec<SpaceFile> }
+
+/// `POST /v1/libraries/:id/history/clear`: nothing clears all of it; `before` (ms) the history older than that;
+/// `paths` those files' older versions, `deleted` every file no longer there, `internal` `.quiet/`'s own.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClearHistory {
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub before: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")] pub paths: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub deleted: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub internal: bool,
+}
+
+impl ClearHistory {
+    /// Everything (an empty body), as older services understand it too.
+    pub fn all(&self) -> bool { self.before.is_none() && self.paths.is_empty() && !self.deleted && !self.internal }
 }
 
 /// Current files by kind: documents, what asset folders hold, Quiet's 回收站 (`.quiet/trash/`), the rest of `.quiet/`.

@@ -479,6 +479,8 @@ Quiet shows the change within a few seconds. --dry-run checks, writes nothing.
 quiet sync devices [--json] | devices sign-out ID
 quiet sync on FOLDER [--join LIBRARY] | off FOLDER | now [FOLDER] [--merge]
 quiet sync list-remote | clone LIBRARY DEST | history DOC | restore DOC VERSION | export DEST
+quiet sync space [LIBRARY [--history | --duplicates] [--type T] [--sort S] [--limit N] [--offset N]] [--json]
+quiet sync space clear LIBRARY [--older-than 30d | --deleted | --internal | --path P…] | remove LIBRARY | purge LIBRARY
 
 Quiet's cloud sync. This computer's CLI and app are one device: one sign-in
 (kept in the system keychain), one set of synced folders. `login` opens the
@@ -497,6 +499,15 @@ cloud's libraries, `clone` downloads one into a new or empty DEST and adds it
 to Quiet's folders. `history` lists a document's cloud versions (DOC as
 FOLDER/path or a path on disk), `restore` puts one back (its number or
 commit) as a new edit. `export` downloads every library into DEST.
+`space` shows the account's cloud space, each library's share by type, its
+version history and what clearing would free; `space LIBRARY` lists its
+largest files (--history: what older versions hold, --duplicates: files with
+the same contents, stored once; --type pictures|attachments|documents|tables,
+--sort size|name|time|versions). `space clear` clears a library's version
+history: all of it, or only older than a time, deleted files', Quiet's own
+(--internal) or some files' (--path, repeatable). `space remove` deletes a
+library no folder here syncs with from the cloud (30 days to bring it back);
+`space purge` deletes a removed one for good.
 `check` says which proxy sync goes through and whether Quiet's server and
 Google's sign-in can be reached. The proxy is HTTPS_PROXY or ALL_PROXY when
 set, else the system's (Windows's and macOS's proxy settings, an automatic

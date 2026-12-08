@@ -5,7 +5,7 @@
 use super::Provider;
 use super::runtime::{self, Event, Runtime};
 use super::{Cloud, Keep};
-use fdl_core::remote::cloud::api::FileVersion;
+use fdl_core::remote::cloud::api::{self, FileVersion};
 use fdl_core::remote::cloud::conflict::{self, Conflict, Pick};
 use fdl_core::remote::cloud::local::{self, Home, Link};
 use fdl_core::remote::cloud::status::*;
@@ -84,7 +84,12 @@ fn apply(e: Event, cx: &mut App) {
         Event::Space(s) => {
             rt.usage = Some(s.usage);
             rt.deleted.retain(|d| s.deleted.iter().any(|x| x.id == d.library.id));
-            rt.space = Some(SpaceView { space: Some(s), busy: None });
+            let was = rt.space.take().unwrap_or_default();
+            // The open list follows what was let go of (its rows, and whether it is still there).
+            let reopen = was.open.as_ref().filter(|o| !o.unsupported && s.libraries.iter().any(|l| l.id == o.library && l.types.known)).map(|o| (o.library.clone(), o.list, o.kind, o.sort, o.all));
+            let open = was.open.filter(|o| s.libraries.iter().any(|l| l.id == o.library));
+            rt.space = Some(SpaceView { space: Some(s), busy: None, open, unused: was.unused });
+            if let Some((lib, list, kind, sort, all)) = reopen { space_list(&lib, list, kind, sort, all, cx) }
         }
         Event::ExportLink(Ok(url)) => {
             if crate::devtools::scripted() { eprintln!("devtools: open {url}") } else { cx.open_url(&url) }
@@ -136,8 +141,14 @@ fn apply(e: Event, cx: &mut App) {
     }
 }
 
-/// A toast in the first window.
+/// A toast in the first window; the same words again within a minute are not shown twice (a list asked again
+/// as the space refreshes, a retry).
 fn toast(cx: &mut App, tone: crate::design::ToastTone, m: String) {
+    static LAST: std::sync::Mutex<Option<(String, std::time::Instant)>> = std::sync::Mutex::new(None);
+    if let Ok(mut last) = LAST.lock() {
+        if last.as_ref().is_some_and(|(t, at)| *t == m && at.elapsed() < std::time::Duration::from_secs(60)) { return }
+        *last = Some((m.clone(), std::time::Instant::now()));
+    }
     if let Some(w) = cx.windows().into_iter().find(|w| w.downcast::<crate::app::Workspace>().is_some()) {
         crate::design::toast::show(w, crate::design::Toast::new(tone, m), cx);
     }
@@ -468,6 +479,122 @@ pub fn clear_history(library: &str, cx: &mut App) {
     rt.space.get_or_insert_default().busy = Some(id.clone());
     runtime::space_action(rt.home.clone(), rt.http.clone(), token, rt.events.clone(), "cloud-clear-history", move |api| api.clear_history(&id));
     changed(cx)
+}
+
+/// 清除历史版本 by time or by file (`what`); then the space again as the collection frees it.
+pub fn clear_space(library: &str, what: api::ClearHistory, cx: &mut App) {
+    let Some(rt) = the(cx) else { return };
+    let Some(token) = rt.token.clone() else { return };
+    let id = library.to_string();
+    rt.space.get_or_insert_default().busy = Some(id.clone());
+    runtime::space_action(rt.home.clone(), rt.http.clone(), token, rt.events.clone(), "cloud-clear-history", move |api| api.clear(&id, &what));
+    changed(cx)
+}
+
+/// How many rows a list shows before 查看全部, and asks at a time after.
+pub const FIRST_ROWS: u64 = 8;
+pub const PAGE_ROWS: u64 = 50;
+
+/// 云端空间's list of one folder: `list` of `kind`, in `sort` order; `all` once 查看全部 was asked (then
+/// another page of it each time, the same query asked again keeping what was there). For a folder on this
+/// device, the documents that use each listed file and which of them are here follow, read off the main thread.
+pub fn space_list(library: &str, list: api::SpaceList, kind: Option<api::SpaceType>, sort: api::SpaceSort, all: bool, cx: &mut App) {
+    let Some(rt) = the(cx) else { return };
+    let Some(token) = rt.token.clone() else { return };
+    let v = rt.space.get_or_insert_default();
+    let same = v.open.as_ref().is_some_and(|o| o.library == library && o.list == list && o.kind == kind && o.sort == sort);
+    // the same list asked again: another page of it when every row is wanted; else from the top
+    let offset = if same && all && v.open.as_ref().is_some_and(|o| o.all) { v.open.as_ref().map_or(0, |o| o.items.len() as u64) } else { 0 };
+    let limit = if all { PAGE_ROWS } else { FIRST_ROWS };
+    let root = rt.home.load().folders.iter().find(|l| l.library == library).map(|l| l.path.clone());
+    let keep = if same && offset > 0 { v.open.take() } else { None };
+    v.open = Some(SpaceOpen { library: library.into(), list, kind, sort, all, loading: true, root: root.as_ref().map(|p| p.display().to_string()), ..keep.unwrap_or_default() });
+    let (home, http, lib, which) = (rt.home.clone(), rt.http.clone(), library.to_string(), library.to_string());
+    changed(cx);
+    cx.spawn(async move |cx| {
+        let got = cx.background_spawn(async move {
+            let mut api = home.api(http, local::platform());
+            api.token = Some(token);
+            let page = api.space_files(&lib, list, kind, sort, offset, limit)?;
+            // which documents use them, and which are here: read where the folder is
+            let (users, here) = match &root {
+                Some(r) => {
+                    let paths: Vec<String> = page.items.iter().map(|i| i.path.clone()).collect();
+                    let here = paths.iter().filter(|p| r.join(p).is_file()).cloned().collect::<std::collections::BTreeSet<_>>();
+                    let users = if list == api::SpaceList::History { Default::default() } else { fdl_core::asset_users::asset_users(r, &paths) };
+                    (users, here)
+                }
+                None => Default::default(),
+            };
+            Ok::<_, Error>((page, users, here))
+        }).await;
+        cx.update(|cx| {
+            let Some(rt) = the(cx) else { return };
+            // answered for the list still open, not one closed or changed meanwhile
+            let Some(o) = rt.space.as_mut().and_then(|v| v.open.as_mut()).filter(|o| o.library == which && o.list == list && o.kind == kind && o.sort == sort) else { return };
+            match got {
+                Ok((page, users, here)) => {
+                    if offset == 0 { o.items.clear(); o.users.clear(); o.here.clear(); }
+                    o.items.extend(page.items);
+                    o.total = page.total;
+                    o.users.extend(users);
+                    o.here.extend(here);
+                    o.loading = false;
+                }
+                // a service without the lists: the folder says so, once, not as an error
+                Err(e) if api::unsupported(&e) => { o.loading = false; o.unsupported = true; crate::logging::write(&format!("cloud: space list: {e}")); }
+                Err(e) => { o.loading = false; crate::logging::write(&format!("cloud: space list: {e}")); toast(cx, crate::design::ToastTone::Error, super::ui::error_text(&e)); }
+            }
+            changed(cx);
+        });
+    }).detach();
+}
+
+/// The open list closed.
+pub fn close_space_list(cx: &mut App) {
+    let Some(rt) = the(cx) else { return };
+    if let Some(v) = rt.space.as_mut() { v.open = None }
+    changed(cx)
+}
+
+/// What this device found unused in folder `key` (its library `library`), for 快速释放.
+pub fn note_unused(library: &str, key: &str, files: Vec<(String, u64)>, cx: &mut App) {
+    let Some(rt) = the(cx) else { return };
+    let v = rt.space.get_or_insert_default();
+    if files.is_empty() { v.unused.remove(library); } else { v.unused.insert(library.into(), (key.into(), files)); }
+    changed(cx)
+}
+
+/// 从云端删除 a folder of the account that isn't on this device: restorable for 30 days.
+pub fn remove_library(library: &str, cx: &mut App) {
+    let Some(rt) = the(cx) else { return };
+    let Some(token) = rt.token.clone() else { return };
+    let id = library.to_string();
+    rt.libraries.retain(|l| l.id != id);
+    rt.space.get_or_insert_default().busy = Some(id.clone());
+    runtime::space_action(rt.home.clone(), rt.http.clone(), token, rt.events.clone(), "cloud-remove", move |api| { api.remove(&id)?; api.space() });
+    rt.refresh_account(true);
+    changed(cx)
+}
+
+/// A file deleted from a folder here, brought back from its last version in the cloud to where it was;
+/// it syncs up again. Never over a file that is there.
+pub fn restore_file(library: &str, path: &str, cx: &mut App) -> Task<anyhow::Result<()>> {
+    let key = the(cx).and_then(|rt| rt.home.load().folders.iter().find(|l| l.library == library).map(|l| (l.key.clone(), l.path.clone())));
+    let Some((key, root)) = key else { return Task::ready(Err(anyhow::anyhow!("this folder isn't on this device"))) };
+    let versions = history(&key, path, cx);
+    let (path, k) = (path.to_string(), key.clone());
+    cx.spawn(async move |cx| {
+        let v = versions.await?;
+        let last = v.into_iter().find(|v| v.sha.is_some()).ok_or_else(|| anyhow::anyhow!("no version of {path} is kept"))?;
+        let bytes = cx.update(|cx| version_at(&k, &last.commit, &path, cx)).await?;
+        let to = root.join(&path);
+        if to.exists() { anyhow::bail!("{path} is there already") }
+        if let Some(d) = to.parent() { std::fs::create_dir_all(d)? }
+        std::fs::write(&to, bytes)?;
+        cx.update(|cx| sync_now(Some(&k), cx));
+        Ok(())
+    })
 }
 
 /// 永久删除 a folder removed from the cloud, not waiting for its 30 days.

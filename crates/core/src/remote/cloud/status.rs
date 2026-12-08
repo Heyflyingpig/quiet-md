@@ -47,6 +47,45 @@ pub struct SpaceView {
     pub space: Option<super::api::Space>,
     #[serde(default)]
     pub busy: Option<String>,
+    /// The folder whose list is open, and what it shows (docs/design/cloud-space.md).
+    #[serde(default)]
+    pub open: Option<SpaceOpen>,
+    /// What this device found unused in each of its folders (检查未使用资源): library id → the folder's key and the
+    /// files (named as in its asset folder) with their sizes. Not on the web.
+    #[serde(default)]
+    pub unused: std::collections::BTreeMap<String, (String, Vec<(String, u64)>)>,
+}
+
+/// One folder's list in 云端空间: which, of what kind and in what order; the rows asked so far and how many
+/// there are; whether every row is wanted (查看全部) or the first few; and, for a folder on this device, which
+/// documents use each listed file (path → their paths) and where the folder is (pictures show from there).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpaceOpen {
+    pub library: String,
+    #[serde(default)]
+    pub list: super::api::SpaceList,
+    #[serde(default)]
+    pub kind: Option<super::api::SpaceType>,
+    #[serde(default)]
+    pub sort: super::api::SpaceSort,
+    #[serde(default)]
+    pub items: Vec<super::api::SpaceFile>,
+    #[serde(default)]
+    pub total: u64,
+    #[serde(default)]
+    pub loading: bool,
+    #[serde(default)]
+    pub all: bool,
+    #[serde(default)]
+    pub users: std::collections::BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    pub root: Option<String>,
+    /// The listed files this device has (their paths).
+    #[serde(default)]
+    pub here: std::collections::BTreeSet<String>,
+    /// The service has no lists yet ([`super::api::unsupported`]): the folder says so instead.
+    #[serde(default)]
+    pub unsupported: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

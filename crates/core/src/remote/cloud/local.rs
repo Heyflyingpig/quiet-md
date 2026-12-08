@@ -350,7 +350,19 @@ impl Api {
     /// Where the account's space goes, by folder (管理空间).
     pub fn space(&self) -> Result<api::Space> { self.call("GET", "/v1/me/space", None) }
     /// 清除历史版本: only the folder's current files stay; the space is freed within minutes.
-    pub fn clear_history(&self, id: &str) -> Result<api::Space> { self.call("POST", &format!("/v1/libraries/{id}/history/clear"), None) }
+    pub fn clear_history(&self, id: &str) -> Result<api::Space> { self.clear(id, &api::ClearHistory::default()) }
+    /// 清除历史版本 by time or by file ([`api::ClearHistory`]); the space as it is then.
+    /// A service before these (no `types` in its space) would read any of them as clearing it all: refused here.
+    pub fn clear(&self, id: &str, what: &api::ClearHistory) -> Result<api::Space> {
+        if !what.all() && !self.space()?.libraries.iter().any(|l| l.id == id && l.types.known) {
+            return Err(Error::NotFound(format!("no route POST /v1/libraries/{id}/history/clear with a body")))
+        }
+        self.call("POST", &format!("/v1/libraries/{id}/history/clear"), (!what.all()).then(|| serde_json::to_value(what).expect("encodes")))
+    }
+    /// 云端空间's list of one folder: `list` of `kind` (None: all), sorted, `limit` from `offset`.
+    pub fn space_files(&self, id: &str, list: api::SpaceList, kind: Option<api::SpaceType>, sort: api::SpaceSort, offset: u64, limit: u64) -> Result<api::SpaceFiles> {
+        self.call("GET", &format!("/v1/libraries/{id}/space/files?view={}&type={}&sort={}&offset={offset}&limit={limit}", list.key(), kind.map_or("all", |k| k.key()), sort.key()), None)
+    }
     /// 永久删除 a folder removed from the cloud, not waiting for its 30 days.
     pub fn purge(&self, id: &str) -> Result<api::Space> { self.call("POST", &format!("/v1/libraries/{id}/purge"), None) }
     /// Starts an export of every folder (with every older version when `history`); one at a time.
@@ -773,7 +785,8 @@ pub fn retry_at(e: &Error, failures: u32) -> Option<u64> {
 // ------------------------------------------------------------ turning sync on and off
 
 /// Links folder `key` at `path` with `join` (an existing library, chosen by
-/// the person), else the library it synced with before sync was turned off
+/// the person; prefixed `+`, what both have put together at once, not asked again; `Some("")`, a new library
+/// named `name`, chosen too), else the library it synced with before sync was turned off
 /// for it (if that is still in the cloud: put together with what the folder
 /// has now), else — the folder empty — the cloud folder named `name` that
 /// nothing here syncs with, else a new library named `name`.
@@ -791,7 +804,11 @@ pub fn turn_on(home: &Home, api: &Api, key: &str, path: &Path, name: &str, join:
     let last = State::load(&home.state_dir(key)).ok().map(|s| s.repo).filter(|r| !r.is_empty());
     let last = last.and_then(|r| libraries.iter().find(|l| l.id == r)).filter(free);
     let (library, merge) = match (join, c.former.get(key)) {
-        (Some(id), _) => (libraries.iter().find(|l| l.id == id || l.name == id).ok_or_else(|| Error::NotFound(format!("no library {id}")))?.id.clone(), false),
+        (Some(""), _) => (api.create(name)?.id, false),
+        (Some(id), _) => {
+            let (id, merge) = id.strip_prefix('+').map_or((id, false), |i| (i, true));
+            (libraries.iter().find(|l| l.id == id || l.name == id).ok_or_else(|| Error::NotFound(format!("no library {id}")))?.id.clone(), merge)
+        }
         (None, Some(id)) if libraries.iter().any(|l| &l.id == id) => (id.clone(), true),
         (None, _) if let Some(l) = last => (l.id.clone(), true),
         (None, _) => match libraries.iter().find(|l| l.name == name && free(l)) {
