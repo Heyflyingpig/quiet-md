@@ -130,8 +130,9 @@ async function gc(a: Account, user: string, s: any): Promise<Step> {
       for (let k = 0; k < 5; k++) {
         // Nothing else runs on this object meanwhile, so an upload can't revive an object being removed.
         const n = await a.exclusive(async () => {
-          const rows = a.sql.exec("SELECT sha, kind, size, created FROM objects WHERE (epoch IS NULL OR epoch != ?) AND (created < ? OR (epoch IS NOT NULL AND created < ?)) LIMIT 1000", s.epoch, cutoff, released).toArray();
-          const keys = rows.filter((r) => r.kind === "blob").map((r) => blobKey(user, r.sha as string));
+          const rows = a.sql.exec("SELECT sha, kind, size, created, bytes IS NULL AS r2 FROM objects WHERE (epoch IS NULL OR epoch != ?) AND (created < ? OR (epoch IS NOT NULL AND created < ?)) LIMIT 1000", s.epoch, cutoff, released).toArray();
+          // A small blob kept in the account has nothing in R2.
+          const keys = rows.filter((r) => r.kind === "blob" && r.r2).map((r) => blobKey(user, r.sha as string));
           if (keys.length) { try { await env.OBJECTS.delete(keys); } catch (e) { console.error(e); return -1; } }
           for (let i = 0; i < rows.length; i += 90) {
             const part = rows.slice(i, i + 90).map((r) => r.sha as string);
@@ -432,6 +433,13 @@ async function exportStep(a: Account, user: string, s: any): Promise<Step> {
 /** Up to `want` bytes of a file from `off`; less at a chunk's end. */
 async function readRange(a: Account, user: string, f: { sha: string; size: number; chunks: string | null }, off: number, want: number): Promise<Uint8Array> {
   let key = blobKey(user, f.sha), at = off, len = want;
+  // A small file kept in the account.
+  const held = f.chunks ? null : a.small(f.sha, "blob");
+  if (held) {
+    const data = held.subarray(off, off + want);
+    if (!data.length) throw new ExportFailed(`${f.sha} is shorter than its tree says`);
+    return data;
+  }
   if (f.chunks) {
     const b = a.small(f.chunks, "chunks");
     if (!b) throw new ExportFailed(`chunk list ${f.chunks} isn't stored`);

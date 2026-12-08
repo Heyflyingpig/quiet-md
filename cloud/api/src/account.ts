@@ -35,6 +35,12 @@ export const GRACE = 7 * DAY;
 /** A commit taking this much away has the split between current files and history worked out again soon. */
 export const BIG_REMOVAL = 8 * 1024 * 1024;
 
+/**
+ * Blobs up to this size (most notes) are kept in the account's SQLite rather than R2: a row
+ * written instead of an R2 write, and no R2 read to send them (docs/design/history-and-sync.md §1.3).
+ */
+export const INLINE_BLOB = 64 * 1024;
+
 export class Account extends DurableObject<Env> {
   sql: SqlStorage;
   /** Set once the account's storage was wiped (deletion): nothing more happens here. */
@@ -49,7 +55,7 @@ export class Account extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS objects (
         sha TEXT PRIMARY KEY, kind TEXT NOT NULL, size INTEGER NOT NULL,
         state INTEGER NOT NULL,          -- 0 being uploaded, 1 stored
-        bytes BLOB,                      -- trees, commits and chunk lists
+        bytes BLOB,                      -- trees, commits, chunk lists, and blobs up to INLINE_BLOB (the rest are in R2)
         created INTEGER NOT NULL);       -- written, or last confirmed present to a client
       CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v);
       CREATE TABLE IF NOT EXISTS jobs (name TEXT PRIMARY KEY, due INTEGER NOT NULL, state TEXT NOT NULL);`);
@@ -129,6 +135,7 @@ export class Account extends DurableObject<Env> {
    * caller must now put in R2 and confirm with `storedMany`.
    */
   accept(objs: { sha: string; kind: Kind; size: number; bytes?: ArrayBuffer }[]): { ok: boolean; put: string[] } {
+    // A small blob comes with its bytes (`inlined`): kept here, not in R2.
     const have = new Map<string, number>();
     for (let i = 0; i < objs.length; i += 90) {
       const part = objs.slice(i, i + 90).map((o) => o.sha);
@@ -139,12 +146,14 @@ export class Account extends DurableObject<Env> {
     if (adding && this.used() + adding > this.quota()) return { ok: false, put: [] };
     const t = Date.now();
     for (const o of fresh) {
-      if (o.kind === "blob") this.sql.exec("INSERT INTO objects (sha, kind, size, state, created) VALUES (?, 'blob', ?, 0, ?)", o.sha, o.size, t);
+      if (o.kind === "blob" && !o.bytes) this.sql.exec("INSERT INTO objects (sha, kind, size, state, created) VALUES (?, 'blob', ?, 0, ?)", o.sha, o.size, t);
       else this.sql.exec("INSERT INTO objects (sha, kind, size, state, bytes, created) VALUES (?, ?, ?, 1, ?, ?)", o.sha, o.kind, o.size, o.bytes!, t);
     }
+    // A small blob reserved before but never confirmed (an upload cut short) is kept here now.
+    for (const o of objs) if (o.kind === "blob" && o.bytes && have.get(o.sha) === 0) this.sql.exec("UPDATE objects SET state = 1, bytes = ? WHERE sha = ?", o.bytes, o.sha);
     this.touch([...have.keys()]);
-    // Blobs reserved before but never confirmed (an upload cut short) are put again.
-    return { ok: true, put: objs.filter((o) => o.kind === "blob" && have.get(o.sha) !== 1).map((o) => o.sha) };
+    // Blobs for R2 reserved before but never confirmed are put again.
+    return { ok: true, put: objs.filter((o) => o.kind === "blob" && !o.bytes && have.get(o.sha) !== 1).map((o) => o.sha) };
   }
 
   storedMany(shas: string[]) { for (const s of shas) this.stored(s); }
@@ -171,7 +180,7 @@ export class Account extends DurableObject<Env> {
   }
 
   small(sha: string, kind: Kind): Uint8Array | null {
-    const r = this.sql.exec("SELECT bytes FROM objects WHERE sha = ? AND kind = ? AND state = 1", sha, kind).toArray()[0];
+    const r = this.sql.exec("SELECT bytes FROM objects WHERE sha = ? AND kind = ? AND state = 1 AND bytes IS NOT NULL", sha, kind).toArray()[0];
     return r ? new Uint8Array(r.bytes as ArrayBuffer) : null;
   }
 
