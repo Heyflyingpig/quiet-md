@@ -126,7 +126,7 @@ impl Workspace {
                     Ok(r) if r.writes.is_empty() => w.show_toast_kind(ToastKind::Info, crate::settings::tr("文件已经是撤回后的样子", "The files already read as they did before"), cx),
                     Ok(_) => {
                         w.close_history(cx);
-                        let msg = if round { crate::localized_format!("已撤回{}的这一轮", "Undid {}’s round", crate::history::spaced(&who)) } else { crate::settings::tr("已撤回这次改动", "Undid this change").to_string() };
+                        let msg = if round { crate::localized_format!("已撤回{}的这一轮", "Undid {}’s round", crate::history::spaced(who.split(" · ").next().unwrap_or(&who))) } else { crate::settings::tr("已撤回这次改动", "Undid this change").to_string() };
                         w.show_toast_kind(ToastKind::Success, &msg, cx);
                     }
                 }
