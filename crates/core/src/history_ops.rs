@@ -74,10 +74,10 @@ fn named(c: &Commit, mine: impl Fn(&[String]) -> bool) -> String {
 pub fn batches(c: &Commit) -> Vec<(String, String, Vec<String>)> { crate::writers::parse(&c.message).into_iter().filter(|l| !l.1.is_empty()).collect() }
 
 /// A history opened on a folder (`root`, where its files are now).
-pub struct Hist { pub src: Box<dyn Past>, pub root: PathBuf, pub commits: Vec<Commit> }
+pub struct Hist { pub src: Box<dyn Past + Send + Sync>, pub root: PathBuf, pub commits: Vec<Commit> }
 
 impl Hist {
-    pub fn open(src: Box<dyn Past>, root: PathBuf) -> Result<Hist> {
+    pub fn open(src: Box<dyn Past + Send + Sync>, root: PathBuf) -> Result<Hist> {
         let commits = src.commits()?;
         if commits.is_empty() { return Err(problem("no_history", "no history yet", None)) }
         Ok(Hist { src, root, commits })

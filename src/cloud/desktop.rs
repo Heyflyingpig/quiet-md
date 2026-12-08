@@ -809,6 +809,18 @@ pub fn version_at(key: &str, commit: &str, path: &str, cx: &mut App) -> Task<any
     })
 }
 
+/// Folder `key`'s history (its cloud history while history-and-sync.md §5 isn't there), for the 版本历史 drawer.
+pub fn folder_history(key: &str, root: PathBuf, cx: &mut App) -> Task<anyhow::Result<fdl_core::history_ops::Hist>> {
+    let r = run_for(key, cx);
+    cx.background_spawn(async move {
+        let (ctx, lib) = r?;
+        let mut api = ctx.home.api(ctx.http.clone(), local::platform());
+        api.token = Some(ctx.token.clone());
+        let src = fdl_core::remote::cloud::history::CloudHistory::new(&ctx.run(), api, &lib, Some(root.clone()));
+        fdl_core::history_ops::Hist::open(Box::new(src), root)
+    })
+}
+
 fn ctx_remote(ctx: &runtime::Ctx, lib: &str) -> fdl_core::remote::cloud::QuietCloud {
     let s = fdl_core::remote::cloud::Session { base: ctx.home.base.clone(), token: ctx.token.clone(), device_id: ctx.device.id.clone(), device_name: ctx.device.name.clone(), app: local::app_header(local::platform()) };
     fdl_core::remote::cloud::QuietCloud::new(ctx.http.clone(), s, lib).with_cache(ctx.home.objects(&ctx.user))

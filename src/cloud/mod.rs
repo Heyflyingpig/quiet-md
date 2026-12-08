@@ -290,6 +290,14 @@ impl Cloud {
         cx.background_spawn(async { Ok(vec![]) })
     }
     /// A version's contents, for previewing.
+    /// Folder `key`'s history (at `root` on disk); the desktop only for now.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn folder_history(key: &str, root: PathBuf, cx: &mut App) -> Task<anyhow::Result<fdl_core::history_ops::Hist>> {
+        if !cx.global::<Cloud>().fake && !cx.global::<Cloud>().off { return backend::folder_history(key, root, cx) }
+        let _ = (key, root);
+        cx.background_spawn(async { Err(anyhow::anyhow!("no history here")) })
+    }
+
     pub fn version(key: &str, sha: &str, cx: &mut App) -> Task<anyhow::Result<Vec<u8>>> {
         if !cx.global::<Cloud>().fake && !cx.global::<Cloud>().off { return backend::version(key, sha, cx) }
         let _ = (key, sha);

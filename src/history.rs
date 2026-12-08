@@ -17,7 +17,16 @@ use fdl_core::model::BlockId;
 use fdl_core::versions::Version;
 use fdl_core::remote::cloud::api::FileVersion;
 use gpui::{prelude::FluentBuilder, *};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+
+/// The folder's history the drawer reads who made each cloud version from, and undoes with (`history_ops`).
+#[cfg(not(target_family = "wasm"))]
+pub type Past = std::sync::Arc<fdl_core::history_ops::Hist>;
+#[cfg(target_family = "wasm")]
+pub type Past = ();
+
+/// 撤回这一轮 / 撤回这次改动 are offered: the desktop, where the folder's history is read here.
+const UNDO: bool = cfg!(not(any(target_family = "wasm", mobile)));
 
 /// The drawer sits inside the note, flush with its right edge.
 pub const DRAWER_W: f32 = 300.;
@@ -39,6 +48,14 @@ pub struct HistoryView {
     /// top-level folder and path there, while it syncs.
     pub cloud: Vec<FileVersion>,
     pub cloud_from: Option<(String, String)>,
+    /// The folder's history, once read: who made each cloud version, and what undoing goes by.
+    pub past: Option<Past>,
+    /// Cloud version's commit → (who, the agent's round it was part of for this file).
+    pub authors: HashMap<String, (String, Option<String>)>,
+    /// Rounds shown version by version.
+    pub expanded: HashSet<String>,
+    /// An undo that met later edits: (the round's, the commit) — 仍然撤回 does it anyway.
+    pub blocked: Option<(bool, String)>,
 }
 
 /// What a cloud version is called in `selected` (local snapshots go by their file name).
@@ -47,6 +64,7 @@ const CLOUD: &str = "cloud:";
 fn cloud_sha(name: &str) -> Option<&str> { name.strip_prefix(CLOUD) }
 
 /// A row of the drawer: a snapshot kept here, or a version in the cloud.
+#[derive(Clone, Copy)]
 enum Row<'a> { Local(&'a Version), Cloud(&'a FileVersion) }
 impl Row<'_> {
     fn ms(&self) -> u64 { match self { Row::Local(v) => v.ms, Row::Cloud(v) => v.time } }
@@ -125,6 +143,10 @@ impl Workspace {
             list_scroll: ScrollHandle::new(),
             cloud: vec![],
             cloud_from: None,
+            past: None,
+            authors: HashMap::new(),
+            expanded: HashSet::new(),
+            blocked: None,
         });
         self.read_cloud_versions(id, window, cx);
         self.doc_menu = false;
@@ -480,7 +502,20 @@ impl Workspace {
         // the snapshots kept here and (not under 已命名) the cloud's versions, newest first
         let mut listed: Vec<Row> = visible.iter().map(Row::Local).chain(h.cloud.iter().filter(|_| !h.named_only).map(Row::Cloud)).collect();
         listed.sort_by_key(|r| std::cmp::Reverse(r.ms()));
+        // An agent's round saved several times in a row: one row, opened to show each.
+        let round = |r: &Row| match r { Row::Cloud(c) => h.authors.get(&c.commit).and_then(|a| a.1.clone()), _ => None };
+        // Its saves together under the newest, snapshots kept here in between or not.
+        let mut seen = HashSet::new();
+        let listed: Vec<Row> = listed.iter().enumerate().flat_map(|(i, r)| match round(r) {
+            None => vec![*r],
+            Some(b) if seen.insert(b.clone()) => listed[i..].iter().filter(|o| round(o).as_ref() == Some(&b)).copied().collect(),
+            Some(_) => vec![],
+        }).collect();
+        let rounds: Vec<Option<String>> = listed.iter().map(round).collect();
+        let run = |i: usize| (i..rounds.len()).take_while(|&j| rounds[j].is_some() && rounds[j] == rounds[i]).count();
         for (i, r) in listed.iter().enumerate() {
+            let member = rounds[i].is_some() && i > 0 && rounds[i - 1] == rounds[i];
+            if member && !rounds[i].as_ref().is_some_and(|b| h.expanded.contains(b)) { continue }
             let key = day_key(r.ms() / 1000);
             if day != Some(key) {
                 day = Some(key);
@@ -494,17 +529,28 @@ impl Workspace {
                 Row::Cloud(c) => {
                     let name = r.name();
                     let on = selected.as_deref() == Some(name.as_str());
+                    let who = h.authors.get(&c.commit).map(|a| writers_named(&a.0)).unwrap_or_else(|| crate::localized_format!("云端 · {}", "Cloud · {}", c.device_name).to_string());
+                    // The newest of a round saved more than once heads it; the rest, opened, sit under it.
+                    let n = if member { 1 } else { run(i) };
+                    let head = rounds[i].clone().filter(|_| n > 1);
+                    let open = head.as_ref().is_some_and(|b| h.expanded.contains(b));
+                    let text = match &head { Some(_) => crate::localized_format!("{}的一轮 · {} 次保存", "{}’s round · {} saves", who.split(" · ").next().unwrap_or(&who), n), None => who };
+                    let toggle = head.clone();
                     rows.push(
-                        div().id(("history-row", i)).flex_none().mx(px(dmenu::PAD)).h(px(36.)).px(px(8.))
+                        div().id(("history-row", i)).flex_none().mx(px(dmenu::PAD)).h(px(36.)).px(px(8.)).when(member, |d| d.pl(px(24.)))
                             .flex().flex_row().items_center().gap(px(10.)).rounded(px(crate::design::G.menu_row_r))
                             .when(on, |d| d.bg(crate::design::color::accent()))
                             .when(!on, |d| d.hover(|s| s.bg(Theme::fill_hover())))
-                            .cursor_default().on_click(cx.listener(move |w: &mut Workspace, _, window, cx| w.preview_version(&name, window, cx)))
+                            .cursor_default().on_click(cx.listener(move |w: &mut Workspace, _, window, cx| {
+                                if let (Some(b), Some(h)) = (&toggle, w.history.as_mut()) && !h.expanded.remove(b) { h.expanded.insert(b.clone()); }
+                                w.preview_version(&name, window, cx)
+                            }))
                             .child(div().flex_none().w(px(40.)).text_size(px(13.)).text_color(crate::design::color::foreground())
                                 .when(on, |d| d.font_weight(FontWeight::MEDIUM)).child(hhmm(c.time / 1000)))
                             .child(div().flex_1().min_w_0().flex().items_center().gap(px(6.)).text_size(px(12.)).line_height(px(18.)).text_color(Theme::text_caption())
                                 .child(crate::design::icon("cloud", 12., Theme::text_caption()))
-                                .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(crate::localized_format!("云端 · {}", "Cloud · {}", c.device_name))))
+                                .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(text)))
+                            .when(head.is_some(), |d| d.child(crate::design::icon(if open { "chevron-down" } else { "chevron-right" }, 12., Theme::text_caption())))
                             .into_any_element(),
                     );
                     continue;
@@ -573,10 +619,20 @@ impl Workspace {
             crate::design::scroll::make_room(div().id("history-list").flex_1().min_h_0().overflow_y_scroll().track_scroll(&h.list_scroll).flex().flex_col().pb(px(6.)), "history-list", dmenu::PAD).children(rows).child(crate::design::scroll::bar_corners("history-list", &h.list_scroll, 0., crate::design::scroll::WINDOW_R)).into_any_element()
         };
         let act = |id: &'static str, text: &'static str| Button::ghost(id).label(text);
+        // A cloud version selected: undoing what it (or its agent's round) did to the page, later edits kept.
+        let undo = UNDO && cloud_sel;
+        let round = undo && selected.as_deref().and_then(cloud_sha).and_then(|sha| h.cloud.iter().find(|c| c.sha.as_deref() == Some(sha)))
+            .and_then(|c| h.authors.get(&c.commit)).is_some_and(|a| a.1.is_some());
         let footer = div().flex_none().border_t_1().border_color(Theme::line_divider()).p(px(12.)).flex().items_center().gap(px(4.))
-            .child(Button::outline("history-snapshot").sized(ButtonSize::Tool).label(crate::settings::tr("保存当前版本", "Save a version"))
-                .on_click(cx.listener(|w, _, window, cx| w.save_version_now(window, cx))))
-            .child(div().flex_1())
+            .when(undo, |d| d
+                .when(round, |d| d.child(Button::outline("history-undo-round").sized(ButtonSize::Tool).disabled(h.past.is_none()).label(crate::settings::tr("撤回这一轮", "Undo this round"))
+                    .on_click(cx.listener(|w, _, window, cx| w.undo_cloud(true, false, window, cx)))))
+                .child(div().flex_1())
+                .child(act("history-undo-change", crate::settings::tr("撤回这次改动", "Undo this change")).disabled(h.past.is_none())
+                    .on_click(cx.listener(|w, _, window, cx| w.undo_cloud(false, false, window, cx)))))
+            .when(!undo, |d| d.child(Button::outline("history-snapshot").sized(ButtonSize::Tool).label(crate::settings::tr("保存当前版本", "Save a version"))
+                .on_click(cx.listener(|w, _, window, cx| w.save_version_now(window, cx)))))
+            .when(!undo, |d| d.child(div().flex_1()))
             // these act on the version being previewed: shown only while there is one
             .when(has_sel && !cloud_sel, |d| d
                 .child(act("history-copy", crate::settings::tr("另存副本", "Save as copy")).on_click(cx.listener(|w, _, window, cx| w.version_as_copy(window, cx))))
@@ -586,7 +642,12 @@ impl Workspace {
             Popover::new("history-drawer").absolute().top(px(HEADER_H + 8.)).right(px(8.)).bottom(px(8.)).w(px(DRAWER_W))
                 .flex().flex_col().overflow_hidden()
                 .child(header)
-                .children(h.error.clone().map(|e| div().flex_none().mx(px(14.)).mb(px(6.)).text_size(px(12.)).line_height(px(18.)).text_color(Theme::danger()).child(e)))
+                .children(h.error.clone().map(|e| div().flex_none().mx(px(14.)).mb(px(6.)).flex().flex_col().gap(px(6.))
+                    .child(div().text_size(px(12.)).line_height(px(18.)).text_color(Theme::danger()).child(e))
+                    .when(h.blocked.is_some(), |d| d.child(div().text_size(px(12.)).line_height(px(18.)).text_color(Theme::text_caption())
+                        .child(crate::settings::tr("之后对这几段的修改会丢掉，历史里还能找回", "Later edits to these blocks are dropped; they stay in the history"))))
+                    .when(h.blocked.is_some(), |d| d.child(div().child(Button::outline("history-undo-anyway").sized(ButtonSize::Tool).label(crate::settings::tr("仍然撤回", "Undo anyway"))
+                        .on_click(cx.listener(|w, _, window, cx| w.undo_anyway(window, cx))))))))
                 .child(list)
                 .child(footer)
                 .into_any_element(),
@@ -620,20 +681,52 @@ impl Workspace {
                 cx.notify();
             });
         }).detach();
+        #[cfg(not(target_family = "wasm"))]
+        self.read_past(id, &key, dir, rel, window, cx);
+    }
+
+    /// The folder's history behind the cloud versions: who made each, and the rounds to undo.
+    #[cfg(not(target_family = "wasm"))]
+    fn read_past(&mut self, id: &str, key: &str, root: std::path::PathBuf, rel: String, window: &mut Window, cx: &mut Context<Self>) {
+        let task = crate::cloud::Cloud::folder_history(key, root, cx);
+        let want = id.to_string();
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(past) = task.await else { return };
+            let _ = this.update(cx, |w, cx| {
+                let Some(h) = w.history.as_mut().filter(|h| h.id == want) else { return };
+                use fdl_core::history_ops as ops;
+                h.authors = past.commits.iter().map(|c| {
+                    let round = ops::batches(c).into_iter().find(|b| b.2.iter().any(|p| p == &rel || ops::under(&rel, p))).map(|b| b.1);
+                    (c.id.clone(), (ops::who_of(c, &rel), round))
+                }).collect();
+                h.past = Some(std::sync::Arc::new(past));
+                cx.notify();
+            });
+        }).detach();
     }
 
     /// A cloud version on the page, read-only, as a snapshot is shown.
     fn preview_cloud(&mut self, sha: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some((key, rel)) = self.history.as_ref().and_then(|h| h.cloud_from.clone()) else { return };
         let name = format!("{CLOUD}{sha}");
-        if let Some(h) = self.history.as_mut() { h.selected = Some(name.clone()); h.error = None; }
+        // The cloud version before it, for the block marks (newest first, as the cloud lists them).
+        let older = self.history.as_mut().and_then(|h| {
+            h.selected = Some(name.clone()); h.error = None; h.blocked = None;
+            let i = h.cloud.iter().position(|c| c.sha.as_deref() == Some(sha.as_str()))?;
+            h.cloud.get(i + 1).and_then(|c| c.sha.clone()).filter(|_| h.marks)
+        });
         let task = crate::cloud::Cloud::version(&key, &sha, cx);
+        let before = older.map(|o| crate::cloud::Cloud::version(&key, &o, cx));
         cx.spawn_in(window, async move |this, cx| {
             let r = task.await;
+            let older = match before { Some(t) => t.await.ok(), None => None };
             let _ = this.update(cx, |w, cx| {
                 if w.history.as_ref().and_then(|h| h.selected.as_deref()) != Some(name.as_str()) { return }
-                let doc = r.ok().and_then(|b| fdl_core::merge_file::parse_doc(&b, fdl_core::merge_file::Kind::of_name(&rel)));
+                let kind = fdl_core::merge_file::Kind::of_name(&rel);
+                let doc = r.ok().and_then(|b| fdl_core::merge_file::parse_doc(&b, kind));
                 let Some(doc) = doc else { return w.set_history_error(crate::settings::tr("这个版本打不开", "This version can’t be opened").to_string(), cx) };
+                let marks: HashMap<BlockId, Change> = older.and_then(|b| fdl_core::merge_file::parse_doc(&b, kind))
+                    .map(|o| fdl_core::changes::block_changes(&o, &doc)).unwrap_or_default().into_iter().collect();
                 if w.preview.is_none() && let Some(ed) = &w.editor {
                     let e = ed.read(cx);
                     w.preview = Some(Preview { core: e.core.clone(), reading: e.read_only, name: name.clone() });
@@ -643,7 +736,7 @@ impl Workspace {
                         e.receive_document(&Core::new(doc), cx);
                         e.set_read_only(true, cx);
                         e.set_preview(true, cx);
-                        e.diff_marks = None;
+                        e.diff_marks = (!marks.is_empty()).then_some(marks);
                         e.list.scroll_to(ListOffset { item_ix: 0, offset_in_item: px(0.) });
                         cx.notify();
                     });
@@ -663,5 +756,76 @@ impl Workspace {
             ed.update(cx, |e, cx| { e.core.replace_document(doc); e.changed(window, cx); });
         }
         self.show_toast_kind(crate::editor_ui::ToastKind::Success, crate::settings::tr("已恢复到所选版本", "Restored that version"), cx);
+    }
+
+    /// 撤回这一轮 / 撤回这次改动 on the selected cloud version: what it changed in this page undone,
+    /// later edits kept (history_ops::revert, as `quiet revert`); written back as one edit, so ⌘Z takes it back.
+    /// Where later edits touch the same blocks nothing is written until 仍然撤回 (`take`).
+    #[cfg(not(target_family = "wasm"))]
+    pub fn undo_cloud(&mut self, round: bool, take: bool, window: &mut Window, cx: &mut Context<Self>) {
+        use fdl_core::history_ops as ops;
+        let Some(h) = self.history.as_ref() else { return };
+        let (Some(past), Some((_, rel)), Some(sha)) = (h.past.clone(), h.cloud_from.clone(), h.selected.as_deref().and_then(cloud_sha)) else { return };
+        let Some(v) = h.cloud.iter().find(|c| c.sha.as_deref() == Some(sha)) else { return };
+        let commit = v.commit.clone();
+        let author = h.authors.get(&commit).cloned();
+        let undo = match (round, author.as_ref().and_then(|a| a.1.clone())) {
+            (true, Some(b)) => ops::Undo::Batch(b),
+            (true, None) => return,
+            _ => match past.commits.iter().position(|c| c.id == commit) { Some(i) => ops::Undo::Change(i), None => return },
+        };
+        let want = h.id.clone();
+        // The page as it is now is what's merged with: save what's typed first.
+        self.exit_preview(cx);
+        self.flush(cx);
+        let task = cx.background_executor().spawn({ let rel = rel.clone(); async move { past.revert(&undo, &|p| p == rel, &|_| take) } });
+        cx.spawn_in(window, async move |this, cx| {
+            let r = task.await;
+            let _ = this.update_in(cx, |w, window, cx| {
+                if w.history.as_ref().map(|h| h.id.as_str()) != Some(want.as_str()) { return }
+                let r = match r { Ok(r) => r, Err(e) => return w.set_history_error(e.to_string(), cx) };
+                if !r.left.is_empty() {
+                    if let Some(h) = w.history.as_mut() { h.blocked = Some((round, commit)); }
+                    return w.set_history_error(crate::settings::tr("之后又改过同一段，没能自动撤回", "Edited again since; couldn’t undo it on its own").to_string(), cx);
+                }
+                let Some((_, bytes)) = r.writes.into_iter().find(|(p, _)| *p == rel) else {
+                    return w.show_toast_kind(crate::editor_ui::ToastKind::Info, crate::settings::tr("这一页已经是撤回后的样子", "This page already reads as it did before"), cx);
+                };
+                let Some(doc) = bytes.and_then(|b| fdl_core::merge_file::parse_doc(&b, fdl_core::merge_file::Kind::of_name(&rel))) else {
+                    return w.set_history_error(crate::settings::tr("这一页是那次新建的，撤回会把它删掉；要删请在文档菜单里删", "This page was made then; undoing would delete it — delete it from the page’s menu").to_string(), cx);
+                };
+                w.close_history(cx);
+                if let Some(ed) = w.editor.clone() { ed.update(cx, |e, cx| { e.core.replace_document(doc); e.changed(window, cx); }); }
+                let who = author.map(|a| writers_named(&a.0)).unwrap_or_default();
+                let msg = if round { crate::localized_format!("已撤回{}的这一轮", "Undid {}’s round", who.split(" · ").next().unwrap_or(&who)) } else { crate::settings::tr("已撤回这次改动", "Undid this change").to_string() };
+                w.show_toast_kind(crate::editor_ui::ToastKind::Success, &msg, cx);
+            });
+        }).detach();
+    }
+    #[cfg(target_family = "wasm")]
+    pub fn undo_cloud(&mut self, _round: bool, _take: bool, _window: &mut Window, _cx: &mut Context<Self>) {}
+
+    /// 仍然撤回: the blocked undo again, later edits to those blocks dropped (they stay in the history).
+    pub fn undo_anyway(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((round, commit)) = self.history.as_mut().and_then(|h| h.blocked.take()) else { return };
+        let sha = self.history.as_ref().and_then(|h| h.cloud.iter().find(|c| c.commit == commit)).and_then(|c| c.sha.clone());
+        if let (Some(h), Some(sha)) = (self.history.as_mut(), sha) { h.selected = Some(format!("{CLOUD}{sha}")); h.error = None; }
+        self.undo_cloud(round, true, window, cx);
+    }
+}
+
+/// Who made a cloud version as the drawer names them: the writers a commit records (in Chinese, as
+/// `provenance` words them) in the interface's language, an agent by its own name, the device after.
+fn writers_named(who: &str) -> String {
+    let word = |w: &str| match w {
+        "你" => crate::settings::tr("你", "You").to_string(),
+        "命令行" => crate::settings::tr("命令行", "Command line").to_string(),
+        "同步" => crate::settings::tr("同步", "Sync").to_string(),
+        "另一个程序" | "其他程序" => crate::settings::tr("其他程序", "Another app").to_string(),
+        w => w.to_string(),
+    };
+    match who.split_once(" · ") {
+        Some((ws, device)) => format!("{} · {device}", ws.split('、').map(word).collect::<Vec<_>>().join(crate::settings::tr("、", ", "))),
+        None => who.to_string(),
     }
 }

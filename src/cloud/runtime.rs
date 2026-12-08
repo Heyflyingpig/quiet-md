@@ -105,7 +105,7 @@ pub struct Ctx {
 }
 
 impl Ctx {
-    fn run(&self) -> Run<'_> {
+    pub fn run(&self) -> Run<'_> {
         Run { home: &self.home, http: self.http.clone(), token: self.token.clone(), user: self.user.clone(), device: self.device.clone(), stop: None, app: local::app_header(local::platform()) }
     }
 }
