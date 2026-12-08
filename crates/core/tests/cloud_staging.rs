@@ -325,7 +325,7 @@ fn big_files_go_in_chunks() {
 #[test]
 #[ignore]
 fn a_full_account_says_so() {
-    let acct = sign_in(&format!("quota-2000@{}.test.quiet.md", unique("q")));
+    let acct = sign_in(&format!("quota-2000+{}@test.quiet.md", unique("q")));
     let lib = acct.library();
     let a = Dev::new(&acct, &lib, "Mac");
     a.write("small.md", b"fits");

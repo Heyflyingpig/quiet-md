@@ -24,6 +24,28 @@ describe("the history index", () => {
     expect((await E.DB.prepare("SELECT COUNT(*) AS n FROM file_versions WHERE library_id = ?").bind(lib).first()).n).toBe(4);
   });
 
+  it("lists every commit that changed a file: A → B → back to A (restored) → B again is four versions", async () => {
+    const t = await signIn("versions3@example.com");
+    const lib = await newLibrary(t);
+    const a1 = await commit(t, { "a.md": "A", "o.md": "1" }, null, 1000);
+    let h = await move(t, lib, null, a1);
+    h = await move(t, lib, h.commit, await commit(t, { "a.md": "B", "o.md": "1" }, h.commit, 2000));
+    const r = await call(t, "POST", `/v1/libraries/${lib}/restore`, { commit: a1 });
+    expect(r.status).toBe(200);
+    h = (await r.json()) as any;
+    // A commit that leaves a.md as it is (another file changed) is no version of it.
+    h = await move(t, lib, h.commit, await commit(t, { "a.md": "A", "o.md": "2" }, h.commit, 3000));
+    await move(t, lib, h.commit, await commit(t, { "a.md": "B", "o.md": "2" }, h.commit, 4000));
+    const v = await history(t, lib, "a.md");
+    expect(v.map((x: any) => x.size)).toEqual([1, 1, 1, 1]);
+    expect(v.length).toBe(4);
+    expect(new Set(v.map((x: any) => x.commit)).size).toBe(4);
+    expect(v[0].sha).toBe(v[2].sha);
+    expect(v[1].sha).toBe(v[3].sha);
+    expect(v[0].sha).not.toBe(v[1].sha);
+    expect((await history(t, lib, "o.md")).length).toBe(2);
+  });
+
   it("writes a version only when a path's contents change", async () => {
     const t = await signIn("versions2@example.com");
     const lib = await newLibrary(t);

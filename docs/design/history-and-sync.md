@@ -98,7 +98,11 @@
     - `file_versions` 搬进 Library DO（`cloud/api/src/versions.ts`）：和 `log` 同一次写入，`WITHOUT ROWID`、只有主键，不建 seq 索引（只有稀疏化和清除历史按 seq 删，每周最多一次，扫一遍表），每个改动的文件 1 行，原来 D1 是 3 行（表加两个索引）；D1 每次提交只剩 `libraries` 一条 UPDATE。旧数据：每个库第一次被访问时在 `blockConcurrencyWhile` 里把 D1 的行分页拷进来，记 `meta.versions = 1`，之后不再读 D1；D1 里的旧行先不删，确认各库都拷完后再用迁移删掉。本机统计一次单文件提交：两个 DO 合计约 15 行（`rows.test.ts` 卡在 16 行以内，含 Library DO 的 `log` 2 行和 `file_versions` 1 行）。
     - staging 实测搬迁后（262bc1cd，60 次单文件小改，含登录、建库）：Account DO 863 行（每次约 14 行，含新账号的建表和首个提交）、Library DO 223 行（每次约 3.7 行）、D1 74 行（每次约 1.2 行，原来约 4 行），合计每次约 19 行（33d0fb9b 时约 24 行，旧服务约 31 行）。延迟 241–528 ms，B 端同步约 40 ms。
     - 还能省的：`objects` 改成 `WITHOUT ROWID`（每个对象 3 行降到 2 行，要在各 DO 里重建表）。
-  - **内容相同的版本只记一次（已做，和搬迁一起）**：写入前比较这个路径上一行的 blob id，相同就不写（删除也一样，从没写过的路径的删除不记）；从 D1 拷来的旧数据里连续相同的版本，单文件历史只显示最早那条（内容第一次出现的提交）。
+  - **待办：删 D1 里的 `file_versions` 旧行**。现在只在库第一次被访问时拷，没人打开的库一直留在 D1。2026-12-16（新 Worker 跑满一周、不再需要回退到读 D1 的旧版）起：
+    1. 给 Library DO 加 `versionsMoved(lib)`（调 `ready` 后返回 true），每小时的 cron 每次挑 200 个 D1 里还有行的库（`SELECT DISTINCT library_id FROM file_versions LIMIT 200`）调用它，拷完的库当场删掉它在 D1 的行；
+    2. 确认方法：`SELECT COUNT(DISTINCT library_id) FROM file_versions` 降到 0，即所有有历史的库都 `meta.versions = 1`、D1 已无旧行（抽查几个库：DO 里的行数等于删除前 D1 里该库的行数，单文件历史和 云端空间 的数字不变）；
+    3. 然后写迁移 `DROP TABLE file_versions`，删掉 `ready` 里读 D1 的代码和 `jobs.ts` 删库时清 D1 的那段。
+  - **内容相同的版本只记一次（已做，和搬迁一起）**：只是存储上去重，版本列表照样按提交一条一条列。一次提交没改这个文件的内容（只改了别的文件），就不给它记一行；内容变了就记，哪怕变回以前出现过的内容：A → B → 恢复到 A → 再改成 B 是 4 个版本（`cloud/test/versions.test.ts` 测了）。删除也一样，从没写过的路径的删除不记；从 D1 拷来的旧数据里连续相同的版本，单文件历史只显示最早那条（内容第一次出现的提交）。
 - 敏感度：提交次数翻倍，合计接近翻倍；存储翻倍只多十几到一百多美元。
 - **C 路线新加的东西都在客户端，不增加服务端成本**：块级 `log` / `blame` 在本机算，`export --git`、`sync mirror` 在本机转换、从本机推送。
 - 三条路线的服务端成本：A 和 C 相同；B 的 Quiet Cloud 部分相同，连自己 Git 远端的用户不花我们的钱。
