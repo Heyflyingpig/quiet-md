@@ -62,4 +62,9 @@ export interface Env {
   ALLOWED_ORIGINS?: string;
   /** Self-hosted: the version of the code deployed (set by the build), for upgrades. */
   SERVER_VERSION?: string;
+  /**
+   * Self-hosted: the deployment's version (its `timestamp`, ISO), bound by cloud/selfhost/wrangler.jsonc. A server
+   * deployed with no key (the Deploy to Cloudflare button) can be set up from its own page for an hour after it.
+   */
+  CF_VERSION_METADATA?: { id: string; tag?: string; timestamp?: string };
 }

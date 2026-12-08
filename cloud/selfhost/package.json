@@ -7,5 +7,33 @@
   },
   "devDependencies": {
     "wrangler": "^4.40.0"
+  },
+  "cloudflare": {
+    "label": "Quiet sync server",
+    "products": [
+      "Workers",
+      "D1",
+      "Durable Objects"
+    ],
+    "categories": [
+      "storage"
+    ],
+    "bindings": {
+      "DB": {
+        "description": "The server's database (devices, folders, history). Made for you; nothing to fill in."
+      },
+      "LIBRARY": {
+        "description": "Each synced folder's live state. Nothing to fill in."
+      },
+      "ACCOUNT": {
+        "description": "Your space and settings. Nothing to fill in."
+      },
+      "LIMITER": {
+        "description": "Rate limits against guessing the key. Nothing to fill in."
+      },
+      "BLOBS": {
+        "description": "Your files, inside Durable Objects: no R2, so no payment method needed. Nothing to fill in."
+      }
+    }
   }
 }

@@ -2,29 +2,23 @@
 
 Sync your Quiet folders through a server that runs on your own Cloudflare account. You don't need a Quiet account or a Google sign-in, and your files only pass through your account. The free Workers plan is enough. The design is in [docs/design/cloud-self-host.md](../../docs/design/cloud-self-host.md).
 
-## The easy way: from the app
-
-For now the app shows this only when started with `QUIET_SELFHOST=1` in its environment (the work goes on in the `feat/cloud-selfhost` branch). Without it, use `quiet sync deploy` or the Deploy button below.
-
-Quiet (desktop) › Settings › Sync › **Your own server** › Deploy to Cloudflare:
-
-1. **Open Cloudflare** opens the page that makes an API token with the right permissions filled in. Choose Continue, then Create Token, and copy it.
-2. Paste the token and choose **Deploy**. It takes about a minute. This computer is then connected.
-3. To add a phone, choose **Add Device** and scan the QR code with the Camera. To add another computer, paste the link from Add Device into the same page there.
-
-From the command line, `quiet sync deploy --token-stdin < token.txt` does the same thing.
-
-## The Deploy button
+## The Deploy button (no command line)
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/s1dashu/quiet-md/tree/main/cloud/selfhost)
 
-Cloudflare copies this folder into a repository of yours and creates the D1 database. When it asks for `QUIET_KEY`, enter a long random secret of 16 characters or more, for example the output of `openssl rand -base64 32`. Then connect in Quiet with the address and key:
+1. Click the button. Sign in to Cloudflare, or sign up for free and confirm your email.
+2. Connect GitHub or GitLab when Cloudflare asks: it copies this folder into a repository of yours, which is how it updates later.
+3. On the setup page, leave everything as it is: the D1 database and the Durable Objects are made for you, and there is no secret to fill in. No payment method is needed. Choose **Create and deploy**.
+4. When it's done, open the Worker's address (`https://quiet-sync.<your-subdomain>.workers.dev`) **within an hour** and choose **Set up this server**. It makes the server's key.
+5. Choose **Open in Quiet**. Quiet asks whether to connect: choose **Connect**. To add a phone, choose **Add Device** in Quiet and scan the QR code with the Camera.
 
-```
-https://quiet-sync.<your-subdomain>.workers.dev/pair#<QUIET_KEY>
-```
+In mainland China, `workers.dev` addresses can't be reached: in Cloudflare, add a custom domain to the Worker (Workers & Pages › quiet-sync › Settings › Domains & Routes) and open that address instead.
 
-Paste that link in Settings › Sync › Your own server, or run `quiet sync connect`. Upgrade a server made this way with `quiet sync upgrade-server --token-stdin`, or by pulling this folder again.
+Missed the hour? In Cloudflare, add a secret `QUIET_KEY` (16+ characters) to the Worker, then enter it on the Worker's page for the link.
+
+## From the app
+
+Quiet (desktop) › Settings › Sync › **Your own server** › Deploy to Cloudflare opens Cloudflare's page that makes an API token with the right permissions. Copy the token there and come back to Quiet: it deploys and connects this computer. From the command line: `quiet sync deploy --wrangler` (after `npx wrangler login`), or `quiet sync deploy --token-stdin < token.txt`. For an AI agent, hand it [docs/selfhost/agent-skill.md](../../docs/selfhost/agent-skill.md).
 
 ## By hand with wrangler
 

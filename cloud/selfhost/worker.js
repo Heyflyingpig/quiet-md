@@ -307,9 +307,9 @@ var JWTClaimValidationFailed = class extends JOSEError {
   claim;
   reason;
   payload;
-  constructor(message2, payload, claim = "unspecified", reason = "unspecified") {
-    super(message2, { cause: { claim, reason, payload } });
-    this.claim = claim;
+  constructor(message2, payload, claim2 = "unspecified", reason = "unspecified") {
+    super(message2, { cause: { claim: claim2, reason, payload } });
+    this.claim = claim2;
     this.reason = reason;
     this.payload = payload;
   }
@@ -323,9 +323,9 @@ var JWTExpired = class extends JOSEError {
   claim;
   reason;
   payload;
-  constructor(message2, payload, claim = "unspecified", reason = "unspecified") {
-    super(message2, { cause: { claim, reason, payload } });
-    this.claim = claim;
+  constructor(message2, payload, claim2 = "unspecified", reason = "unspecified") {
+    super(message2, { cause: { claim: claim2, reason, payload } });
+    this.claim = claim2;
     this.reason = reason;
     this.payload = payload;
   }
@@ -1547,9 +1547,9 @@ function validateClaimsSet(protectedHeader, encodedPayload, options = {}) {
     presenceCheck.push("sub");
   if (issuer !== void 0)
     presenceCheck.push("iss");
-  for (const claim of new Set(presenceCheck.reverse())) {
-    if (!(claim in payload)) {
-      throw new JWTClaimValidationFailed(`missing required "${claim}" claim`, payload, claim, "missing");
+  for (const claim2 of new Set(presenceCheck.reverse())) {
+    if (!(claim2 in payload)) {
+      throw new JWTClaimValidationFailed(`missing required "${claim2}" claim`, payload, claim2, "missing");
     }
   }
   if (issuer && !(Array.isArray(issuer) ? issuer : [issuer]).includes(payload.iss)) {
@@ -2700,6 +2700,7 @@ function webDevice(req) {
   return /^[A-Za-z0-9-]{8,64}$/.test(d) ? d : "web";
 }
 __name(webDevice, "webDevice");
+var SEEN_EVERY = 6e4;
 async function authenticate(env, req, ctx) {
   const bearer = req.headers.get("Authorization")?.match(/^Bearer (qs_[a-z2-7]+)$/)?.[1] ?? (env.MODE === "selfhost" ? socketBearer(req) : void 0);
   const web = bearer ? null : webToken(env, req);
@@ -2709,7 +2710,7 @@ async function authenticate(env, req, ctx) {
   const s = await env.DB.prepare("SELECT s.user_id, s.kind, s.device_id, s.device_name, s.last_seen, s.expires_at, s.revoked_at, u.deleted_at FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?").bind(hash).first();
   const t = now();
   if (!s || s.revoked_at || s.deleted_at || s.expires_at < t || web && s.kind !== "web") return fail("unauthorized", "the sign-in ran out; sign in again");
-  if (t - s.last_seen > 36e5) {
+  if (t - s.last_seen > SEEN_EVERY) {
     ctx.waitUntil(env.DB.prepare("UPDATE sessions SET last_seen = ?, expires_at = ? WHERE token_hash = ?").bind(t, t + LIFETIME[s.kind], hash).run());
   }
   return { user: s.user_id, session: hash, device: web ? webDevice(req) : s.device_id, device_name: s.device_name ?? "", web: !!web };
@@ -3418,7 +3419,7 @@ var LAST = "WITH last AS (SELECT path, sha, size, MAX(seq) AS seq FROM file_vers
 var OLD = `${LAST}, cur AS (SELECT sha FROM last WHERE sha IS NOT NULL),
   old AS (SELECT DISTINCT path, sha, size FROM file_versions WHERE library_id = ?1 AND sha IS NOT NULL AND sha NOT IN (SELECT sha FROM cur))`;
 var KIND = `CASE WHEN path LIKE '.quiet/trash/%' THEN 'trash' WHEN path LIKE '.quiet/%' THEN 'other'
-  WHEN path LIKE '.assets/%' OR path LIKE '%/.assets/%' THEN 'attachments' ELSE 'documents' END`;
+  WHEN path LIKE '.assets/%' OR path LIKE '%/.assets/%' OR ${["png", "jpg", "jpeg", "gif", "webp", "bmp", "pdf"].map((e) => `lower(path) LIKE '%.${e}'`).join(" OR ")} THEN 'attachments' ELSE 'documents' END`;
 var LARGEST = 20;
 async function librarySpace(env, l) {
   const db = env.DB;
@@ -4109,23 +4110,77 @@ function withCors(env, req, r) {
 }
 __name(withCors, "withCors");
 var esc = /* @__PURE__ */ __name((s) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`), "esc");
-function page(title, inner) {
-  const html2 = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title>
-<style>body{font:15px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;max-width:560px;margin:56px auto;padding:0 20px;color:#1f2329;background:#fff}h1{font-size:22px;margin:0 0 6px}p{margin:10px 0}.muted{color:#646a73}code{font:13px ui-monospace,Menlo,monospace;background:#f2f3f5;padding:1px 5px;border-radius:4px}dl{display:grid;grid-template-columns:auto 1fr;gap:4px 16px;margin:18px 0}dt{color:#646a73}dd{margin:0}.bad{color:#d83931}@media(prefers-color-scheme:dark){body{background:#1b1b1f;color:#e6e6e6}.muted,dt{color:#9a9ca3}code{background:#2a2b30}}</style></head><body>${inner}</body></html>`;
-  return new Response(html2, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'", "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY" } });
+var zh = /* @__PURE__ */ __name((req) => /^zh/i.test((req.headers.get("Accept-Language") ?? "").trim()), "zh");
+var tr = /* @__PURE__ */ __name((req, z, e) => zh(req) ? z : e, "tr");
+function page(req, title, inner, status2 = 200) {
+  const html2 = `<!doctype html><html lang="${zh(req) ? "zh-CN" : "en"}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title>
+<style>body{font:15px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",system-ui,sans-serif;max-width:560px;margin:56px auto;padding:0 20px;color:#1f2329;background:#fff}h1{font-size:22px;margin:0 0 6px}p{margin:10px 0}.muted{color:#646a73}code{font:13px ui-monospace,Menlo,monospace;background:#f2f3f5;padding:1px 5px;border-radius:4px}.link{display:block;user-select:all;word-break:break-all;padding:10px 12px;margin:12px 0}dl{display:grid;grid-template-columns:auto 1fr;gap:4px 16px;margin:18px 0}dt{color:#646a73}dd{margin:0}.bad{color:#d83931}.btn{display:inline-block;font:inherit;font-weight:600;color:#fff;background:#1f2329;border:0;border-radius:8px;padding:10px 18px;text-decoration:none;cursor:pointer}input{font:13px ui-monospace,Menlo,monospace;width:100%;box-sizing:border-box;padding:8px 10px;border:1px solid #d0d3d6;border-radius:6px;margin:6px 0 10px}ol{padding-left:20px}@media(prefers-color-scheme:dark){body{background:#1b1b1f;color:#e6e6e6}.muted,dt{color:#9a9ca3}code{background:#2a2b30}.btn{background:#e6e6e6;color:#1b1b1f}input{background:#2a2b30;color:#e6e6e6;border-color:#3a3b40}}</style></head><body>${inner}</body></html>`;
+  return new Response(html2, { status: status2, headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'", "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY" } });
 }
 __name(page, "page");
-async function home(env, base) {
+var CLAIM_MINUTES = 60;
+function claimOpen(env, t = Date.now()) {
+  const at = Date.parse(env.CF_VERSION_METADATA?.timestamp ?? "");
+  return Number.isFinite(at) && t - at >= -6e4 && t - at < CLAIM_MINUTES * 6e4;
+}
+__name(claimOpen, "claimOpen");
+var appLink = /* @__PURE__ */ __name((link2) => `quietmd://open?view=sync&connect=${encodeURIComponent(link2)}`, "appLink");
+function linkPage(req, base, key, fresh) {
+  const link2 = `${base}/pair#${key}`;
+  return page(req, tr(req, "\u8FDE\u63A5\u5230 Quiet", "Connect Quiet"), `<h1>${fresh ? tr(req, "\u670D\u52A1\u5668\u8BBE\u7F6E\u597D\u4E86", "Your server is ready") : tr(req, "\u8FDE\u63A5\u94FE\u63A5", "Connection link")}</h1>
+<p>${tr(req, "\u5728\u88C5\u4E86 Quiet \u7684\u7535\u8111\u4E0A\u70B9\u4E0B\u9762\u7684\u6309\u94AE\uFF0CQuiet \u4F1A\u95EE\u300C\u8FDE\u63A5\u5230\u8FD9\u53F0\u670D\u52A1\u5668\uFF1F\u300D\uFF0C\u70B9\u300C\u8FDE\u63A5\u300D\u3002", "On a computer with Quiet, click the button; Quiet asks whether to connect to this server: choose Connect.")}</p>
+<p><a class="btn" href="${esc(appLink(link2))}">${tr(req, "\u5728 Quiet \u4E2D\u6253\u5F00", "Open in Quiet")}</a></p>
+<p class="muted">${tr(req, "\u6309\u94AE\u6CA1\u53CD\u5E94\uFF0C\u5C31\u590D\u5236\u4E0B\u9762\u8FD9\u884C\uFF0C\u7C98\u8D34\u5230 Quiet \u7684\u300C\u8BBE\u7F6E \u203A \u540C\u6B65 \u203A \u81EA\u5DF1\u7684\u670D\u52A1\u5668 \u203A \u8FDE\u63A5\u5DF2\u6709\u7684\u670D\u52A1\u5668\u300D\uFF1A", "If nothing happens, copy this line and paste it in Quiet: Settings \u203A Sync \u203A Your own server \u203A Connect to a server you have.")}</p>
+<code class="link">${esc(link2)}</code>
+<p class="muted">${tr(req, '\u8FD9\u4E2A\u94FE\u63A5\u5C31\u662F\u670D\u52A1\u5668\u7684\u94A5\u5319\uFF0C\u53EA\u7528\u5728\u4F60\u81EA\u5DF1\u7684\u8BBE\u5907\u4E0A\u3002\u5173\u6389\u8FD9\u9875\u540E\u5B83\u4E0D\u4F1A\u518D\u663E\u793A\uFF1A\u624B\u673A\u548C\u522B\u7684\u7535\u8111\uFF0C\u5728\u5DF2\u7ECF\u8FDE\u4E0A\u7684\u7535\u8111\u4E0A\u70B9\u300C\u6DFB\u52A0\u8BBE\u5907\u300D\u626B\u7801\u5C31\u884C\u3002\u8FD8\u6CA1\u88C5 Quiet\uFF1F\u5230 <a href="https://quiet.md">quiet.md</a> \u4E0B\u8F7D\u3002', `This link is the server's key: use it only on your own devices. It isn't shown again once you close this page; to add a phone or another computer, choose Add Device on one that's connected and scan its code. No Quiet yet? Get it at <a href="https://quiet.md">quiet.md</a>.`)}</p>`);
+}
+__name(linkPage, "linkPage");
+async function home(env, base, req) {
   const s = await info(env);
-  const key = s.key === "set" ? "set" : s.key === "weak" ? `<span class="bad">too short (QUIET_KEY needs ${MIN_KEY}+ characters)</span>` : `<span class="bad">not set: add the secret QUIET_KEY in Cloudflare</span>`;
-  return page("Quiet sync server", `<h1>Quiet sync server</h1><p class="muted">Your own sync service for <a href="https://quiet.md">Quiet</a>, on your Cloudflare account. Notes sync through here between your devices; there is no account to sign in to.</p>
-<dl><dt>Address</dt><dd><code>${esc(base)}</code></dd><dt>Version</dt><dd>${esc(s.version)}</dd><dt>Server key</dt><dd>${key}</dd><dt>Storage</dt><dd>${s.storage === "r2" ? "R2" : "Durable Objects"}, up to ${(s.quota / 1024 ** 3).toFixed(0)} GB</dd><dt>Region</dt><dd>${esc(s.region)}</dd></dl>
-<p><b>Connect a device:</b> in Quiet, open Settings \u203A Sync \u203A Your own server \u203A Connect, and paste <code>${esc(base)}/pair#</code> followed by the server key, or a pairing link made on a device that's already connected (Add a device).</p>
-<p class="muted">Lost the key? Make a new one on a connected device (Settings \u203A Sync \u203A Change server key), or set a new QUIET_KEY in Cloudflare and run <code>DELETE FROM selfhost WHERE k = 'key_hash'</code> on the D1 database quiet-sync.</p>`);
+  const t = /* @__PURE__ */ __name((z, e) => tr(req, z, e), "t");
+  const about = `<h1>${t("Quiet \u540C\u6B65\u670D\u52A1\u5668", "Quiet sync server")}</h1><p class="muted">${t('\u8FD9\u662F\u4F60\u81EA\u5DF1\u7684 <a href="https://quiet.md">Quiet</a> \u540C\u6B65\u670D\u52A1\uFF0C\u5728\u4F60\u7684 Cloudflare \u8D26\u53F7\u91CC\u3002\u7B14\u8BB0\u901A\u8FC7\u5B83\u5728\u4F60\u7684\u8BBE\u5907\u4E4B\u95F4\u540C\u6B65\uFF0C\u6CA1\u6709\u8D26\u53F7\u8981\u767B\u5F55\u3002', 'Your own sync service for <a href="https://quiet.md">Quiet</a>, on your Cloudflare account. Notes sync through here between your devices; there is no account to sign in to.')}</p>`;
+  const details = `<dl><dt>${t("\u5730\u5740", "Address")}</dt><dd><code>${esc(base)}</code></dd><dt>${t("\u7248\u672C", "Version")}</dt><dd>${esc(s.version)}</dd><dt>${t("\u5B58\u50A8", "Storage")}</dt><dd>${s.storage === "r2" ? "R2" : "Durable Objects"}${t("\uFF0C\u4E0A\u9650 ", ", up to ")}${(s.quota / 1024 ** 3).toFixed(0)} GB</dd></dl>`;
+  if (s.key === "missing" && claimOpen(env)) return page(req, t("\u8BBE\u7F6E Quiet \u540C\u6B65\u670D\u52A1\u5668", "Set up your Quiet sync server"), `${about}
+<p>${t("\u90E8\u7F72\u597D\u4E86\uFF0C\u8FD8\u5DEE\u4E00\u6B65\uFF1A\u751F\u6210\u670D\u52A1\u5668\u7684\u94A5\u5319\u3002\u70B9\u4E0B\u9762\u7684\u6309\u94AE\uFF0C\u7136\u540E\u5728 Quiet \u91CC\u8FDE\u63A5\u3002", "It's deployed; one step left: make the server's key. Click the button, then connect in Quiet.")}</p>
+<form method="post" action="/setup"><button class="btn" type="submit">${t("\u8BBE\u7F6E\u8FD9\u53F0\u670D\u52A1\u5668", "Set up this server")}</button></form>
+<p class="muted">${t(`\u90E8\u7F72\u540E ${CLAIM_MINUTES} \u5206\u949F\u5185\u3001\u7B2C\u4E00\u4E2A\u70B9\u8FD9\u4E2A\u6309\u94AE\u7684\u4EBA\u62FF\u5230\u94A5\u5319\uFF0C\u6240\u4EE5\u73B0\u5728\u5C31\u70B9\u3002`, `The first person to click this within ${CLAIM_MINUTES} minutes of the deploy gets the key, so do it now.`)}</p>${details}`);
+  if (s.key === "missing") return page(req, t("Quiet \u540C\u6B65\u670D\u52A1\u5668", "Quiet sync server"), `${about}
+<p class="bad">${t("\u8FD9\u53F0\u670D\u52A1\u5668\u8FD8\u6CA1\u6709\u94A5\u5319\uFF0C\u7F51\u9875\u8BBE\u7F6E\u7684\u65F6\u95F4\uFF08\u90E8\u7F72\u540E\u4E00\u5C0F\u65F6\uFF09\u5DF2\u7ECF\u8FC7\u4E86\u3002", "This server has no key yet, and the time to set it up here (an hour after the deploy) has passed.")}</p>
+<ol><li>${t("\u5728 Cloudflare \u6253\u5F00\u300CWorkers \u548C Pages \u203A quiet-sync \u203A \u8BBE\u7F6E \u203A \u53D8\u91CF\u548C\u673A\u5BC6\u300D\uFF0C\u6DFB\u52A0\u4E00\u4E2A\u673A\u5BC6 <code>QUIET_KEY</code>\uFF0C\u503C\u662F\u4EFB\u610F 16 \u4F4D\u4EE5\u4E0A\u7684\u5B57\u7B26\u4E32\uFF0C\u4FDD\u5B58\u3002", "In Cloudflare, open Workers & Pages \u203A quiet-sync \u203A Settings \u203A Variables and Secrets, add a secret <code>QUIET_KEY</code> with any 16 or more characters, and save.")}</li><li>${t("\u56DE\u5230\u8FD9\u9875\uFF0C\u5728\u4E0B\u9762\u586B\u540C\u4E00\u4E2A\u503C\u3002", "Come back here and enter the same value below.")}</li></ol>${keyForm(req)}${details}`);
+  if (s.key === "weak") return page(req, t("Quiet \u540C\u6B65\u670D\u52A1\u5668", "Quiet sync server"), `${about}<p class="bad">${t(`\u673A\u5BC6 QUIET_KEY \u592A\u77ED\uFF0C\u81F3\u5C11\u8981 ${MIN_KEY} \u4E2A\u5B57\u7B26\uFF1A\u5728 Cloudflare \u91CC\u6539\u957F\u4E00\u70B9\u518D\u56DE\u6765\u3002`, `The secret QUIET_KEY is too short (${MIN_KEY}+ characters): make it longer in Cloudflare, then come back.`)}</p>${details}`);
+  return page(req, t("Quiet \u540C\u6B65\u670D\u52A1\u5668", "Quiet sync server"), `${about}
+<p><b>${t("\u8FDE\u63A5\u8BBE\u5907\uFF1A", "Connect a device:")}</b>${t("\u5728\u5DF2\u7ECF\u8FDE\u4E0A\u7684\u8BBE\u5907\u4E0A\u70B9\u300C\u8BBE\u7F6E \u203A \u540C\u6B65 \u203A \u6DFB\u52A0\u8BBE\u5907\u300D\uFF0C\u626B\u7801\u6216\u8005\u590D\u5236\u94FE\u63A5\u3002\u90E8\u7F72\u65F6\u81EA\u5DF1\u8BBE\u4E86 QUIET_KEY \u7684\uFF0C\u5728\u4E0B\u9762\u586B\u5B83\uFF0C\u5F97\u5230\u8FDE\u63A5\u94FE\u63A5\u3002", "on a device that's connected, choose Settings \u203A Sync \u203A Add Device and scan its code or copy its link. If you set QUIET_KEY when deploying, enter it below for a connection link.")}</p>${keyForm(req)}${details}
+<p class="muted">${t("\u4E22\u4E86\u94A5\u5319\uFF1F\u5728\u5DF2\u8FDE\u63A5\u7684\u8BBE\u5907\u4E0A\u300C\u66F4\u6362\u5BC6\u94A5\u300D\uFF1B\u6216\u8005\u5728 Cloudflare \u91CC\u8BBE\u4E00\u4E2A\u65B0\u7684 QUIET_KEY\uFF0C\u5E76\u5728 D1 \u6570\u636E\u5E93 quiet-sync \u4E0A\u6267\u884C <code>DELETE FROM selfhost WHERE k = 'key_hash'</code>\u3002", "Lost the key? Choose Change Key on a connected device, or set a new QUIET_KEY in Cloudflare and run <code>DELETE FROM selfhost WHERE k = 'key_hash'</code> on the D1 database quiet-sync.")}</p>`);
 }
 __name(home, "home");
-function pairPage() {
-  return page("Connect to Quiet", `<h1>Open this link in Quiet</h1><p>This is a link to connect a device to a Quiet sync server. Copy this page's address (all of it, with the part after #) and paste it in Quiet: Settings \u203A Sync \u203A Your own server \u203A Connect.</p><p class="muted">On iPhone or iPad, scan the code shown in Quiet on your computer with the Camera instead, and choose Open in Quiet.</p>`);
+function keyForm(req) {
+  return `<form method="post" action="/link"><input name="key" type="password" autocomplete="off" placeholder="QUIET_KEY" required minlength="${MIN_KEY}" maxlength="200"><button class="btn" type="submit">${tr(req, "\u5F97\u5230\u8FDE\u63A5\u94FE\u63A5", "Get the connection link")}</button></form>`;
+}
+__name(keyForm, "keyForm");
+async function claim(env, base, req) {
+  await limitSignIn(env, clientIp(req));
+  const t = /* @__PURE__ */ __name((z, e) => tr(req, z, e), "t");
+  if ((await keyState(env)).state !== "missing" || !claimOpen(env)) return page(req, t("\u5DF2\u7ECF\u8BBE\u7F6E\u8FC7\u4E86", "Already set up"), `<h1>${t("\u5DF2\u7ECF\u8BBE\u7F6E\u8FC7\u4E86", "This server is set up already")}</h1><p>${t("\u94A5\u5319\u5DF2\u7ECF\u751F\u6210\u8FC7\uFF08\u6216\u8005\u7F51\u9875\u8BBE\u7F6E\u7684\u65F6\u95F4\u5DF2\u8FC7\uFF09\u3002\u5728\u5DF2\u7ECF\u8FDE\u4E0A\u7684\u8BBE\u5907\u4E0A\u70B9\u300C\u6DFB\u52A0\u8BBE\u5907\u300D\u8FDE\u63A5\u522B\u7684\u8BBE\u5907\u3002", "Its key was made already (or the time to set it up here has passed). Choose Add Device on a connected device to connect another.")}</p><p><a href="/">${t("\u8FD4\u56DE", "Back")}</a></p>`, 409);
+  const key = newKey(), at = now();
+  const r = await env.DB.prepare("INSERT OR IGNORE INTO selfhost (k, v) VALUES ('key_hash', ?)").bind(await sha256hex(key)).run();
+  if (r.meta.changes !== 1) return page(req, t("\u5DF2\u7ECF\u8BBE\u7F6E\u8FC7\u4E86", "Already set up"), `<h1>${t("\u5DF2\u7ECF\u8BBE\u7F6E\u8FC7\u4E86", "This server is set up already")}</h1><p><a href="/">${t("\u8FD4\u56DE", "Back")}</a></p>`, 409);
+  await env.DB.batch([
+    env.DB.prepare("INSERT OR REPLACE INTO selfhost (k, v) VALUES ('key_set_at', ?)").bind(String(at)),
+    env.DB.prepare("INSERT INTO audit (user_id, kind, detail, time) VALUES (?, 'key', 'set up on its page', ?)").bind(OWNER, at)
+  ]);
+  return linkPage(req, base, key, true);
+}
+__name(claim, "claim");
+async function linkFor(env, base, req) {
+  await limitSignIn(env, clientIp(req));
+  const key = String((await req.formData().catch(() => null))?.get("key") ?? "").trim();
+  const k = await keyState(env);
+  if (!key || key.length > 200 || !k.hash || !same(await sha256hex(key), k.hash)) return page(req, tr(req, "\u4E0D\u5BF9", "Not the key"), `<h1>${tr(req, "\u4E0D\u662F\u8FD9\u53F0\u670D\u52A1\u5668\u7684\u94A5\u5319", "That isn't this server's key")}</h1><p><a href="/">${tr(req, "\u8FD4\u56DE", "Back")}</a></p>`, 401);
+  return linkPage(req, base, key, false);
+}
+__name(linkFor, "linkFor");
+function pairPage(req) {
+  return page(req, "Connect to Quiet", `<h1>Open this link in Quiet</h1><p>This is a link to connect a device to a Quiet sync server. Copy this page's address (all of it, with the part after #) and paste it in Quiet: Settings \u203A Sync \u203A Your own server \u203A Connect.</p><p class="muted">On iPhone or iPad, scan the code shown in Quiet on your computer with the Camera instead, and choose Open in Quiet.</p>`);
 }
 __name(pairPage, "pairPage");
 
@@ -4866,8 +4921,10 @@ __name(hardened, "hardened");
 async function selfRoute(req, env, ctx) {
   const url = new URL(req.url), base = url.origin, m = req.method, path = url.pathname.replace(/\/+$/, "") || "/";
   env.PUBLIC_API ||= base;
-  if (m === "GET" && path === "/") return home(env, base);
-  if (m === "GET" && path === "/pair") return pairPage();
+  if (m === "GET" && path === "/") return home(env, base, req);
+  if (m === "GET" && path === "/pair") return pairPage(req);
+  if (m === "POST" && path === "/setup") return claim(env, base, req);
+  if (m === "POST" && path === "/link") return linkFor(env, base, req);
   if (m === "GET" && path === "/v1/status") return json({ ...status(env), mode: "selfhost", server: await info(env) });
   if (path === "/v1/auth/google" || path === "/v1/auth/apple" || path.startsWith("/v1/auth/email/") || path.startsWith("/v1/me/sign-ins")) fail("not_found", "this server has no accounts: connect with its key (POST /v1/auth/pair)");
   if (m === "DELETE" && path === "/v1/me") fail("forbidden", "a server of your own has no account to delete; remove the Worker in Cloudflare instead");

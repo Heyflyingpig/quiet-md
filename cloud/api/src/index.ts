@@ -94,8 +94,10 @@ function hardened(r: Response): Response {
 async function selfRoute(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
   const url = new URL(req.url), base = url.origin, m = req.method, path = url.pathname.replace(/\/+$/, "") || "/";
   env.PUBLIC_API ||= base;
-  if (m === "GET" && path === "/") return self.home(env, base);
-  if (m === "GET" && path === "/pair") return self.pairPage();
+  if (m === "GET" && path === "/") return self.home(env, base, req);
+  if (m === "GET" && path === "/pair") return self.pairPage(req);
+  if (m === "POST" && path === "/setup") return self.claim(env, base, req);
+  if (m === "POST" && path === "/link") return self.linkFor(env, base, req);
   if (m === "GET" && path === "/v1/status") return json({ ...ops.status(env), mode: "selfhost", server: await self.info(env) });
   if (path === "/v1/auth/google" || path === "/v1/auth/apple" || path.startsWith("/v1/auth/email/") || path.startsWith("/v1/me/sign-ins")) fail("not_found", "this server has no accounts: connect with its key (POST /v1/auth/pair)");
   if (m === "DELETE" && path === "/v1/me") fail("forbidden", "a server of your own has no account to delete; remove the Worker in Cloudflare instead");

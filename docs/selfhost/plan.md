@@ -17,11 +17,45 @@
 
 按钮的依据：[Deploy buttons](https://developers.cloudflare.com/workers/platform/deploy-buttons/)。它会把仓库复制进用户的 GitHub/GitLab（仓库要公开），支持子目录（`?url=…/tree/main/cloud/selfhost`）。
 
-**推荐**：(c) 为主，(b) 为辅，(a) 保留给想自己管代码的人。
+**结论（12-09 用户补充后改定）**：(a) 按钮是必做的主路线和兜底，(b) Skill 和 (c) 应用内向导是额外的路。按钮做不到的「生成密钥、接到 Quiet」，改成部署完打开 Worker 网址，由页面自己完成（见 §1.1）。
 
 - (c) 不要 GitHub、不要 Node、不要命令行，部署完这台电脑直接连上，是门槛最低的一条（已在本分支：一个按钮，剪贴板自动拿令牌，大陆才问域名）。
 - (b) 给本来就用 Claude Code / Codex 的人，走同一个 `quiet sync deploy`。新加的 `--wrangler` 用 wrangler 的登录，点一次 Allow 就行，比在令牌页点三下还少一步；Agent 还顺手做冒烟测试、给手机出配对码。草稿：[agent-skill.md](agent-skill.md)。
 - (a) 需要 GitHub 账号，最后还要手动拼连接链接，不当主推。
+
+### 1.1 按钮这条路（零命令行）
+
+按钮能做到的（[Deploy buttons](https://developers.cloudflare.com/workers/platform/deploy-buttons/)）：按 `cloud/selfhost/wrangler.jsonc` 自动建 D1 和 Durable Objects（不绑 R2，所以不用绑卡）；跑 `package.json` 的 deploy 脚本。D1 迁移不靠按钮：Worker 首次收到请求时自己迁移。
+
+按钮做不到的，由 Worker 自己的网页完成：
+
+- **密钥**：不再让用户在设置页编一个 `QUIET_KEY`（已删 `.dev.vars.example`）。部署后打开 Worker 网址，页面上只有一个「设置这台服务器」按钮，点了由服务器生成密钥（256 位），当场显示连接链接。
+- **防抢注**：只在部署后 60 分钟内、第一个点的人能设置。部署时间来自 `version_metadata` 绑定的时间戳；数据库里用 `INSERT OR IGNORE` 保证只成功一次。设置后这个入口永久关闭。过了时间，页面告诉用户在 Cloudflare 里加机密 `QUIET_KEY`，再回页面填它拿链接。
+- **接到 Quiet**：链接页有「在 Quiet 中打开」按钮（`quietmd://open?view=sync&connect=…`），浏览器问一次「打开 Quiet？」，Quiet 问「连接到这台服务器？」，点「连接」。按钮没反应时，复制页面上的链接粘贴进设置页。
+- 页面按浏览器语言显示中文或英文。
+
+本机实测（12-09）：用 `wrangler dev` 原样跑按钮部署的那个包（`cloud/selfhost`，没有 QUIET_KEY）。首页出现「设置这台服务器」，点后拿到链接，`quiet sync connect` 用它连上并同步了一个文件夹，第二次设置回 409。真实 Cloudflare 账号上的按钮全流程还没走（见 §5 第 1 条）。
+
+用户的完整路径：
+
+| # | 在哪里 | 点什么 | 要等 | 人工 |
+|---|---|---|---|---|
+| 1 | README、quiet.md 自部署页、或 Quiet 设置 › 同步 › 自己的服务器 | 「Deploy to Cloudflare」 | — | 是 |
+| 2 | Cloudflare | 登录；没有账号就注册并点验证邮件 | 收邮件 | 是（已有账号跳过） |
+| 3 | Cloudflare | 连接 GitHub 或 GitLab，授权 Cloudflare 建一个仓库 | — | 是（只第一次） |
+| 4 | 部署设置页 | 什么都不改，点「Create and deploy」 | 约 1–3 分钟（待实测） | 是 |
+| 5 | 部署完成页 | 打开 Worker 网址（一小时内） | — | 是 |
+| 6 | Worker 网页 | 「设置这台服务器」→「在 Quiet 中打开」→ 浏览器确认 → Quiet 里「连接」 | 几秒 | 是 |
+| 7 | Quiet | 手机：「添加设备」扫码 | — | 是 |
+
+不用绑卡、不用 Workers Paid、不用命令行。中国大陆：`workers.dev` 打不开，第 5 步前要在 Worker 的「设置 › 域和路由」里加自定义域名（人工，域名要先托管在 Cloudflare）。
+
+**按钮放哪里**：
+
+- README（七种语言）的自部署一节放按钮。
+- quiet.md 官网的自部署页放按钮和上面这张步骤表。
+- 应用的「设置 › 同步 › 自己的服务器」：主按钮「用 Cloudflare 一键部署」在浏览器里打开按钮链接，部署后由 Worker 页面的「在 Quiet 中打开」回到应用。现在的令牌方式（不需要 GitHub）放在「其他部署方式」里，和「已经有服务器？连接它」并列。
+- 「设置 › Agent」：加一句「部署自己的同步服务器」，复制 Skill。
 
 ## 2. 必须用户本人做的步骤
 
@@ -60,7 +94,7 @@
 
 ## 5. 要用户拍板的
 
-1. 给一个**独立的 Cloudflare 测试账号**（新邮箱注册、验证），还是允许继续在现有账号里用 `quiet-selfhost-test*` 前缀的测试资源？
+1. **真实按钮全流程的测试账号**：要一个 Cloudflare 账号和一个 GitHub 账号（按钮会在 GitHub 里建仓库）。用新邮箱注册、验证，以及可能出现的人机验证，只能用户本人做。也可以允许我用现有 Cloudflare 账号 + s1dashu 的 GitHub，测完删掉建出来的 Worker、D1 和仓库。
 2. 默认只用 Durable Objects 存文件、不碰 R2（不用绑卡，空间上限约 5 GB）：同意吗？
 3. 中国大陆只支持「自己的域名」，没有别的绕法（不提供官方中转）：同意吗？
 4. 不在应用里冒用 wrangler 的 OAuth 客户端去做「点一下 Allow」（Cloudflare 不对第三方开放 OAuth 应用注册）。应用里保留令牌页三下点击，Agent 路线用 wrangler：同意吗？

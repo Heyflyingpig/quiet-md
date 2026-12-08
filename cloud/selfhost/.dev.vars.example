@@ -1,3 +1,0 @@
-# The server key: what you paste in Quiet to connect (Settings › Sync › Your own server).
-# At least 16 characters; a long random one is best (e.g. from a password manager).
-QUIET_KEY=

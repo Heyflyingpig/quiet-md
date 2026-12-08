@@ -3,8 +3,10 @@
 // database on the first deploy; the server migrates it itself. Files are kept in
 // a Durable Object (free plan, no payment method needed). To use R2 instead,
 // add { "binding": "OBJECTS", "bucket_name": "quiet-sync-objects" } under
-// "r2_buckets". Set the secret QUIET_KEY (16+ characters) when asked: it is what
-// you paste in Quiet to connect.
+// "r2_buckets" (R2 needs its subscription, with a payment method). No key to
+// type: open the Worker's address within an hour of the deploy and choose 设置这台
+// 服务器 (Set up this server); it makes the key and opens Quiet on it. With
+// wrangler you can instead set the secret QUIET_KEY (16+ characters) yourself.
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "quiet-sync",
@@ -17,6 +19,7 @@
   "observability": { "enabled": false },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Library", "Account", "Limiter", "Blobs"] }],
   "vars": { "MODE": "selfhost", "SERVER_VERSION": "button" },
+  "version_metadata": { "binding": "CF_VERSION_METADATA" },
   "d1_databases": [{ "binding": "DB", "database_name": "quiet-sync" }],
   "durable_objects": { "bindings": [{ "name": "LIBRARY", "class_name": "Library" }, { "name": "ACCOUNT", "class_name": "Account" }, { "name": "LIMITER", "class_name": "Limiter" }, { "name": "BLOBS", "class_name": "Blobs" }] }
 }

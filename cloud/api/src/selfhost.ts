@@ -207,23 +207,88 @@ export function withCors(env: Env, req: Request, r: Response): Response {
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
-function page(title: string, inner: string): Response {
-  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title>
-<style>body{font:15px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;max-width:560px;margin:56px auto;padding:0 20px;color:#1f2329;background:#fff}h1{font-size:22px;margin:0 0 6px}p{margin:10px 0}.muted{color:#646a73}code{font:13px ui-monospace,Menlo,monospace;background:#f2f3f5;padding:1px 5px;border-radius:4px}dl{display:grid;grid-template-columns:auto 1fr;gap:4px 16px;margin:18px 0}dt{color:#646a73}dd{margin:0}.bad{color:#d83931}@media(prefers-color-scheme:dark){body{background:#1b1b1f;color:#e6e6e6}.muted,dt{color:#9a9ca3}code{background:#2a2b30}}</style></head><body>${inner}</body></html>`;
-  return new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'", "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY" } });
+/** The page's language: Chinese when the browser asks for it first, else English. */
+const zh = (req: Request) => /^zh/i.test((req.headers.get("Accept-Language") ?? "").trim());
+const tr = (req: Request, z: string, e: string) => zh(req) ? z : e;
+
+function page(req: Request, title: string, inner: string, status = 200): Response {
+  const html = `<!doctype html><html lang="${zh(req) ? "zh-CN" : "en"}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title>
+<style>body{font:15px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",system-ui,sans-serif;max-width:560px;margin:56px auto;padding:0 20px;color:#1f2329;background:#fff}h1{font-size:22px;margin:0 0 6px}p{margin:10px 0}.muted{color:#646a73}code{font:13px ui-monospace,Menlo,monospace;background:#f2f3f5;padding:1px 5px;border-radius:4px}.link{display:block;user-select:all;word-break:break-all;padding:10px 12px;margin:12px 0}dl{display:grid;grid-template-columns:auto 1fr;gap:4px 16px;margin:18px 0}dt{color:#646a73}dd{margin:0}.bad{color:#d83931}.btn{display:inline-block;font:inherit;font-weight:600;color:#fff;background:#1f2329;border:0;border-radius:8px;padding:10px 18px;text-decoration:none;cursor:pointer}input{font:13px ui-monospace,Menlo,monospace;width:100%;box-sizing:border-box;padding:8px 10px;border:1px solid #d0d3d6;border-radius:6px;margin:6px 0 10px}ol{padding-left:20px}@media(prefers-color-scheme:dark){body{background:#1b1b1f;color:#e6e6e6}.muted,dt{color:#9a9ca3}code{background:#2a2b30}.btn{background:#e6e6e6;color:#1b1b1f}input{background:#2a2b30;color:#e6e6e6;border-color:#3a3b40}}</style></head><body>${inner}</body></html>`;
+  return new Response(html, { status, headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'", "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY" } });
 }
 
-/** `/`: what this is and how to connect; nothing of the person's. */
-export async function home(env: Env, base: string): Promise<Response> {
+/** How long after a deployment with no key its page may set it up: whoever opens it first does, so not for long. */
+export const CLAIM_MINUTES = 60;
+
+/** A deployment with no key, recent enough that its own page may make one (`POST /setup`). */
+export function claimOpen(env: Env, t = Date.now()): boolean {
+  const at = Date.parse(env.CF_VERSION_METADATA?.timestamp ?? "");
+  return Number.isFinite(at) && t - at >= -60_000 && t - at < CLAIM_MINUTES * 60_000;
+}
+
+/** The link that opens Quiet on it, as the app makes it (`Connection::app_link`). */
+export const appLink = (link: string) => `quietmd://open?view=sync&connect=${encodeURIComponent(link)}`;
+
+/** A connection link, once, with the button that opens Quiet on it. */
+function linkPage(req: Request, base: string, key: string, fresh: boolean): Response {
+  const link = `${base}/pair#${key}`;
+  return page(req, tr(req, "连接到 Quiet", "Connect Quiet"), `<h1>${fresh ? tr(req, "服务器设置好了", "Your server is ready") : tr(req, "连接链接", "Connection link")}</h1>
+<p>${tr(req, "在装了 Quiet 的电脑上点下面的按钮，Quiet 会问「连接到这台服务器？」，点「连接」。", "On a computer with Quiet, click the button; Quiet asks whether to connect to this server: choose Connect.")}</p>
+<p><a class="btn" href="${esc(appLink(link))}">${tr(req, "在 Quiet 中打开", "Open in Quiet")}</a></p>
+<p class="muted">${tr(req, "按钮没反应，就复制下面这行，粘贴到 Quiet 的「设置 › 同步 › 自己的服务器 › 连接已有的服务器」：", "If nothing happens, copy this line and paste it in Quiet: Settings › Sync › Your own server › Connect to a server you have.")}</p>
+<code class="link">${esc(link)}</code>
+<p class="muted">${tr(req, "这个链接就是服务器的钥匙，只用在你自己的设备上。关掉这页后它不会再显示：手机和别的电脑，在已经连上的电脑上点「添加设备」扫码就行。还没装 Quiet？到 <a href=\"https://quiet.md\">quiet.md</a> 下载。", "This link is the server's key: use it only on your own devices. It isn't shown again once you close this page; to add a phone or another computer, choose Add Device on one that's connected and scan its code. No Quiet yet? Get it at <a href=\"https://quiet.md\">quiet.md</a>.")}</p>`);
+}
+
+/** `/`: what this is, and how to connect (setting the server up first, right after a deploy with no key). */
+export async function home(env: Env, base: string, req: Request): Promise<Response> {
   const s = await info(env);
-  const key = s.key === "set" ? "set" : s.key === "weak" ? `<span class="bad">too short (QUIET_KEY needs ${MIN_KEY}+ characters)</span>` : `<span class="bad">not set: add the secret QUIET_KEY in Cloudflare</span>`;
-  return page("Quiet sync server", `<h1>Quiet sync server</h1><p class="muted">Your own sync service for <a href="https://quiet.md">Quiet</a>, on your Cloudflare account. Notes sync through here between your devices; there is no account to sign in to.</p>
-<dl><dt>Address</dt><dd><code>${esc(base)}</code></dd><dt>Version</dt><dd>${esc(s.version)}</dd><dt>Server key</dt><dd>${key}</dd><dt>Storage</dt><dd>${s.storage === "r2" ? "R2" : "Durable Objects"}, up to ${(s.quota / 1024 ** 3).toFixed(0)} GB</dd><dt>Region</dt><dd>${esc(s.region)}</dd></dl>
-<p><b>Connect a device:</b> in Quiet, open Settings › Sync › Your own server › Connect, and paste <code>${esc(base)}/pair#</code> followed by the server key, or a pairing link made on a device that's already connected (Add a device).</p>
-<p class="muted">Lost the key? Make a new one on a connected device (Settings › Sync › Change server key), or set a new QUIET_KEY in Cloudflare and run <code>DELETE FROM selfhost WHERE k = 'key_hash'</code> on the D1 database quiet-sync.</p>`);
+  const t = (z: string, e: string) => tr(req, z, e);
+  const about = `<h1>${t("Quiet 同步服务器", "Quiet sync server")}</h1><p class="muted">${t("这是你自己的 <a href=\"https://quiet.md\">Quiet</a> 同步服务，在你的 Cloudflare 账号里。笔记通过它在你的设备之间同步，没有账号要登录。", "Your own sync service for <a href=\"https://quiet.md\">Quiet</a>, on your Cloudflare account. Notes sync through here between your devices; there is no account to sign in to.")}</p>`;
+  const details = `<dl><dt>${t("地址", "Address")}</dt><dd><code>${esc(base)}</code></dd><dt>${t("版本", "Version")}</dt><dd>${esc(s.version)}</dd><dt>${t("存储", "Storage")}</dt><dd>${s.storage === "r2" ? "R2" : "Durable Objects"}${t("，上限 ", ", up to ")}${(s.quota / 1024 ** 3).toFixed(0)} GB</dd></dl>`;
+  if (s.key === "missing" && claimOpen(env)) return page(req, t("设置 Quiet 同步服务器", "Set up your Quiet sync server"), `${about}
+<p>${t("部署好了，还差一步：生成服务器的钥匙。点下面的按钮，然后在 Quiet 里连接。", "It's deployed; one step left: make the server's key. Click the button, then connect in Quiet.")}</p>
+<form method="post" action="/setup"><button class="btn" type="submit">${t("设置这台服务器", "Set up this server")}</button></form>
+<p class="muted">${t(`部署后 ${CLAIM_MINUTES} 分钟内、第一个点这个按钮的人拿到钥匙，所以现在就点。`, `The first person to click this within ${CLAIM_MINUTES} minutes of the deploy gets the key, so do it now.`)}</p>${details}`);
+  if (s.key === "missing") return page(req, t("Quiet 同步服务器", "Quiet sync server"), `${about}
+<p class="bad">${t("这台服务器还没有钥匙，网页设置的时间（部署后一小时）已经过了。", "This server has no key yet, and the time to set it up here (an hour after the deploy) has passed.")}</p>
+<ol><li>${t("在 Cloudflare 打开「Workers 和 Pages › quiet-sync › 设置 › 变量和机密」，添加一个机密 <code>QUIET_KEY</code>，值是任意 16 位以上的字符串，保存。", "In Cloudflare, open Workers & Pages › quiet-sync › Settings › Variables and Secrets, add a secret <code>QUIET_KEY</code> with any 16 or more characters, and save.")}</li><li>${t("回到这页，在下面填同一个值。", "Come back here and enter the same value below.")}</li></ol>${keyForm(req)}${details}`);
+  if (s.key === "weak") return page(req, t("Quiet 同步服务器", "Quiet sync server"), `${about}<p class="bad">${t(`机密 QUIET_KEY 太短，至少要 ${MIN_KEY} 个字符：在 Cloudflare 里改长一点再回来。`, `The secret QUIET_KEY is too short (${MIN_KEY}+ characters): make it longer in Cloudflare, then come back.`)}</p>${details}`);
+  return page(req, t("Quiet 同步服务器", "Quiet sync server"), `${about}
+<p><b>${t("连接设备：", "Connect a device:")}</b>${t("在已经连上的设备上点「设置 › 同步 › 添加设备」，扫码或者复制链接。部署时自己设了 QUIET_KEY 的，在下面填它，得到连接链接。", "on a device that's connected, choose Settings › Sync › Add Device and scan its code or copy its link. If you set QUIET_KEY when deploying, enter it below for a connection link.")}</p>${keyForm(req)}${details}
+<p class="muted">${t("丢了钥匙？在已连接的设备上「更换密钥」；或者在 Cloudflare 里设一个新的 QUIET_KEY，并在 D1 数据库 quiet-sync 上执行 <code>DELETE FROM selfhost WHERE k = 'key_hash'</code>。", "Lost the key? Choose Change Key on a connected device, or set a new QUIET_KEY in Cloudflare and run <code>DELETE FROM selfhost WHERE k = 'key_hash'</code> on the D1 database quiet-sync.")}</p>`);
+}
+
+function keyForm(req: Request): string {
+  return `<form method="post" action="/link"><input name="key" type="password" autocomplete="off" placeholder="QUIET_KEY" required minlength="${MIN_KEY}" maxlength="200"><button class="btn" type="submit">${tr(req, "得到连接链接", "Get the connection link")}</button></form>`;
+}
+
+/** `POST /setup`: a new deployment with no key makes one and shows its link, once; whoever comes first. */
+export async function claim(env: Env, base: string, req: Request): Promise<Response> {
+  await limitSignIn(env, clientIp(req));
+  const t = (z: string, e: string) => tr(req, z, e);
+  if ((await keyState(env)).state !== "missing" || !claimOpen(env)) return page(req, t("已经设置过了", "Already set up"), `<h1>${t("已经设置过了", "This server is set up already")}</h1><p>${t("钥匙已经生成过（或者网页设置的时间已过）。在已经连上的设备上点「添加设备」连接别的设备。", "Its key was made already (or the time to set it up here has passed). Choose Add Device on a connected device to connect another.")}</p><p><a href="/">${t("返回", "Back")}</a></p>`, 409);
+  const key = newKey(), at = now();
+  // Whoever writes it first has it: a second click finds the row there.
+  const r = await env.DB.prepare("INSERT OR IGNORE INTO selfhost (k, v) VALUES ('key_hash', ?)").bind(await sha256hex(key)).run();
+  if (r.meta.changes !== 1) return page(req, t("已经设置过了", "Already set up"), `<h1>${t("已经设置过了", "This server is set up already")}</h1><p><a href="/">${t("返回", "Back")}</a></p>`, 409);
+  await env.DB.batch([
+    env.DB.prepare("INSERT OR REPLACE INTO selfhost (k, v) VALUES ('key_set_at', ?)").bind(String(at)),
+    env.DB.prepare("INSERT INTO audit (user_id, kind, detail, time) VALUES (?, 'key', 'set up on its page', ?)").bind(OWNER, at),
+  ]);
+  return linkPage(req, base, key, true);
+}
+
+/** `POST /link`: the key typed (QUIET_KEY, set when deploying) checked, its connection link shown. */
+export async function linkFor(env: Env, base: string, req: Request): Promise<Response> {
+  await limitSignIn(env, clientIp(req));
+  const key = String((await req.formData().catch(() => null))?.get("key") ?? "").trim();
+  const k = await keyState(env);
+  if (!key || key.length > 200 || !k.hash || !same(await sha256hex(key), k.hash)) return page(req, tr(req, "不对", "Not the key"), `<h1>${tr(req, "不是这台服务器的钥匙", "That isn't this server's key")}</h1><p><a href="/">${tr(req, "返回", "Back")}</a></p>`, 401);
+  return linkPage(req, base, key, false);
 }
 
 /** `/pair#…`: someone opened a pairing link in a browser; the part after # never reaches here. */
-export function pairPage(): Response {
-  return page("Connect to Quiet", `<h1>Open this link in Quiet</h1><p>This is a link to connect a device to a Quiet sync server. Copy this page's address (all of it, with the part after #) and paste it in Quiet: Settings › Sync › Your own server › Connect.</p><p class="muted">On iPhone or iPad, scan the code shown in Quiet on your computer with the Camera instead, and choose Open in Quiet.</p>`);
+export function pairPage(req: Request): Response {
+  return page(req, "Connect to Quiet", `<h1>Open this link in Quiet</h1><p>This is a link to connect a device to a Quiet sync server. Copy this page's address (all of it, with the part after #) and paste it in Quiet: Settings › Sync › Your own server › Connect.</p><p class="muted">On iPhone or iPad, scan the code shown in Quiet on your computer with the Camera instead, and choose Open in Quiet.</p>`);
 }

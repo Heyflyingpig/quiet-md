@@ -137,6 +137,46 @@ describe("a self-hosted server", () => {
     const p = await SELF.fetch(`${BASE}/pair`);
     expect(p.status).toBe(200);
     expect(await p.text()).toContain("Open this link in Quiet");
+    // A key in QUIET_KEY: no setting up here, a form for the link instead.
+    expect(text).not.toContain('action="/setup"');
+    expect(text).toContain('action="/link"');
+  });
+
+  it("is set up from its own page right after a deploy with no key (the Deploy button), by whoever comes first, and only then", async () => {
+    const { default: api } = await import("../api/src/index");
+    const { claimOpen, appLink } = await import("../api/src/selfhost");
+    const cx = { waitUntil() {}, passThroughOnException() {}, props: {} } as unknown as ExecutionContext;
+    const fresh = { ...E, QUIET_KEY: undefined, CF_VERSION_METADATA: { id: "v", timestamp: new Date().toISOString() } };
+    const stale = { ...fresh, CF_VERSION_METADATA: { id: "v", timestamp: new Date(Date.now() - 61 * 60_000).toISOString() } };
+    const go = (env: any, path: string, init: RequestInit = {}, lang = "zh-CN,zh;q=0.9") => api.fetch(new Request(`${BASE}${path}`, { ...init, headers: { "Accept-Language": lang, ...(init.headers ?? {}) } }), env, cx);
+    expect(claimOpen(fresh) && !claimOpen(stale) && !claimOpen({ ...E, CF_VERSION_METADATA: undefined })).toBe(true);
+    await E.DB.prepare("DELETE FROM selfhost WHERE k = 'key_hash'").run();
+    // No key, deployed a while ago: the page says how, nothing to click.
+    let page = await (await go(stale, "/")).text();
+    expect(page).toContain("QUIET_KEY");
+    expect(page).not.toContain('action="/setup"');
+    expect((await go(stale, "/setup", { method: "POST" })).status).toBe(409);
+    // Just deployed: one button; it makes the key and shows the link and the button to Quiet, once.
+    page = await (await go(fresh, "/")).text();
+    expect(page).toContain('action="/setup"');
+    expect(page).toContain("设置这台服务器");
+    const r = await go(fresh, "/setup", { method: "POST" });
+    expect(r.status).toBe(200);
+    expect(r.headers.get("Cache-Control")).toBe("no-store");
+    const html = await r.text();
+    const key = html.match(/\/pair#(qk_[a-z2-7]{52})/)![1];
+    expect(html).toContain(appLink(`${BASE}/pair#${key}`).replace(/&/g, "&#38;"));
+    expect((await pair(key, "claimed")).status).toBe(200);
+    // Whoever comes second gets nothing; the page no longer offers it.
+    expect((await go(fresh, "/setup", { method: "POST" })).status).toBe(409);
+    expect(await (await go(fresh, "/")).text()).not.toContain('action="/setup"');
+    // The key typed on the page gives the link again; another doesn't.
+    const form = (k: string) => go(fresh, "/link", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: `key=${encodeURIComponent(k)}` }, "en");
+    expect(await (await form(key)).text()).toContain(`/pair#${key}`);
+    expect((await form("qk_not_it_0000000000000000000")).status).toBe(401);
+    // Back to QUIET_KEY for the other tests.
+    await E.DB.prepare("DELETE FROM selfhost WHERE k IN ('key_hash', 'key_set_at')").run();
+    expect((await pair(KEY)).status).toBe(200);
   });
 
   it("lets app.quiet.md's page call it, and no other site", async () => {
