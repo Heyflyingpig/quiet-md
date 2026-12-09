@@ -2574,6 +2574,10 @@ impl Editor {
     }
 
     fn on_undo(&mut self, _: &k::Undo, window: &mut Window, cx: &mut Context<Self>) {
+        // a comment just deleted comes back first (comments are outside the page's history)
+        if self.undo_comment_delete(window, cx) {
+            return;
+        }
         if !self.guard(window, cx) {
             return;
         }
@@ -3012,9 +3016,11 @@ impl Editor {
         self.slash = None;
         self.marked = None;
         self.hide_link_card(cx);
+        self.cm.ctx_thread = None;
         if self.read_only {
             // Nothing to change, but what is selected can still be copied.
             let Some((pos, _)) = self.pos_at(ev.position) else { return cx.notify() };
+            self.cm.ctx_thread = self.comment_at(pos);
             let sel = self.core.selection_holds(pos);
             self.menu = Some(Menu::Ctx { pos: self.rel(ev.position), kind: CtxKind::ReadOnly { sel }, sub: None });
             return cx.notify();
@@ -3037,6 +3043,8 @@ impl Editor {
             return self.open_block_menu(pos.block, false, window, cx);
         }
         let in_sel = self.core.selection_holds(pos);
+        // commented words: the menu offers 删除评论 (飞书)
+        self.cm.ctx_thread = self.comment_at(pos);
         // A word with a wavy line: selected, its corrections on top of the menu.
         if !in_sel && self.spell_right_click(pos, self.rel(ev.position), window, cx) { return }
         if !in_sel {

@@ -259,10 +259,10 @@ pub fn start(window: &mut Window, cx: &mut App) {
                     }
                     continue
                 }
-                // `downat` / `dragat` / `upat` / `moveat <name> [fx fy]`: press, drag, release or move
-                // at a point of a tracked control or sidebar row, `fx fy` of its width and height
+                // `downat` / `dragat` / `upat` / `moveat` / `clickat` / `rclickat <name> [fx fy]`: press,
+                // drag, release, move, click or right-click at a point of a tracked control or sidebar row, `fx fy` of its width and height
                 // from its top-left (default its middle). Not there: stop, as `anchor` does.
-                "downat" | "dragat" | "upat" | "moveat" => {
+                "downat" | "dragat" | "upat" | "moveat" | "clickat" | "rclickat" => {
                     let words: Vec<&str> = rest.split_whitespace().collect();
                     let frac = (words.len() >= 3).then(|| (words[words.len() - 2].parse::<f32>().ok(), words[words.len() - 1].parse::<f32>().ok())).and_then(|(x, y)| x.zip(y));
                     let name = if frac.is_some() { words[..words.len() - 2].join(" ") } else { words.join(" ") };
@@ -279,7 +279,7 @@ pub fn start(window: &mut Window, cx: &mut App) {
                         Ok((x, y)) => {
                             eprintln!("devtools: {cmd} {name:?} at {x} {y}");
                             resolved = format!("{x} {y}");
-                            (match cmd { "downat" => "down", "dragat" => "dragto", "upat" => "up", _ => "move" }, resolved.as_str())
+                            (match cmd { "downat" => "down", "dragat" => "dragto", "upat" => "up", "clickat" => "click", "rclickat" => "rclick", _ => "move" }, resolved.as_str())
                         }
                         Err(e) => { eprintln!("devtools: {cmd}: {e}"); std::process::exit(3); }
                     }

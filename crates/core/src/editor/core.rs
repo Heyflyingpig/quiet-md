@@ -403,6 +403,14 @@ fn keep_outside_history(now: &Document, restored: &mut Document) {
 /// Puts thread `id`'s anchor on `anchors` (block, range, the words there when
 /// it was made) in `doc`: an undo step's version of a block whose words moved
 /// gets the nearest place they are now, one without them gets nothing.
+/// A deleted thread kept for 撤销 (`Core::comment_snapshot`).
+#[derive(Clone, Debug)]
+pub struct RemovedComment {
+    pub thread: crate::comments::Thread,
+    at: usize,
+    anchors: Vec<(BlockId, Option<Range<usize>>, String)>,
+}
+
 fn mark_comment(doc: &mut Document, id: &str, anchors: &[(BlockId, Option<Range<usize>>, String)]) {
     doc.for_each_block_mut(|b| {
         for (bid, r, words) in anchors {
@@ -2955,6 +2963,37 @@ impl Core {
         true
     }
 
+    /// A thread as it is now, with where it is anchored: what `restore_comment` puts back after
+    /// it, or one of its replies, was deleted (删除's 撤销).
+    pub fn comment_snapshot(&self, id: &str) -> Option<RemovedComment> {
+        let at = self.doc.comments.iter().position(|t| t.id == id)?;
+        let mut anchors = vec![];
+        for s in crate::comments::spans(&self.doc).into_iter().filter(|s| s.id == id) {
+            let words = s.range.as_ref().and_then(|r| self.block(s.block).and_then(|b| b.text.text.get(r.clone()))).unwrap_or_default().to_string();
+            anchors.push((s.block, s.range, words));
+        }
+        Some(RemovedComment { thread: self.doc.comments[at].clone(), at, anchors })
+    }
+
+    /// Puts a thread back as `comment_snapshot` saw it: its replies, its place in the list and its
+    /// anchors on the words still there (in the history too, as `add_comment` marks them).
+    pub fn restore_comment(&mut self, r: RemovedComment) -> bool {
+        let RemovedComment { thread, at, anchors } = r;
+        if let Some(t) = self.thread_mut(&thread.id) {
+            *t = thread;
+        } else {
+            let id = thread.id.clone();
+            mark_comment(&mut self.doc, &id, &anchors);
+            for snapshot in self.undo.iter_mut().chain(self.redo.iter_mut()) {
+                mark_comment(&mut std::sync::Arc::make_mut(snapshot).doc, &id, &anchors);
+            }
+            let at = at.min(self.doc.comments.len());
+            self.doc.comments.insert(at, thread);
+        }
+        self.comments_changed();
+        true
+    }
+
     fn comments_changed(&mut self) {
         self.generation += 1;
         self.dirty = true;
@@ -4225,6 +4264,30 @@ mod tests {
 
     fn id(c: &Core, n: usize) -> BlockId {
         c.units()[n].id
+    }
+
+    #[test]
+    fn a_deleted_comment_comes_back_where_it_was() {
+        let mut c = doc("<title>T</title><p>博士奖学金，三年</p><p>第二段</p>");
+        let p = id(&c, 1);
+        c.sel = Selection { anchor: Pos::new(p, 0), head: Pos::new(p, "博士奖学金，".len()) };
+        let a = c.add_comment("eve", RichText::plain("这里")).unwrap();
+        c.sel = Selection { anchor: Pos::new(id(&c, 2), 0), head: Pos::new(id(&c, 2), "第二".len()) };
+        let b = c.add_comment("eve", RichText::plain("那里")).unwrap();
+        c.reply_comment(&a, "bob", RichText::plain("好"));
+        let before = xml(&c);
+        let kept = c.comment_snapshot(&a).unwrap();
+        assert!(c.delete_comment(&a));
+        assert_ne!(xml(&c), before);
+        assert!(c.restore_comment(kept));
+        assert_eq!(xml(&c), before, "the thread, its replies, its place and its anchor");
+        assert_eq!(c.doc.comments.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), [a.as_str(), b.as_str()]);
+        // a reply deleted comes back too
+        let r = c.doc.comments[0].replies[1].id.clone();
+        let kept = c.comment_snapshot(&a).unwrap();
+        assert!(c.delete_reply(&a, &r));
+        assert!(c.restore_comment(kept));
+        assert_eq!(xml(&c), before);
     }
 
     #[test]

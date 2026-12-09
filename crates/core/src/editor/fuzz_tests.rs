@@ -997,7 +997,14 @@ fn comment_step(c: &mut Core, rng: &mut Rng) -> String {
             c.solve_comment(&id, (!solved).then_some("fuzz"));
             format!("solve_comment({id}, {})", !solved)
         }
-        5 => { let id = rng.pick(&ids).clone(); c.delete_comment(&id); format!("delete_comment({id})") }
+        5 => {
+            let id = rng.pick(&ids).clone();
+            let kept = c.comment_snapshot(&id);
+            c.delete_comment(&id);
+            // 撤销 now and then: the thread back where it was
+            if rng.below(2) == 0 && let Some(k) = kept { c.restore_comment(k); return format!("delete_comment({id}) + restore_comment") }
+            format!("delete_comment({id})")
+        }
         6 => {
             let t = rng.pick(&c.doc.comments).clone();
             let r = rng.pick(&t.replies).id.clone();
