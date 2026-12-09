@@ -11,7 +11,6 @@ A block of HTML.
 <summary>More</summary> Z
 
 Hidden details. Z
-
 </details> Z
 
 <!-- a comment for authors --> Z

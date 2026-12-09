@@ -245,6 +245,8 @@ struct Piece {
     /// A block with children: its own line and its children's pieces, so a
     /// file's edited item keeps the lines of the children that did not change.
     nest: Option<Box<(String, Vec<Piece>)>>,
+    /// An HTML block written as it is (`Code { raw }`).
+    html: bool,
 }
 
 struct Writer<'a> {
@@ -344,7 +346,8 @@ impl Writer<'_> {
             let sep = if out.is_empty() { "" } else if list && prev_list && same { "\n" } else { "\n\n" };
             // (only as it was written: not after a space first became `&#32;`)
             let nest = nest.filter(|(head, kids)| s.strip_prefix(head.as_str()).and_then(|r| r.strip_prefix('\n')) == Some(indent(&joined_raw(kids), "    ").as_str())).map(Box::new);
-            out.push(Piece { sep, text: s, para: b.kind == BlockKind::Text && b.children.is_empty(), list, nest });
+            let html = matches!(b.kind, BlockKind::Code { raw: true, .. }) && crate::paste::reads_as_html_block(&b.text.text);
+            out.push(Piece { sep, text: s, para: b.kind == BlockKind::Text && b.children.is_empty(), list, nest, html });
             prev_list = list;
         }
         out
@@ -1537,7 +1540,10 @@ fn preserve_body(norm: &str, pieces: &[Piece], opts: &Options, strict: bool, lea
                 let lists = pieces[j - 1].list && p.list;
                 // Paragraphs Obsidian's lines hold apart either way keep the file's spacing, edited or not.
                 let soft = Writer { opts, files: vec![], generated: vec![], missing: 0, nest: None }.soft(&pieces[j - 1], p);
-                let keep = if soft { true } else if strict { (lines == 1) == tight } else { !edited || ((!tight || lists) && lines >= 2) };
+                // An HTML block keeps the file's spacing to its neighbour too, edited or not (`<div>`
+                // right under a paragraph, `</details>` right under its words, as Obsidian users write them).
+                let html = pieces[j - 1].html || p.html;
+                let keep = if soft || html && !strict { true } else if strict { (lines == 1) == tight } else { !edited || ((!tight || lists) && lines >= 2) };
                 out.push_str(if keep { &g } else { sep });
             }
             _ => out.push_str(sep),
@@ -3928,6 +3934,23 @@ mod html_blocks {
             let back = parse_file(&out, "t", None);
             assert_eq!((back.blocks.len(), &back.blocks[0].kind, back.blocks[0].text.text.as_str()), (1, &BlockKind::Text, typed), "{typed} as {out}");
         }
+    }
+
+    /// An HTML block right under a paragraph (`<details>` under words, `</details>` under its
+    /// words, as Obsidian users write them) keeps that spacing when either is edited: saved, the
+    /// file differs only in what was typed, no blank line added between them.
+    #[test]
+    fn an_edited_html_block_keeps_its_spacing_to_a_paragraph() {
+        let src = "Intro words\n<details>\n<summary>More</summary>\n\nHidden details.\n</details>\n\nEnd\n";
+        let save = |edit: &dyn Fn(&mut Block) -> bool| {
+            let mut doc = parse_file(src, "t", None);
+            for b in &mut doc.blocks { if edit(b) { b.text.push(" Z", Marks::default()) } }
+            write_file_with(&doc, "", &Options { original: Some(src), ..Default::default() }).text
+        };
+        let raw = |b: &Block| matches!(b.kind, BlockKind::Code { raw: true, .. });
+        assert_eq!(save(&|_| true), "Intro words Z\n<details>\n<summary>More</summary> Z\n\nHidden details. Z\n</details> Z\n\nEnd Z\n");
+        assert_eq!(save(&|b| raw(b)), "Intro words\n<details>\n<summary>More</summary> Z\n\nHidden details.\n</details> Z\n\nEnd\n");
+        assert_eq!(save(&|b| !raw(b)), "Intro words Z\n<details>\n<summary>More</summary>\n\nHidden details. Z\n</details>\n\nEnd Z\n");
     }
 
     /// The flag goes through DocxXML (`md-raw`), so a page made from the file keeps it.
