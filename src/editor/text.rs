@@ -776,7 +776,7 @@ fn mark_bg(spec: &TextSpec, m: &Marks) -> Option<Hsla> {
 /// with it too (`folder_page::thumb_runs`), so a note reads in the same colours in its card as open.
 pub fn run_colors(spec: &TextSpec, m: &Marks) -> (Hsla, Option<Hsla>) {
     let (ink, bg) = (span_color(spec, m), mark_bg(spec, m));
-    (if bg.is_some() { crate::theme::on_mark(ink) } else { ink }, bg)
+    (match bg { Some(b) => crate::theme::on_mark(ink, b), None => ink }, bg)
 }
 
 use crate::editor_ui::{cjk_punct_font, is_cjk_punct};
@@ -929,7 +929,7 @@ pub fn build_runs(
                 runs.push(TextRun {
                     len,
                     font,
-                    color: if background_color.is_some() { crate::theme::on_mark(color) } else { color },
+                    color: match background_color { Some(b) => crate::theme::on_mark(color, b), None => color },
                     background_color,
                     underline,
                     // Painted by `RichTextElement::paint`, see `paint_strikes`.

@@ -170,36 +170,63 @@ pub fn under_white(fill: Hsla, min: f32) -> Hsla {
     srgb(0.2, oa, ob, a)
 }
 
-/// The text highlight to draw for light-look highlight `c` (a marker colour at its strength, 35% or
-/// 65%): in dark mode the marker's hue laid into the page, opaque, as strong as the page's ink allows.
-/// It used to be a fixed 22–28% tint, which left every highlight a dim grey-blue barely off the page
-/// (a user's report, 12-07). Now the strong row takes up to 80% of the hue and the light row up to
-/// half as much, each held back only as far as the page's ink must read on it at 4.5:1 (with `lift`'s
-/// antialiasing margin), so the hues stay apart and the two rows stay apart. Text on it keeps the dark
-/// page's ink, see `on_mark`.
+/// Feishu's dark text highlights: `--ccmtoken-doc-highlightcolor-{hue}-{soft,solid}` under
+/// `html[data-theme="dark"]`, read from a Feishu doc's stylesheet (12-09) — one vivid colour per hue
+/// at the light row's and the strong row's opacity, laid over the page (#1a1a1a there, #1c1c1c here),
+/// with the page's ink kept on top. (hue, light row, strong row), each (r, g, b, opacity). Grey has a
+/// fainter third step, `neutral-light`, which the Feishu look's 浅灰 uses (`dark_mark("gray-faint")`).
+const DARK_MARKS: [(&str, (u8, u8, u8, f32), (u8, u8, u8, f32)); 8] = [
+    ("gray", (80, 80, 80, 0.5), (95, 95, 95, 0.6)),
+    ("gray-faint", (67, 67, 67, 0.4), (67, 67, 67, 0.4)),
+    ("red", (240, 91, 86, 0.28), (240, 91, 86, 0.47)),
+    ("orange", (242, 150, 44, 0.22), (242, 150, 44, 0.36)),
+    ("yellow", (245, 226, 49, 0.16), (245, 226, 49, 0.26)),
+    ("green", (84, 194, 72, 0.22), (84, 194, 72, 0.36)),
+    ("blue", (76, 136, 255, 0.28), (76, 136, 255, 0.46)),
+    ("purple", (151, 98, 245, 0.31), (151, 98, 245, 0.51)),
+];
+
+/// The dark highlight for `hue` (a `DARK_MARKS` name), light or strong row: opaque, over the page.
+pub fn dark_mark(hue: &str, strong: bool) -> Option<Hsla> {
+    let &(_, l, s) = DARK_MARKS.iter().find(|m| m.0 == hue)?;
+    let (r, g, b, a) = if strong { s } else { l };
+    let Rgba { r: pr, g: pg, b: pb, .. } = Rgba::from(adapt(gpui::white()));
+    let m = |v: u8, p: f32| p + (v as f32 / 255. - p) * a;
+    Some(Rgba { r: m(r, pr), g: m(g, pg), b: m(b, pb), a: 1. }.into())
+}
+
+/// The text highlight to draw for light-look highlight `c` (a theme's own highlight colour): itself,
+/// or in dark mode the `DARK_MARKS` hue nearest to it — grey when it is all but colourless — in the
+/// strong row when it is deep (OKLab lightness over white below 0.86), else the light row. It used
+/// to mix the pastel itself into the page, which left every highlight a dim grey (user reports 12-07,
+/// 12-09). The editor's own palette names its row (`bg_color`), it does not guess.
 pub fn mark(c: Hsla) -> Hsla {
     if !dark() { return c }
     let key = [c.h.to_bits(), c.s.to_bits(), c.l.to_bits(), c.a.to_bits()];
     if let Some(d) = MARKED.with(|m| m.borrow().get(&key).copied()) { return d }
     let Rgba { r, g, b, a } = Rgba::from(c);
-    let Rgba { r: pr, g: pg, b: pb, .. } = Rgba::from(adapt(gpui::white()));
-    let ink = Theme::text();
-    let at = |k: f32| -> Hsla { let m = |v: f32, p: f32| p + (v - p) * k; Rgba { r: m(r, pr), g: m(g, pg), b: m(b, pb), a: 1. }.into() };
-    // the most hue the ink still reads on
-    let mut most = 0.8;
-    while most > 0.1 && contrast(ink, at(most)) < 4.5 * 1.1 { most -= 0.02; }
-    let strong = a > 0.5;
-    let k = if strong { most } else { (most * 0.5).max(0.12) };
-    let d = at(k);
+    let over = |v: f32| 1. + (v - 1.) * a;
+    let [l, oa, ob] = oklab(over(r), over(g), over(b));
+    let hue_of = |oa: f32, ob: f32| ob.atan2(oa);
+    let name = if (oa * oa + ob * ob).sqrt() < 0.02 { "gray" } else {
+        let h = hue_of(oa, ob);
+        let gap = |x: f32| { let d = (x - h).abs() % std::f32::consts::TAU; d.min(std::f32::consts::TAU - d) };
+        DARK_MARKS.iter().skip(2).min_by(|x, y| {
+            let at = |m: &(&str, (u8, u8, u8, f32), (u8, u8, u8, f32))| { let (r, g, b, _) = m.2; let [_, a, b] = oklab(r as f32 / 255., g as f32 / 255., b as f32 / 255.); gap(hue_of(a, b)) };
+            at(x).total_cmp(&at(y))
+        }).map_or("gray", |m| m.0)
+    };
+    let d = dark_mark(name, l < 0.86).unwrap_or(c);
     MARKED.with(|m| m.borrow_mut().insert(key, d));
     d
 }
 
-/// Text drawn on a highlight (`color`, already adapted). On the dark tint `mark` gives it stays the
-/// dark page's ink, lifted where a coloured run would sink into its own tint (`lift`).
-pub fn on_mark(c: Hsla) -> Hsla {
+/// Text drawn on highlight `bg` (`color` already adapted). In the dark the page's ink reads on every
+/// `DARK_MARKS` tint as it is; a coloured run is lifted to read on the page and then on the tint
+/// itself, so red on 红 doesn't sink into it (`lift`, `lift_on`).
+pub fn on_mark(c: Hsla, bg: Hsla) -> Hsla {
     if !dark() { return c }
-    lift(c, 4.5)
+    lift_on(lift(c, 4.5), bg, 4.5)
 }
 
 // sRGB ⇄ OKLab with Björn Ottosson's matrices, kept digit for digit.
@@ -589,7 +616,8 @@ pub fn bg_color(name: &str) -> Option<Hsla> {
     let (h, strong) = split(name)?;
     let m = hue::of(h)?;
     let (r, g, b) = ((m.1 >> 16) as u8, (m.1 >> 8) as u8, m.1 as u8);
-    Some(mark(rgbaf(r, g, b, if strong { 0.65 } else { 0.35 })))
+    if dark() { return dark_mark(h, strong) }
+    Some(rgbaf(r, g, b, if strong { 0.65 } else { 0.35 }))
 }
 
 /// Block background (blocks, table cells): the block decoration, the
@@ -703,18 +731,33 @@ mod linux_tests {
 #[cfg(test)]
 mod mark_tests {
     use super::*;
-    /// Dark highlights: every one reads under the page's ink, stands off the page, and the strong row
-    /// is deeper than the light one (they were all a dim grey-blue, 12-07).
+    /// Dark highlights (Feishu's dark tokens): the page's ink reads on every one, each stands off the
+    /// page — the light row too — the strong row is clearly deeper than the light one, the hues stay
+    /// apart, a coloured run reads on its own tint, and the light look is untouched (12-07, 12-09).
     #[test]
     fn dark_highlights_read_and_stay_apart() {
+        let hues = ["gray", "red", "orange", "yellow", "green", "blue", "purple"];
+        let light: Vec<_> = hues.iter().map(|h| (bg_color(&format!("light-{h}")).unwrap(), bg_color(h).unwrap())).collect();
+        assert_eq!(light[1].0, rgbaf(0xff, 0x98, 0x98, 0.35), "light look unchanged");
         with_dark(true, || {
             let (ink, page) = (Theme::text(), adapt(gpui::white()));
-            for h in ["gray", "red", "orange", "yellow", "green", "blue", "purple"] {
+            let mut strong = vec![];
+            for h in hues {
                 let (l, s) = (bg_color(&format!("light-{h}")).unwrap(), bg_color(h).unwrap());
                 assert!(contrast(ink, l) >= 4.5 && contrast(ink, s) >= 4.5, "{h}: ink {:.2} / {:.2}", contrast(ink, l), contrast(ink, s));
-                assert!(contrast(s, page) >= 1.25, "{h}: strong {:.2} off the page", contrast(s, page));
-                assert!(luminance(s) > luminance(l) + 0.005, "{h}: rows apart");
+                assert!(contrast(l, page) >= 1.15, "{h}: light {:.2} off the page", contrast(l, page));
+                assert!(contrast(s, page) >= 1.4, "{h}: strong {:.2} off the page", contrast(s, page));
+                assert!(contrast(s, l) >= 1.12, "{h}: rows {:.2} apart", contrast(s, l));
+                let red = on_mark(text_color("red").unwrap(), s);
+                assert!(contrast(red, s) >= 4.5, "{h}: red text on it {:.2}", contrast(red, s));
+                strong.push(s);
             }
+            // the coloured strong rows are told apart by hue: OKLab a/b at least 0.03 apart
+            for i in 1..strong.len() { for j in i + 1..strong.len() {
+                let (Rgba { r, g, b, .. }, Rgba { r: r2, g: g2, b: b2, .. }) = (Rgba::from(strong[i]), Rgba::from(strong[j]));
+                let ([_, a1, b1], [_, a2, b2]) = (oklab(r, g, b), oklab(r2, g2, b2));
+                assert!(((a1 - a2).powi(2) + (b1 - b2).powi(2)).sqrt() > 0.03, "{} / {} too alike", hues[i], hues[j]);
+            } }
         });
     }
 }

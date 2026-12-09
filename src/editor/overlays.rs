@@ -1474,7 +1474,7 @@ impl Editor {
                             .text_size(px(16.))
                             .text_color({
                                 let c = lt.as_ref().and_then(|c| theme::text_color(&c.0)).unwrap_or(Theme::text());
-                                if lb.is_some() { crate::theme::on_mark(c) } else { c }
+                                match lb.as_ref().and_then(|b| theme::bg_color(&b.0)) { Some(b) => crate::theme::on_mark(c, b), None => c }
                             })
                             .child("A"),
                     )
