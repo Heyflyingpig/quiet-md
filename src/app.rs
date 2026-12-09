@@ -386,6 +386,10 @@ pub enum Confirm {
     Import { what: DropImport, target: crate::sidebar_drop::SidebarDropAt },
     /// 添加文件夹… on a very big folder: add it? The first one is asked about.
     AddFolder(Vec<(std::path::PathBuf, fdl_core::shown::Survey)>),
+    /// 设置 › 版本历史's 保存本机历史版本 turned off (#611): what that means, then off.
+    HistoryOff,
+    /// 设置 › 版本历史's 清除本机历史版本: how many versions and bytes go.
+    ClearHistory(usize, u64),
     /// The web's 新建文件夹 (its 添加文件夹…): the name typed.
     NewFolder(Entity<crate::input::TextField>),
 }

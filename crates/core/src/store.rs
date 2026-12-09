@@ -336,6 +336,10 @@ pub struct Settings {
     /// 版本历史: snapshots kept per document (1–30). None is the default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub history_limit: Option<u32>,
+    /// 保存本机历史版本 off (#611): no snapshot is written under `.quiet/history/` any more; those there stay
+    /// until cleared. The cloud's history is its own. None is on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_history: Option<bool>,
     /// 回收站's 自动删除: days a deleted page waits (1–`TRASH_DAYS`). None is `TRASH_DAYS`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trash_days: Option<u32>,    /// The main window's tabs and split panes, as the app writes them (`src/tabs.rs`).
@@ -346,6 +350,8 @@ pub struct Settings {
 impl Settings {
     pub fn history_limit(&self) -> u32 { crate::versions::clamp_limit(self.history_limit.unwrap_or(crate::versions::DEFAULT_LIMIT)) }
     pub fn set_history_limit(&mut self, n: u32) { self.history_limit = Some(crate::versions::clamp_limit(n)); }
+    pub fn keeps_history(&self) -> bool { self.local_history != Some(false) }
+    pub fn set_keeps_history(&mut self, on: bool) { self.local_history = (!on).then_some(false); }
     /// No longer than `TRASH_DAYS`: devices forget a purged page's record after that many days (meta.rs).
     pub fn trash_days(&self) -> u64 { self.trash_days.map_or(TRASH_DAYS, |d| (d as u64).clamp(1, TRASH_DAYS)) }
     pub fn set_trash_days(&mut self, n: u64) { self.trash_days = (n.clamp(1, TRASH_DAYS) != TRASH_DAYS).then_some(n.clamp(1, TRASH_DAYS) as u32); }
@@ -3655,9 +3661,11 @@ impl Store {
     pub(crate) fn keep_version(&self, id: &str, previous: &str, force: bool, budget: bool) {
         // As a save keeps them: not a 本机文件's, a 数据表 its own way.
         if self.index.get(id).is_none_or(Meta::local) || self.kind(id) == DocKind::Table { return }
+        let s = self.settings();
+        if !s.keeps_history() { return }
         let ext = if self.is_markdown(id) { "md" } else { "xml" };
         let base = self.history_base();
-        let _ = crate::versions::snapshot_unbudgeted(&base, id, ext, previous.as_bytes(), crate::time::now_ms(), self.settings().history_limit(), force);
+        let _ = crate::versions::snapshot_unbudgeted(&base, id, ext, previous.as_bytes(), crate::time::now_ms(), s.history_limit(), force);
         if budget { crate::versions::fit_budget(&base); }
     }
 
@@ -3873,9 +3881,10 @@ impl Store {
             if let Some(previous) = disk.as_deref()
                 && previous != xml.as_str()
                 && !self.index.get(id).is_some_and(Meta::local)
+                && let s = self.settings() && s.keeps_history()
             {
                 let ext = if self.is_markdown(id) { "md" } else { "xml" };
-                let limit = self.settings().history_limit();
+                let limit = s.history_limit();
                 // The interval only spaces this library's own saves of an editing session: a text it
                 // read (opened, written by another device or program) is always kept (#488).
                 let ours = self.written.borrow().get(id) == Some(&true) && self.loaded.borrow().get(id).is_some_and(|l| l == previous);
@@ -4556,6 +4565,10 @@ impl Store {
 
     pub fn version_text(&self, id: &str, name: &str) -> Result<String> { crate::versions::read(&self.history_base(), id, name, false) }
 
+    /// 本机历史版本's files and bytes in this library (#611).
+    pub fn history_usage(&self) -> (usize, u64) { crate::versions::usage(&self.history_base()) }
+    /// 清除本机历史版本: every snapshot this library keeps (#611); its cloud history is its own.
+    pub fn clear_history(&self) -> Result<()> { crate::versions::clear(&self.history_base()) }
     pub fn delete_version(&self, id: &str, name: &str) -> Result<()> { crate::versions::remove(&self.history_base(), id, name, false) }
 
     /// Parse a snapshot into a document, for 另存副本. A 数据表's is its page
@@ -4586,6 +4599,7 @@ impl Store {
     /// the same file as the newest version still adds nothing).
     #[cfg(not(target_family = "wasm"))]
     pub fn snapshot_table(&self, id: &str, force: bool) -> Result<bool> {
+        if !self.settings().keeps_history() { return Ok(false) }
         anyhow::ensure!(self.kind(id) == DocKind::Table, "不是数据库");
         let path = self.path(id);
         let before = self.versions(id).first().map(|v| v.name.clone());
@@ -4646,7 +4660,8 @@ impl Store {
         let text = self.version_text(id, name)?;
         let current = crate::vfs::read_to_string(self.path(id)).unwrap_or_default();
         let ext = if self.is_markdown(id) { "md" } else { "xml" };
-        let _ = crate::versions::snapshot(&self.history_base(), id, ext, &current, crate::time::now_ms(), self.settings().history_limit(), true);
+        let s = self.settings();
+        if s.keeps_history() { let _ = crate::versions::snapshot(&self.history_base(), id, ext, &current, crate::time::now_ms(), s.history_limit(), true); }
         self.parse_version(id, name, &text)
     }
 
@@ -4654,6 +4669,7 @@ impl Store {
     /// `false` means the text matched the newest snapshot, so nothing was
     /// written — the caller can say so instead of silently doing nothing.
     pub fn save_version_now(&self, id: &str) -> Result<bool> {
+        if !self.settings().keeps_history() { anyhow::bail!("本机历史版本已关闭（设置 › 通用 › 版本历史）") }
         if self.kind(id) == DocKind::Table { return self.snapshot_table(id, true); }
         let text = crate::vfs::read_to_string(self.path(id))?;
         let ext = if self.is_markdown(id) { "md" } else { "xml" };
@@ -4675,6 +4691,7 @@ impl Store {
             // The top-level folder's own (D5): in the devices' files, the latest of each.
             let m = self.merged.borrow();
             s.history_limit = m.get(meta::FOLDER_ITEM, "history_limit").and_then(|v| v.as_u64()).map(|n| n as u32);
+            s.local_history = m.get(meta::FOLDER_ITEM, "local_history").and_then(|v| v.as_bool());
             s.trash_days = m.get(meta::FOLDER_ITEM, "trash_days").and_then(|v| v.as_u64()).map(|n| n as u32);
             s.scroll_top = m.items.keys().filter_map(|id| Some((id.clone(), serde_json::from_value(m.get(id, "scroll")?.clone()).ok()?))).collect();
         }
@@ -4692,6 +4709,7 @@ impl Store {
             let was = self.settings();
             let mut changes = vec![];
             if was.history_limit != s.history_limit { changes.push((meta::FOLDER_ITEM.to_string(), "history_limit".to_string(), serde_json::to_value(s.history_limit)?)); }
+            if was.local_history != s.local_history { changes.push((meta::FOLDER_ITEM.to_string(), "local_history".to_string(), serde_json::to_value(s.local_history)?)); }
             if was.trash_days != s.trash_days { changes.push((meta::FOLDER_ITEM.to_string(), "trash_days".to_string(), serde_json::to_value(s.trash_days)?)); }
             for (id, v) in &s.scroll_top { if was.scroll_top.get(id) != Some(v) { changes.push((id.clone(), "scroll".into(), serde_json::to_value(v)?)); } }
             for id in was.scroll_top.keys() { if !s.scroll_top.contains_key(id) { changes.push((id.clone(), "scroll".into(), serde_json::Value::Null)); } }
@@ -4777,8 +4795,8 @@ impl Store {
         }
         self.loaded.borrow_mut().remove(id);
         self.parsed.remove(id);
-        let limit = self.settings().history_limit();
-        if let Err(e) = crate::versions::snapshot(&self.history_base(), id, if m.markdown { "md" } else { "xml" }, &text, crate::time::now_ms(), limit, true) {
+        let s = self.settings();
+        if s.keeps_history() && let Err(e) = crate::versions::snapshot(&self.history_base(), id, if m.markdown { "md" } else { "xml" }, &text, crate::time::now_ms(), s.history_limit(), true) {
             self.warnings.push(format!("保存版本历史失败：{e}"));
         }
         // The old file, under an id of its own, for the 回收站; its 置顶 stays with the converted page.
@@ -5020,6 +5038,39 @@ mod tests {
         s.remember_scroll(&id, None);
         drop(s);
         assert_eq!(lib.open().scroll_top(&id), None);
+    }
+
+    #[test]
+    fn local_history_off_writes_no_versions_and_clearing_removes_them() {
+        let lib = Lib::new("history-off");
+        let mut s = lib.open();
+        let id = s.create_from(&doc_with("first", "alpha")).unwrap();
+        s.load_for_edit(&id, false).unwrap();
+        s.save(&id, &doc_with("second", "beta")).unwrap();
+        assert_eq!(s.versions(&id).len(), 1);
+        let mut v = s.settings();
+        v.set_keeps_history(false);
+        s.save_settings(&v).unwrap();
+        // Read back from the folder's metadata, as another device or a reopen sees it.
+        assert!(!lib.open().settings().keeps_history());
+        s.save(&id, &doc_with("third", "gamma")).unwrap();
+        s.keep_version(&id, "outside", true, true);
+        assert!(s.save_version_now(&id).is_err());
+        let name = s.versions(&id)[0].name.clone();
+        s.restore_version(&id, &name).unwrap();
+        // The ones kept before stay, until cleared.
+        assert_eq!(s.versions(&id).len(), 1);
+        assert_eq!(s.history_usage().0, 1);
+        s.clear_history().unwrap();
+        assert!(s.versions(&id).is_empty());
+        assert_eq!(s.history_usage(), (0, 0));
+        assert!(!lib.0.join(".quiet").join("history").fs_exists());
+        let mut v = s.settings();
+        v.set_keeps_history(true);
+        s.save_settings(&v).unwrap();
+        assert_eq!(s.settings().local_history, None);
+        s.save_version_now(&id).unwrap();
+        assert_eq!(s.versions(&id).len(), 1);
     }
 
     #[test]

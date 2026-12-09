@@ -529,6 +529,25 @@ impl SharedStore {
     /// 版本历史's snapshots kept per document: the top-level folder in front's (文件夹级, 2.1).
     pub fn history_limit(&self) -> u32 { self.put(None, |s, _| Ok(s.settings().history_limit())).unwrap_or_else(|_| fdl_core::versions::default_history_limit()) }
     pub fn set_history_limit(&self, n: u32) -> Result<()> { self.put(None, |s, _| { let mut v = s.settings(); v.set_history_limit(n); s.save_settings(&v) }) }
+    /// 保存本机历史版本 (#611): the top-level folder in front's; set on every one, as the switch is one.
+    pub fn keeps_history(&self) -> bool { self.put(None, |s, _| Ok(s.settings().keeps_history())).unwrap_or(true) }
+    pub fn set_keeps_history(&self, on: bool) -> Result<()> {
+        let mut out = Ok(());
+        self.each(|s| { let mut v = s.settings(); v.set_keeps_history(on); if let Err(e) = s.save_settings(&v) { out = Err(e) } });
+        out
+    }
+    /// 本机历史版本's files and bytes, every open top-level folder's.
+    pub fn history_usage(&self) -> (usize, u64) {
+        let (mut n, mut b) = (0, 0);
+        self.each(|s| { let (x, y) = s.history_usage(); n += x; b += y; });
+        (n, b)
+    }
+    /// 清除本机历史版本 in every open top-level folder.
+    pub fn clear_history(&self) -> Result<()> {
+        let mut out = Ok(());
+        self.each(|s| if let Err(e) = s.clear_history() { out = Err(e) });
+        out
+    }
     /// 回收站's 自动删除 days: the top-level folder in front's; set on every one, as the 回收站 shows them all.
     pub fn trash_days(&self) -> u64 { self.put(None, |s, _| Ok(s.settings().trash_days())).unwrap_or(fdl_core::store::TRASH_DAYS) }
     pub fn set_trash_days(&self, n: u64) -> Result<()> {

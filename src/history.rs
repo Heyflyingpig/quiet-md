@@ -674,7 +674,7 @@ impl Workspace {
                 .child(div().flex_1())
                 .child(Button::outline("history-undo-change").sized(ButtonSize::Tool).label(crate::settings::tr("撤回这次改动", "Undo this change")).disabled(h.past.is_none())
                     .on_click(cx.listener(|w, _, window, cx| w.undo_cloud(false, false, window, cx)))))
-            .when(!undo, |d| d.child(Button::outline("history-snapshot").sized(ButtonSize::Tool).label(crate::settings::tr("保存当前版本", "Save a version"))
+            .when(!undo && self.store.keeps_history(), |d| d.child(Button::outline("history-snapshot").sized(ButtonSize::Tool).label(crate::settings::tr("保存当前版本", "Save a version"))
                 .on_click(cx.listener(|w, _, window, cx| w.save_version_now(window, cx)))))
             .when(!undo, |d| d.child(div().flex_1()))
             // these act on the version being previewed: shown only while there is one

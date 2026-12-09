@@ -1924,7 +1924,7 @@ impl Workspace {
                     crate::design::Field::new("pref-comment-author").sized(crate::design::FieldSize::Sm).w(px(200.))
                         .child(div().flex_1().min_w_0().child(self.comment_author_field.clone()))).into_any_element(),
             ]))
-            .child(group("group-history", None, vec![self.history_row(cx)]))
+            .child(group("group-history", Some(tr("版本历史", "Version history")), self.history_rows(cx)))
             .child(self.spelling_group(cx))
             .into_any_element()
     }
@@ -2176,15 +2176,48 @@ impl Workspace {
         rows
     }
 
-    /// 通用 › 编辑 › 版本历史: the snapshots kept for each document.
-    fn history_row(&self, cx: &mut Context<Self>) -> AnyElement {
-        row(tr("版本历史", "Version history"),
-            desc(tr("每篇文档保留的历史版本数（1–30 份）", "Snapshots kept for each document (1–30)")),
-            // narrower on iOS, where a phone's row leaves the description little room
-            div().flex_none().flex().items_center().gap(px(if cfg!(mobile) { 4. } else { 12. }))
-                .child(button("history-minus", "−").on_click(cx.listener(|w, _, window, cx| w.change_history_limit(-1, window, cx))))
-                .child(div().w(px(if cfg!(mobile) { 28. } else { 40. })).flex().items_center().justify_center().text_size(px(theme::ui_font())).text_color(Theme::text()).child(self.history_limit.to_string()))
-                .child(button("history-plus", "+").on_click(cx.listener(|w, _, window, cx| w.change_history_limit(1, window, cx))))).into_any_element()
+    /// 通用 › 版本历史: whether this computer keeps versions of each document (#611), how many, and clearing them.
+    fn history_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let on = self.store.keeps_history();
+        let mut rows = vec![row(tr("保存本机历史版本", "Keep versions on this computer"),
+            desc(tr("每篇文档的旧版本存在文件夹的 .quiet 里。云同步的历史版本另外保存，不受影响。", "Each document's earlier versions are kept in its folder's .quiet. Cloud sync keeps its own history, which this doesn't change.")),
+            switch("pref-local-history", on).on_click(cx.listener(move |w, _, window, cx| {
+                // Off asks first; on is at once.
+                if on { w.confirm = Some(crate::app::Confirm::HistoryOff); cx.notify() } else { w.set_keeps_history(true, window, cx) }
+            }))).into_any_element()];
+        if on {
+            rows.push(row(tr("保留份数", "Versions kept"),
+                desc(tr("每篇文档保留的历史版本数（1–30 份）", "Snapshots kept for each document (1–30)")),
+                // narrower on iOS, where a phone's row leaves the description little room
+                div().flex_none().flex().items_center().gap(px(if cfg!(mobile) { 4. } else { 12. }))
+                    .child(button("history-minus", "−").on_click(cx.listener(|w, _, window, cx| w.change_history_limit(-1, window, cx))))
+                    .child(div().w(px(if cfg!(mobile) { 28. } else { 40. })).flex().items_center().justify_center().text_size(px(theme::ui_font())).text_color(Theme::text()).child(self.history_limit.to_string()))
+                    .child(button("history-plus", "+").on_click(cx.listener(|w, _, window, cx| w.change_history_limit(1, window, cx))))).into_any_element());
+        }
+        rows.push(row(tr("清除本机历史版本", "Clear versions on this computer"),
+            desc(tr("删除已经保存的所有本机版本，包括命名的版本。文档本身和云端历史不变。", "Deletes every version kept on this computer, named ones too. Your documents and the cloud's history stay.")),
+            button("history-clear", tr("清除…", "Clear…")).on_click(cx.listener(|w, _, _, cx| {
+                let (n, bytes) = w.store.history_usage();
+                w.confirm = Some(crate::app::Confirm::ClearHistory(n, bytes));
+                cx.notify()
+            }))).into_any_element());
+        rows
+    }
+
+    /// 保存本机历史版本 on or off, in every top-level folder; the history drawers follow.
+    pub(crate) fn set_keeps_history(&mut self, on: bool, _window: &mut Window, cx: &mut Context<Self>) {
+        if let Err(e) = self.store.set_keeps_history(on) { self.show_toast_kind(crate::editor_ui::ToastKind::Error, &e.to_string(), cx); }
+        for handle in cx.windows().into_iter().filter_map(|w| w.downcast::<Workspace>()) { let _ = handle.update(cx, |_, _, cx| cx.notify()); }
+        cx.notify();
+    }
+
+    /// 清除本机历史版本, once asked: every open top-level folder's snapshots.
+    pub(crate) fn clear_history(&mut self, cx: &mut Context<Self>) {
+        match self.store.clear_history() {
+            Ok(()) => self.show_toast_kind(crate::editor_ui::ToastKind::Success, tr("已清除本机历史版本", "Cleared the versions on this computer"), cx),
+            Err(e) => self.show_toast_kind(crate::editor_ui::ToastKind::Error, &e.to_string(), cx),
+        }
+        cx.notify();
     }
 
     fn about_page(&self, cx: &mut Context<Self>) -> AnyElement {
