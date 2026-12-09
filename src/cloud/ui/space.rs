@@ -187,6 +187,44 @@ pub fn more(id: impl Into<SharedString>, items: Vec<(String, Act)>, danger: bool
 
 // ---- the account's bar
 
+thread_local! {
+    /// 云空间's ❓ is open, and where it was last drawn (its popover hangs off it).
+    static HELP: Cell<(bool, Bounds<Pixels>)> = const { Cell::new((false, Bounds { origin: Point { x: Pixels::ZERO, y: Pixels::ZERO }, size: Size { width: Pixels::ZERO, height: Pixels::ZERO } })) };
+}
+
+/// What 云空间 is, for anyone who takes it for Google's (Drive) or Apple's: one line each.
+fn help_lines(quota: u64) -> Vec<String> {
+    vec![
+        tr("云空间在 Quiet 自己的服务器上，和 Google 云端硬盘、iCloud 的空间无关。", "Cloud storage is on Quiet’s own servers, apart from Google Drive or iCloud.").to_string(),
+        tr("Google、Apple 账号只用来登录。", "Your Google or Apple account is only for signing in.").to_string(),
+        tr("用量算的是当前文件（含图片、附件和回收站）和历史版本，同样的内容只算一次。", "It counts your current files, images, attachments and the Trash included, and their version history; the same content counts once.").to_string(),
+        crate::localized_format!("免费提供 {}。", "{} comes free.", size(quota)),
+    ]
+}
+
+/// 云空间's ❓: hovered, the tooltip says what it is; pressed (a phone's only way), a popover hung off it does.
+fn help(quota: u64) -> AnyElement {
+    let (open, at) = HELP.get();
+    let lines = help_lines(quota);
+    let mut b = Button::ghost("sync-space-help").sized(ButtonSize::Xs).icon("circle-question").has_popup().selected(open)
+        .on_click(move |_, window, cx| { cx.stop_propagation(); HELP.set((!open, HELP.get().1)); window.refresh() });
+    if !open && !cfg!(mobile) && !crate::cloud::sync_first() { b = b.tip(&lines.join("\n"), None) }
+    let pop = open.then(|| {
+        let (pos, corner) = crate::design::hang(at, crate::design::Align::Start, None);
+        gpui::deferred(gpui::anchored().anchor(corner).position(pos).snap_to_window_with_margin(px(crate::design::menu::EDGE))
+            .child(crate::design::Popover::new("sync-space-help-pop").padded().w(px(300.)).gap(px(6.))
+                .on_mouse_down_out(|_, window, _| { HELP.set((false, HELP.get().1)); window.refresh() })
+                .children(lines.into_iter().map(|l| div().w_full().min_w_0().text_size(px(geo().text)).line_height(px(geo().text * 1.5)).child(l)))))
+            .with_priority(2)
+    });
+    div().relative().flex_none().my(px(-4.))
+        .child(b)
+        .child(gpui::canvas(|b, _, _| HELP.set((HELP.get().0, b)), |_, _, _, _| {}).absolute().inset_0())
+        .children(pop)
+        .children(crate::devtools::anchor_probe("sync-space-help".to_string()))
+        .into_any_element()
+}
+
 /// Shades of the foreground for the folders' parts of the bar, the largest first (shadcn's charts are one hue too in Nova's neutral).
 const SHADES: [f32; 5] = [1.0, 0.72, 0.52, 0.38, 0.27];
 
@@ -225,7 +263,9 @@ pub fn usage(u: &Usage, sp: Option<&fdl_core::remote::cloud::api::Space>, warn: 
     } else { None };
     div().w_full().flex().flex_col().gap(px(10.))
         .child(div().flex().items_center().gap(px(12.))
-            .child(div().flex_1().min_w_0().text_size(px(g.text)).line_height(px(g.text * 1.375)).text_color(color::foreground()).child(tr("云空间", "Cloud storage")))
+            .child(div().flex_1().min_w_0().flex().items_center().gap(px(4.))
+                .child(div().min_w_0().truncate().text_size(px(g.text)).line_height(px(g.text * 1.375)).text_color(color::foreground()).child(tr("云空间", "Cloud storage")))
+                .child(help(u.quota)))
             .child(div().text_size(px(g.text)).line_height(px(g.text * 1.5)).text_color(if share >= 0.8 { color::warning_foreground() } else { color::muted_foreground() })
                 .child(crate::localized_format!("已用 {} / {}（{}%）", "{} of {} used ({}%)", size_exact(used), size(u.quota), (share * 100.).round().min(999.) as u32)))
             .children(manage.map(|m| div().flex_none().my(px(-4.)).child(m))))
