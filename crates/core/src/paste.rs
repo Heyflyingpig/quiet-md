@@ -126,6 +126,27 @@ fn find(n: &Handle, name: &str) -> Option<Handle> {
     n.children.borrow().iter().find_map(|c| find(c, name))
 }
 
+/// Whether all the text in `n` (white space aside) is inside a `<code>`.
+fn all_in_code(n: &Handle) -> bool {
+    let mut code = false;
+    fn walk(n: &Handle, code: &mut bool) -> bool {
+        n.children.borrow().iter().all(|c| match &c.data {
+            NodeData::Text { contents } => contents.borrow().trim().is_empty(),
+            NodeData::Element { .. } if tag(c).as_deref() == Some("code") => { *code = true; true }
+            NodeData::Element { .. } => walk(c, code),
+            _ => true,
+        })
+    }
+    walk(n, &mut code) && code
+}
+
+/// The box a code editor puts its copy in: `white-space: pre` in a monospace face.
+fn editor_code(st: &[(String, String)]) -> bool {
+    let get = |k: &str| st.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
+    let mono = get("font-family").is_some_and(|f| ["monospace", "menlo", "consolas", "monaco", "courier", "sf mono", "jetbrains mono", "fira code"].iter().any(|m| f.contains(m)));
+    get("white-space") == Some("pre") && mono
+}
+
 /// Declarations of the inline `style` attribute, lowercased.
 fn style(n: &Handle) -> Vec<(String, String)> {
     attr(n, "style")
@@ -357,7 +378,9 @@ fn node(n: &Handle, ctx: &Ctx, out: &mut Vec<Block>, para: &mut RichText) {
                         out.push(Block::new(BlockKind::Quote, RichText::default()).with_children(kids));
                     }
                 }
-                "pre" if code_lang(n).is_some() || find(n, "code").is_some() => {
+                // Code only when it says so (#619): a language, or all its text in `<code>`; a word
+                // marked as code in a preformatted note doesn't make the note code.
+                "pre" if code_lang(n).is_some() || all_in_code(n) => {
                     flush(para, ctx, out);
                     out.push(code(n));
                 }
@@ -372,6 +395,12 @@ fn node(n: &Handle, ctx: &Ctx, out: &mut Vec<Block>, para: &mut RichText) {
                         b.align = bctx.align.unwrap_or_default();
                         out.push(b);
                     }
+                }
+                // A code editor's copy (VS Code, Cursor): one box in a monospace face keeping its
+                // white space, a line in each `<div>`.
+                "div" if editor_code(&st) => {
+                    flush(para, ctx, out);
+                    out.push(code(n));
                 }
                 "table" => {
                     flush(para, ctx, out);
@@ -1224,8 +1253,11 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
             last_list = false;
             continue;
         }
-        // Fenced code (closed or running to the end).
-        if let Some((fc, n, info)) = fence(line).filter(|_| !off.code_divider) {
+        // Fenced code: closed, or in a file running to the end. Pasted text
+        // needs its closing fence (#619): a stray ``` line in copied prose
+        // would turn everything after it into code.
+        let closes = |fc: char, n: usize| lines[i + 1..].iter().any(|l| fence(l).is_some_and(|(c2, n2, rest)| c2 == fc && n2 >= n && rest.is_empty()));
+        if let Some((fc, n, info)) = fence(line).filter(|&(fc, n, _)| !off.code_divider && (off.file || closes(fc, n))) {
             let mut code = vec![];
             let mut j = i + 1;
             while j < lines.len() {
@@ -2525,5 +2557,49 @@ mod tests {
         let x = xml("<table><tr><th>a</th><th>b</th></tr><tr><td colspan=2>c</td></tr></table>");
         assert!(x.contains("<table"), "{x}");
         assert!(x.contains("colspan=\"2\""), "{x}");
+    }
+}
+
+/// #619: pasted text becomes a code block only when it is plainly code.
+#[cfg(test)]
+mod code_paste_tests {
+    use crate::model::BlockKind;
+    fn kinds(b: &[crate::model::Block]) -> Vec<bool> {
+        b.iter().map(|b| matches!(b.kind, BlockKind::Code { .. })).collect()
+    }
+
+    #[test]
+    fn prose_stays_text() {
+        let md = |s| kinds(&super::markdown_to_blocks(s, super::Off::default()));
+        // A stray fence in copied prose, closed nowhere.
+        assert_eq!(md("说明如下：\n```\n这是正文\n还是正文"), [false, false, false, false]);
+        assert_eq!(md("~~~\n分隔线下面的正文"), [false, false]);
+        // Indented lines, a tab, full-width spaces: paragraphs.
+        assert_eq!(md("    四个空格开头的段落\n第二段"), [false, false]);
+        assert_eq!(md("\t制表符开头\n\u{3000}\u{3000}首行缩进"), [false, false]);
+        let html = |s| kinds(&super::html_to_blocks(s));
+        // A preformatted note with a word marked as code in it.
+        assert_eq!(html("<pre>看 <code>foo</code> 这个词\n第二行</pre>"), [false, false]);
+        assert_eq!(html("<pre>普通文字\n第二行</pre>"), [false, false]);
+        assert_eq!(html("<p><code>inline</code> 正文</p>"), [false]);
+        // White space kept, but not in a monospace face (a chat app's message).
+        assert_eq!(html("<div style=\"white-space: pre\">一\n二</div>"), [false]);
+    }
+
+    #[test]
+    fn code_still_pastes_as_code() {
+        let md = |s| kinds(&super::markdown_to_blocks(s, super::Off::default()));
+        assert_eq!(md("前面\n```rust\nfn main() {}\n```\n后面"), [false, true, false]);
+        let html = |s| kinds(&super::html_to_blocks(s));
+        assert_eq!(html("<pre><code>let x = 1;\nlet y = 2;</code></pre>"), [true]);
+        assert_eq!(html("<pre data-lang=\"python\">print(1)</pre>"), [true]);
+        // VS Code's copy.
+        let vscode = "<div style=\"color: #3b3b3b;background-color: #ffffff;font-family: Menlo, Monaco, 'Courier New', monospace;font-weight: normal;font-size: 12px;line-height: 18px;white-space: pre;\"><div><span style=\"color: #0000ff;\">fn</span><span> main() {</span></div><div><span>    run();</span></div><div><span>}</span></div></div>";
+        let b = super::html_to_blocks(vscode);
+        assert_eq!(kinds(&b), [true]);
+        assert_eq!(b[0].text.text, "fn main() {\n    run();\n}");
+        // An unclosed fence in a whole file still runs to the end.
+        let file = super::markdown_to_blocks("```\ncode", super::Off { file: true, ..Default::default() });
+        assert_eq!(kinds(&file), [true]);
     }
 }
