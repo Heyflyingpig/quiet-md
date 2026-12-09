@@ -687,6 +687,49 @@ pub fn apply_table_nowrap(blocks: &mut [Block], nowrap: &[Vec<bool>]) {
     walk(blocks, nowrap, &mut 0);
 }
 
+/// The merged cells of the tables in `blocks` for a Markdown file's Meta (#615), which a pipe table
+/// cannot hold: per table as `table_widths` lists them, `[row, col, rows, cols]` of each cell spanning
+/// more than one slot; none at all when no table has one.
+pub fn table_merges(blocks: &[Block]) -> Vec<Vec<[u32; 4]>> {
+    fn walk(blocks: &[Block], out: &mut Vec<Vec<[u32; 4]>>) {
+        for b in blocks {
+            if let BlockKind::Table(t) = &b.kind {
+                out.push(t.cells().filter(|(_, _, c)| c.rowspan > 1 || c.colspan > 1).map(|(r, col, c)| [r as u32, col as u32, c.rowspan, c.colspan]).collect());
+            }
+            walk(&b.children, out);
+        }
+    }
+    let mut out = vec![];
+    walk(blocks, &mut out);
+    if out.iter().all(Vec::is_empty) { out.clear(); }
+    out
+}
+
+/// `table_merges` given back to the tables of `blocks`: a merge only where it still fits and the
+/// slots it covers are empty, as the file writes them (words put there in another editor stay
+/// cells of their own).
+pub fn apply_table_merges(blocks: &mut [Block], merges: &[Vec<[u32; 4]>]) {
+    fn walk(blocks: &mut [Block], merges: &[Vec<[u32; 4]>], n: &mut usize) {
+        for b in blocks {
+            if let BlockKind::Table(t) = &mut b.kind {
+                for &[r, c, rs, cs] in merges.get(*n).map(Vec::as_slice).unwrap_or(&[]) {
+                    let (r, c, rs, cs) = (r as usize, c as usize, rs.max(1) as usize, cs.max(1) as usize);
+                    if r + rs > t.rows.len() || c + cs > t.ncols() || rs * cs < 2 { continue }
+                    let fits = (r..r + rs).all(|row| (c..c + cs).all(|col| {
+                        let cell = &t.rows[row][col];
+                        !cell.is_covered() && cell.rowspan == 1 && cell.colspan == 1
+                            && ((row, col) == (r, c) || cell.blocks.iter().all(|b| b.text.is_empty() && b.children.is_empty() && b.kind.has_text()))
+                    }));
+                    if fits { t.merge(CellRange { top: r, left: c, bottom: r + rs - 1, right: c + cs - 1 }); }
+                }
+                *n += 1;
+            }
+            walk(&mut b.children, merges, n);
+        }
+    }
+    walk(blocks, merges, &mut 0);
+}
+
 /// The folded blocks of `blocks` for a Markdown file's Meta (#531), which its text cannot hold.
 /// Its blocks have no ids, so each is known by what it says: its kind and text, numbered among
 /// blocks that say the same (`fold_keys`). An edit elsewhere, here or in another editor, leaves a
