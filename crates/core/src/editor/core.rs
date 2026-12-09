@@ -4980,6 +4980,20 @@ mod tests {
     }
 
     #[test]
+    fn selected_cells_turn_into_equations() {
+        // 转为公式 on the cell toolbar: each selected cell's words become an equation, in one undo step
+        let src = "<title>T</title><table><colgroup><col width=\"100\"/><col width=\"100\"/><col width=\"100\"/></colgroup><tbody><tr><td><p>a+b</p></td><td><p>x^2</p><p></p></td><td><p>keep</p></td></tr></tbody></table>";
+        let mut c = doc(src);
+        let table = c.doc.blocks[0].id;
+        c.select_cells(crate::editor::table_ops::CellSel { table, anchor: (0, 0), head: (0, 1), kind: crate::editor::table_ops::CellSelKind::Range });
+        assert_eq!(c.cells_to_equations(), 2);
+        let out = xml(&c);
+        assert!(out.contains("<td><p><latex>a+b</latex></p></td><td><p><latex>x^2</latex></p><p></p></td><td><p>keep</p></td>"), "{out}");
+        c.undo();
+        assert!(xml(&c).contains("<td><p>a+b</p></td><td><p>x^2</p><p></p></td>"), "{}", xml(&c));
+    }
+
+    #[test]
     fn equations_in_table_cells() {
         // a cell's paragraph takes an equation as the page's does: `$…$` typed, the selection turned
         let src = "<title>T</title><table><colgroup><col width=\"100\"/><col width=\"100\"/></colgroup><tbody><tr><td><p></p></td><td><p>a+b</p></td></tr></tbody></table>";

@@ -1446,7 +1446,7 @@ fn table_toolbar_widths(md: bool, whole: bool) -> Vec<f32> {
     let mut v = vec![w::BUTTON, w::SEPARATOR];
     if !md { v.extend([w::BUTTON, w::SEPARATOR]) }
     v.extend([w::DROPDOWN, w::SEPARATOR, w::DROPDOWN, w::SEPARATOR]);
-    v.extend([w::TOGGLE; 5]);
+    v.extend([w::TOGGLE; 6]);
     if !md { v.push(w::SPLIT) }
     if whole { v.extend([w::SEPARATOR, w::BUTTON]) }
     v
@@ -1664,6 +1664,21 @@ impl Editor {
             .child(mark_btn("ttb-i", "italic", crate::settings::text("斜体"), crate::shortcuts::hint("editor::Italic", "⌘ + I"), Some(crate::settings::text("*文本* 空格")), Mark::Italic, |m| m.italic))
             .child(mark_btn("ttb-u", "underline", crate::settings::text("下划线"), crate::shortcuts::hint("editor::Underline", "⌘ + U"), Some(crate::settings::text("~文本~ 空格")), Mark::Underline, |m| m.underline))
             .child(mark_btn("ttb-code", "code", crate::settings::text("代码"), crate::shortcuts::hint("editor::InlineCode", "⌘ + Control + C"), Some(crate::settings::text("`代码`")), Mark::Code, |m| m.code))
+            .child(
+                // 转为公式, as on the text toolbar: each selected cell's words (Feishu's)
+                Toggle::new("ttb-equation")
+                    .editor_icon("sigma")
+                    .tip_md(crate::settings::text("转为公式"), None, Some(crate::settings::text("$$文字$$")))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|e, _, window, cx| {
+                            cx.stop_propagation();
+                            e.menu = None;
+                            if e.core.cells_to_equations() > 0 { e.changed(window, cx) }
+                            else { e.toast_kind(crate::editor_ui::ToastKind::Info, crate::settings::text("单元格里没有能转为公式的文字"), cx) }
+                        }),
+                    ),
+            )
             .when(!md, |d| d.child(self.color_split("ttb-color", matches!(dropdown, Some(Menu::Color)), cx)));
         if whole {
             let label = if s.kind == CellSelKind::Cols { crate::settings::text("删除列") } else { crate::settings::text("删除行") };
@@ -1691,11 +1706,11 @@ impl Editor {
             );
         }
 
-        // merge, |, (palette, |,) T▾, |, ≡▾, |, five marks, (A▾)
+        // merge, |, (palette, |,) T▾, |, ≡▾, |, five marks, Σ, (A▾)
         let x_bg = at_x[2];
         let x_turn = if md { at_x[2] } else { at_x[4] };
         let x_align = if md { at_x[4] } else { at_x[6] };
-        let x_color = if md { 0. } else { f32::min(at_x[13], w - CALLOUT_PANEL_W).max(0.) };
+        let x_color = if md { 0. } else { f32::min(at_x[14], w - CALLOUT_PANEL_W).max(0.) };
         let drop_el: Option<AnyElement> = match dropdown {
             Some(Menu::TurnInto) => {
                 let mut list = Popover::new("ttb-turn-menu").menu().w(px(crate::design::menu_w::SM)).fit(f32::from(turn_height)).on_scroll(|_, _, cx| cx.stop_propagation());

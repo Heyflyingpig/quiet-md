@@ -279,6 +279,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("$$文字$$", "$$metin$$"),
     ("转为公式", "Denkleme dönüştür"),
     ("只有同一段里的文字能转为公式", "Yalnızca tek bir paragraftaki metin denkleme dönüştürülebilir"),
+    ("单元格里没有能转为公式的文字", "Bu hücrelerde denkleme dönüştürülebilecek metin yok"),
     ("--- 或 ***", "--- veya ***"),
     ("已切换为阅读模式", "Okuma moduna geçildi"),
     ("已切换为编辑模式", "Düzenleme moduna geçildi"),

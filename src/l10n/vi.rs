@@ -466,6 +466,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("$$文字$$", "$$văn bản$$"),
     ("转为公式", "Chuyển thành công thức"),
     ("只有同一段里的文字能转为公式", "Chỉ văn bản trong cùng một đoạn mới chuyển thành công thức được"),
+    ("单元格里没有能转为公式的文字", "Không có văn bản nào trong các ô này có thể thành phương trình"),
     ("--- 或 ***", "--- hoặc ***"),
     ("已切换为阅读模式", "Đã chuyển sang chế độ đọc"),
     ("已切换为编辑模式", "Đã chuyển sang chế độ chỉnh sửa"),
