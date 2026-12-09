@@ -979,10 +979,9 @@ impl Workspace {
         container.into_any_element()
     }
 
-    /// A click on a row. A folder's row folds or unfolds it in one click, as Obsidian's do, and
-    /// opens its page if another is shown (#470: a folder left open over the page you came from
-    /// used to take a click to open it and another to fold it); its chevron only folds and
-    /// unfolds it, and ⌥ on the chevron does the same to every folder inside.
+    /// A click on a row. A folder's name opens its page and leaves it folded or unfolded as it was
+    /// (#623); its chevron only folds and unfolds it, and ⌥ on the chevron does the same to every
+    /// folder inside. Enter and Space click the row's name; ← and → fold (`tree_keys`).
     pub(crate) fn sidebar_click(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let on_icon = std::mem::take(&mut self.folder_drag.icon_press) && self.folder_drag.has_children(id);
         let all = std::mem::take(&mut self.folder_drag.icon_alt);
@@ -997,8 +996,9 @@ impl Workspace {
         }
         if self.entries.iter().any(|e| e.id == id && e.meta.folder.is_some()) {
             let shown = self.view == crate::app::View::Folder && self.folder_current.as_deref() == Some(id);
-            let (open_page, opening) = folder_click(on_icon, shown, self.expanded.contains(id));
+            let (open_page, fold) = folder_click(on_icon, shown, self.expanded.contains(id));
             if open_page && !self.open_folder(id, window, cx) { return; }
+            let Some(opening) = fold else { cx.notify(); return };
             let folders: Vec<String> = if on_icon && all {
                 crate::tree::Tree::new(&self.entries).subtree(id).into_iter()
                     .filter(|k| self.entries.iter().any(|e| &e.id == k && e.meta.folder.is_some())).collect()
@@ -1061,27 +1061,24 @@ impl Workspace {
 }
 
 /// What a click on a folder's row does, from where it landed (`on_icon`: the chevron), whether the
-/// folder's page is the one shown and whether it is unfolded: (open its page, unfold it — else fold).
-/// Every click flips the fold; the row also opens the page when another is shown (opening a folder
-/// elsewhere, by search, links or back, leaves the tree alone, #556).
-fn folder_click(on_icon: bool, shown: bool, unfolded: bool) -> (bool, bool) { (!on_icon && !shown, !unfolded) }
+/// folder's page is the one shown and whether it is unfolded: (open its page, the fold to set).
+/// The name opens the page and leaves the fold alone; only the chevron folds and unfolds (#623,
+/// as Finder's sidebar and VS Code's tree do; opening a folder elsewhere, by search, links or
+/// back, leaves the tree alone too, #556).
+fn folder_click(on_icon: bool, shown: bool, unfolded: bool) -> (bool, Option<bool>) { (!on_icon && !shown, on_icon.then_some(!unfolded)) }
 
 #[cfg(test)]
 mod tests {
     use super::{Entry, PITCH, Row, Spring, folder_click, group_gaps, slot_depth, takes_drop, top_slot};
 
-    /// #470: a folder unfolded while a page inside it is open folds at the first click on its row
-    /// (and its page opens), as Obsidian's do; a folded one unfolds and opens; on the folder's own
-    /// page, and from the chevron, a click only flips the fold.
+    /// #623: a click on a folder's name opens its page (if another is shown) and leaves its fold
+    /// as it is, unfolded or not; only the chevron folds and unfolds, and opens nothing.
     #[test]
-    fn one_click_on_a_folder_row_flips_its_fold() {
-        assert_eq!(folder_click(false, false, true), (true, false));
-        assert_eq!(folder_click(false, false, false), (true, true));
-        assert_eq!(folder_click(false, true, true), (false, false));
-        assert_eq!(folder_click(false, true, false), (false, true));
-        for shown in [false, true] {
-            assert_eq!(folder_click(true, shown, true), (false, false));
-            assert_eq!(folder_click(true, shown, false), (false, true));
+    fn the_name_opens_and_the_chevron_folds() {
+        for unfolded in [false, true] {
+            assert_eq!(folder_click(false, false, unfolded), (true, None), "another page shown: open this one");
+            assert_eq!(folder_click(false, true, unfolded), (false, None), "its own page shown: nothing to do");
+            for shown in [false, true] { assert_eq!(folder_click(true, shown, unfolded), (false, Some(!unfolded)), "the chevron flips the fold"); }
         }
     }
 
