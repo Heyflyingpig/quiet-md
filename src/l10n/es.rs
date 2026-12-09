@@ -199,6 +199,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("隐藏图表", "Ocultar diagrama"),
     ("正在绘制图表…", "Dibujando el diagrama…"),
     ("图表有误：", "Error en el diagrama: "),
+    ("放大查看", "Ver más grande"),
     ("图表没有尺寸", "El diagrama no tiene tamaño"),
     ("图表文字太多", "El diagrama tiene demasiado texto"),
     ("不是 Mermaid 图表", "No es un diagrama de Mermaid"),

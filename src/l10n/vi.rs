@@ -525,6 +525,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("隐藏图表", "Ẩn sơ đồ"),
     ("正在绘制图表…", "Đang vẽ sơ đồ…"),
     ("图表有误：", "Sơ đồ có lỗi: "),
+    ("放大查看", "Xem lớn hơn"),
     ("图表文字太多", "Sơ đồ có quá nhiều chữ"),
     ("图表没有尺寸", "Sơ đồ không có kích thước"),
     ("暂不支持这种图表", "Chưa hỗ trợ loại sơ đồ này"),

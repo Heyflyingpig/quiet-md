@@ -156,6 +156,9 @@ struct Lightbox {
     pull_side: bool,
     /// The note had the keyboard's focus when the viewer opened, and takes it back.
     refocus: bool,
+    /// A Mermaid block's diagram shown instead of the images (`ids` is that block
+    /// alone): no turning, no other pictures, 下载 saves the SVG.
+    diagram: Option<crate::mermaid::Diagram>,
 }
 
 pub struct ImageUi {
@@ -1821,6 +1824,15 @@ impl Editor {
             }
         });
         let ix = ids.iter().position(|i| *i == id).unwrap_or(0);
+        self.open_viewer(ids, ix, None, window, cx);
+    }
+
+    /// A Mermaid block's diagram in the viewer, to zoom and pan (#614).
+    pub(super) fn open_diagram(&mut self, id: BlockId, d: crate::mermaid::Diagram, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_viewer(vec![id], 0, Some(d), window, cx);
+    }
+
+    fn open_viewer(&mut self, ids: Vec<BlockId>, ix: usize, diagram: Option<crate::mermaid::Diagram>, window: &mut Window, cx: &mut Context<Self>) {
         let now = Instant::now();
         let vp = window.viewport_size();
         self.img.lightbox = Some(Lightbox {
@@ -1847,6 +1859,7 @@ impl Editor {
             pull_side: false,
             // Touch: a picture tapped while reading leaves the keyboard down afterwards.
             refocus: !crate::design::touch() || self.focus.is_focused(window),
+            diagram,
         });
         window.focus(&self.img.lb_focus, cx);
         cx.notify();
@@ -1876,6 +1889,7 @@ impl Editor {
     /// Rotated pixel size of the current image.
     fn lb_size(&self) -> Option<(f32, f32)> {
         let lb = self.img.lightbox.as_ref()?;
+        if let Some(d) = &lb.diagram { return Some(d.size) }
         let (_, _, w, h) = self.lb_source(*lb.ids.get(lb.ix)?)?;
         Some(if lb.rot % 2 == 1 { (h, w) } else { (w, h) })
     }
@@ -1885,7 +1899,11 @@ impl Editor {
         let Some((w, h)) = self.lb_size() else { return };
         let Some(lb) = &mut self.img.lightbox else { return };
         let (vw, vh) = lb.vp;
-        if h / w > 2.4 && h >= vh && w > 400. {
+        if lb.diagram.is_some() {
+            // Drawn at twice its size: sharp up to 200%.
+            lb.scale = 2f32.min(0.95 * vw / w).min(0.9 * vh / h);
+            (lb.tx, lb.ty) = (0., 0.);
+        } else if h / w > 2.4 && h >= vh && w > 400. {
             lb.scale = (520f32).min(0.95 * vw) / w;
             lb.tx = 0.;
             lb.ty = (h * lb.scale - vh) / 2.;
@@ -1995,6 +2013,7 @@ impl Editor {
 
     fn lb_rotate(&mut self, cx: &mut Context<Self>) {
         let Some(lb) = &mut self.img.lightbox else { return };
+        if lb.diagram.is_some() { return }
         lb.rot = (lb.rot + 1) % 4;
         lb.tx = 0.;
         lb.ty = 0.;
@@ -2028,6 +2047,16 @@ impl Editor {
     /// 下载: saves the shown (cropped) image.
     fn lb_download(&mut self, cx: &mut Context<Self>) {
         let Some(lb) = &self.img.lightbox else { return };
+        if let Some(d) = &lb.diagram {
+            let bytes = d.image.bytes.clone();
+            let dir = dirs::download_dir().or_else(dirs::home_dir).unwrap_or_default();
+            let rx = cx.prompt_for_new_path(&dir, Some("diagram.svg"));
+            cx.spawn(async move |_, _| {
+                if let Ok(Ok(Some(dest))) = rx.await { let _ = fdl_core::vfs::write(&dest, &bytes); }
+            })
+            .detach();
+            return;
+        }
         let Some((path, crop, _, _)) = lb.ids.get(lb.ix).and_then(|id| self.lb_source(*id)) else { return };
         let fmt = image::ImageReader::open(&path).ok().and_then(|r| r.with_guessed_format().ok()).and_then(|r| r.format());
         let ext = fmt.and_then(|f| f.extensions_str().first().copied()).unwrap_or("png");
@@ -2116,7 +2145,9 @@ impl Editor {
         }
         let animating = lb.opened.elapsed().as_secs_f32() < FADE || lb.closing.is_some() || lb.chrome_t.elapsed().as_secs_f32() < FADE;
         let cur = lb.ids.get(lb.ix).copied();
-        if cur.is_none_or(|id| self.lb_source(id).is_none()) {
+        let diagram = lb.diagram.is_some();
+        let gone = |id: BlockId| if diagram { !matches!(self.core.kind_of(id), Some(BlockKind::Code { lang, .. }) if lang == crate::mermaid::LANG) } else { self.lb_source(id).is_none() };
+        if cur.is_none_or(gone) {
             // The image went away (undo, another edit).
             if let Some(lb) = &mut self.img.lightbox
                 && lb.closing.is_none()
@@ -2140,7 +2171,7 @@ impl Editor {
     pub(super) fn lightbox_el(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let lb = self.img.lightbox.as_ref()?;
         let id = *lb.ids.get(lb.ix)?;
-        let (path, crop, _, _) = self.lb_source(id)?;
+        let source = if lb.diagram.is_some() { None } else { Some(self.lb_source(id)?) };
         let (w, h) = self.lb_size()?;
         let (vw, vh) = lb.vp;
         let fade = match lb.closing {
@@ -2158,7 +2189,11 @@ impl Editor {
         let backdrop = if touch { 1. - (lb.pull.1.abs() / 300.).min(0.7) } else { 0.8 };
         let chrome = if touch { 1. } else { chrome };
         let can_drag = sw > vw + 0.5 || sh > vh + 0.5;
-        let pic = if lb.rot == 0 {
+        let pic = if let Some(d) = &lb.diagram {
+            // On the page it was coloured for.
+            div().absolute().left(px(left)).top(px(top)).w(px(sw)).h(px(sh)).rounded(px(8.)).bg(crate::theme::Theme::code_bg()).child(img(d.source()).size_full().object_fit(ObjectFit::Fill))
+        } else if let Some((path, crop, _, _)) = source.as_ref().filter(|_| lb.rot == 0) {
+            let (path, crop) = (path, *crop);
             let (frw, frh) = (crop[2] - crop[0], crop[3] - crop[1]);
             let (fw, fh) = (sw / frw, sh / frh);
             div()
@@ -2170,7 +2205,7 @@ impl Editor {
                 .overflow_hidden()
                 .bg(gpui::white())
                 .child(
-                    picture(&path, fw.max(fh))
+                    picture(path, fw.max(fh))
                         .absolute()
                         .left(px(-crop[0] * fw))
                         .top(px(-crop[1] * fh))
@@ -2268,10 +2303,13 @@ impl Editor {
             .font_family(theme::ui_family())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(tool("lb-prev", "chevron-left", crate::settings::text("上一张"), lb.ix > 0, |e, _, cx| e.lb_go(-1, cx)))
-            .child(label(format!("{}/{}", lb.ix + 1, n), 0.))
-            .child(tool("lb-next", "chevron-right", crate::settings::text("下一张"), lb.ix + 1 < n, |e, _, cx| e.lb_go(1, cx)))
-            .child(sep())
+            // A diagram is one picture, not turned.
+            .when(lb.diagram.is_none(), |d| {
+                d.child(tool("lb-prev", "chevron-left", crate::settings::text("上一张"), lb.ix > 0, |e, _, cx| e.lb_go(-1, cx)))
+                    .child(label(format!("{}/{}", lb.ix + 1, n), 0.))
+                    .child(tool("lb-next", "chevron-right", crate::settings::text("下一张"), lb.ix + 1 < n, |e, _, cx| e.lb_go(1, cx)))
+                    .child(sep())
+            })
             .child(tool("lb-out", "zoom-out", crate::settings::text("缩小"), lb.scale > 0.1 + 1e-4, |e, _, cx| e.lb_zoom(1. / 1.15, cx)))
             .child(label(format!("{}%", (lb.scale * 100.).round() as i32), 40.))
             .child(tool("lb-in", "zoom-in", crate::settings::text("放大"), lb.scale < 5. - 1e-4, |e, _, cx| e.lb_zoom(1.15, cx)))
@@ -2281,7 +2319,7 @@ impl Editor {
                 tool("lb-size", "one-to-one", crate::settings::text("原始尺寸"), true, |e, _, cx| e.lb_toggle(cx))
             })
             .child(sep())
-            .child(tool("lb-rotate", "rotate-ccw-square", crate::settings::text("旋转"), true, |e, _, cx| e.lb_rotate(cx)))
+            .when(lb.diagram.is_none(), |d| d.child(tool("lb-rotate", "rotate-ccw-square", crate::settings::text("旋转"), true, |e, _, cx| e.lb_rotate(cx))))
             .child(tool("lb-download", "download", crate::settings::text("下载"), true, |e, _, cx| e.lb_download(cx)));
         // Touch: fingers zoom; the pill keeps to pointers.
         let pill = div().absolute().bottom(px(20.)).left_0().w(px(vw)).flex().justify_center().opacity(if touch { 0. } else { chrome }).when(!touch, |d| d.child(pill));

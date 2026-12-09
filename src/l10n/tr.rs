@@ -212,6 +212,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("隐藏图表", "Diyagramı Gizle"),
     ("正在绘制图表…", "Diyagram çiziliyor…"),
     ("图表有误：", "Diyagram hatası: "),
+    ("放大查看", "Büyük görüntüle"),
     ("图表没有尺寸", "Diyagramın boyutu yok"),
     ("图表文字太多", "Diyagramda çok fazla metin var"),
     ("不是 Mermaid 图表", "Mermaid diyagramı değil"),
