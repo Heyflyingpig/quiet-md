@@ -89,6 +89,8 @@ impl Workspace {
                         l.code.update(cx, |f, cx| f.set_text("", cx));
                         let h = l.code.focus_handle(cx);
                         window.focus(&h, cx);
+                        // Android shows its keyboard only when asked: the address's went down with 发送 (#620)
+                        window.request_virtual_keyboard();
                         w.email_tick(window, cx);
                     }
                     Err(e) => l.error = Some(error_text(&e)),
@@ -130,6 +132,7 @@ impl Workspace {
                         l.code.update(cx, |f, cx| f.set_text("", cx));
                         let h = l.code.focus_handle(cx);
                         window.focus(&h, cx);
+                        window.request_virtual_keyboard();
                     }
                 }
                 cx.notify();

@@ -557,6 +557,9 @@ impl TextField {
 
     fn on_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
+        // A tap in a field brings a phone's keyboard back: Android shows it only when asked, and a
+        // field focused all along (the keyboard put away, or the code field after 发送) never asked (#620).
+        window.request_virtual_keyboard();
         let i = self.index_for(ev.position);
         // double click: the word under the pointer (as in any text field); triple: everything
         if ev.click_count >= 3 { self.select_all_text(cx); return; }
