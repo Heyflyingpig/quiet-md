@@ -336,8 +336,8 @@ mod shell_thumb {
             let _ = DeleteObject(obj);
             if lines == 0 { return None }
             // BGRA, its alpha often left 0 for an opaque frame.
-            let opaque = px.chunks_exact(4).all(|c| c[3] == 0);
-            for c in px.chunks_exact_mut(4) {
+            let opaque = px.as_chunks::<4>().0.iter().all(|c| c[3] == 0);
+            for c in px.as_chunks_mut::<4>().0 {
                 c.swap(0, 2);
                 if opaque { c[3] = 255 }
             }
