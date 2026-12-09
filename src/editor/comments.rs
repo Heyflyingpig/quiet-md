@@ -249,9 +249,11 @@ impl Editor {
         let si = units.iter().position(|u| u.id == s.block)?;
         let ei = units.iter().position(|u| u.id == e.block)?;
         if i < si || i > ei { return None }
-        let len = self.core.text_of(id)?.len();
-        let a = if i == si { s.offset } else { 0 };
-        let b = if i == ei { e.offset } else { len };
+        // a draft's selection outlives edits to its words (deleted under it): held inside the text
+        let t = &self.core.text_of(id)?.text;
+        let fit = |o: usize| t.floor_char_boundary(o.min(t.len()));
+        let a = if i == si { fit(s.offset) } else { 0 };
+        let b = if i == ei { fit(e.offset) } else { t.len() };
         (a < b).then_some(a..b)
     }
 
@@ -483,6 +485,8 @@ impl Editor {
     /// frame's layout, with the overlays.
     pub(super) fn comment_layer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.sync_comments();
+        // a draft's words edited (or deleted) since 评论 was pressed: its selection held inside what is left
+        if let Some(d) = &mut self.cm.draft && !d.page && let Some(sel) = clamp(&self.core, d.sel) { d.sel = sel; }
         let pane = self.pane_size();
         // Code commented as a whole: a bar in the margin beside it.
         let bars = self.block_bars();
@@ -662,6 +666,8 @@ impl Editor {
             .child(self.typed_box(Which::New, "cm-new-box", &f, typing, cx))
             .when(!empty, |c| c.child(send_row("cm", cx.listener(|e, _, window, cx| e.cancel_comment(window, cx)), cx.listener(|e, _, window, cx| e.send_comment(window, cx)), tr("发送", "Send"))))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            // the page's right-click menu has no place in the comment box
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |e, _, window, cx| {
                 // picked again: lifted, its text marked
                 e.cm.active = None;
