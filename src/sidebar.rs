@@ -318,8 +318,9 @@ impl Workspace {
         // Not in a phone's drawer: folders aren't added there.
         let add = (!self.drawer(window) && !crate::cloud::sync_first()).then(|| crate::ui::header_icon("section-add", "folder-plus").tip(if cfg!(target_family = "wasm") { crate::settings::tr("新建文件夹", "New Folder") } else { crate::settings::tr("添加文件夹", "Add Folder") }, Some(crate::shortcuts::hint("workspace::OpenFolder", "⌘ + ⇧ + O")))
             .on_click(cx.listener(|w, _: &ClickEvent, window, cx| w.open_folder_dialog(window, cx))));
-        // 排序: with top-level folders to sort, next to 添加文件夹; a phone's drawer has none.
-        let sort = (!self.drawer(window) && !self.store.shown_tops().is_empty()).then(|| self.root_sort_button(cx));
+        // 排序: next to 添加文件夹, always — the root's loose documents are sorted by it too, with
+        // no top-level folder among them. A phone's drawer has none.
+        let sort = (!self.drawer(window)).then(|| self.root_sort_button(cx));
         let header = self.sidebar_header(Some(div().flex().items_center().gap(px(crate::app::HEADER_ACTIONS_GAP)).children(add).children(sort)), cx);
 
         let nav = div().flex_none();

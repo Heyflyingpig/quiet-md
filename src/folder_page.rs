@@ -1708,13 +1708,14 @@ mod sort_tests {
     #[test]
     fn top_rows_sort_with_the_rest_of_the_root() {
         // 多个顶层文件夹: their rows are rows of the root like any other and sort by the order
-        // picked; 手动排序 alone keeps folders.json's order (`top_order`).
-        let row = |key: &str, title: &str, at: u64| {
-            let mut e = page(&crate::shared_store::top_row(key), title, 0, 0, 0, true);
+        // picked; 手动排序 alone keeps folders.json's order (`top_order`). Their times come from
+        // what is in them (`with_top_rows`; a_top_row_carries_the_times_of_what_is_in_it), here 0.
+        let row = |key: &str, title: &str, at: u64, modified: u64| {
+            let mut e = page(&crate::shared_store::top_row(key), title, modified, 0, 0, true);
             (e.meta.parent, e.meta.top_order) = (None, Some(at));
             e
         };
-        let mut v = vec![row("b", "Alpha", 2), row("a", "Zulu", 1), page("x", "Middle", 5, 5, 0, false)];
+        let mut v = vec![row("b", "Alpha", 2, 0), row("a", "Zulu", 1, 0), page("x", "Middle", 5, 5, 0, false)];
         // 手动排序: nothing placed by hand comes first, then folders.json's order.
         sort_entries(&mut v, Order { field: PageSort::Manual, dir: SortDir::Asc, folders_first: false });
         assert_eq!(ids(&v), ["x", "top:a", "top:b"]);
@@ -1723,9 +1724,15 @@ mod sort_tests {
         assert_eq!(ids(&v), ["top:b", "x", "top:a"], "Alpha, Middle, Zulu");
         sort_entries(&mut v, Order { field: PageSort::Title, dir: SortDir::Desc, folders_first: false });
         assert_eq!(ids(&v), ["top:a", "x", "top:b"]);
-        // 最近修改时间: the rows carry the newest time in them (`with_top_rows`), here 0.
+        // 最近修改时间, no row carrying one yet: all three tie, folders.json's order.
         sort_entries(&mut v, Order { field: PageSort::Modified, dir: SortDir::Desc, folders_first: false });
         assert_eq!(ids(&v), ["x", "top:a", "top:b"]);
+        // 最近修改时间, with times in them: each row sorts among the others by the time it carries.
+        for (id, t) in [("top:b", 30), ("top:a", 9)] { v.iter_mut().find(|e| e.id == id).unwrap().meta.modified = t; }
+        sort_entries(&mut v, Order { field: PageSort::Modified, dir: SortDir::Desc, folders_first: false });
+        assert_eq!(ids(&v), ["top:b", "top:a", "x"], "30, 9, 5");
+        sort_entries(&mut v, Order { field: PageSort::Modified, dir: SortDir::Asc, folders_first: false });
+        assert_eq!(ids(&v), ["x", "top:a", "top:b"], "5, 9, 30");
     }
 
     /// An entry with a real parent (the `page` helper puts everyone in `p`).
