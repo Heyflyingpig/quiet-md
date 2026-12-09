@@ -648,6 +648,16 @@ pub fn start(window: &mut Window, cx: &mut App) {
                         handle.update(cx, |_, window, cx| b.update(cx, |me, cx| { me.pointer = at; crate::board::tools::image::drop_files(me, p, window, cx) })).unwrap();
                         return;
                     }
+                    // An open page (not a folder page) takes it as the editor's drop target does.
+                    let page = handle.update(cx, |ws, _, _| (!matches!(ws.view, crate::app::View::Default | crate::app::View::Folder)).then(|| ws.editor.clone()).flatten()).ok().flatten();
+                    if let (Some(ed), Some(p)) = (page, paths.as_ref()) {
+                        let p = p.clone();
+                        handle.update(cx, |_, window, cx| ed.update(cx, |e, cx| {
+                            e.file_drag_over(at, &p, true, cx);
+                            if drop { FILE_DRAG.lock().unwrap().take(); e.drop_file_paths(&p, window, cx); }
+                        })).unwrap();
+                        return;
+                    }
                     handle.update(cx, |ws, window, cx| match paths {
                         // Over the sidebar the tree takes it; otherwise the page.
                         Some(p) if drop => { FILE_DRAG.lock().unwrap().take(); if ws.sidebar_drop_at(at, cx) { ws.sidebar_files_dropped(p, cx); } else { ws.file_drag_at(at, p.clone(), cx); ws.file_drop_paths(p, window, cx); } }

@@ -1373,10 +1373,11 @@ impl Editor {
 
     /// A picked picture: its copy in the assets keeps its name, as a dropped one's does.
     fn insert_image_file(&mut self, p: &std::path::Path, window: &mut Window, cx: &mut Context<Self>) {
-        let b = match super::image::image_block_from_file(p) {
+        let mut b = match super::image::image_block_from_file(p) {
             Ok(b) => b,
             Err(msg) => return self.toast(msg, cx),
         };
+        self.size_new_image(&mut b);
         let nid = self.core.insert_block(b);
         let p = self.core.ensure_paragraph_after(nid);
         self.core.sel = Selection::caret(Pos::new(p, 0));
@@ -2523,7 +2524,7 @@ impl Editor {
             // in as a drop puts them, the pictures first and the rest as attachments after them.
             let (files, target) = (files.to_vec(), self.caret_drop());
             self.slash = None;
-            return self.insert_files(&files, target, window, cx);
+            return self.insert_files(&files, target, None, window, cx);
         } else if let Some(b) = html.filter(|b| !restates(b)) {
             let remote = super::image::pasted_remote(&b);
             self.core.paste_blocks(b);
@@ -2532,7 +2533,7 @@ impl Editor {
             let mut blocks = Vec::new();
             for img in images {
                 match super::image::clipboard_image_data(img).and_then(|(bytes, ext)| super::image::image_block_from(&bytes, ext)) {
-                    Ok(b) => blocks.push(b),
+                    Ok(mut b) => { self.size_new_image(&mut b); blocks.push(b) }
                     Err(msg) => self.toast(msg, cx),
                 }
             }
@@ -2557,7 +2558,7 @@ impl Editor {
                 let mut blocks = Vec::new();
                 for file in files {
                     match super::image::image_block_from_file(&file) {
-                        Ok(b) => blocks.push(b),
+                        Ok(mut b) => { self.size_new_image(&mut b); blocks.push(b) }
                         Err(msg) => self.toast(msg, cx),
                     }
                 }

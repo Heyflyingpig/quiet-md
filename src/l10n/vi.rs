@@ -2112,4 +2112,11 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("清除本机历史版本？", "Xóa phiên bản trên máy này?"),
     ("{} 个版本（{}）将被删除，无法恢复。", "{} phiên bản ({}) sẽ bị xóa. Không thể hoàn tác."),
     ("文档本身和云同步的历史版本不变。", "Tài liệu và lịch sử đồng bộ đám mây vẫn giữ nguyên."),
+    ("点击播放（快速查看）", "Nhấp để phát (Xem nhanh)"),
+    ("点击用系统播放器播放", "Nhấp để phát bằng trình phát video"),
+    ("插入图片的默认宽度", "Chiều rộng ảnh mới"),
+    ("拖入、粘贴或选取的图片插入时的宽度。之后仍可拖动图片边缘调整；把图片拖到另一张图片的左右两侧，可以并排放在一行。", "Chiều rộng của ảnh được kéo vào, dán hoặc chọn khi chèn. Sau đó vẫn có thể kéo mép ảnh để chỉnh; kéo một ảnh sang trái hoặc phải ảnh khác để đặt cạnh nhau."),
+    ("原始大小", "Kích thước gốc"),
+    ("适应页宽", "Chiều rộng trang"),
+    ("页宽的一半", "Nửa trang"),
 ];

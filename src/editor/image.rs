@@ -32,6 +32,11 @@ pub(super) const MIN: f32 = 32.;
 /// Size of an image whose pixels can't be measured.
 const FALLBACK: (f32, f32) = (480., 270.);
 const FORMATS: [&str; 6] = ["jpeg", "jpg", "png", "gif", "webp", "bmp"];
+
+/// A file a picture block can be made of, by its extension.
+fn is_image_name(p: &Path) -> bool {
+    p.extension().and_then(|s| s.to_str()).is_some_and(|e| FORMATS.contains(&e.to_ascii_lowercase().as_str()))
+}
 const MAX_BYTES: u64 = 20 * 1024 * 1024;
 pub(super) const BAD_FORMAT: &str = "图片格式仅支持 jpeg、jpg、png、gif、webp、bmp";
 const BAD_DIMS: &str = "识别图片宽高失败";
@@ -173,6 +178,8 @@ pub struct ImageUi {
     resize: Option<Resize>,
     crop: Option<CropEdit>,
     lightbox: Option<Lightbox>,
+    /// The selected picture pressed: its viewer opens on release unless the press drags it.
+    press_open: Option<BlockId>,
     lb_focus: FocusHandle,
     chrome_task: Option<Task<()>>,
     /// The window its toasts go to (`design::toast`).
@@ -183,7 +190,8 @@ pub struct ImageUi {
     pub(super) generation: u64,
     retried: HashMap<String, Instant>,
     /// Where dragged-in files would land, and the drop line.
-    pub(super) file_drop: Option<(BlockId, DropPlace, Bounds<Pixels>)>,
+    /// Where dragged files would land, its line, and the side of a picture they'd go beside.
+    pub(super) file_drop: Option<(BlockId, DropPlace, Bounds<Pixels>, Option<bool>)>,
 }
 
 type Decoded = Result<Arc<RenderImage>, ImageCacheError>;
@@ -766,6 +774,7 @@ impl ImageUi {
             resize: None,
             crop: None,
             lightbox: None,
+            press_open: None,
             lb_focus: cx.focus_handle(),
             chrome_task: None,
             window,
@@ -1115,12 +1124,38 @@ impl R<'_> {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |e, ev: &MouseDownEvent, window, cx| {
-                    // A click on the selected image opens the viewer, and so does the second click of
-                    // a double click (the first selected it; as in Feishu). Touch: the first tap does,
-                    // as in Photos (a long press selects the image, for its toolbar).
-                    if matches!(ev.click_count, 1 | 2) && e.img.lightbox.is_none() && !ev.modifiers.shift && e.img.crop.is_none() && (crate::design::touch() || e.image_active(id, e.focus.is_focused(window))) {
+                    // A click on the selected image opens the viewer (on release, so that a press can
+                    // drag it), and so does the second click of a double click (the first selected it;
+                    // as in Feishu). Touch: the first tap does, as in Photos (a long press selects the
+                    // image, for its toolbar).
+                    e.img.press_open = None;
+                    let can_open = e.img.lightbox.is_none() && !ev.modifiers.shift && e.img.crop.is_none();
+                    let touch = crate::design::touch();
+                    let active = e.image_active(id, e.focus.is_focused(window));
+                    let draggable = !ev.modifiers.platform && !e.read_only && !touch;
+                    if can_open && (touch && ev.click_count == 1 || ev.click_count == 2 && (active || touch)) {
                         cx.stop_propagation();
                         window.prevent_default();
+                        e.open_lightbox(id, window, cx);
+                    } else if can_open && ev.click_count == 1 && active {
+                        cx.stop_propagation();
+                        window.prevent_default();
+                        e.img.press_open = Some(id);
+                        if draggable { e.press_handle(id, ev.position); }
+                        cx.notify();
+                    } else if ev.click_count == 1 && !ev.modifiers.shift && e.img.crop.is_none() && draggable {
+                        // Pressed on the picture itself, it can be dragged as its handle is: beside
+                        // another picture for a row, or anywhere in the page. The click still selects it.
+                        e.press_handle(id, ev.position);
+                    }
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(move |e, _: &MouseUpEvent, window, cx| {
+                    // Released without dragging it: the viewer.
+                    let dragged = e.block_drag.as_ref().is_some_and(|d| d.started);
+                    if e.img.press_open.take() == Some(id) && !dragged && e.img.lightbox.is_none() {
                         e.open_lightbox(id, window, cx);
                     }
                 }),
@@ -2440,7 +2475,20 @@ impl Editor {
     /// Dragged files over the page: the drop line follows the pointer.
     pub(super) fn file_drag_move(&mut self, ev: &DragMoveEvent<ExternalPaths>, _: &mut Window, cx: &mut Context<Self>) {
         let p = ev.event.position;
-        let d = if ev.bounds.contains(&p) { self.file_drop_at(p) } else { None };
+        let paths = ev.drag(cx).paths().to_vec();
+        self.file_drag_over(p, &paths, ev.bounds.contains(&p), cx);
+    }
+
+    /// `file_drag_move` at `p`, `inside` the page.
+    pub fn file_drag_over(&mut self, p: Point<Pixels>, paths: &[PathBuf], inside: bool, cx: &mut Context<Self>) {
+        // Pictures only: beside a picture, to make a row with it.
+        let pics = !paths.is_empty() && paths.iter().all(|f| is_image_name(f));
+        let side = (pics && inside).then(|| self.picture_side_at(p)).flatten();
+        let d = match side {
+            Some((t, before, line)) => Some((t, DropPlace::After, line, Some(before))),
+            None if inside => self.file_drop_at(p).map(|(t, pl, l)| (t, pl, l, None)),
+            None => None,
+        };
         if d != self.img.file_drop {
             self.img.file_drop = d;
             cx.notify();
@@ -2448,15 +2496,52 @@ impl Editor {
     }
 
     pub(super) fn file_drop_line(&self) -> Option<AnyElement> {
-        let (_, _, l) = self.img.file_drop?;
+        let (_, _, l, side) = self.img.file_drop?;
         let o = self.content_origin.get();
-        // The drop indicator: a 2pt accent line, its ends rounded.
-        Some(div().absolute().left(l.left() - o.x).top(l.top() - o.y).w(l.size.width).h(px(2.)).rounded(px(1.)).bg(Theme::primary()).into_any_element())
+        // The drop indicator: a 2pt accent line, its ends rounded; upright beside a picture.
+        let h = if side.is_some() { l.size.height } else { px(2.) };
+        Some(div().absolute().left(l.left() - o.x).top(l.top() - o.y).w(l.size.width).h(h).rounded(px(1.)).bg(Theme::primary()).into_any_element())
     }
 
     pub(super) fn drop_files(&mut self, paths: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
-        let target = self.img.file_drop.take().map(|(t, p, _)| (t, p)).or_else(|| self.caret_drop());
-        self.insert_files(paths.paths(), target, window, cx);
+        self.drop_file_paths(paths.paths(), window, cx)
+    }
+
+    /// `drop_files` of these paths, where the last `file_drag_over` put the drop.
+    pub fn drop_file_paths(&mut self, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        let drop = self.img.file_drop.take();
+        let side = drop.and_then(|d| d.3);
+        let target = drop.map(|(t, p, _, _)| (t, p)).or_else(|| self.caret_drop());
+        self.insert_files(paths, target, side, window, cx);
+    }
+
+    /// A new picture (dropped, pasted or picked) takes 设置 › 编辑 › 插入图片的默认宽度: its own
+    /// size (no wider than the page), the page's width, or half of it.
+    pub(super) fn size_new_image(&self, b: &mut Block) {
+        let BlockKind::Image { width, .. } = &mut b.kind else { return };
+        let page = self.content_width();
+        match crate::settings::prefs().image_width.as_str() {
+            "fit" => *width = Some(page.round()),
+            "half" => *width = Some((page / 2.).round()),
+            _ => {}
+        }
+    }
+
+    /// The picture whose left or right edge `p` is at, the side (true: left) and the upright line:
+    /// pictures dropped there make a row with it.
+    fn picture_side_at(&self, p: Point<Pixels>) -> Option<(BlockId, bool, Bounds<Pixels>)> {
+        if !self.list.viewport_bounds().contains(&p) { return None }
+        self.img.boxes.borrow().iter().find_map(|(&target, b)| {
+            if !self.core.takes_images_beside(target) { return None }
+            let edge = b.size.width * 0.25;
+            let mid = p.y > b.top() + b.size.height * 0.2 && p.y < b.bottom() - b.size.height * 0.2;
+            let left = p.x >= b.left() - px(24.) && p.x <= b.left() + edge;
+            let right = p.x >= b.right() - edge && p.x <= b.right() + px(24.);
+            (mid && (left || right)).then(|| {
+                let x = if left { b.left() - px(4.) } else { b.right() + px(2.) };
+                (target, left, Bounds::from_corners(point(x, b.top()), point(x + px(2.), b.bottom())))
+            })
+        })
     }
 
     /// Where files go without a drop line: after the caret's block (before the first, from the title).
@@ -2470,7 +2555,8 @@ impl Editor {
     }
 
     /// Files dropped or pasted, at `target`: pictures become image blocks, anything else an attachment after them.
-    pub(super) fn insert_files(&mut self, paths: &[PathBuf], target: Option<(BlockId, DropPlace)>, window: &mut Window, cx: &mut Context<Self>) {
+    /// `side`: beside the target picture (true: on its left), the pictures in a row with it.
+    pub(super) fn insert_files(&mut self, paths: &[PathBuf], target: Option<(BlockId, DropPlace)>, side: Option<bool>, window: &mut Window, cx: &mut Context<Self>) {
         let (pics, others): (Vec<&PathBuf>, Vec<&PathBuf>) = paths.iter().partition(|p| {
             let ext = p.extension().and_then(|s| s.to_str()).unwrap_or_default().to_ascii_lowercase();
             FORMATS.contains(&ext.as_str())
@@ -2490,8 +2576,14 @@ impl Editor {
             let after = blocks.last().map(|b| (b.id, DropPlace::After)).or(target);
             self.import_files(others.into_iter().cloned().collect(), after, window, cx);
         }
+        for b in &mut blocks { self.size_new_image(b) }
         let Some(last) = blocks.last().map(|b| b.id) else { return cx.notify() };
+        let beside = match (target, side) {
+            (Some((t, _)), Some(before)) if self.core.takes_images_beside(t) => Some((t, before)),
+            _ => None,
+        };
         match target {
+            _ if let Some((t, before)) = beside && self.core.insert_images_beside(blocks.clone(), t, before) => {}
             Some((t, place)) => self.core.insert_blocks_at(blocks, t, place),
             None => {
                 self.core.checkpoint(EditKind::Other);

@@ -263,6 +263,15 @@ fn step(c: &mut Core, rng: &mut Rng, vim: &mut super::vim::VimState, base: &mut 
         20 if rng.chance(20) => board_step(c, rng),
         20 => table_step(c, rng),
         21 => object_step(c, rng),
+        26 if rng.chance(30) => {
+            // Dropped pictures beside one (a new row, or more columns in one).
+            let target = any(rng);
+            let before = rng.chance(50);
+            let n = 1 + rng.below(3);
+            let pics = parse(&format!("<title></title>{}", "<img src=\"dropped.png\"/>".repeat(n))).unwrap().blocks;
+            c.insert_images_beside(pics, target, before);
+            format!("insert_images_beside({n}, {target:?}, {before})")
+        }
         26 => {
             let (image, target) = (any(rng), any(rng));
             let before = rng.chance(50);

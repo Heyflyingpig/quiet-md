@@ -2119,4 +2119,11 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("清除本机历史版本？", "Effacer les versions de cet ordinateur ?"),
     ("{} 个版本（{}）将被删除，无法恢复。", "Versions supprimées : {} ({}). Action irréversible."),
     ("文档本身和云同步的历史版本不变。", "Vos documents et l’historique de la synchronisation cloud restent."),
+    ("点击播放（快速查看）", "Cliquer pour lire (Coup d’œil)"),
+    ("点击用系统播放器播放", "Cliquer pour lire dans votre lecteur vidéo"),
+    ("插入图片的默认宽度", "Largeur des nouvelles images"),
+    ("拖入、粘贴或选取的图片插入时的宽度。之后仍可拖动图片边缘调整；把图片拖到另一张图片的左右两侧，可以并排放在一行。", "La largeur d’une image glissée, collée ou choisie à son insertion. Vous pouvez ensuite faire glisser ses bords ; glissez une image à gauche ou à droite d’une autre pour les mettre côte à côte."),
+    ("原始大小", "Taille d’origine"),
+    ("适应页宽", "Largeur de la page"),
+    ("页宽的一半", "Moitié de la page"),
 ];

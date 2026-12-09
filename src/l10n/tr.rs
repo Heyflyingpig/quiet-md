@@ -2118,4 +2118,11 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("清除本机历史版本？", "Bu bilgisayardaki sürümler temizlensin mi?"),
     ("{} 个版本（{}）将被删除，无法恢复。", "{} sürüm ({}) silinecek. Bu geri alınamaz."),
     ("文档本身和云同步的历史版本不变。", "Belgeleriniz ve bulut eşitlemenin geçmişi kalır."),
+    ("点击播放（快速查看）", "Oynatmak için tıklayın (Hızlı Bakış)"),
+    ("点击用系统播放器播放", "Video oynatıcınızda oynatmak için tıklayın"),
+    ("插入图片的默认宽度", "Yeni resimlerin genişliği"),
+    ("拖入、粘贴或选取的图片插入时的宽度。之后仍可拖动图片边缘调整；把图片拖到另一张图片的左右两侧，可以并排放在一行。", "Sürüklenen, yapıştırılan veya seçilen bir resmin eklenirken genişliği. Sonra kenarlarını sürükleyerek değiştirebilirsiniz; bir resmi başka bir resmin soluna veya sağına sürükleyerek yan yana koyun."),
+    ("原始大小", "Özgün boyut"),
+    ("适应页宽", "Sayfa genişliği"),
+    ("页宽的一半", "Sayfanın yarısı"),
 ];

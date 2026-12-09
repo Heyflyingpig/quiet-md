@@ -2634,8 +2634,13 @@ impl Core {
 
     /// Side drops accept a single image and a root image or an existing grid column.
     pub fn can_move_image_beside(&self, image: BlockId, target: BlockId) -> bool {
-        if image == target || !matches!(self.kind_of(image), Some(BlockKind::Image { .. }))
-            || !matches!(self.kind_of(target), Some(BlockKind::Image { .. })) { return false; }
+        image != target && matches!(self.kind_of(image), Some(BlockKind::Image { .. })) && self.takes_images_beside(target)
+    }
+
+    /// Whether a picture can go beside `target`: a picture at the top level, or in a row
+    /// with a column to spare.
+    pub fn takes_images_beside(&self, target: BlockId) -> bool {
+        if !matches!(self.kind_of(target), Some(BlockKind::Image { .. })) { return false; }
         match self.parent_of(target) {
             None => true,
             Some(col) if matches!(col.kind, BlockKind::Column { .. }) => self.parent_of(col.id)
@@ -2648,9 +2653,45 @@ impl Core {
     /// The image id, dimensions and caption survive, and the entire move undoes once.
     pub fn move_image_beside(&mut self, image: BlockId, target: BlockId, before: bool) -> bool {
         if !self.can_move_image_beside(image, target) { return false; }
+        self.checkpoint(EditKind::Other);
+        self.place_image_beside(image, target, before);
+        self.normalize();
+        self.clear_block_sel();
+        self.cell_sel = None;
+        self.sel = Selection::caret(Pos::new(image, 0));
+        self.fix_selection();
+        true
+    }
+
+    /// New pictures (dropped files) beside `target`, in their order, as one edit: a row
+    /// made or widened as `move_image_beside` does. Those past the row's last column go
+    /// after it. False (nothing changed) unless `target` is a picture a row can take.
+    pub fn insert_images_beside(&mut self, blocks: Vec<Block>, target: BlockId, before: bool) -> bool {
+        if blocks.is_empty() || !blocks.iter().all(|b| matches!(b.kind, BlockKind::Image { .. })) { return false; }
+        let Some(first) = blocks.first().map(|b| b.id) else { return false };
+        if !self.takes_images_beside(target) { return false; }
+        self.checkpoint(EditKind::Other);
+        let ids: Vec<BlockId> = blocks.iter().map(|b| b.id).collect();
+        self.insert_all_after(target, blocks);
+        let mut anchor = target;
+        for (i, &id) in ids.iter().enumerate() {
+            let side = i == 0 && before;
+            if !self.can_move_image_beside(id, anchor) { break; }
+            self.place_image_beside(id, anchor, side);
+            anchor = id;
+        }
+        self.normalize();
+        self.clear_block_sel();
+        self.cell_sel = None;
+        self.sel = Selection::caret(Pos::new(*ids.last().unwrap_or(&first), 0));
+        self.fix_selection();
+        true
+    }
+
+    /// `move_image_beside` without the checkpoint, the normalizing or the caret.
+    fn place_image_beside(&mut self, image: BlockId, target: BlockId, before: bool) {
         let column = self.parent_of(target).map(|b| b.id);
         let grid = column.and_then(|col| self.parent_of(col).map(|b| b.id));
-        self.checkpoint(EditKind::Other);
         let moved = self.remove_subtree(image).unwrap();
         let new_column = Block::new(BlockKind::Column { ratio: 0.5 }, RichText::default()).with_children(vec![moved]);
         if let (Some(grid), Some(column)) = (grid, column) {
@@ -2670,12 +2711,6 @@ impl Core {
             let old_column = Block::new(BlockKind::Column { ratio: 0.5 }, RichText::default()).with_children(vec![original]);
             slot.children = if before { vec![new_column, old_column] } else { vec![old_column, new_column] };
         }
-        self.normalize();
-        self.clear_block_sel();
-        self.cell_sel = None;
-        self.sel = Selection::caret(Pos::new(image, 0));
-        self.fix_selection();
-        true
     }
 
     /// The whole document swapped for `doc` (a version from elsewhere restored), as one edit that
@@ -4653,6 +4688,32 @@ mod tests {
             assert_eq!(c.block(a).unwrap().id, a);
             assert_eq!(c.block(b).unwrap().id, b);
         }
+    }
+
+    /// Pictures dropped beside one make a row in their order, left or right, undone at once.
+    #[test]
+    fn dropped_images_beside_make_a_row() {
+        for before in [false, true] {
+            let mut c = doc("<img src=\"a.png\"/><p>after</p>");
+            let a = c.doc.blocks[0].id;
+            let original = xml(&c);
+            let pics = crate::docxml::parse("<title></title><img src=\"x.png\"/><img src=\"y.png\"/>").unwrap().blocks;
+            let (x, y) = (pics[0].id, pics[1].id);
+            assert!(!c.insert_images_beside(vec![Block::text("no")], a, before));
+            assert!(c.insert_images_beside(pics, a, before));
+            let row: Vec<BlockId> = c.doc.blocks[0].children.iter().map(|col| col.children[0].id).collect();
+            assert_eq!(row, if before { vec![x, y, a] } else { vec![a, x, y] });
+            assert_eq!(c.sel.head.block, y);
+            let saved = xml(&c);
+            assert_eq!(crate::docxml::serialize(&crate::docxml::parse(&saved).unwrap()), saved);
+            c.undo();
+            assert_eq!(xml(&c), original);
+        }
+        // Not beside a paragraph.
+        let mut c = doc("<p>text</p>");
+        let p = c.doc.blocks[0].id;
+        let pics = crate::docxml::parse("<title></title><img src=\"x.png\"/>").unwrap().blocks;
+        assert!(!c.insert_images_beside(pics, p, false));
     }
 
     #[test]
