@@ -979,7 +979,7 @@ impl Workspace {
                 .on_click(cx.listener(move |w, _, window, cx| { close(w); w.split_tab(tab, pane_id, Zone::Right, window, cx) })))
             .child(MenuItem::new("tab-split-down").label(tr("向下分屏", "Split Down"))
                 .on_click(cx.listener(move |w, _, window, cx| { close(w); w.split_tab(tab, pane_id, Zone::Bottom, window, cx) })))
-            .when(doc && !cfg!(target_family = "wasm"), |m| m.child(MenuItem::new("tab-window").label(tr("在新窗口中打开", "Open in New Window"))
+            .when(doc && !cfg!(any(target_family = "wasm", mobile)), |m| m.child(MenuItem::new("tab-window").label(tr("在新窗口中打开", "Open in New Window"))
                 .on_click(cx.listener(move |w, _, window, cx| { close(w); w.tab_to_window(tab, None, window, cx) }))));
         Some(deferred(anchored().anchor(Anchor::TopLeft).position(pos).snap_to_window_with_margin(px(8.)).child(menu.fit(crate::design::room(pos, Anchor::TopLeft)))).with_priority(2).into_any_element())
     }

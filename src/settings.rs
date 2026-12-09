@@ -1706,7 +1706,7 @@ impl Workspace {
             .child(div().px(px(sb::SB_X)).flex().flex_col().gap(px(sb::ROW_GAP))
                 .child(div().h(px(sb::ROW_H)).flex().items_center().pl(px(4.))
                     .child(div().px(px(4.)).text_size(px(theme::ui_font())).line_height(px(theme::ui_font() + 7.)).font_weight(FontWeight::SEMIBOLD).text_color(Theme::sidebar_section()).child(tr("设置", "Settings"))))
-                .child(crate::design::focus::Roving::new("settings-nav", div().flex().flex_col().gap(px(sb::ROW_GAP)).children(NAV.iter().map(|p| nav_row(*p, cx)).collect::<Vec<_>>())).picks()))
+                .child(crate::design::focus::Roving::new("settings-nav", div().flex().flex_col().gap(px(sb::ROW_GAP)).children(NAV.iter().filter(|p| !(cfg!(mobile) && **p == Some(Page::Agents))).map(|p| nav_row(*p, cx)).collect::<Vec<_>>())).picks()))
             .into_any_element()
     }
 
@@ -1805,14 +1805,24 @@ impl Workspace {
             Page::Agents => crate::agent_connect::page(cx),
             Page::About => self.about_page(cx),
         };
+        // A phone's bar takes the page's title over as it scrolls under it, with a hairline below, as
+        // its folder pages' bar does (#624: the title was cut in half under the bar instead).
+        let title = sync_sub.map_or(page.title(), |s| s.title());
+        let shown = if phone { ((-f32::from(self.settings_scroll.offset().y) - 18.) / 10.).clamp(0., 1.) } else { 0. };
         div().flex_1().min_w_0().h_full().flex().flex_col().bg(Theme::bg_body()).text_color(Theme::text()).font_family(theme::ui_family())
             // The bar only drags the window; the page title heads the centred column.
-            .child(div().h(px(crate::app::HEADER_H)).flex_none().flex().items_center().title_bar()
+            .child(div().relative().h(px(crate::app::HEADER_H)).flex_none().flex().items_center().title_bar()
+                .when(phone, |d| d
+                    .child(div().absolute().top_0().bottom_0().left(px(96.)).right(px(96.)).flex().items_center().justify_center().opacity(shown)
+                        .child(div().truncate().text_size(px(17.)).font_weight(FontWeight::SEMIBOLD).text_color(Theme::text()).child(crate::ui::ui_text(title))))
+                    .child(div().absolute().left_0().right_0().bottom_0().h(px(0.5)).bg(crate::ui::list_line()).opacity(shown)))
                 // A phone's page goes back to 设置's list, as iOS pushes one (the drawer holds the documents' sidebar).
                 .when(phone, |d| d.pl(px(crate::sidebar::TOUCH_BUTTON_X)).child(crate::ui::header_icon("settings-back", "arrow-left").tip(tr("返回", "Back"), None)
                     .on_click(cx.listener(|w, _, _, cx| w.close_settings(cx)))))
                 .when(!phone && self.tabs.corner.get(), |d| d.pl(px(theme::traffic_lights_w())).child(self.header_navigation(cx))))
-            .child(div().id("settings-content").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.settings_scroll).child(crate::design::scroll::bar_corners("settings-content", &self.settings_scroll, 0., crate::design::scroll::WINDOW_R))
+            .child(div().id("settings-content").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.settings_scroll)
+                .when(phone, |d| d.on_scroll(cx.listener(|_, _: &ScrollEvent, _, cx| cx.notify())))
+                .child(crate::design::scroll::bar_corners("settings-content", &self.settings_scroll, 0., crate::design::scroll::WINDOW_R))
                 .child(div().w_full().flex().flex_col().items_center().px(px(if phone { 16. } else { 32. })).pb(px(64.))
                     .child(div().w_full().max_w(px(COLUMN_W)).flex().flex_col().gap(px(28.))
                         .child(div().flex().items_center().gap(px(16.))
@@ -1821,7 +1831,7 @@ impl Workspace {
                                 .when_some(sync_sub, |d, _| d.child(div().ml(px(-6.)).child(crate::design::Button::ghost("sync-back").icon("arrow-left").tip(tr("返回", "Back"), Some("Esc"))
                                     .relative().child(self.folder_page.track("sync-back"))
                                     .on_click(cx.listener(|w, _, window, cx| w.cloud_act(crate::cloud::ui::Act::Go(None), window, cx))))))
-                                .child(div().flex_1().min_w_0().px(px(if sync_sub.is_some() { 0. } else { 4. })).text_size(px(22.)).line_height(px(28.)).font_weight(FontWeight::SEMIBOLD).child(sync_sub.map_or(page.title(), |s| s.title()))))
+                                .child(div().flex_1().min_w_0().px(px(if sync_sub.is_some() { 0. } else { 4. })).text_size(px(22.)).line_height(px(28.)).font_weight(FontWeight::SEMIBOLD).child(title)))
                             .when(page == Page::Shortcuts, |d| d.child(self.shortcut_actions(cx))))
                         .child(body))))
             .into_any_element()
@@ -2051,13 +2061,14 @@ impl Workspace {
                             let next = (pt + d).clamp(themes::DOC_MIN, themes::DOC_MAX);
                             if next != pt { w.set_doc_size_soon(format!("{next}"), cx) }
                         };
-                        div().flex_none().flex().flex_col().items_end().gap(px(10.))
+                        // five choices are wider than a phone: there they wrap to a second line rather than run off the card
+                        div().flex_none().max_w_full().flex().flex_col().when(cfg!(mobile), |d| d.items_start()).when(!cfg!(mobile), |d| d.items_end()).gap(px(10.))
                             .child(segmented("doc-size", &[tr("小", "Small"), tr("标准", "Default"), tr("大", "Large"), tr("特大", "Extra large"), tr("自定义", "Custom")], sel,
                                 move |w, i, cx| {
                                     DOC_CUSTOM.with(|c| c.set(i == 4));
                                     // 自定义 starts at the size in force; a preset brings its own
                                     w.set_pref(|p| p.doc_size = if i == 4 { format!("{pt}") } else { themes::DOC_PRESETS[i].into() }, cx)
-                                }, cx))
+                                }, cx).when(cfg!(mobile), |s| s.max_w_full().flex_wrap().h_auto()))
                             .when(custom, |d| d.child(div().flex_none().flex().items_center().gap(px(12.))
                                 .child(button("doc-size-minus", "−").on_click(cx.listener(step(-1.))))
                                 .child(div().w(px(56.)).flex().items_center().justify_center().text_size(px(theme::ui_font())).text_color(Theme::text()).child(format!("{pt} pt")))
@@ -2240,6 +2251,8 @@ impl Workspace {
             .child(div().text_size(px(20.)).line_height(px(26.)).font_weight(FontWeight::SEMIBOLD).child("Quiet"))
             .child(div().text_size(px(theme::ui_font())).line_height(px(theme::ui_font() + 5.)).text_color(Theme::text_caption()).child(format!("{} {}", tr("版本", "Version"), env!("CARGO_PKG_VERSION"))))
             .child(div().text_size(px(theme::ui_font())).line_height(px(theme::ui_font() + 7.)).text_color(Theme::text_caption()).child(if cfg!(target_os = "macos") { tr("本地优先的笔记应用：无需账号，文档就是你电脑上的文件。", "Local-first notes: no account, your documents are files on your Mac.") }
+                // a phone signs in to sync: no "no account" there
+                else if cfg!(mobile) { tr("本地优先的笔记应用：文档就是你设备上的文件。", "Local-first notes: your documents are files on your device.") }
                 else { tr("本地优先的笔记应用：无需账号，文档就是你电脑上的文件。", "Local-first notes: no account, your documents are files on your computer.") })))
             // the web is always the latest build: nothing to update
             .when(!cfg!(target_family = "wasm"), |d| d.child(group("group-update", None, vec![update_row(cx).into_any_element()])))

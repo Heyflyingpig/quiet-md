@@ -178,8 +178,9 @@ fn hero(icon_el: AnyElement, title: &str, text: &str, actions: Vec<AnyElement>) 
 /// `error`: why the last sign-in didn’t go through, under the button.
 pub fn signed_out(error: Option<&str>, on: &OnAct) -> Card {
     let card = hero(icon("cloud", 22., color::foreground()).into_any_element(),
-        tr("在你的所有电脑上使用这些文件夹", "Use these folders on all your computers"),
-        tr("登录后，给想要的文件夹打开同步。文件依然是你电脑上的文件，换一台电脑登录就能接着写。", "Sign in, then turn sync on for the folders you want. Your files stay files on your computer; sign in on another one and pick up where you left off."),
+        if phone_like() { tr("在你的所有设备上使用这些文件夹", "Use these folders on all your devices") } else { tr("在你的所有电脑上使用这些文件夹", "Use these folders on all your computers") },
+        if phone_like() { tr("登录后，文件夹在你的电脑、手机和平板上保持一致，换一台设备登录就能接着写。", "Sign in and your folders stay the same on your computers, phones and tablets; sign in on another device and pick up where you left off.") }
+        else { tr("登录后，给想要的文件夹打开同步。文件依然是你电脑上的文件，换一台电脑登录就能接着写。", "Sign in, then turn sync on for the folders you want. Your files stay files on your computer; sign in on another one and pick up where you left off.") },
         vec![Button::primary("sync-sign-in").label(tr("用 Google 登录", "Sign in with Google")).on_click(send(on, Act::SignIn)).into_any_element(),
             Button::outline("sync-sign-in-apple").mark("branding/apple-logo.svg").label(tr("通过 Apple 登录", "Sign in with Apple")).on_click(send(on, Act::SignInApple)).into_any_element(),
             Button::outline("sync-sign-in-email").icon("mail").label(tr("用邮箱登录", "Sign in with Email")).on_click(send(on, Act::SignInEmail)).relative().children(crate::devtools::anchor_probe("sync-sign-in-email")).into_any_element()]);

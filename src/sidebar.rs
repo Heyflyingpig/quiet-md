@@ -994,8 +994,8 @@ impl Workspace {
                 .on_click(cx.listener({ let id = new_window.clone(); move |w, _, window, cx| { w.row_menu = None; w.open_in_new_tab(&id, true, window, cx) } })))
             .child(item("rm-side", "page-width", crate::settings::tr("在右侧打开", "Open to the Side")).on_hover(set_sub(false))
                 .on_click(cx.listener({ let id = new_window.clone(); move |w, _, window, cx| { w.row_menu = None; w.open_to_side(&id, window, cx) } })))
-            // the web has one window and no file manager: neither of these
-            .when(!cfg!(target_family = "wasm"), |d| d.child(
+            // the web and a phone have one window and no file manager: neither of these
+            .when(!cfg!(any(target_family = "wasm", mobile)), |d| d.child(
                 item("rm-window", "copy", crate::settings::text("在新窗口中打开"))
                     .on_hover(set_sub(false))
                     .on_click(cx.listener(move |w, _, window, cx| w.open_in_new_window(new_window.clone(), window, cx))),

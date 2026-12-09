@@ -417,6 +417,8 @@ pub(crate) fn file_glyph(m: &crate::store::Meta) -> &'static str {
 pub(crate) fn entry_icon(e: &Entry) -> Div {
     match &e.icon {
         _ if e.meta.named_by_file() => doc_icon_named(file_glyph(&e.meta)),
+        // a folder (a top-level one too) has the sidebar's folder glyph, not a page's
+        None if (e.meta.folder.is_some() && e.note.is_none()) || crate::shared_store::top_of_row(&e.id).is_some() => doc_icon_named("folder"),
         Some(em) => div().flex_none().size(px(24.)).mr(px(10.)).flex().items_center().justify_center().text_size(px(20.)).child(em.clone()),
         None => doc_icon(),
     }
@@ -936,15 +938,18 @@ impl Workspace {
             let title = display_title(&e.title);
             let title_hit = find_ci(&title, &q);
             let line = (!q.is_empty()).then(|| snippet(&e.body, &q, o)).flatten().map(|(t, _)| t)
-                .unwrap_or_else(|| crate::localized_format!("我在 {}修改过", "Modified {}", format_visit(e.meta.modified)));
+                // As `extra_line`: no modified time (a top-level folder, a folder never written) says when it was
+                // opened, else nothing, never 1970 (#624).
+                .unwrap_or_else(|| if e.meta.modified > 0 { crate::localized_format!("我在 {}修改过", "Modified {}", format_visit(e.meta.modified)) }
+                    else if e.meta.opened > 0 { crate::localized_format!("你在 {}打开过", "Opened {}", format_visit(e.meta.opened)) } else { String::new() });
             list = list.child(div().id(("search-hit", ix)).flex_none().h(px(PHONE_ROW_H)).pl(px(16.)).flex().items_center().gap(px(12.)).cursor_pointer()
                 .on_click(cx.listener(move |w, _, window, cx| w.pick_search(ix, window, cx)))
                 .child(entry_icon(e))
                 .child(div().flex_1().min_w_0().h_full().pr(px(16.)).flex().flex_col().justify_center().border_b_1().border_color(Theme::line_divider())
                     .child(div().text_size(px(16.)).line_height(px(22.)).text_color(Theme::text()).overflow_hidden().whitespace_nowrap().text_ellipsis()
                         .child(ui_text(title).hits(title_hit.into_iter().collect(), crate::design::color::foreground())))
-                    .child(div().text_size(px(13.)).line_height(px(18.)).text_color(Theme::text_caption()).overflow_hidden().whitespace_nowrap().text_ellipsis()
-                        .child(ui_text(line)))));
+                    .when(!line.is_empty(), |d| d.child(div().text_size(px(13.)).line_height(px(18.)).text_color(Theme::text_caption()).overflow_hidden().whitespace_nowrap().text_ellipsis()
+                        .child(ui_text(line))))));
         }
         // To the window's bottom edge, behind the keyboard too (its round corners show the page).
         let page = div().id("search-page").w(px(vw)).h(px(vh)).pt(px(top)).pb(px(keyboard)).flex().flex_col().bg(Theme::bg_body())

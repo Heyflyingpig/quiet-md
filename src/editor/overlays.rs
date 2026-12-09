@@ -501,12 +501,22 @@ impl Editor {
         };
         let results = self.slash_results();
         let grid_basic = self.slash_grid();
+        // What the window shows: above a phone's keyboard and the bar on it (Android's window runs on
+        // under the keyboard, iOS's stops at it) and inside its bars. The menu goes under the line when that leaves it room, else
+        // over it, and is no taller than where it went (#624: the keyboard covered all but 基础).
+        let vh = f32::from(window.viewport_size().height);
+        let insets = window.insets();
+        let floor = self.key_bar_top(window).map_or(vh - f32::from(insets.ime.bottom).max(f32::from(insets.safe_area.bottom)), f32::from) - 8.;
+        let ceiling = f32::from(insets.safe_area.top) + 8.;
+        let below = floor - f32::from(anchor_bottom.y);
+        let over = below < 240. && f32::from(anchor_top.y) - ceiling > below;
+        let max_h = SLASH_MAX_H.min(if over { f32::from(anchor_top.y) - ceiling } else { below }).max(ROW_H * 2.);
         // the scrollbar's lane, while the menu scrolls, widens it: the rows keep their width
         let lane = self.slash_bar.room(PAD);
         let mut list = self.slash_bar.make_room(div()
             .id("slash-list")
             .w(px(SLASH_W))
-            .max_h(px(SLASH_MAX_H))
+            .max_h(px(max_h))
             .overflow_y_scroll()
             .track_scroll(&self.slash_scroll)
             .py(px(PAD))
@@ -615,8 +625,7 @@ impl Editor {
                 div().flex_none().h(px(ROW_H)).px(px(PAD + 8.)).flex().items_center().text_color(color::muted_foreground()).child(crate::settings::text("未能找到相关结果")),
             );
         }
-        let view_h = content_h.min(SLASH_MAX_H);
-        let vh = f32::from(window.viewport_size().height);
+        let view_h = content_h.min(max_h);
         // The shared scrollbar (shadcn's ScrollArea): shows while the pointer is over the menu or it scrolls.
         let thumb = self.slash_bar.render(&self.slash_scroll);
         // beside the handle menu's 在下方添加 it is that row's submenu
@@ -643,9 +652,9 @@ impl Editor {
         out.push(if let Some(p) = beside {
             // The panel's padding lines up with the row's top, inside the window; right next to the
             // block menu, or on its left when the right has no room.
-            let top = (f32::from(p.y) - PAD).min(vh - 8. - view_h).max(8.);
+            let top = (f32::from(p.y) - PAD).min(floor - view_h).max(ceiling);
             at_beside(Bounds::new(self.rel(point(p.x - px(MENU_W), px(top))), size(px(MENU_W), px(0.))), 0., el)
-        } else if vh - f32::from(anchor_bottom.y) < 240. {
+        } else if over {
             at(self.rel(anchor_top), Anchor::BottomLeft, el)
         } else {
             // The menu hangs right off the line box, no gap.

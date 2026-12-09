@@ -63,11 +63,14 @@ impl RenderOnce for Item {
         let g = geo();
         let Item { base: mut d, title, description, actions } = self;
         let caller = std::mem::take(d.style());
-        let mut d = d.w_full().px(px(g.item_px)).py(px(g.item_py)).flex().items_center().justify_between().gap(px(14.))
-            .child(div().flex_1().min_w_0().flex().flex_col().gap(px(4.))
+        // The text holds 200pt before its control: a control too wide for the rest (a segmented one on a
+        // phone) goes under it, left-aligned, rather than squeezing it a letter to a line (#624). As wide
+        // as a desktop's settings, nothing moves.
+        let mut d = d.w_full().px(px(g.item_px)).py(px(g.item_py)).flex().flex_wrap().items_center().justify_between().gap_x(px(14.)).gap_y(px(10.))
+            .child(div().flex_grow(1.).flex_shrink(1.).flex_basis(px(200.)).min_w_0().flex().flex_col().gap(px(4.))
                 .child(div().text_size(px(g.text)).line_height(px(g.text * 1.375)).text_color(color::foreground()).child(label(title)))
                 .when_some(description, |d, s| d.child(div().text_size(px(g.text)).line_height(px(g.text * 1.5)).text_color(color::muted_foreground()).child(crate::ui::ui_para(s)))))
-            .child(div().flex_none().flex().items_center().gap(px(8.)).children(actions));
+            .child(div().flex_none().max_w_full().flex().items_center().gap(px(8.)).children(actions));
         d.style().refine(&caller);
         d
     }

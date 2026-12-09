@@ -53,8 +53,8 @@ fn items(page: Page, child: bool) -> Vec<Item> {
         // a 数据库 file: the file's own things; finding, exporting and copying are the table's (its bar)
         Page::Table => vec![top_rule, &[Move, Pin, Rule, Window, Copy, CopyPath, CopyRel, Rule, History, Rule, Delete]],
     };
-    // the web has one window (gpui_web): no 在新窗口中打开; nor a path another program can open (copy_path)
-    list.concat().into_iter().filter(|i| !(cfg!(target_family = "wasm") && matches!(i, Window | CopyPath | CopyRel))).collect()
+    // the web and a phone have one window: no 在新窗口中打开; nor a path another program can open (copy_path; a phone's are inside the app)
+    list.concat().into_iter().filter(|i| !(cfg!(any(target_family = "wasm", mobile)) && matches!(i, Window | CopyPath | CopyRel))).collect()
 }
 
 /// Records where the row `key` is painted (a submenu's row).
