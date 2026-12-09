@@ -2529,6 +2529,7 @@ impl Editor {
             return self.insert_files(&files, target, None, window, cx);
         } else if let Some(b) = html.filter(|b| !restates(b)) {
             let remote = super::image::pasted_remote(&b);
+            if fake.is_none() { super::image::note_pasted_page(&remote, crate::clipboard::clipboard_source_url(item.as_ref())); }
             self.core.paste_blocks(b);
             self.adopt_pasted(remote, cx);
         } else if let Some(images) = image.filter(|_| rich_target) {

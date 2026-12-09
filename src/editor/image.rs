@@ -2609,7 +2609,8 @@ impl Editor {
             self.img.remote.borrow_mut().insert(url.clone(), Remote::Pending);
             let dest = self.img.remote_path(&url);
             let u = url.clone();
-            let task = cx.background_executor().spawn(async move { download(&u, &dest) });
+            let refs = referers(&u);
+            let task = cx.background_executor().spawn(async move { refs.iter().any(|r| download(&u, &dest, r.as_deref())) });
             cx.spawn(async move |this, cx| {
                 let ok = task.await;
                 let _ = this.update(cx, |e, cx| {
@@ -2634,6 +2635,36 @@ impl Editor {
 /// document may be closed before the download lands, and is relinked the
 /// next time an editor opens it.
 static PASTED: std::sync::Mutex<Vec<(String, Option<PathBuf>)>> = std::sync::Mutex::new(Vec::new());
+
+/// The page each pasted web picture was copied from (`clipboard::clipboard_source_url`), for its Referer.
+static PAGES: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+
+/// Remembers `page` as where these pasted pictures came from.
+pub(super) fn note_pasted_page(urls: &[String], page: Option<String>) {
+    let Some(page) = page else { return };
+    let mut pages = PAGES.lock().unwrap_or_else(|e| e.into_inner());
+    for u in urls {
+        pages.retain(|(x, _)| x != u);
+        pages.push((u.clone(), page.clone()));
+    }
+}
+
+/// The Referers a picture is fetched with, in turn (#626): the page it was copied from, else its own
+/// site (`https://host/`: WordPress and 公众号-style hotlink guards take their own site), then none
+/// (hosts that take only an empty one).
+fn referers(url: &str) -> Vec<Option<String>> {
+    let page = PAGES.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(u, _)| u == url).map(|(_, p)| p.clone());
+    let site = url.split_once("://").and_then(|(scheme, rest)| {
+        let host = rest.split(['/', '?', '#']).next().filter(|h| !h.is_empty())?;
+        Some(format!("{scheme}://{host}/"))
+    });
+    let mut out: Vec<Option<String>> = vec![];
+    for r in [page, site].into_iter().flatten() {
+        if !out.contains(&Some(r.clone())) { out.push(Some(r)) }
+    }
+    out.push(None);
+    out
+}
 
 impl Editor {
     /// Queues pasted web images for download now (not only once scrolled
@@ -2726,7 +2757,7 @@ const MAX_DOWNLOADS: usize = 4;
 
 const BROWSER_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
 
-fn download(url: &str, dest: &Path) -> bool {
+fn download(url: &str, dest: &Path, referer: Option<&str>) -> bool {
     let Some(dir) = dest.parent() else { return false };
     let Some(assets) = dir.parent() else { return false };
     if !assets.fs_symlink_metadata().is_ok_and(|m| m.is_dir())
@@ -2734,7 +2765,9 @@ fn download(url: &str, dest: &Path) -> bool {
     let tmp = dest.with_extension(format!("{}.part", uuid::Uuid::new_v4()));
     let Ok(file) = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp) else { return false };
     let mut curl = std::process::Command::new("curl");
-    curl.args(["-q", "-gfsSL", "--proto", "=http,https", "--proto-redir", "=http,https", "--connect-timeout", "15", "--max-time", "60", "--retry", "2", "--retry-delay", "1", "-A", BROWSER_UA, "--"])
+    curl.args(["-q", "-gfsSL", "--proto", "=http,https", "--proto-redir", "=http,https", "--connect-timeout", "15", "--max-time", "60", "--retry", "2", "--retry-delay", "1", "-A", BROWSER_UA])
+        .args(referer.map(|r| ["-e", r]).into_iter().flatten())
+        .arg("--")
         .arg(url)
         .stdin(std::process::Stdio::null())
         .stdout(file)
@@ -2951,6 +2984,17 @@ mod tests {
     use crate::model::{Block, BlockKind, RichText};
     use gpui::ImageFormat;
 
+    /// #626: a pasted picture is fetched with the page it came from as the Referer, then its own site,
+    /// then none; one the browser named no page for, its site then none.
+    #[test]
+    fn pasted_pictures_fetch_with_their_page_then_their_site() {
+        let u = "https://www.gndown.com/wp-content/uploads/2025/06/df12507bdd3bb35.png".to_string();
+        assert_eq!(super::referers(&u), [Some("https://www.gndown.com/".to_string()), None]);
+        super::note_pasted_page(std::slice::from_ref(&u), Some("https://www.gndown.com/14712.html".into()));
+        assert_eq!(super::referers(&u), [Some("https://www.gndown.com/14712.html".to_string()), Some("https://www.gndown.com/".to_string()), None]);
+        assert_eq!(super::referers("http://a.b:8080?x=1"), [Some("http://a.b:8080/".to_string()), None]);
+    }
+
     /// #544: the toolbar's path keeps its two ends, is from the top-level folder when it is in it.
     #[test]
     fn image_path_shown_from_its_folder_and_cut_in_the_middle() {
@@ -3038,7 +3082,7 @@ mod tests {
             let _ = s.write_all(&body);
         });
         let dest = dir.join("out");
-        assert!(super::download(&format!("http://127.0.0.1:{port}/x"), &dest));
+        assert!(super::download(&format!("http://127.0.0.1:{port}/x"), &dest, None));
         let ua = rx.recv().unwrap();
         assert!(ua.starts_with("user-agent: mozilla/5.0"), "got: {ua:?}");
         assert!(dest.fs_is_file());
