@@ -207,3 +207,18 @@ fn the_history_reads_as_a_past() {
     assert_eq!(o.blob_at(&c2, "a.md").unwrap(), v[2].sha);
     assert_eq!(o.blobs(&[v2.clone(), "f".repeat(40)]).unwrap().len(), 1);
 }
+
+/// How long a big folder's baseline takes: `QUIET_OBJECTS_BENCH=<folder>` (only read: the store goes to a temporary directory).
+#[test]
+#[ignore]
+fn baseline_of_a_big_folder() {
+    let Ok(root) = std::env::var("QUIET_OBJECTS_BENCH") else { return };
+    let root = PathBuf::from(root);
+    let d = Dir::new("bench");
+    let o = Objects::at(&root, &d.0.join(".quiet"), "bench", "bench");
+    let t = std::time::Instant::now();
+    let files = super::live::scan(&root, &|| false).unwrap();
+    let scanned = t.elapsed();
+    o.baseline(&files, 0).unwrap();
+    eprintln!("{} files: scan {scanned:?}, baseline {:?}, store {} bytes", files.len(), t.elapsed() - scanned, usage(&d.0.join(".quiet")));
+}

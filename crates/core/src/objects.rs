@@ -32,6 +32,8 @@ pub const WINDOW_MS: u64 = 5 * 60_000;
 /// Quiet's own saves make a commit at most this often while you write (`due`); the rest waits, noted,
 /// for the next one or for the folder to close. An agent's writes are a commit each time.
 pub const COMMIT_EVERY_MS: u64 = 60_000;
+/// How long closing a folder waits for its last commit (`close`).
+pub const CLOSE_WAIT: std::time::Duration = std::time::Duration::from_millis(200);
 
 /// A device's own file: `heads/<device id>.json`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -171,7 +173,8 @@ impl Objects {
             for (_, b) in &trees { self.put(Kind::Tree, b)?; }
             let mut h = self.head_file(None);
             let sha = self.put(Kind::Commit, &self.make(tree, None, now_ms, BASELINE).encode())?;
-            (h.head, h.open, h.at) = (Some(sha.clone()), false, now_ms);
+            // Not a commit of anyone's writes: the first save after it is due at once.
+            (h.head, h.open) = (Some(sha.clone()), false);
             self.save_head(&h)?;
             Ok(Some(sha))
         })
@@ -201,8 +204,12 @@ impl Objects {
             // Before the history has a starting point the paths wait: a commit of them alone would say the rest didn't exist.
             if h.pending.is_empty() || self.empty() { return Ok(None) }
             let mut changes = vec![];
+            let mut waiting = BTreeSet::new();
             for rel in &h.pending {
                 let p = self.root.join(rel);
+                // Still only in iCloud: reading it would bring it down. It waits, noted, until it's here.
+                #[cfg(not(target_family = "wasm"))]
+                if crate::store::in_cloud(&p) { waiting.insert(rel.clone()); continue }
                 match crate::vfs::metadata(&p) {
                     Ok(m) if m.is_file() => changes.push((rel.clone(), Some(crate::vfs::read(&p).with_context(|| format!("读 {rel} 失败"))?))),
                     // A folder now (a page that became one): its files are noted on their own.
@@ -210,7 +217,9 @@ impl Objects {
                     Err(_) => changes.push((rel.clone(), None)),
                 }
             }
-            self.record_locked(&changes, message, now_ms)
+            let r = self.record_locked(&changes, message, now_ms)?;
+            if !waiting.is_empty() { let mut h = self.head_file(None); h.pending.extend(waiting); self.save_head(&h)?; }
+            Ok(r)
         })
     }
 
@@ -346,6 +355,173 @@ impl Objects {
         (crate::sync_base::blob_sha(&b) == sha).then_some(b)
     }
 }
+
+/// Recording as the library writes (`writers::flush` reports each batch): which folders keep one
+/// (`enable`, from the store: 设置 › 版本历史 on), and when a batch becomes a commit.
+#[cfg(not(target_family = "wasm"))]
+mod live {
+    use super::*;
+    use crate::provenance::ActorKind;
+    use std::sync::Mutex;
+
+    static ON: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+    fn store(root: &Path) -> Objects {
+        let d = crate::store::device();
+        Objects::at(root, &root.join(crate::store::INTERNAL), &d.id, &d.label())
+    }
+
+    fn on(root: &Path) -> bool { ON.lock().unwrap().iter().any(|r| r == root) }
+
+    /// Whether the store records at all: off by default until the history drawer reads it and its
+    /// space is reclaimed (history-and-sync.md §5.3), so a release's disks don't grow by a second copy
+    /// of `.quiet/history/`; `QUIET_OBJECTS=1` turns it on for trying it.
+    pub fn wanted() -> bool { cfg!(test) || std::env::var("QUIET_OBJECTS").is_ok_and(|v| v == "1") }
+
+    /// The folder at `root` keeps a history from now on (`on`), or no longer. Quiet itself (not an
+    /// agent's short-lived `quiet`) starts it when there's none (`baseline`, in the background: a
+    /// big folder's files are all read once) and commits what was noted while it was closed.
+    pub fn enable(root: &Path, on: bool) {
+        let on = on && wanted();
+        let mut roots = ON.lock().unwrap();
+        let had = roots.iter().position(|r| r == root);
+        match (had, on) {
+            (None, true) => roots.push(root.to_path_buf()),
+            (Some(i), false) => { roots.remove(i); return }
+            _ => return,
+        }
+        drop(roots);
+        if crate::provenance::actor().kind != ActorKind::App { return }
+        let root = root.to_path_buf();
+        let start = move || {
+            background();
+            let o = store(&root);
+            if o.empty() && let Some(files) = scan(&root, &|| !self::on(&root)) { let _ = o.baseline(&files, crate::time::now_ms()); }
+            if self::on(&root) { let _ = o.commit_pending(&|ps| crate::writers::trailer_for(&root, ps), crate::time::now_ms()); }
+        };
+        // Tests see it done when the store opens.
+        if cfg!(test) { start() } else { let _ = std::thread::Builder::new().name("objects-baseline".into()).spawn(start); }
+    }
+
+    /// This thread at the lowest priority the system has (macOS: QoS background, which also throttles its disk reads).
+    fn background() {
+        #[cfg(target_os = "macos")]
+        unsafe {
+            unsafe extern "C" { fn pthread_set_qos_class_self_np(qos: u32, relative: i32) -> i32; }
+            const QOS_CLASS_BACKGROUND: u32 = 0x09;
+            pthread_set_qos_class_self_np(QOS_CLASS_BACKGROUND, 0);
+        }
+    }
+
+    /// What a baseline scan has read so far, kept in this computer's local data so a scan cut short
+    /// (Quiet quit, the folder closed) goes on where it stopped: path → (size, modified, blob id).
+    type Scanned = BTreeMap<String, (u64, u128, Sha)>;
+
+    fn scanned_path(root: &Path) -> PathBuf {
+        crate::store::local_data_dir().join("objects-scan").join(format!("{}.json", &crate::sync_base::blob_sha(root.to_string_lossy().as_bytes())[..16]))
+    }
+
+    /// Every file of the folder by id, for its baseline; None when cut short (the folder closed or
+    /// its history turned off). A file still only in iCloud (dataless, or a placeholder) is not read
+    /// (that would bring it down, and with Optimise Mac Storage the whole library): it joins the
+    /// history when next written. Reads yield between files and rest a little every so often.
+    pub(super) fn scan(root: &Path, stop: &dyn Fn() -> bool) -> Option<Vec<(String, Sha, u64)>> {
+        let dir = crate::remote::engine::Dir(root.to_path_buf());
+        let list = crate::remote::engine::Folder::list(&dir).unwrap_or_default();
+        let at = scanned_path(root);
+        let mut done: Scanned = crate::vfs::read(&at).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let save = |done: &Scanned| { if let Some(p) = at.parent() { let _ = crate::vfs::create_dir_all(p); } let _ = crate::store::write_atomic(&at, &serde_json::to_vec(done).unwrap_or_default()); };
+        let mut out = vec![];
+        let mut read = 0usize;
+        for l in list.into_iter().filter(|l| crate::remote::engine::synced(&l.path)) {
+            if let Some((size, modified, sha)) = done.get(&l.path) && *size == l.size && *modified == l.modified && l.modified != 0 {
+                out.push((l.path, sha.clone(), *size));
+                continue
+            }
+            let p = root.join(&l.path);
+            if crate::store::in_cloud(&p) { continue }
+            if stop() { save(&done); return None }
+            let Ok(b) = crate::vfs::read(&p) else { continue };
+            let sha = crate::sync_base::blob_sha(&b);
+            done.insert(l.path.clone(), (l.size, l.modified, sha.clone()));
+            out.push((l.path, sha, b.len() as u64));
+            read += 1;
+            std::thread::yield_now();
+            if read.is_multiple_of(200) { save(&done); if !cfg!(test) { std::thread::sleep(std::time::Duration::from_millis(5)) } }
+        }
+        let _ = crate::vfs::remove_file(&at);
+        Some(out)
+    }
+
+    /// From `writers::flush`: a batch of `actor`'s writes under `root` (`paths`, relative), and sync's
+    /// (`synced`, another device's changes taken in). An agent's batch is a commit (its round's
+    /// others join it); Quiet's own saves one at most every `COMMIT_EVERY_MS`, the rest when the folder
+    /// closes (`close`); sync's a commit of their own, after what was yours.
+    pub fn flushed(root: &Path, paths: &[String], synced: &[String], actor: ActorKind, message: &dyn Fn(&[String]) -> String) {
+        if !on(root) { return }
+        let o = store(root);
+        let now = crate::time::now_ms();
+        let r = (|| -> Result<()> {
+            if !synced.is_empty() {
+                o.commit_pending(message, now)?;
+                o.note(synced)?;
+                o.commit_pending(&|_| SYNC.into(), now)?;
+                o.seal()?;
+            }
+            if paths.is_empty() { return Ok(()) }
+            o.note(paths)?;
+            if actor.is_agent() || o.due(now) { o.commit_pending(message, now)?; }
+            Ok(())
+        })();
+        // Never in the way of the write itself: a history that missed this batch picks the files up when next written.
+        let _ = r;
+    }
+
+    /// The folder closes (or Quiet quits): what's noted becomes a commit.
+    /// No longer than `CLOSE_WAIT`: what isn't done by then goes on in the background, and what a quit
+    /// cuts short stays noted in the device's file for the next time the folder opens.
+    pub fn close(root: &Path) {
+        if !on(root) { return }
+        let root = root.to_path_buf();
+        let run = move || { let _ = store(&root).commit_pending(&|ps| crate::writers::trailer_for(&root, ps), crate::time::now_ms()); };
+        if cfg!(test) { return run() }
+        let (tx, rx) = std::sync::mpsc::channel();
+        if std::thread::Builder::new().name("objects-close".into()).spawn(move || { run(); let _ = tx.send(()); }).is_ok() { let _ = rx.recv_timeout(CLOSE_WAIT); }
+    }
+
+    /// A file's contents a save is about to replace (`Objects::keep`): kept when the folder keeps a history.
+    pub fn keep(root: &Path, previous: &[u8]) {
+        if on(root) { let _ = store(root).keep(previous); }
+    }
+}
+#[cfg(not(target_family = "wasm"))]
+pub use live::{close, enable, flushed, keep, wanted};
+#[cfg(target_family = "wasm")]
+pub fn enable(_root: &Path, _on: bool) {}
+#[cfg(target_family = "wasm")]
+pub fn close(_root: &Path) {}
+#[cfg(target_family = "wasm")]
+pub fn keep(_root: &Path, _previous: &[u8]) {}
+
+/// The bytes the object store in `quiet_dir` takes (设置 › 版本历史's 历史占用).
+pub fn usage(quiet_dir: &Path) -> u64 {
+    fn walk(p: &Path) -> u64 {
+        let Ok(rd) = crate::vfs::read_dir(p) else { return 0 };
+        rd.flatten().map(|e| match e.file_type() { Ok(t) if t.is_dir() => walk(&e.path()), _ => e.metadata().map_or(0, |m| m.len()) }).sum()
+    }
+    walk(&quiet_dir.join(DIR))
+}
+
+/// 清除本机历史版本: the whole store, every device's line (#611).
+pub fn clear(quiet_dir: &Path) -> Result<()> {
+    match crate::vfs::remove_dir_all(quiet_dir.join(DIR)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e).context("清除本机历史失败"),
+        _ => Ok(()),
+    }
+}
+
+/// The message of a commit of sync's writes: another device's changes taken in.
+pub const SYNC: &str = "Quiet-Sync";
 
 #[cfg(not(target_family = "wasm"))]
 mod past {

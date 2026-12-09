@@ -541,7 +541,7 @@ struct PendingView {
 }
 
 impl Drop for Store {
-    fn drop(&mut self) { let _ = self.flush_view_state(); crate::writers::flush(&self.top_dir); }
+    fn drop(&mut self) { let _ = self.flush_view_state(); crate::writers::flush(&self.top_dir); crate::objects::close(&self.top_dir); }
 }
 
 /// How far a `list_with` on another thread has got: documents gone through
@@ -1757,7 +1757,10 @@ impl Store {
     /// Note who writes this library's files (`writers`), from its first write on.
     fn noting(&self) -> Option<PathBuf> {
         if self.flat { return None }
-        if !crate::writers::watching(&self.top_dir) { crate::writers::watch(&self.top_dir, &self.library_id()); }
+        if !crate::writers::watching(&self.top_dir) {
+            crate::writers::watch(&self.top_dir, &self.library_id());
+            crate::objects::enable(&self.top_dir, self.settings().keeps_history());
+        }
         Some(self.top_dir.clone())
     }
 
@@ -3687,6 +3690,7 @@ impl Store {
         if !s.keeps_history() { return }
         let ext = if self.is_markdown(id) { "md" } else { "xml" };
         let base = self.history_base();
+        crate::objects::keep(&self.top_dir, previous.as_bytes());
         let _ = crate::versions::snapshot_unbudgeted(&base, id, ext, previous.as_bytes(), crate::time::now_ms(), s.history_limit(), force);
         if budget { crate::versions::fit_budget(&base); }
     }
@@ -3910,6 +3914,7 @@ impl Store {
                 // The interval only spaces this library's own saves of an editing session: a text it
                 // read (opened, written by another device or program) is always kept (#488).
                 let ours = self.written.borrow().get(id) == Some(&true) && self.loaded.borrow().get(id).is_some_and(|l| l == previous);
+                crate::objects::keep(&self.top_dir, previous.as_bytes());
                 if let Err(e) = crate::versions::snapshot(&self.history_base(), id, ext, previous, crate::time::now_ms(), limit, !ours) {
                     self.warnings.push(format!("保存版本历史失败：{e}"));
                 }
@@ -4588,9 +4593,9 @@ impl Store {
     pub fn version_text(&self, id: &str, name: &str) -> Result<String> { crate::versions::read(&self.history_base(), id, name, false) }
 
     /// 本机历史版本's files and bytes in this library (#611).
-    pub fn history_usage(&self) -> (usize, u64) { crate::versions::usage(&self.history_base()) }
-    /// 清除本机历史版本: every snapshot this library keeps (#611); its cloud history is its own.
-    pub fn clear_history(&self) -> Result<()> { crate::versions::clear(&self.history_base()) }
+    pub fn history_usage(&self) -> (usize, u64) { let (n, b) = crate::versions::usage(&self.history_base()); (n, b + crate::objects::usage(&self.history_base())) }
+    /// 清除本机历史版本: every snapshot this library keeps and its object store (#611); its cloud history is its own.
+    pub fn clear_history(&self) -> Result<()> { crate::versions::clear(&self.history_base())?; crate::objects::clear(&self.history_base()) }
     pub fn delete_version(&self, id: &str, name: &str) -> Result<()> { crate::versions::remove(&self.history_base(), id, name, false) }
 
     /// Parse a snapshot into a document, for 另存副本. A 数据表's is its page
@@ -4739,6 +4744,7 @@ impl Store {
             // Not inside `begin_write`: the lock is taken here, so two copies never write this device's file at once.
             let _lock = if self.batch.lock.is_some() { WriteLock(vec![], None) } else { WriteLock(self.lock_files(true)?, self.noting()) };
             meta::commit_over(&self.top_dir, &self.me, &self.clock, &mut self.merged.borrow_mut(), changes, &mut vec![])?;
+            if was.local_history != s.local_history { crate::objects::enable(&self.top_dir, s.keeps_history()); }
             return Ok(())
         }
         let shared = Settings { window_origin: None, window_display: None, window_size: None, quick_note_size: None, document_window_size: None, ..s.clone() };
@@ -5093,6 +5099,38 @@ mod tests {
         assert_eq!(s.settings().local_history, None);
         s.save_version_now(&id).unwrap();
         assert_eq!(s.versions(&id).len(), 1);
+    }
+
+    #[test]
+    fn saves_are_recorded_in_the_folders_object_store_unless_history_is_off() {
+        let lib = Lib::new("objects");
+        let d = device();
+        let o = crate::objects::Objects::at(&lib.0, &lib.0.join(INTERNAL), &d.id, &d.label());
+        let mut s = lib.open();
+        let id = s.create_from(&doc_with("first", "alpha")).unwrap();
+        s.load_for_edit(&id, false).unwrap();
+        s.save(&id, &doc_with("second", "beta")).unwrap();
+        drop(s);
+        // The baseline when the store opened, the page's writes since as a commit (made when it closed at the latest).
+        let log = o.log();
+        assert_eq!(log[0].1.message, crate::objects::BASELINE);
+        assert!(log.len() >= 2);
+        let rel = |c: &str| { use crate::git_export::Source; o.files(c).unwrap().into_keys().filter(|p| p.ends_with(".xml") || p.ends_with(".md")).collect::<Vec<_>>() };
+        assert!(!rel(&log.last().unwrap().0).is_empty());
+        assert!(crate::objects::usage(&lib.0.join(INTERNAL)) > 0);
+        let mut s = lib.open();
+        let mut v = s.settings();
+        v.set_keeps_history(false);
+        s.save_settings(&v).unwrap();
+        let n = o.log().len();
+        s.load_for_edit(&id, false).unwrap();
+        s.save(&id, &doc_with("third", "gamma")).unwrap();
+        drop(s);
+        assert_eq!(o.log().len(), n);
+        assert!(o.head_file(None).pending.is_empty());
+        let s = lib.open();
+        s.clear_history().unwrap();
+        assert!(!lib.0.join(INTERNAL).join(crate::objects::DIR).fs_exists());
     }
 
     #[test]
