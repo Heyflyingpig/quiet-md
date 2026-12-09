@@ -698,9 +698,14 @@ impl Core {
 
     /// Reformat selected JSON in one undo step, keeping the result selected.
     /// In paragraphs, line breaks stay inside the replacement paragraph so
-    /// Markdown can read the indentation back as text.
+    /// Markdown can read the indentation back as text. With only the caret in
+    /// a code block, the whole block is the JSON.
     pub fn format_json_selection(&mut self, format: JsonFormat) -> Result<bool, JsonFormatError> {
-        let (start, end) = self.ordered();
+        let (mut start, mut end) = self.ordered();
+        if start == end && !self.in_block_mode() && self.cell_sel.is_none()
+            && let Some(b) = self.block(start.block).filter(|b| matches!(b.kind, BlockKind::Code { .. })) {
+            (start, end) = (Pos::new(b.id, 0), Pos::new(b.id, b.text.len()));
+        }
         let source = self.json_source(start, end).ok_or(JsonFormatError::Selection)?;
         let replacement = json::format(&source, format)?;
         if source.text == replacement.text { return Ok(false); }

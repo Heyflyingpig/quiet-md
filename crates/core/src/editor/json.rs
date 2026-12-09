@@ -173,6 +173,31 @@ mod tests {
     }
 
     #[test]
+    fn caret_in_a_code_block_formats_the_whole_block() {
+        let mut c = core_of("<title>T</title><pre lang=\"json\"><code>{ \"a\" : [1, 2] }</code></pre><p>{\"p\":1}</p>");
+        let (cb, p) = (id(&c, 1), id(&c, 2));
+        c.sel = Selection::caret(Pos::new(cb, 3));
+        assert!(c.format_json_selection(JsonFormat::Compact).unwrap());
+        assert_eq!(c.text_of(cb).unwrap().text, "{\"a\":[1,2]}");
+        assert_eq!(c.sel, Selection { anchor: Pos::new(cb, 0), head: Pos::new(cb, 11) });
+        c.sel = Selection::caret(Pos::new(cb, 0));
+        assert!(c.format_json_selection(JsonFormat::Pretty).unwrap());
+        assert_eq!(c.text_of(cb).unwrap().text, "{\n  \"a\": [\n    1,\n    2\n  ]\n}");
+        assert!(c.undo());
+        assert_eq!(c.text_of(cb).unwrap().text, "{\"a\":[1,2]}");
+        // Invalid JSON in the block reports where, counted from the block's start.
+        c.text_mut(cb).unwrap().replace(0..0, &RichText::plain("x"));
+        c.sel = Selection::caret(Pos::new(cb, 0));
+        match c.format_json_selection(JsonFormat::Pretty) {
+            Err(JsonFormatError::Syntax(e)) => assert_eq!((e.line(), e.column()), (1, 1)),
+            other => panic!("expected syntax error, got {other:?}"),
+        }
+        // A caret in a paragraph still needs a selection.
+        c.sel = Selection::caret(Pos::new(p, 0));
+        assert!(matches!(c.format_json_selection(JsonFormat::Pretty), Err(JsonFormatError::Selection)));
+    }
+
+    #[test]
     fn unsafe_selections_are_rejected() {
         // Collapsed, title, heading, mixed blocks, nested children, block mode, cell_sel, styled, commented, non-bare link, equation.
         let mut c = core_of(

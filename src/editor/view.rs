@@ -2379,15 +2379,23 @@ impl Editor {
     }
 
     /// Apply either JSON command to the editor's text selection.
+    /// With only the caret in a code block, the whole block (the handle menu's rows too).
     fn format_json(&mut self, format: JsonFormat, window: &mut Window, cx: &mut Context<Self>) {
         if !self.guard(window, cx) || self.read_only || self.marked.is_some() { return; }
         use crate::editor_ui::ToastKind;
         use crate::settings::tr;
+        let whole = self.core.sel.is_collapsed();
         match self.core.format_json_selection(format) {
-            Ok(true) => self.changed(window, cx),
+            // A whole block isn't left selected (that would raise the text toolbar): the caret at its start.
+            Ok(true) => {
+                if whole { self.core.sel = Selection::caret(self.core.ordered().0); }
+                self.changed(window, cx)
+            }
             Ok(false) => {},
             Err(JsonFormatError::Selection) => self.toast_kind(ToastKind::Info,
                 tr("请选中正文或同一代码块中的纯文本 JSON", "Select plain-text JSON in the document body or within one code block"), cx),
+            Err(JsonFormatError::Syntax(e)) if whole => self.toast_kind(ToastKind::Error, &crate::localized_format!(
+                "JSON 格式有误（第 {} 行，第 {} 列）", "Invalid JSON (line {}, column {})", e.line(), e.column().max(1)), cx),
             Err(JsonFormatError::Syntax(e)) => self.toast_kind(ToastKind::Error, &crate::localized_format!(
                 "JSON 格式有误（选区内第 {} 行，第 {} 列）", "Invalid JSON (line {}, column {} in the selection)", e.line(), e.column().max(1)), cx),
             Err(JsonFormatError::OutputTooLarge) => self.toast_kind(ToastKind::Error,
@@ -3372,6 +3380,11 @@ impl Editor {
                 self.core.select_block(block);
                 self.core.delete_selected_blocks();
             }
+            BlockAct::Json(f) => {
+                self.core.block_sel = None;
+                self.core.sel = Selection::caret(Pos::new(block, 0));
+                return self.format_json(f, window, cx);
+            }
             BlockAct::Comment => {
                 self.core.select_block(block);
                 return self.start_comment(window, cx);
@@ -3515,6 +3528,8 @@ pub enum BlockAct {
     Outdent,
     Align(Align),
     Turn(BlockKind),
+    /// A code block's 格式化 JSON / 压缩 JSON: the whole block.
+    Json(JsonFormat),
     /// Tables: 设置为标题行 / 标题列, 均分列宽.
     HeaderRow,
     HeaderCol,
