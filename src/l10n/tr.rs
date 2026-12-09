@@ -77,8 +77,6 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("复制", "Kopyala"),
     ("<{tag}> 本地版暂不支持编辑，已原样保留", "<{tag}> Düzenleme desteklenmiyor, özgün içerik korundu"),
     ("此文件夹中没有其他文档", "Bu klasörde başka belge yok"),
-    ("共 {n} 列", "{n|one:# sütun|other:# sütun}"),
-    ("共 {n} 行", "{n|one:# satır|other:# satır}"),
     ("请先关闭正在编辑这些文档的其他窗口", "Önce bu belgeleri düzenleyen diğer pencereleri kapatın"),
     ("已重做：", "Yinelendi: "),
     ("已撤销：", "Geri alındı: "),

@@ -263,8 +263,6 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("复制", "Sao chép"),
     ("<{tag}> 本地版暂不支持编辑，已原样保留", "<{tag}> Phiên bản cục bộ chưa hỗ trợ chỉnh sửa, đã giữ nguyên nội dung gốc"),
     ("此文件夹中没有其他文档", "Không có tài liệu nào khác trong thư mục này"),
-    ("共 {n} 列", "{n} cột"),
-    ("共 {n} 行", "{n} hàng"),
     ("请先关闭正在编辑这些文档的其他窗口", "Hãy đóng các cửa sổ khác đang chỉnh sửa những tài liệu này trước"),
     ("已重做：", "Đã làm lại: "),
     ("已撤销：", "Đã hoàn tác: "),

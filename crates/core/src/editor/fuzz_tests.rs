@@ -1152,7 +1152,7 @@ fn table_step(c: &mut Core, rng: &mut Rng) -> String {
         }
     }
     c.select_cells(s);
-    let what = match rng.below(17) {
+    let what = match rng.below(18) {
         16 => {
             // an inline equation in a cell, by each of the page's ways: `$…$` typed, inserted, the cell's words turned
             c.caret_in_cell(table, rng.below(nr), rng.below(nc));
@@ -1178,6 +1178,15 @@ fn table_step(c: &mut Core, rng: &mut Rng) -> String {
                     "cell_equation_turned"
                 }
             }
+        }
+        17 => {
+            // A row or column picked up by its grip (it and the lines selected with it) and dropped at a boundary.
+            let cols = rng.chance(50);
+            let (i, j) = (rng.below(if cols { nc } else { nr }), rng.below(if cols { nc } else { nr }));
+            let (anchor, head) = if cols { ((0, i), (0, j)) } else { ((i, 0), (j, 0)) };
+            c.select_cells(CellSel { table, anchor, head, kind: if cols { CellSelKind::Cols } else { CellSelKind::Rows } });
+            c.table_move_selected(rng.below(if cols { nc } else { nr } + 1));
+            "grip_move"
         }
         15 => {
             // 自动换行 for some columns

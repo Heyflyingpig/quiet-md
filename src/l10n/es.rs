@@ -71,8 +71,6 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("复制", "Copiar"),
     ("<{tag}> 本地版暂不支持编辑，已原样保留", "<{tag}> Esta versión local aún no permite editarlo; el contenido original se conserva"),
     ("此文件夹中没有其他文档", "No hay otros documentos en esta carpeta"),
-    ("共 {n} 列", "{n|one:# columna|other:# columnas}"),
-    ("共 {n} 行", "{n|one:# fila|other:# filas}"),
     ("请先关闭正在编辑这些文档的其他窗口", "Cierra primero las otras ventanas que están editando estos documentos"),
     ("已重做：", "Rehecho: "),
     ("已撤销：", "Deshecho: "),

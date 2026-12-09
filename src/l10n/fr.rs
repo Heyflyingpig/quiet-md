@@ -77,8 +77,6 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("复制", "Copier"),
     ("<{tag}> 本地版暂不支持编辑，已原样保留", "<{tag}> Modification non prise en charge, le contenu d’origine est conservé"),
     ("此文件夹中没有其他文档", "Aucun autre document dans ce dossier"),
-    ("共 {n} 列", "{n|one:# colonne|other:# colonnes}"),
-    ("共 {n} 行", "{n|one:# ligne|other:# lignes}"),
     ("请先关闭正在编辑这些文档的其他窗口", "Fermez d’abord les autres fenêtres qui modifient ces documents"),
     ("已重做：", "Rétabli : "),
     ("已撤销：", "Annulé : "),
