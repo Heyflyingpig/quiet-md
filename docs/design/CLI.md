@@ -157,6 +157,7 @@
 | 文档菜单 | 页宽、阅读模式、显示引用列表、目录、文档信息栏 | `quiet props DOC --width/--reading/--refs/--outline/--info-row` | 有 |
 | 文档菜单 | 打字机、段落聚焦、专注、置顶窗口、快捷键 | — | 只属于界面（窗口和视图状态，不存进文档库） |
 | 文档 | 文档图标、封面（含位置） | `quiet props DOC --icon/--cover/--cover-x/--cover-y` | 有（应用里的预设封面图要在应用里选） |
+| 属性栏 | 属性的值、类型、列表项、重命名、删除、源码 | `quiet props DOC --set/--type/--add/--remove/--rename/--unset/--yaml`，`quiet props DOC` 列出 | 有 |
 | 文档 | 编辑正文：插入、转换、移动、缩进块、待办 | `insert`/`replace`/`delete`/`move`（`--into` 即缩进）/`set` | 有 |
 | 文档 | 块菜单 › 对齐、背景色、文字颜色、高亮 | `quiet set DOC#REF --align/--bg/--color/--highlight` | 有 |
 | 文档 | 行内格式（粗体、链接、行内颜色…） | `replace`/`set --text` 写行内 Markdown | 部分（行内的颜色要用 `--as xml` 读出后整块 `replace` 不了；只有整块的颜色和高亮有参数） |
