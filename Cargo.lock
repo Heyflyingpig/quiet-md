@@ -1779,7 +1779,7 @@ dependencies = [
 
 [[package]]
 name = "fdl_core"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "anyhow",
  "apple-native-keyring-store",
@@ -5630,7 +5630,7 @@ dependencies = [
 
 [[package]]
 name = "quiet_cli"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "anyhow",
  "dirs 7.0.0",
@@ -5644,7 +5644,7 @@ dependencies = [
 
 [[package]]
 name = "quiet_md"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "android-native-keyring-store",
  "anyhow",

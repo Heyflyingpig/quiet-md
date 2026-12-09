@@ -185,14 +185,12 @@ WeChat users can scan the code below to join our user group. A Discord server is
 
 ## Recent updates
 
+- **0.2.5** (Dec 9): a simpler Settings › Sync, conflicts found and settled in one place, version history with who made each change, and faster sync.
+  - **Sync settings**: each folder shows its status and a Sync or Stop Syncing button instead of a switch; turning sync on asks nothing and joins the cloud folder it already is (⋯ › Separate from the Cloud One… undoes a wrong match); Cloud storage redone, by kind and by folder.
+  - **Conflicts**: "Conflicts · N edits to review" opens the document, or the new Edits to review page to pick Got it, Restore mine or Keep both without opening; the sidebar marks them; `quiet sync conflicts` and `quiet sync resolve`.
+  - **Version history** (synced folders): each cloud version with who made it (you, an agent, the command line, the device); undo one change or an agent's whole round, later edits kept; a folder's own history in its … menu; Mirror to Git… pushes the history to a Git repository; `quiet log`, `diff`, `blame`, `revert --batch`, `restore --at`, `export --git`.
+  - **Faster sync**: a save goes up at once, another device's push arrives with the live notice, and small notes are stored and fetched faster.
 - **0.2.4** (Dec 9): tabs and split panes, comments, spell checking, a document info row, Markdown properties and a masonry view for pictures; a first sync several times faster, sign-in by email code or Apple, and many sync fixes.
-  - **Tabs and split panes**: ⌘T opens a tab, ⌘W closes it, ⇧⌘T reopens one; drag a tab or a sidebar page to a pane's edge to split side by side or stacked; ⌘-click or middle-click opens a tab behind. The page header's + opens the New menu, and Typewriter mode moves to ⌃⌘T.
-  - **Comments**: on text, a block or the whole page (⌘⌥M), in a column beside the text; reply, react, @-mention and resolve; a folder's Comments lists them all. Markdown files stay as written, and comments sync.
-  - **Sync**: 1,000 notes go up in about 20 s instead of 70 and come down in about 10; sign in with an emailed code or with Apple; Manage Storage frees cloud space; works behind PAC and SOCKS proxies (Settings › Network & Privacy › Proxy); pictures and PDFs anywhere in a folder, empty folders and renamed top-level folders sync.
-  - **Writing**: spelling and grammar checking with the system's checker; a row under the title with when a note was created and modified; front matter as a properties panel; Markdown reference links (#598).
-  - **Folders and tables**: a masonry view for folders of pictures; turn off Wrap lines per table column or data table field; cells copied from WPS or Excel paste as a table; SiYuan databases import as data tables.
-  - **Also**: adding a code project no longer asks first; a green update button in the header; Copy Path in the document menu; fixes for Windows attachments (#596) and right-to-left titles (#597).
-  - **Android (beta)**: a signed arm64 APK to download from the release page for the first time; it syncs with the same account.
 - **0.2.3** (Dec 5): fixes signing in to sync with Google on the desktop, which failed in 0.2.2.
 - **0.2.2** (Dec 5): Sync across devices (beta), Vim mode, pinyin search, justified text and first-line indent, a sort of its own for each folder, full keyboard control, and Mermaid diagrams are back; almost no CPU at rest; Markdown files and Obsidian vaults kept far more faithfully.
 - **0.2.1** (Dec 1): the app is now called Quiet, large libraries use far less memory and feel smoother, and many fixes for what people reported after 0.2.0.
