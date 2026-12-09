@@ -2977,6 +2977,8 @@ impl Editor {
         // A plain click opens a link (the caret still lands).
         if ev.click_count == 1 && !ev.modifiers.shift && self.link_under(ev.position).is_some() {
             self.link_press(pos);
+        } else if ev.click_count == 1 && !ev.modifiers.shift && let Some((_, tag)) = self.tag_under(ev.position) {
+            self.tag_press(tag);
         }
         self.core.clear_block_sel();
         self.goal_x = None;

@@ -692,6 +692,8 @@ impl Workspace {
         let search = cx.new(|cx| {
             let mut f = TextField::new("搜索", cx);
             f.placeholder_color = Theme::text_disabled();
+            // Tab completes a tag being typed (`search_tab`)
+            f.tab_events = true;
             f
         });
         let settings_filter = cx.new(|cx| {
@@ -754,6 +756,7 @@ impl Workspace {
                         this.search_sel = this.default_search_sel(cx);
                         this.search_scroll.set_offset(point(px(0.), px(0.)));
                     }
+                    TextFieldEvent::Tab => this.search_tab(window, cx),
                     TextFieldEvent::Up => this.move_search_sel(-1, cx),
                     TextFieldEvent::Down => this.move_search_sel(1, cx),
                     TextFieldEvent::Submit => {

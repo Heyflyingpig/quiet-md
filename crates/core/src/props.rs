@@ -247,19 +247,27 @@ fn named_items(src: &str, keys: &[&str], tag: bool) -> Vec<String> {
 }
 
 /// The `#标签` written in `text` (a line of a page, code aside), as Obsidian
-/// reads them: `#` after a space, the line's start or a full-width mark (`，`), then letters, digits,
-/// `_`, `-` and `/`, not all digits. Without the `#`.
+/// reads them: `#` after a space, the line's start or a full-width mark (`，`),
+/// then letters, digits, `_`, `-` and `/`, not all digits. Without the `#`.
 pub fn body_tags(text: &str, out: &mut Vec<String>) {
+    for (_, t) in tag_spans(text) { if !out.iter().any(|o| o.eq_ignore_ascii_case(t)) { out.push(t.to_string()) } }
+}
+
+/// Where `body_tags` finds each tag in `text`: the range of `#` and the tag, and the tag.
+pub fn tag_spans(text: &str) -> Vec<(Range<usize>, &str)> {
+    let mut out = vec![];
+    if !text.contains('#') { return out }
     let mut prev: Option<char> = None;
     for (i, c) in text.char_indices() {
         if c == '#' && prev.is_none_or(|p| p.is_whitespace() || !p.is_ascii() && !p.is_alphanumeric()) {
             let rest = &text[i + 1..];
             let end = rest.find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '-' | '/'))).unwrap_or(rest.len());
             let t = rest[..end].trim_end_matches('/');
-            if !t.is_empty() && !t.chars().all(|c| c.is_ascii_digit()) && !out.iter().any(|o| o.eq_ignore_ascii_case(t)) { out.push(t.to_string()) }
+            if !t.is_empty() && !t.chars().all(|c| c.is_ascii_digit()) { out.push((i..i + 1 + t.len(), t)) }
         }
         prev = Some(c);
     }
+    out
 }
 
 /// A new property's name: `base`, else `base 1`, `base 2`…

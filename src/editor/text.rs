@@ -850,9 +850,12 @@ pub fn build_runs(
 ) -> Vec<TextRun> {
     let mut runs = vec![];
     let chinese_quotes = if text.text.chars().any(is_quote) { cjk_quotes(&text.text) } else { vec![] };
+    // `#标签` in the link colour (a click searches for it); in page text, not code or a field
+    let tags: Vec<Range<usize>> = if spec.mono || !spec.doc_font { vec![] } else { fdl_core::props::tag_spans(&text.text).into_iter().map(|(r, _)| r).collect() };
     for (range, m) in text.spans() {
         // Split by the marked (IME) range and syntax highlight boundaries.
         let mut cuts = vec![range.start, range.end];
+        for t in &tags { cuts.push(t.start.clamp(range.start, range.end)); cuts.push(t.end.clamp(range.start, range.end)); }
         if let Some(mr) = marked {
             cuts.push(mr.start.clamp(range.start, range.end));
             cuts.push(mr.end.clamp(range.start, range.end));
@@ -880,6 +883,7 @@ pub fn build_runs(
                 continue;
             }
             let mut color = span_color(spec, m);
+            if !m.code && m.link.is_none() && tags.iter().any(|t| t.start <= a && b <= t.end) { color = Theme::link(); }
             let mut hl_italic = false;
             if let Some(h) = highlight
                 && let Some((_, hc, it)) = h.iter().find(|(r, _, _)| r.start <= a && b <= r.end)

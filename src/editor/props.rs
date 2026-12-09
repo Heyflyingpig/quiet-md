@@ -51,7 +51,7 @@ pub struct PropsUi {
 fn key_typed(s: &str) -> &str { s.trim().trim_end_matches([':', '：']).trim_end() }
 
 /// A list item's chip colour: the same words, the same colour, on every page.
-fn slot(s: &str) -> usize { s.bytes().fold(7usize, |h, b| h.wrapping_mul(31).wrapping_add(b as usize)) % 9 }
+pub(crate) fn slot(s: &str) -> usize { s.bytes().fold(7usize, |h, b| h.wrapping_mul(31).wrapping_add(b as usize)) % 9 }
 
 impl Editor {
     fn props_src(&self) -> String { self.core.doc.props.clone().unwrap_or_default() }
