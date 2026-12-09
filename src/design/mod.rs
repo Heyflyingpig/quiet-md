@@ -16,6 +16,7 @@
 mod base;
 pub mod badge;
 pub mod button;
+pub mod calendar;
 pub mod card;
 pub mod control;
 pub mod dialog;
@@ -34,6 +35,7 @@ pub use base::icon;
 pub use badge::{Badge, Kbd, KbdGroup};
 #[allow(unused_imports)]
 pub use button::{Button, ButtonSize, ButtonVariant};
+pub use calendar::Calendar;
 #[allow(unused_imports)]
 pub use card::{Card, Item, Separator};
 #[allow(unused_imports)]

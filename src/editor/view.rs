@@ -151,6 +151,8 @@ pub enum Menu {
     Reminder { block: BlockId, offset: usize },
     /// 属性: the menu of the property named `key`.
     Prop { key: String },
+    /// A date 属性's calendar (shadcn's DatePicker), the month it shows.
+    PropDate { key: String, month: (i64, u32) },
 }
 
 pub type BoundsMap = Rc<RefCell<HashMap<BlockId, Bounds<Pixels>>>>;

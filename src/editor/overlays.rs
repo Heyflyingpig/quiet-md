@@ -373,6 +373,7 @@ impl Editor {
             Some(Menu::Emoji { target, selected }) => self.emoji_picker(target, selected, window, cx),
             Some(Menu::CoverEdit) => self.cover_menu(cx),
             Some(Menu::Prop { key }) => self.prop_menu(&key, cx),
+            Some(Menu::PropDate { key, month }) => self.prop_date_menu(&key, month, cx),
             Some(Menu::Info) => self.info_menu(cx),
             Some(Menu::CoverPick { upload }) => self.cover_panel(upload, window, cx),
             Some(Menu::Button { block, offset }) => self.button_panel(block, offset, window, cx),
