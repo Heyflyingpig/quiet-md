@@ -2769,8 +2769,27 @@ pub(crate) unsafe fn native_cursor(style: CursorStyle) -> *mut AnyObject {
             CursorStyle::DragLink => msg_send![class!(NSCursor), dragLinkCursor],
             CursorStyle::DragCopy => msg_send![class!(NSCursor), dragCopyCursor],
             CursorStyle::ContextualMenu => msg_send![class!(NSCursor), contextualMenuCursor],
+            CursorStyle::None => blank_cursor(),
         }
     }
+}
+
+/// A cursor with nothing to show (`CursorStyle::None`): an empty 1×1 image, made once. Hiding
+/// with `+[NSCursor hide]` would be the whole app's and counted, and outlast the window.
+///
+/// # Safety
+///
+/// Must be called on the AppKit main thread.
+unsafe fn blank_cursor() -> *mut AnyObject {
+    static BLANK: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    // SAFETY: NSImage and NSCursor are created on the main thread and kept for the process.
+    *BLANK.get_or_init(|| unsafe {
+        let image: *mut AnyObject = msg_send![class!(NSImage), alloc];
+        let image: *mut AnyObject = msg_send![image, initWithSize: NSSize::new(1., 1.)];
+        let cursor: *mut AnyObject = msg_send![class!(NSCursor), alloc];
+        let cursor: *mut AnyObject = msg_send![cursor, initWithImage: image, hotSpot: NSPoint::new(0., 0.)];
+        cursor as usize
+    }) as *mut AnyObject
 }
 
 extern "C" fn reset_cursor_rects(this: &AnyObject, _: Sel) {
