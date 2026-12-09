@@ -365,7 +365,8 @@ impl Workspace {
             .flex_none()
             .flex()
             .flex_col()
-            .when(self.batch.is_none() && !nav_user, |d| {
+            // also a phone's drawer, over who is signed in: one tap to 设置 rather than two through the menu (#624)
+            .when(self.batch.is_none() && (!nav_user || cfg!(mobile)), |d| {
                 d.child(footer_slot(
                     footer_row("ft-settings", "settings-gear", crate::settings::tr("设置", "Settings"))
                         .on_click(cx.listener(|w, _, _, cx| w.show_view(View::Settings, cx))),

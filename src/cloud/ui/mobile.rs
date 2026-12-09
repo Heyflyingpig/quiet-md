@@ -106,17 +106,19 @@ impl Workspace {
         // 用邮箱登录 open: its fields in the buttons' place, the page lifted over the keyboard
         let email = self.email_login_inline(col, window, cx);
         let keyboard = f32::from(insets.ime.bottom);
+        // the keyboard up: the hero folds to its title, or 返回 and the terms end up under the keyboard
+        let folded = email.is_some() && keyboard > 0.;
         let buttons = match email { Some(e) => e, None => buttons };
         let base = fdl_core::remote::cloud::local::web_base(&fdl_core::remote::cloud::local::api_base());
         let link = |id: &'static str, label: &'static str, url: String, cx: &mut Context<Self>| div().id(id).text_color(color::foreground()).cursor_pointer()
             .on_click(cx.listener(move |_, _, _, cx| { crate::editor::open_link(cx, &url); })).child(label);
         page.pt(px(top)).pb(px(bottom.max(16.).max(keyboard) + 8.)).px(px(24.)).flex().flex_col().items_center()
             .child(div().flex_1().min_h(px(24.)))
-            .child(img(crate::settings::about_icon()).size(px(88.)).flex_none())
-            .child(div().pt(px(20.)).text_size(px(34.)).line_height(px(41.)).font_weight(FontWeight::BOLD).text_color(color::foreground()).child("Quiet"))
-            .child(div().pt(px(8.)).max_w(px(col)).text_center().text_size(px(text(17.))).line_height(px(text(24.))).text_color(color::muted_foreground())
-                .child(tr("登录后，你在电脑上同步的文件夹都在这里，改动随写随存，回到电脑上接着写。", "Sign in and the folders you sync on your computer are here. What you write saves as you go and is waiting back on your computer.")))
-            .child(if phone { div().flex_1().min_h(px(32.)) } else { div().h(px(40.)).flex_none() })
+            .when(!folded, |d| d.child(img(crate::settings::about_icon()).size(px(88.)).flex_none()))
+            .child(div().when(!folded, |d| d.pt(px(20.))).text_size(px(34.)).line_height(px(41.)).font_weight(FontWeight::BOLD).text_color(color::foreground()).child("Quiet"))
+            .when(!folded, |d| d.child(div().pt(px(8.)).max_w(px(col)).text_center().text_size(px(text(17.))).line_height(px(text(24.))).text_color(color::muted_foreground())
+                .child(tr("登录后，你在电脑上同步的文件夹都在这里，改动随写随存，回到电脑上接着写。", "Sign in and the folders you sync on your computer are here. What you write saves as you go and is waiting back on your computer."))))
+            .child(if phone { div().flex_1().min_h(px(if folded { 16. } else { 32. })) } else { div().h(px(40.)).flex_none() })
             .when(signing, |d| d.child(div().pb(px(16.)).flex().items_center().gap(px(8.)).text_size(px(text(15.))).text_color(color::muted_foreground())
                 .child(Spinner::new(16.).id("sign-in-spin")).child(tr("请在弹出的页面中完成登录", "Finish signing in on the page that opened"))))
             .children(error.map(|e| div().pb(px(16.)).max_w(px(col)).text_center().text_size(px(text(15.))).line_height(px(text(20.))).text_color(color::destructive())

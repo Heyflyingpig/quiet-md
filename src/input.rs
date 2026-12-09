@@ -637,6 +637,11 @@ fn compose(text: &mut String, sel: &Range<usize>, marked: Option<Range<usize>>, 
 }
 
 impl EntityInputHandler for TextField {
+    // a digits-only field (a sign-in code) asks a phone for its number keyboard
+    fn text_input_configuration(&mut self, _: &mut Window, _: &mut Context<Self>) -> TextInputConfiguration {
+        TextInputConfiguration { numeric: self.digits, ..Default::default() }
+    }
+
     fn text_for_range(
         &mut self,
         range: Range<usize>,

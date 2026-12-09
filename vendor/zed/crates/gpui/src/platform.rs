@@ -2612,6 +2612,9 @@ pub struct TextInputConfiguration {
     pub suggestions: bool,
     /// The action advertised on a software keyboard's confirm ("enter") key.
     pub input_action: TextInputAction,
+    /// quiet.md: the field takes digits only (a sign-in code): software keyboards show their
+    /// number pad (iOS `UIKeyboardType::NumberPad`, Android `TYPE_CLASS_NUMBER`).
+    pub numeric: bool,
 }
 
 /// Automatic capitalization applied by software keyboards.
