@@ -415,6 +415,11 @@ impl Workspace {
             let body = self.render_masonry(&id, &children, window, cx).unwrap_or_else(|| div().flex_1().into_any_element());
             return div().size_full().flex().flex_col().child(header).child(body).into_any_element();
         }
+        // 表格: the folder's pages as a 数据表, a column per property (`folder_table.rs`)
+        if !self.phone(window) && view == Some(crate::masonry::PageView::Table) {
+            let body = self.render_folder_table(&id, window, cx);
+            return div().size_full().flex().flex_col().child(header).child(body).into_any_element();
+        }
         // the grid scrolls right up to the header: its 8 above the cards is inside the list (`render_page_grid`),
         // not a band between, where a scrolling row was cut off 8 under the header
         // a phone's 批量管理 keeps the cards its page had (`shows_grid`)

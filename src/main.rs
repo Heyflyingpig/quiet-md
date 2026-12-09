@@ -57,6 +57,7 @@ mod history_folder;
 #[cfg(not(any(target_family = "wasm", target_os = "ios", target_os = "android")))]
 mod mirror_settings;
 mod folder_page;
+mod folder_table;
 mod masonry;
 mod html;
 mod input;

@@ -9,7 +9,6 @@ pub mod actions;
 pub mod calc;
 pub mod csv;
 pub mod field;
-#[cfg(not(target_family = "wasm"))]
 pub mod folder;
 pub mod formula;
 #[cfg(test)]

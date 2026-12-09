@@ -72,11 +72,11 @@ const TILE_SHADOW: f32 = 30.;
 const LABEL_W: f32 = 72.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PageView { Grid, List, Masonry }
+pub(crate) enum PageView { Grid, List, Masonry, Table }
 impl PageView {
-    fn key(self) -> &'static str { match self { Self::Grid => "grid", Self::List => "list", Self::Masonry => "masonry" } }
-    fn of(key: &str) -> Option<Self> { match key { "grid" => Some(Self::Grid), "list" => Some(Self::List), "masonry" => Some(Self::Masonry), _ => None } }
-    pub(crate) fn icon(self) -> &'static str { match self { Self::Grid => "view-grid", Self::List => "view-list", Self::Masonry => "view-masonry" } }
+    fn key(self) -> &'static str { match self { Self::Grid => "grid", Self::List => "list", Self::Masonry => "masonry", Self::Table => "table" } }
+    fn of(key: &str) -> Option<Self> { match key { "grid" => Some(Self::Grid), "list" => Some(Self::List), "masonry" => Some(Self::Masonry), "table" => Some(Self::Table), _ => None } }
+    pub(crate) fn icon(self) -> &'static str { match self { Self::Grid => "view-grid", Self::List => "view-list", Self::Masonry => "view-masonry", Self::Table => "doc-table" } }
 }
 
 /// A folder's view and its 瀑布流 settings as kept on disk; what is unset is the default.
@@ -90,6 +90,9 @@ struct Look {
     gap: Option<f32>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     deep: bool,
+    /// 表格 (文件夹表): its views, as `folder::views_json` writes them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    table: Option<String>,
 }
 impl Look {
     fn size(&self) -> f32 { self.size.unwrap_or(SIZE_DEFAULT).clamp(0., 1.) }
@@ -202,6 +205,9 @@ impl Masonry {
         let mut l = self.looks.borrow_mut();
         f(l.get_or_insert_with(|| std::fs::read(looks_path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()))
     }
+    /// Folder page `folder`'s 表格 views, as kept.
+    pub(crate) fn table_views(&self, folder: &str) -> Option<String> { self.look(folder).table }
+    pub(crate) fn set_table_views(&self, folder: &str, json: &str) { self.set_look(folder, true, |l| l.table = Some(json.to_string())) }
     fn look(&self, folder: &str) -> Look { self.with_looks(|l| l.get(folder).cloned().unwrap_or_default()) }
     fn set_look(&self, folder: &str, save: bool, f: impl FnOnce(&mut Look)) {
         self.with_looks(|l| {
@@ -280,7 +286,8 @@ impl Workspace {
     /// never set open in.
     pub(crate) fn set_page_view(&mut self, folder: &str, v: PageView) {
         self.folder_page.masonry.set_look(folder, true, |l| l.view = Some(v.key().into()));
-        if v != PageView::Masonry { self.folder_page.grid = v == PageView::Grid; self.save_page_view(); }
+        // 宫格 and 列表 are also what folders never set open in; 瀑布流 and 表格 are a folder's own
+        if matches!(v, PageView::Grid | PageView::List) { self.folder_page.grid = v == PageView::Grid; self.save_page_view(); }
     }
 
     /// The folder page's cards, as they are now: the pages of `entries` that aren't folders and

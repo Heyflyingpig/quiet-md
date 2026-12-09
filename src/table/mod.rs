@@ -58,7 +58,30 @@ pub struct BaseState {
     save: Option<Task<()>>,
     /// A 版本历史 snapshot: shown, never written (an edit changes a copy and is gone).
     pub read_only: bool,
+    /// 文件夹表: the rows are the pages of a folder (`path`), not a file's (`folder.rs`).
+    pub folder: Option<FolderSource>,
 }
+
+/// A folder table's source: where each row and column came from, what was asked of the library.
+pub struct FolderSource {
+    pub map: folder::Folder,
+    /// The table's name (the folder's).
+    name: String,
+    /// Changes already handed to the library (`FolderEvent::Ops`), not to be asked again: new rows by
+    /// record, renames and trashings by what they say.
+    asked: HashSet<String>,
+    /// The views as last handed out (`FolderEvent::Views`).
+    views: String,
+}
+
+/// What a folder table asks of the app around it.
+pub enum FolderEvent {
+    /// Pages to make, rename or put in the trash: the library's own doing, so they keep ids and history.
+    Ops(Vec<folder::Change>),
+    /// The views changed: kept with the folder's view settings.
+    Views(String),
+}
+impl EventEmitter<FolderEvent> for BaseState {}
 
 impl BaseState {
     /// The state of the file at `path`, read now if no view has it open.
@@ -68,7 +91,7 @@ impl BaseState {
         let s = cx.new(|cx| {
             // a version kept under .quiet/history is history: look, don't touch
             let read_only = path.components().any(|c| c.as_os_str() == ".quiet") && path.components().any(|c| c.as_os_str() == "history");
-            let mut s = BaseState { doc: Doc::default(), path: path.clone(), error: None, stamp: None, save: None, read_only };
+            let mut s = BaseState { doc: Doc::default(), path: path.clone(), error: None, stamp: None, save: None, read_only, folder: None };
             s.read();
             cx.on_release(|s: &mut BaseState, _| s.write()).detach();
             s
@@ -79,8 +102,76 @@ impl BaseState {
         s
     }
 
+    /// The 文件夹表 of folder `dir` (named `name`, its views as `views` kept them), read now if no view has it open.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn open_folder(dir: &Path, name: &str, views: Option<String>, cx: &mut App) -> Entity<BaseState> {
+        if let Some(s) = cx.default_global::<Hub>().0.get(dir).and_then(|w| w.upgrade()) { return s; }
+        let dir = dir.to_path_buf();
+        let s = cx.new(|cx| {
+            let src = FolderSource { map: Default::default(), name: name.to_string(), asked: HashSet::new(), views: views.unwrap_or_default() };
+            let mut s = BaseState { doc: Doc::default(), path: dir.clone(), error: None, stamp: None, save: None, read_only: false, folder: Some(src) };
+            s.read();
+            cx.on_release(|s: &mut BaseState, _| s.write()).detach();
+            s
+        });
+        let hub = cx.default_global::<Hub>();
+        hub.0.retain(|_, w| w.upgrade().is_some());
+        hub.0.insert(dir, s.downgrade());
+        s
+    }
+
+    /// The folder's pages as they are on disk: their names, sizes and times (a 文件夹表's `stamp`).
+    #[cfg(not(target_family = "wasm"))]
+    fn folder_stamp(dir: &Path) -> Option<u64> {
+        use std::hash::{Hash, Hasher};
+        let mut h = rustc_hash::FxHasher::default();
+        for n in folder::page_files(dir) {
+            n.hash(&mut h);
+            if let Ok(m) = std::fs::metadata(dir.join(&n)) { m.len().hash(&mut h); m.modified().ok().hash(&mut h); }
+        }
+        Some(h.finish())
+    }
+
+    /// A page the library made for a new row (`folder::Change::Create`), as file `file` in the folder.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn folder_created(&mut self, rec: RecId, file: &str, title: &str, cx: &mut Context<Self>) {
+        let Some(src) = self.folder.as_mut() else { return };
+        src.map.rows.insert(rec, folder::Row { file: file.to_string(), title: title.trim().to_string(), cells: HashMap::new() });
+        // what was typed into the row since is written into the page next
+        let t = src.map.table;
+        self.doc.dirty.row(t, rec);
+        self.stamp = Self::folder_stamp(&self.path);
+        self.edit(cx, |_| {});
+    }
+
+    /// A row's page renamed by the library: from file `from` to `to`.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn folder_renamed(&mut self, from: &str, to: &str, title: &str) {
+        let Some(src) = self.folder.as_mut() else { return };
+        for r in src.map.rows.values_mut().filter(|r| r.file == from) { r.file = to.to_string(); r.title = title.trim().to_string(); }
+        self.stamp = Self::folder_stamp(&self.path);
+    }
+
+    /// The library is done with what it was asked (or the folder moved on): look at the folder's files as they are now.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn folder_settled(&mut self) { self.stamp = Self::folder_stamp(&self.path); }
+
+    /// The page a row is (a 文件夹表's), to open.
+    pub fn folder_page(&self, rec: RecId) -> Option<PathBuf> {
+        let src = self.folder.as_ref()?;
+        src.map.rows.get(&rec).map(|r| self.path.join(&r.file))
+    }
+
     #[cfg(not(target_family = "wasm"))]
     fn read(&mut self) {
+        if let Some(src) = self.folder.as_mut() {
+            let views = (!src.views.is_empty()).then_some(src.views.as_str());
+            match folder::load(&self.path, &src.name, views) {
+                Ok((base, map)) => { self.doc.replace(base); self.doc.dirty = Dirty::default(); src.map = map; src.asked.clear(); self.error = None; self.stamp = Self::folder_stamp(&self.path); }
+                Err(e) => self.error = Some(format!("{}：{e}", crate::settings::label("无法读取文件夹")).into()),
+            }
+            return;
+        }
         match sqlite::load_marked(&self.path) {
             // what the file lacks (sort keys of a format 1 file, rows added elsewhere) is written now
             Ok((base, dirty)) => { self.doc.replace(base); self.doc.dirty = dirty; self.error = None; self.stamp = sqlite::stamp(&self.path); self.write(); }
@@ -95,6 +186,16 @@ impl BaseState {
     pub fn write(&mut self) {
         self.save = None;
         if self.read_only || self.doc.dirty.is_clean() || self.path.as_os_str().is_empty() { self.doc.dirty = Dirty::default(); return; }
+        if let Some(src) = self.folder.as_mut() {
+            // each page's properties, line by line; what only the library can do went out as it was asked
+            for c in folder::plan(&src.map, &self.doc.base, &self.doc.dirty) {
+                if let folder::Change::Props { file, renames, sets } = c && let Err(e) = folder::apply(&file, &renames, &sets) { log::error!("属性写入失败 {}: {e}", file.display()); }
+            }
+            src.map.settle(&self.doc.base, &[], &[]);
+            self.doc.dirty = Dirty::default();
+            self.stamp = Self::folder_stamp(&self.path);
+            return;
+        }
         // never write a new file where one was: it moved or was deleted under us
         if !self.path.exists() { log::error!("数据库文件不在原处，未写入 {}", self.path.display()); return; }
         match sqlite::save(&self.path, &self.doc.base, &self.doc.dirty) {
@@ -109,6 +210,17 @@ impl BaseState {
     pub fn edit<R>(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Doc) -> R) -> R {
         if self.read_only { let mut scratch = self.doc.clone(); return f(&mut scratch); }
         let r = f(&mut self.doc);
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(src) = self.folder.as_mut() {
+            // new, renamed and deleted rows go to the library now (a page appears as its row does)
+            let ops: Vec<folder::Change> = folder::plan(&src.map, &self.doc.base, &self.doc.dirty).into_iter().filter(|c| {
+                let key = match c { folder::Change::Props { .. } => return false, folder::Change::Create { rec, .. } => format!("+{rec}"), c => format!("{c:?}") };
+                src.asked.insert(key)
+            }).collect();
+            if !ops.is_empty() { cx.emit(FolderEvent::Ops(ops)); }
+            let views = folder::views_json(&self.doc.base, src.map.table);
+            if views != src.views { src.views = views.clone(); cx.emit(FolderEvent::Views(views)); }
+        }
         if !self.doc.dirty.is_clean() && self.save.is_none() {
             self.save = Some(cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(Duration::from_millis(400)).await;
@@ -124,7 +236,7 @@ impl BaseState {
     #[cfg(not(target_family = "wasm"))]
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         if self.path.as_os_str().is_empty() || !self.doc.dirty.is_clean() { return; }
-        let now = sqlite::stamp(&self.path);
+        let now = if self.folder.is_some() { Self::folder_stamp(&self.path) } else { sqlite::stamp(&self.path) };
         if now.is_some() && now != self.stamp { self.read(); cx.notify(); }
     }
     #[cfg(target_family = "wasm")]
@@ -160,6 +272,8 @@ pub enum TableEvent {
     Shown,
     /// 笔记: open this note over the whole pane (整页打开).
     OpenNote(String),
+    /// 文件夹表: open this page (a row's).
+    OpenPage(PathBuf),
     /// 笔记: a note was made, trashed or restored; the library's lists are stale.
     LibraryChanged,
     /// 笔记: the note in the record panel was saved.
