@@ -4927,6 +4927,30 @@ mod tests {
     }
 
     #[test]
+    fn equations_in_table_cells() {
+        // a cell's paragraph takes an equation as the page's does: `$…$` typed, the selection turned
+        let src = "<title>T</title><table><colgroup><col width=\"100\"/><col width=\"100\"/></colgroup><tbody><tr><td><p></p></td><td><p>a+b</p></td></tr></tbody></table>";
+        let mut c = doc(src);
+        let cells: Vec<BlockId> = c.units().iter().filter(|u| c.is_in_table(u.id)).map(|u| u.id).collect();
+        assert_eq!(cells.len(), 2);
+        c.sel = Selection::caret(Pos::new(cells[0], 0));
+        c.insert_text("$x^2$");
+        assert!(c.markdown_inline_shortcut());
+        c.sel = Selection { anchor: Pos::new(cells[1], 0), head: Pos::new(cells[1], 3) };
+        assert!(c.selection_to_equation().is_some());
+        let out = xml(&c);
+        assert!(out.contains("<td><p><latex>x^2</latex></p></td><td><p><latex>a+b</latex></p></td>"), "{out}");
+        // and back from DocxXML and Markdown alike
+        assert_eq!(crate::docxml::serialize(&crate::docxml::parse(&out).unwrap()), out);
+        let md = crate::markdown::write_file(&c.doc, "", None);
+        assert!(md.contains("| $x^2$ | $a+b$ |"), "{md}");
+        let back = crate::markdown::parse_file(&md, "t", None);
+        assert_eq!(crate::markdown::write_file(&back, "", None), md);
+        let BlockKind::Table(t) = &back.blocks[0].kind else { panic!("{md}") };
+        assert_eq!(t.rows[0][1].blocks[0].text.runs[0].marks.inline.as_ref().and_then(Inline::equation), Some("a+b"));
+    }
+
+    #[test]
     fn markdown_equations() {
         for (typed_text, src) in [
             ("x $a^2$", Some("a^2")),

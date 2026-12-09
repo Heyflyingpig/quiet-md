@@ -1119,7 +1119,33 @@ fn table_step(c: &mut Core, rng: &mut Rng) -> String {
         }
     }
     c.select_cells(s);
-    let what = match rng.below(16) {
+    let what = match rng.below(17) {
+        16 => {
+            // an inline equation in a cell, by each of the page's ways: `$…$` typed, inserted, the cell's words turned
+            c.caret_in_cell(table, rng.below(nr), rng.below(nc));
+            match rng.below(3) {
+                0 => {
+                    for ch in ["$", "a", "^", "2", "$"] {
+                        c.insert_text(ch);
+                        c.markdown_inline_shortcut();
+                    }
+                    "cell_equation_typed"
+                }
+                1 => {
+                    c.insert_equation(rng.pick(&["x^2", "\\frac{1}{2}", ""]));
+                    "cell_equation_inserted"
+                }
+                _ => {
+                    let h = c.sel.head;
+                    let n = c.text_of(h.block).map_or(0, |t| t.text.len());
+                    if n == 0 { c.insert_text("a+b"); }
+                    let n = c.text_of(h.block).map_or(0, |t| t.text.len());
+                    c.sel = Selection { anchor: Pos::new(h.block, 0), head: Pos::new(h.block, n) };
+                    c.selection_to_equation();
+                    "cell_equation_turned"
+                }
+            }
+        }
         15 => {
             // 自动换行 for some columns
             let (a, b) = (rng.below(nc), rng.below(nc + 2));

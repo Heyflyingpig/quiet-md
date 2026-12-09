@@ -1406,9 +1406,20 @@ impl Editor {
         self.core.sel = Selection { anchor: p, head: Pos::new(p.block, p.offset + core::EQUATION.len()) };
         self.dragging = false;
         self.menu = Some(Menu::Equation { block: p.block, offset: p.offset });
+        self.focus_equation_field(8, window, cx);
+        cx.notify();
+    }
+
+    /// Focus the LaTeX field once its equation is laid out: one just inserted (/ 公式, in a page
+    /// or a table cell) has no place yet, so its editor isn't drawn that frame and a focus given
+    /// then is dropped, the keys typed next lost.
+    fn focus_equation_field(&mut self, tries: u8, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Menu::Equation { block, offset }) = self.menu else { return };
+        if tries > 0 && self.cache.borrow().get(&block).and_then(|l| l.equation_bounds(offset)).is_none() {
+            return cx.on_next_frame(window, move |e, window, cx| e.focus_equation_field(tries - 1, window, cx));
+        }
         let fh = self.eq_field.read(cx).focus_handle(cx);
         window.focus(&fh, cx);
-        cx.notify();
     }
 
     /// Leave the equation editor with the caret after (or before) it.
