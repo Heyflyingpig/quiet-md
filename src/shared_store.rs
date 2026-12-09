@@ -418,7 +418,13 @@ impl SharedStore {
         }
         // a top-level folder gone from the disk has no row (`check_presence`)
         for (i, (key, name, _, _)) in self.shown_tops().into_iter().enumerate() {
-            let meta = Meta { folder: Some(name.clone()), top_order: Some(i as u64 + 1), ..Default::default() };
+            // The row sorts by time like any other: the newest thing in it, and the oldest
+            // (created). An empty folder has no time of its own and keeps 0.
+            let inside = entries.iter().filter(|e| e.top == key);
+            let modified = inside.clone().map(|e| e.meta.modified).max().unwrap_or(0);
+            let opened = inside.clone().map(|e| e.meta.opened).max().unwrap_or(0);
+            let created = inside.map(|e| e.meta.created).filter(|c| *c > 0).min().unwrap_or(0);
+            let meta = Meta { folder: Some(name.clone()), top_order: Some(i as u64 + 1), modified, created, opened, ..Default::default() };
             entries.push(Entry { id: top_row(&key), meta, title: name, icon: None, body: Default::default(), props: None, reminders: vec![], links: vec![], note: None, top: key, tags: vec![], aliases: vec![] });
         }
         entries

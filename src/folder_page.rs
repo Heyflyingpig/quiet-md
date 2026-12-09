@@ -756,11 +756,8 @@ pub(crate) struct Order {
 
 impl Order {
     pub(crate) fn cmp(&self, a: &Entry, b: &Entry) -> std::cmp::Ordering {
-        // 多个顶层文件夹: their rows keep folders.json's order; only what is in a top-level folder is sorted.
-        let row = |e: &Entry| crate::shared_store::top_of_row(&e.id).is_some();
-        if row(a) || row(b) {
-            return row(b).cmp(&row(a)).then_with(|| (a.meta.place(), &a.id).cmp(&(b.meta.place(), &b.id)));
-        }
+        // 手动排序: every row keeps the hand order on disk, top-level folders' rows included
+        // (`folders.json`'s order, which a drag rewrites).
         if self.field == PageSort::Manual {
             return (a.meta.place(), &a.id).cmp(&(b.meta.place(), &b.id));
         }
@@ -1033,7 +1030,7 @@ impl Workspace {
     /// Pick a sort field. Picking the current one flips 升序 / 降序; picking
     /// 手动排序 freezes the order shown right now, so later edits cannot
     /// reshuffle it.
-    fn sort_by(&mut self, field: PageSort, cx: &mut Context<Self>) {
+    pub(crate) fn sort_by(&mut self, field: PageSort, cx: &mut Context<Self>) {
         if field == PageSort::Manual {
             if self.folder_page.sort != PageSort::Manual && !self.prepare_manual_order(true, cx) { return; }
             self.folder_page.sort = PageSort::Manual;
@@ -1709,20 +1706,26 @@ mod sort_tests {
     }
 
     #[test]
-    fn top_rows_keep_their_order() {
-        // 多个顶层文件夹: the rows stay in folders.json's order (`top_order`) whatever the sort.
+    fn top_rows_sort_with_the_rest_of_the_root() {
+        // 多个顶层文件夹: their rows are rows of the root like any other and sort by the order
+        // picked; 手动排序 alone keeps folders.json's order (`top_order`).
         let row = |key: &str, title: &str, at: u64| {
             let mut e = page(&crate::shared_store::top_row(key), title, 0, 0, 0, true);
             (e.meta.parent, e.meta.top_order) = (None, Some(at));
             e
         };
         let mut v = vec![row("b", "Alpha", 2), row("a", "Zulu", 1), page("x", "Middle", 5, 5, 0, false)];
-        for field in [PageSort::Title, PageSort::Kind, PageSort::Modified, PageSort::Manual] {
-            for dir in [SortDir::Asc, SortDir::Desc] {
-                sort_entries(&mut v, Order { field, dir, folders_first: false });
-                assert_eq!(ids(&v), ["top:a", "top:b", "x"]);
-            }
-        }
+        // 手动排序: nothing placed by hand comes first, then folders.json's order.
+        sort_entries(&mut v, Order { field: PageSort::Manual, dir: SortDir::Asc, folders_first: false });
+        assert_eq!(ids(&v), ["x", "top:a", "top:b"]);
+        // 标题: the rows' names order them among the loose document.
+        sort_entries(&mut v, Order { field: PageSort::Title, dir: SortDir::Asc, folders_first: false });
+        assert_eq!(ids(&v), ["top:b", "x", "top:a"], "Alpha, Middle, Zulu");
+        sort_entries(&mut v, Order { field: PageSort::Title, dir: SortDir::Desc, folders_first: false });
+        assert_eq!(ids(&v), ["top:a", "x", "top:b"]);
+        // 最近修改时间: the rows carry the newest time in them (`with_top_rows`), here 0.
+        sort_entries(&mut v, Order { field: PageSort::Modified, dir: SortDir::Desc, folders_first: false });
+        assert_eq!(ids(&v), ["x", "top:a", "top:b"]);
     }
 
     /// An entry with a real parent (the `page` helper puts everyone in `p`).
