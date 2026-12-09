@@ -171,7 +171,9 @@ fn not_front_matter(text: String) -> String {
 pub fn export_to(doc: &Document, path: &Path, sub_pages: &[String], all: bool, library: &Path) -> anyhow::Result<usize> {
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("doc").to_string();
     let assets = format!("{stem}.assets");
-    let out = export(doc, &Options { sub_pages, assets: all.then_some(assets.as_str()), library_dir: Some(library), ..Default::default() });
+    let mut out = export(doc, &Options { sub_pages, assets: all.then_some(assets.as_str()), library_dir: Some(library), ..Default::default() });
+    // its 属性 as the file's front matter
+    if let Some(yaml) = doc.props.as_deref().filter(|y| !crate::props::parse(y).is_empty()) { out.text = format!("{}{}", framed_front(yaml, ""), out.text); }
     let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
     let mut missing = out.missing;
     crate::vfs::write(path, &out.text)?;

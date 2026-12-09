@@ -45,6 +45,9 @@ pub struct PropsUi {
     pub key_bounds: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
 }
 
+/// A name as typed, without the `:` (or `：`) a YAML habit puts after it.
+fn key_typed(s: &str) -> &str { s.trim().trim_end_matches([':', '：']).trim_end() }
+
 /// A list item's chip colour: the same words, the same colour, on every page.
 fn slot(s: &str) -> usize { s.bytes().fold(7usize, |h, b| h.wrapping_mul(31).wrapping_add(b as usize)) % 9 }
 
@@ -53,7 +56,7 @@ impl Editor {
 
     /// Whether the panel shows: there are properties, or one is being added.
     pub(super) fn has_props_panel(&self) -> bool {
-        !props::is_empty(&self.props_src()) || matches!(self.props_ui.edit, Some((PropEdit::NewKey | PropEdit::Source, ..)))
+        !props::parse(&self.props_src()).is_empty() || matches!(self.props_ui.edit, Some((PropEdit::NewKey | PropEdit::Source, ..)))
     }
 
     /// Writes `yaml` as the page's properties: one undo step.
@@ -135,9 +138,9 @@ impl Editor {
                 let kind = props::get(&src, &k).and_then(|p| p.value.kind(&k)).unwrap_or(Kind::Text);
                 self.write_props(props::set(&src, &k, &Value::typed(kind, &text)), window, cx);
             }
-            PropEdit::Key(k) => self.write_props(props::rename(&src, &k, &text), window, cx),
+            PropEdit::Key(k) => self.write_props(props::rename(&src, &k, key_typed(&text)), window, cx),
             PropEdit::NewKey => {
-                let k = text.trim().to_string();
+                let k = key_typed(&text).to_string();
                 if k.is_empty() { cx.notify(); return }
                 if props::get(&src, &k).is_none() {
                     let v = if props::LIST_KEYS.contains(&k.as_str()) { Value::List(vec![]) } else { Value::Text(String::new()) };

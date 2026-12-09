@@ -1461,6 +1461,20 @@ fn serialize_el(e: &Element) -> String {
 mod tests {
     use super::*;
 
+    /// 属性 whose words need care in XML come back as they were.
+    #[test]
+    fn properties_keep_awkward_words() {
+        use crate::props::{self, Value};
+        let mut yaml = String::new();
+        for (k, v) in [("多行", "a\nb"), ("空格", "  pad  "), ("符号", "<&>\"'"), ("制表", "a\tb"), ("空", ""), ("链接", "[[某篇]]")] { yaml = props::set(&yaml, k, &Value::Text(v.into())); }
+        yaml = props::set(&yaml, "tags", &Value::List(vec!["a, b".into(), " c ".into()]));
+        yaml.push_str("nested:\n  x: 1\n\n  y: 2\n");
+        let doc = Document { props: Some(yaml.clone()), ..Default::default() };
+        let back = parse(&serialize(&doc)).unwrap();
+        let values = |y: &str| props::parse(y).into_iter().map(|p| (p.key, p.value)).collect::<Vec<_>>();
+        assert_eq!(values(back.props.as_deref().unwrap()), values(&yaml), "{}", serialize(&doc));
+    }
+
     const SAMPLE: &str = r#"<title>示例 <b>文档</b></title>
 <h1 seq="auto">一级标题</h1>
 <p>普通 <b>加粗</b> <em>斜体</em> <span text-color="red" background-color="light-yellow">彩色</span> <a href="https://a.com/?x=1&amp;y=2">链接</a> <code>code</code><br/>第二行</p>

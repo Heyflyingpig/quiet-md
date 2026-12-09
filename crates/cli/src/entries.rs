@@ -245,7 +245,7 @@ impl Session {
         if !matches!(it.kind, "doc" | "md") { return Err(fail("bad_args", format!("{} is a {}: only documents convert", it.path, it.kind))); }
         if (it.kind == "md") == markdown { return Ok(json!({ "path": it.path, "to": if markdown { "md" } else { "doc" }, "unchanged": true })); }
         let i = self.doc_arg(&json!({ "doc": it.id }))?;
-        let lost: Vec<fdl_core::markdown::Loss> = if markdown { fdl_core::markdown::losses(&self.docs[i].doc) } else if self.lib(&it.top)?.front_matter_of(&it.id).trim().is_empty() { vec![] } else { vec![fdl_core::markdown::Loss::FrontMatter] };
+        let lost: Vec<fdl_core::markdown::Loss> = if markdown { fdl_core::markdown::losses(&self.docs[i].doc) } else { vec![] };
         let names: Vec<String> = lost.iter().map(|l| snake(&format!("{l:?}"))).collect();
         if !names.is_empty() && !flag_of(a, "force") && !flag_of(a, "dry_run") {
             return Err(fail("confirm", format!("{} would lose: {}", it.path, names.join(", "))).hint("add --force to convert anyway (its text before is kept as a version)"));

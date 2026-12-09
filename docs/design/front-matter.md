@@ -65,6 +65,10 @@
 - 每次修改只重写被改的那个属性的几行（`fdl_core::props::set/remove/rename/move_to`），注释、空行、键的顺序、看不懂的 YAML、引号风格都逐字节不变。没改属性时整个 front matter 原样写回（`markdown::framed_front`）。
 - 换行符跟着文件走（CRLF 文件写 CRLF）；新写的列表用 Obsidian 的写法 `key:` 换行 `  - item`；需要时加双引号（看起来像数字、日期、布尔值的文本，以 `[[`、`#`、`- ` 开头的文本等）。
 - 删光所有属性时整个 `---` 区一起删掉（和 Obsidian 一样）。
+- 空列表写成 `key: []`（只写 `key:` 读回来是空文本）；列表项按原样写，`- 2024` 不加引号。
+- `tags`、`aliases`、`cssclasses` 写成单个值（`tags: 日记`）时按一项的列表显示，加项后改写成列表。
+- 切换类型时，值放不进新类型（文字改成数字、日期）就按文本保留，不清空。
+- 同步合并 Markdown 文件时，属性也按属性逐个合并；导出 Markdown 时，Quiet 文档的属性写成文件开头的 front matter。
 
 **Quiet 文档（DocxXML）：** `<title>` 之后一个 `<properties>`，不在 XML 里塞 YAML：
 
