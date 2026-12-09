@@ -1997,6 +1997,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("这台设备还没有同步文件夹", "Aucun dossier synchronisé sur cet appareil"),
     ("这个浏览器还没有打开文件夹", "Aucun dossier ouvert dans ce navigateur"),
     ("云端有 {} 个", "{|one:# dans le cloud|other:# dans le cloud}"),
+    ("（那一段后来又改过，原来的位置找不到了）", " (ce passage a été modifié depuis et reste introuvable)"),
     ("{} 改的", "Modifié par {}"),
     ("不用了", "Laisser tomber"),
     ("两台设备改了同一段时，Quiet 先留这台设备的，另一台的版本记在这里，等你决定。打开文档能在冲突的地方看到两边，再选。", "Quand deux appareils modifient le même passage, Quiet garde d’abord celui de cet appareil et note ici la version de l’autre, en attendant votre choix. Ouvrez le document pour voir les deux là où ils diffèrent, puis choisissez."),

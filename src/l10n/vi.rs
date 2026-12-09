@@ -1990,6 +1990,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("这台设备还没有同步文件夹", "Thiết bị này chưa đồng bộ thư mục nào"),
     ("这个浏览器还没有打开文件夹", "Trình duyệt này chưa mở thư mục nào"),
     ("云端有 {} 个", "{} trên đám mây"),
+    ("（那一段后来又改过，原来的位置找不到了）", " (đoạn đó đã được sửa sau đó, không tìm thấy vị trí cũ)"),
     ("{} 改的", "{} đã sửa"),
     ("不用了", "Bỏ qua"),
     ("两台设备改了同一段时，Quiet 先留这台设备的，另一台的版本记在这里，等你决定。打开文档能在冲突的地方看到两边，再选。", "Khi hai thiết bị cùng sửa một đoạn, Quiet giữ bản của thiết bị này trước và ghi bản của thiết bị kia ở đây để bạn quyết định. Mở tài liệu để xem cả hai ở chỗ khác nhau rồi chọn."),

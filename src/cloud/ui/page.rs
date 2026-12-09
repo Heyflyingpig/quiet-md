@@ -288,11 +288,13 @@ pub fn folder_row(f: &FolderSync, signed_in: bool, on: &OnAct, place: Option<Str
     let id = SharedString::from(format!("sync-folder-{}", f.key));
     let dot = |c: Hsla| crate::design::StatusDot::new().color(c).into_any_element();
     let syncing = matches!(&f.state, SyncState::Syncing { phase, .. } if *phase != Phase::Checking);
+    // 离线 or 已暂停 still says what waits to be settled (the records are on this computer), and leads to it
+    let pending = |l: String| if synced && f.conflicts > 0 { format!("{l} · {}", crate::localized_count!(f.conflicts, "{} 处改动待确认", "{} edit to review", "{} edits to review", f.conflicts)) } else { l };
     let (lead, line): (Option<AnyElement>, Option<String>) = match &f.state {
         SyncState::Attention(_) => (Some(dot(color::destructive())), Some(tr("出错，需要处理", "Needs attention").into())),
         _ if syncing => (Some(Spinner::new(12.).id(SharedString::from(format!("{id}-spin"))).into_any_element()), Some(format!("{} · {}", tr("同步中", "Syncing"), state_line(f)))),
-        SyncState::Paused { .. } => (Some(dot(color::muted_foreground())), Some(state_line(f))),
-        SyncState::Offline => (Some(icon("cloud-slash", 12., color::muted_foreground()).into_any_element()), Some(state_line(f))),
+        SyncState::Paused { .. } => (Some(dot(color::muted_foreground())), Some(pending(state_line(f)))),
+        SyncState::Offline => (Some(icon("cloud-slash", 12., color::muted_foreground()).into_any_element()), Some(pending(state_line(f)))),
         _ if synced && f.conflicts > 0 => (Some(dot(color::warning())), Some(format!("{} · {}", tr("有冲突", "Conflicts"), crate::localized_count!(f.conflicts, "{} 处改动待确认", "{} edit to review", "{} edits to review", f.conflicts)))),
         _ if synced => (Some(dot(color::success())), Some(tr("已同步", "Synced").into())),
         _ if paired => (None, Some(tr("云端有，未同步", "In the cloud, not syncing here").into())),
@@ -339,7 +341,7 @@ pub fn folder_row(f: &FolderSync, signed_in: bool, on: &OnAct, place: Option<Str
                     .children(lead.map(|l| div().h(px(g.text * 1.5)).flex().items_center().child(l)))
                     .child(div().min_w_0().truncate().child(crate::ui::ui_text(line)))
                     // 有冲突 · N 处改动待确认 leads to them
-                    .when_some(review.filter(|_| synced && matches!(f.state, SyncState::Synced { .. })), |d, act| d.cursor_pointer().hover(|s| s.text_color(color::foreground()))
+                    .when_some(review.filter(|_| synced && matches!(f.state, SyncState::Synced { .. } | SyncState::Offline | SyncState::Paused { .. })), |d, act| d.cursor_pointer().hover(|s| s.text_color(color::foreground()))
                         .child(icon("chevron-right", 12., color::muted_foreground())).on_click(send(on, act))
                         .children(crate::devtools::anchor_probe(format!("sync-conflicts-{}", f.name)))))))
             .when(!items.is_empty(), |d| d.child(super::space::more(format!("{id}-more"), items, false, on)))

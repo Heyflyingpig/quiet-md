@@ -901,7 +901,10 @@ impl Workspace {
             }))
             .child(title)
             // edits from another device wait for a pick here (设置 › 同步 › 待确认的改动): the sync status's warning dot
-            .children((!folder && !heading && crate::cloud::Cloud::any_conflict(cx) && self.store.file_path(note.unwrap_or(&e.id)).is_some_and(|p| crate::cloud::Cloud::has_conflict(&p, cx)))
+            // on the folders on the way too, and the top-level folder's heading, so one deep in a folded folder shows
+            .children((crate::cloud::Cloud::any_conflict(cx) && if heading { crate::shared_store::top_of_row(&e.id).and_then(|k| self.store.top_path(k)).is_some_and(|d| crate::cloud::Cloud::conflict_under(&d, cx)) }
+                    else if folder { self.store.folder_dir(Some(&e.id)).is_some_and(|d| crate::cloud::Cloud::conflict_under(&d, cx)) }
+                    else { self.store.file_path(note.unwrap_or(&e.id)).is_some_and(|p| crate::cloud::Cloud::has_conflict(&p, cx)) })
                 .then(|| div().id(SharedString::from(format!("conflict-dot-{}", e.id))).flex_none().mr(px(10. + give)).flex().items_center()
                     .tip(crate::settings::tr("有改动待确认", "Edits to review"), None)
                     .child(crate::design::StatusDot::new().color(crate::design::color::warning()))))

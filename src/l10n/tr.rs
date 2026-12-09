@@ -1996,6 +1996,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("这台设备还没有同步文件夹", "Bu cihazda henüz eşitlenen klasör yok"),
     ("这个浏览器还没有打开文件夹", "Bu tarayıcıda henüz açık klasör yok"),
     ("云端有 {} 个", "Bulutta {}"),
+    ("（那一段后来又改过，原来的位置找不到了）", " (o bölüm sonradan değişti, eski yeri bulunamıyor)"),
     ("{} 改的", "{} değiştirdi"),
     ("不用了", "Vazgeç"),
     ("两台设备改了同一段时，Quiet 先留这台设备的，另一台的版本记在这里，等你决定。打开文档能在冲突的地方看到两边，再选。", "İki cihaz aynı bölümü değiştirdiğinde Quiet önce bu cihazınkini tutar, diğerinin sürümünü siz karar verene kadar burada saklar. Belgeyi açınca farklı oldukları yerde ikisini birden görüp seçebilirsiniz."),

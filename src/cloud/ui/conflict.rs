@@ -41,6 +41,9 @@ pub struct Bar {
     pub reverse: bool,
     /// A program on this computer changed it while it was edited here (`Conflict::outside`).
     pub outside: bool,
+    /// Its blocks were edited since and aren't found (`found`): it sits over the title and says so;
+    /// a pick puts theirs where ours was (`conflict::apply`). Set by the page as it places the bars.
+    pub stale: bool,
 }
 
 fn blocks_text(blocks: &[Block]) -> String {
@@ -65,7 +68,7 @@ pub fn bars(records: &[(PathBuf, Conflict)]) -> Vec<Bar> {
     for (file, c) in records {
         let blocks: Vec<_> = c.regions.iter().filter(|r| !r.head).collect();
         let places = c.regions.len().max(1);
-        let bar = |place, theirs| Bar { record: file.clone(), device: outside_name(&c.theirs_device), place, theirs, places, reverse: c.reverse, outside: c.outside };
+        let bar = |place, theirs| Bar { record: file.clone(), device: outside_name(&c.theirs_device), place, theirs, places, reverse: c.reverse, outside: c.outside, stale: false };
         if c.regions.is_empty() {
             let theirs = merge_file::parse_doc(&c.theirs, Kind::of_name(&c.path)).map(|d| blocks_text(&d.blocks)).unwrap_or_else(|| String::from_utf8_lossy(&c.theirs).into_owned());
             out.push(bar(Place::Whole, theirs));
@@ -98,6 +101,17 @@ pub fn locate(doc: &Document, place: &Place) -> Option<(BlockId, bool)> {
         Some(b) => Some((b.id, false)),
         None => list.last().map(|b| (b.id, true)),
     }
+}
+
+/// Whether a bar's blocks are still in `doc` (where they were, or the same run elsewhere): not, when
+/// they were edited since — the bar goes over the title and says so instead of sitting somewhere
+/// unrelated. Places that aren't blocks, and removed ones (nothing to find), always are.
+pub fn found(doc: &Document, place: &Place) -> bool {
+    let Place::Blocks { parent, start, len, ours } = place else { return true };
+    if *len == 0 { return true }
+    let mut list = &doc.blocks;
+    for &i in parent { match list.get(i) { Some(b) => list = &b.children, None => return false } }
+    list.get(*start..start + len).is_some_and(|bs| fragment(bs) == *ours) || (0..=list.len().saturating_sub(*len)).any(|i| i + len <= list.len() && fragment(&list[i..i + len]) == *ours)
 }
 
 thread_local! {
@@ -133,6 +147,8 @@ pub fn bar_el(id: impl Into<SharedString>, bar: &Bar, open: bool, can_edit: bool
         Place::Blocks { len: 0, .. } => crate::localized_format!("这里删掉的内容在 {} 上改过", "What was removed here was changed on {}", d),
         Place::Blocks { .. } => crate::localized_format!("这一段在 {} 上也改过", "This part was also changed on {}", d),
     } };
+    // its place edited since: over the title, and why
+    let text = if bar.stale { format!("{text}{}", tr("（那一段后来又改过，原来的位置找不到了）", " (that part was edited since and can’t be found)")) } else { text };
     let more = (bar.places > 1).then(|| crate::localized_count!(bar.places, "选择会用于这篇文档的全部 {} 处", "Your choice applies to all {} place in this document", "Your choice applies to all {} places in this document", bar.places));
     let pick = std::rc::Rc::new(pick);
     let button = |n: &str, label: String, keep: Keep, primary: bool| {
@@ -194,8 +210,7 @@ impl Workspace {
     pub(crate) fn sync_conflicts(&mut self, cx: &mut Context<Self>) {
         let Some(ed) = self.editor.clone() else { self.conflicts_for = None; return };
         let Some(id) = self.current.clone() else { return };
-        let key = self.store.top_of(&id);
-        let count = key.as_deref().and_then(|k| Cloud::folder(k, cx)).map_or(0, |f| f.conflicts);
+        let count = self.conflict_count(&id, cx);
         let now = Some((id.clone(), count));
         if self.conflicts_for == now { return }
         self.conflicts_for = now;
@@ -203,19 +218,28 @@ impl Workspace {
         ed.update(cx, |e, cx| e.set_cloud_bars(bars(&records), cx));
     }
 
-    /// `id`'s conflict records: the sync's (when `count` says it has any) and this computer's from
-    /// saves that merged a change made outside.
+    /// Every top-level folder holding `id`'s file, with its path there: the one it was opened from and
+    /// any it is inside of too (Quiet Notes holds Quiet Notes/Han Meimei, added on its own), whose
+    /// records name it by another path.
+    fn conflict_roots(&self, id: &str) -> Vec<(String, String)> {
+        let Some(file) = self.store.file_path(id) else { return vec![] };
+        self.store.top_keys_dirs().into_iter().filter_map(|(k, dir)| file.strip_prefix(&dir).ok().map(|r| (k, r.to_string_lossy().replace('\\', "/")))).collect()
+    }
+
+    /// How many records the folders holding `id`'s file have: the bars are read again when it moves.
+    fn conflict_count(&self, id: &str, cx: &App) -> usize {
+        self.conflict_roots(id).iter().map(|(k, _)| Cloud::folder(k, cx).map_or(0, |f| f.conflicts)).sum()
+    }
+
+    /// `id`'s conflict records: the sync's (of every folder holding it with any) and this computer's
+    /// from saves that merged a change made outside.
     fn conflict_records(&self, id: &str, count: usize) -> Vec<(PathBuf, Conflict)> {
-        let key = self.store.top_of(id);
-        let rel = key.as_ref().zip(self.store.file_path(id)).and_then(|(key, file)| {
-            let dir = self.store.top_keys_dirs().into_iter().find(|(k, _)| k == key).map(|(_, d)| d)?;
-            file.strip_prefix(&dir).ok().map(|r| r.to_string_lossy().replace('\\', "/"))
-        });
-        let mut records = match (&key, &rel) { (Some(key), Some(rel)) if count > 0 => Cloud::conflicts(key, rel), _ => vec![] };
-        // A save that merged a change made outside keeps its records in this computer's data, synced or
-        // not (`Store::save_editor_since`).
-        if let (Some(key), Some(rel)) = (&key, &rel) {
-            for r in fdl_core::remote::cloud::conflict::load(&fdl_core::store::local_data_dir(), key, rel) {
+        let mut records = vec![];
+        for (key, rel) in self.conflict_roots(id) {
+            if count > 0 { for r in Cloud::conflicts(&key, &rel) { if !records.iter().any(|(f, _)| *f == r.0) { records.push(r) } } }
+            // A save that merged a change made outside keeps its records in this computer's data, synced or
+            // not (`Store::save_editor_since`).
+            for r in fdl_core::remote::cloud::conflict::load(&fdl_core::store::local_data_dir(), &key, &rel) {
                 if !records.iter().any(|(f, _)| *f == r.0) { records.push(r) }
             }
         }
@@ -248,7 +272,7 @@ impl Workspace {
     pub(crate) fn refresh_conflict_bars(&mut self, id: &str, cx: &mut Context<Self>) {
         self.conflicts_for = None;
         self.sync_conflicts(cx);
-        let count = self.store.top_of(id).as_deref().map_or(0, |k| Cloud::folder(k, cx).map_or(0, |f| f.conflicts));
+        let count = self.conflict_count(id, cx);
         let records = self.conflict_records(id, count);
         let mut parked = self.parked_editors(id);
         for peer in Self::other_workspaces(cx) {

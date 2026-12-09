@@ -371,7 +371,10 @@ impl Workspace {
             Act::OpenFile(key, path) => {
                 if let Some((_, dir)) = self.store.top_keys_dirs().into_iter().find(|(k, _)| *k == key) {
                     let p = dir.join(&path);
-                    let id = self.entries.iter().map(|e| e.id.clone()).find(|id| self.store.file_path(id).is_some_and(|f| f == p));
+                    // a file under a top-level folder that is inside another one (Quiet Notes and Quiet Notes/Han Meimei) has
+                    // a row in each: the one of `key`'s, where its records and bars are
+                    let ids: Vec<String> = self.entries.iter().map(|e| e.id.clone()).filter(|id| self.store.file_path(id).is_some_and(|f| f == p)).collect();
+                    let id = ids.iter().find(|id| self.store.top_of(id).as_deref() == Some(key.as_str())).or(ids.first()).cloned();
                     match id { Some(id) => self.open(&id, window, cx), None => self.show_toast_kind(crate::ui::ToastKind::Info, tr("这个文件不在文档列表里", "That file isn’t in your documents"), cx) }
                 }
             }

@@ -411,7 +411,7 @@ impl EventEmitter<EditorEvent> for Editor {}
 /// Where the conflict bars sit: over (or, `true`, under) a block, or over the title; worked out
 /// again when the document or the bars change (the key).
 #[derive(Default)]
-pub struct CloudPlace { pub key: Option<(u64, u64)>, pub at: rustc_hash::FxHashMap<BlockId, Vec<(usize, bool)>>, pub head: Vec<usize>, pub bars: u64 }
+pub struct CloudPlace { pub key: Option<(u64, u64)>, pub at: rustc_hash::FxHashMap<BlockId, Vec<(usize, bool)>>, pub head: Vec<usize>, pub bars: u64, pub stale: rustc_hash::FxHashSet<usize> }
 
 impl Editor {
     /// New conflict bars for this document (none: they all go).
@@ -426,8 +426,13 @@ impl Editor {
     /// The first conflict bar brought into view (待确认的改动's 打开): over its blocks, or the title's.
     pub fn reveal_first_cloud_bar(&mut self, cx: &mut Context<Self>) {
         let Some(b) = self.cloud_bars.first() else { return };
-        let at = crate::cloud::ui::conflict::locate(&self.core.doc, &b.place).map(|(id, _)| id).or_else(|| self.core.doc.blocks.first().map(|b| b.id));
-        if let Some(id) = at { self.scroll_to_block(id, cx) }
+        // not back to where it was left (阅读位置, on its first frame), as a find hit does
+        self.restore_top = None;
+        match crate::cloud::ui::conflict::locate(&self.core.doc, &b.place).filter(|_| crate::cloud::ui::conflict::found(&self.core.doc, &b.place)) {
+            Some((id, _)) => self.scroll_to_block(id, cx),
+            // over the title (the head, a whole file, a place edited since): the page's very top
+            None => { self.reveal = None; self.list.scroll_to(gpui::ListOffset { item_ix: 0, offset_in_item: px(0.) }); cx.notify() }
+        }
     }
 
     /// Place the bars on the document as it is now (`sync_items`); returns a value that changes
@@ -439,7 +444,10 @@ impl Editor {
             self.cloud_place.key = Some(key);
             self.cloud_place.at.clear();
             self.cloud_place.head.clear();
+            self.cloud_place.stale.clear();
             for (i, b) in self.cloud_bars.iter().enumerate() {
+                // edited since, its blocks gone: over the title, saying so (`conflict::found`)
+                if !crate::cloud::ui::conflict::found(&self.core.doc, &b.place) { self.cloud_place.stale.insert(i); self.cloud_place.head.push(i); continue }
                 match crate::cloud::ui::conflict::locate(&self.core.doc, &b.place) {
                     Some((id, after)) => self.cloud_place.at.entry(id).or_default().push((i, after)),
                     None => self.cloud_place.head.push(i),
@@ -460,7 +468,7 @@ impl Editor {
         let can_edit = true;
         let mut col = div().w_full().flex().flex_col();
         for i in list {
-            let bar = &self.cloud_bars[i];
+            let bar = &crate::cloud::ui::conflict::Bar { stale: self.cloud_place.stale.contains(&i), ..self.cloud_bars[i].clone() };
             let record = bar.record.clone();
             let pick = cx.listener(move |_: &mut Editor, keep: &crate::cloud::Keep, _, cx| cx.emit(EditorEvent::CloudPick(record.clone(), *keep)));
             let fold = cx.listener(move |e: &mut Editor, _: &(), _, cx| { if !e.cloud_open.remove(&i) { e.cloud_open.insert(i); } cx.notify(); });
