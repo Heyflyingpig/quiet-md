@@ -1587,6 +1587,15 @@ impl Core {
         if !nb.text.is_empty() {
             nb.bg = block.bg.clone();
         }
+        // A first-line indent goes on with the paragraph (#625): the new one
+        // starts indented too, the caret after it.
+        let indent = matches!(nb.kind, BlockKind::Text)
+            && block.text.text.starts_with(PARA_INDENT)
+            && p.offset >= PARA_INDENT.len()
+            && !nb.text.text.starts_with(PARA_INDENT);
+        if indent {
+            nb.text.insert_plain(0, PARA_INDENT, Marks::default());
+        }
         let nid = nb.id;
         let has_kids = !block.children.is_empty() && !block.folded;
         if has_kids {
@@ -1597,7 +1606,7 @@ impl Core {
             let after = self.fold_end(p.block);
             self.insert_after(after, nb);
         }
-        self.sel = Selection::caret(Pos::new(nid, 0));
+        self.sel = Selection::caret(Pos::new(nid, if indent { PARA_INDENT.len() } else { 0 }));
     }
 
     fn parent_is_text_block(&self, id: BlockId) -> bool {
@@ -4187,6 +4196,37 @@ mod tests {
         assert!(saved.contains(&format!("{PARA_INDENT}第一行")), "{saved}");
         let again = crate::markdown::parse_file(&saved, "T", None);
         assert_eq!(again.blocks[0].text.text, format!("{PARA_INDENT}第一行"));
+    }
+
+    /// #625: Enter in an indented paragraph starts the next one indented,
+    /// at its end and in its middle; an unindented one, a heading or a
+    /// caret inside the indent don't.
+    #[test]
+    fn enter_carries_the_first_line_indent() {
+        let mut c = doc("<title>T</title><p>\u{3000}\u{3000}一二</p><p>三</p>");
+        let p = id(&c, 1);
+        c.sel = Selection::caret(Pos::new(p, c.text_of(p).unwrap().text.len()));
+        c.enter();
+        let n = c.sel.head.block;
+        assert_eq!(c.text_of(n).unwrap().text, PARA_INDENT);
+        assert_eq!(c.sel.head.offset, PARA_INDENT.len());
+        c.insert_text("新");
+        assert_eq!(c.text_of(n).unwrap().text, format!("{PARA_INDENT}新"));
+        // In the middle: the tail is indented.
+        c.sel = Selection::caret(Pos::new(p, PARA_INDENT.len() + "一".len()));
+        c.enter();
+        assert_eq!(c.text_of(p).unwrap().text, format!("{PARA_INDENT}一"));
+        assert_eq!(c.text_of(c.sel.head.block).unwrap().text, format!("{PARA_INDENT}二"));
+        assert_eq!(c.sel.head.offset, PARA_INDENT.len());
+        // Inside the indent, and in a paragraph without one: as before.
+        c.sel = Selection::caret(Pos::new(p, "\u{3000}".len()));
+        c.enter();
+        assert!(!c.text_of(c.sel.head.block).unwrap().text.starts_with(PARA_INDENT));
+        let q = c.doc.blocks.last().unwrap().id;
+        c.sel = Selection::caret(Pos::new(q, "三".len()));
+        c.enter();
+        assert_eq!(c.text_of(c.sel.head.block).unwrap().text, "");
+        assert!(c.undo());
     }
 
     #[test]
