@@ -2447,10 +2447,11 @@ impl Core {
             && let Some(n) = us.get(i + 1)
             && n.text
             && n.scope == us[i].scope
+            && self.cell_of(n.id) == self.cell_of(id)
         {
             return n.id;
         }
-        // For tables the next unit is a cell; check the block after the table instead.
+        // In a cell the next unit may be the next cell's (#602): the line goes in this cell, as Feishu's.
         let b = Block::text("");
         let nid = b.id;
         self.insert_after(id, b);
@@ -4964,6 +4965,18 @@ mod tests {
         assert_eq!(xml(&c), "<title>T</title>\n<h2>a<b>b</b></h2>\n");
         c.undo();
         assert_eq!(c.text_of(b).unwrap().text, "a**b**");
+    }
+
+    #[test]
+    fn a_divider_in_a_cell_has_a_line_after_it() {
+        // #602: the paragraph after a divider put in a cell is in that cell, not the next one
+        let mut c = doc("<title>T</title><table><colgroup><col width=\"100\"/><col width=\"100\"/></colgroup><tbody><tr><td><p>a</p></td><td><p>b</p></td></tr></tbody></table>");
+        let a = c.units().iter().find(|u| c.is_in_table(u.id)).unwrap().id;
+        c.sel = Selection::caret(Pos::new(a, 1));
+        let d = c.insert_block(Block::new(BlockKind::Divider, RichText::default()));
+        let p = c.ensure_paragraph_after(d);
+        assert_eq!(c.cell_of(p), c.cell_of(a));
+        assert!(xml(&c).contains("<td><p>a</p><hr/><p></p></td><td><p>b</p></td>"), "{}", xml(&c));
     }
 
     #[test]
