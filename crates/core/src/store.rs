@@ -4103,6 +4103,22 @@ impl Store {
         crate::markdown::front_matter(text.trim_start_matches('\u{feff}')).0.to_string()
     }
 
+    /// 文件夹表: page `id`'s file rewritten by `edit` (its properties, only their lines), as a
+    /// program beside us would: the text before stays in 版本历史 (`keep_version`, the object
+    /// store when it records), an open editor takes it in as a change from outside. False when
+    /// `edit` leaves the text as it is.
+    pub fn rewrite_text(&mut self, id: &str, edit: impl FnOnce(&str) -> Option<String>) -> Result<bool> {
+        if self.index.get(id).is_none_or(|m| m.folder.is_some()) { anyhow::bail!("no page {id}") }
+        let path = self.path(id);
+        let text = crate::vfs::read_to_string(&path)?;
+        let Some(out) = edit(&text).filter(|o| *o != text) else { return Ok(false) };
+        self.keep_version(id, &text, true, true);
+        write_atomic(&path, out.as_bytes())?;
+        // its links and words as read are stale now; `list` reads it again
+        self.parsed.remove(id);
+        Ok(true)
+    }
+
     /// Where a 本机文件 is.
     pub fn local_path(&self, id: &str) -> Option<PathBuf> { self.index.get(id)?.path.as_ref().map(PathBuf::from) }
 
@@ -5378,6 +5394,21 @@ mod tests {
         let s = lib.open();
         s.clear_history().unwrap();
         assert!(!lib.0.join(INTERNAL).join(crate::objects::DIR).fs_exists());
+    }
+
+    #[test]
+    fn a_page_rewritten_from_a_folder_table_keeps_its_version() {
+        let lib = Lib::new("rewrite-text");
+        let mut s = lib.open();
+        let id = s.create_markdown(&doc_with("三体", "正文"), "---\n评分: 5\n---\n").unwrap();
+        let before = crate::vfs::read_to_string(s.path(&id)).unwrap();
+        assert!(!s.rewrite_text(&id, |t| Some(t.to_string())).unwrap());
+        assert!(s.versions(&id).is_empty());
+        assert!(s.rewrite_text(&id, |t| Some(t.replace("评分: 5", "评分: 4"))).unwrap());
+        assert_eq!(crate::vfs::read_to_string(s.path(&id)).unwrap(), before.replace("评分: 5", "评分: 4"));
+        let v = s.versions(&id);
+        assert_eq!(v.len(), 1);
+        assert_eq!(s.version_text(&id, &v[0].name).unwrap(), before);
     }
 
     #[test]

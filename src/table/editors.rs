@@ -77,11 +77,10 @@ fn back_to_options(v: &mut TableView, window: &mut Window, cx: &mut Context<Tabl
 /// Change a select field's options (one undo step).
 pub(crate) fn edit_option(v: &mut TableView, fid: FieldId, cx: &mut Context<TableView>, f: impl FnOnce(&mut Vec<SelectOption>)) {
     let tid = v.table;
-    v.edit(cx, |d| {
-        let Some(mut field) = d.base.table(tid).and_then(|t| t.field(fid)).cloned() else { return };
-        f(&mut field.opts.options);
-        d.change_field(tid, field);
-    });
+    let Some(mut field) = v.state.read(cx).doc.base.table(tid).and_then(|t| t.field(fid)).cloned() else { return };
+    f(&mut field.opts.options);
+    // a 文件夹表's option renamed or taken away rewrites the pages that have it: asked first
+    v.edit_pages(crate::settings::tr("修改选项", "Change option"), false, cx, move |d| { d.change_field(tid, field.clone()); });
 }
 
 /// The id of the option named `name`, added when the field has none such.

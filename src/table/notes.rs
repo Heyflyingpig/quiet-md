@@ -568,6 +568,15 @@ fn owned(v: &TableView, records: &[RecId], fields: &[FieldId], cx: &App) -> Vec<
 /// Delete records. Notes of theirs that are the table's own are asked about first.
 pub(crate) fn remove_records(v: &mut TableView, ids: Vec<RecId>, window: &mut Window, cx: &mut Context<TableView>) {
     if ids.is_empty() { return; }
+    // a 文件夹表's rows are its pages: they go to the 回收站, asked first
+    if v.state.read(cx).folder.is_some() {
+        let (tid, n) = (v.table, ids.len());
+        let body = crate::localized_format!("{} 篇文档会移进回收站，可以在回收站里恢复。", "{} documents go to the Trash; they can be restored from there.", n);
+        if v.expanded.is_some_and(|r| ids.contains(&r)) { v.expanded = None; }
+        v.rows_sel.clear();
+        v.sel = None;
+        return v.ask_then(crate::settings::tr("删除文档", "Delete documents"), body, cx, move |d| { d.remove_records(tid, &ids); });
+    }
     refresh(v, cx);
     let notes = owned(v, &ids, &[], cx);
     if notes.is_empty() { return finish(v, ids, vec![], false, window, cx); }

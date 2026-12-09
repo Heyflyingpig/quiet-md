@@ -28,6 +28,9 @@ pub struct Folder {
     pub rows: HashMap<RecId, Row>,
     /// Each property column's key, as last written.
     pub cols: HashMap<FieldId, String>,
+    /// The locked cells (`Base::locked`) as their pages have them: their lines, key and all, put
+    /// back as they were when the property comes back (a deleted column's undo).
+    pub raw: HashMap<(RecId, FieldId), String>,
 }
 
 /// A page in the folder, and its cells as last read or written.
@@ -36,7 +39,9 @@ pub struct Row {
     /// The file's name in the folder.
     pub file: String,
     pub title: String,
-    pub cells: HashMap<FieldId, Value>,
+    /// Its properties as its file has them, by column, as the table writes them (an option by its
+    /// name, a locked cell by its lines): what `plan` compares a row with.
+    pub props: HashMap<FieldId, PV>,
 }
 
 /// One thing a change in the table asks of the folder.
@@ -44,12 +49,13 @@ pub struct Row {
 pub enum Change {
     /// A page's properties: set (None: remove), and renamed (old key, new key), in that order.
     Props { file: PathBuf, renames: Vec<(String, String)>, sets: Vec<(String, Option<PV>)> },
-    /// A new row: a new page in the folder, titled so, with these properties.
+    /// A new row: a new page in the folder, titled so, with these properties (a row put back by
+    /// undo after `Trash`: its page back from the 回收站).
     Create { rec: RecId, title: String, sets: Vec<(String, PV)> },
     /// A row's title changed: the page is renamed.
     Rename { file: PathBuf, title: String },
     /// A row deleted: its page goes to the trash.
-    Trash { file: PathBuf },
+    Trash { rec: RecId, file: PathBuf },
 }
 
 /// The pages a folder table lists: Markdown files and Quiet documents right in `dir`, by name.
@@ -80,7 +86,7 @@ pub fn read_page(path: &Path) -> std::io::Result<(String, String)> {
             let t = doc.title.text.trim().to_string();
             (if t.is_empty() { stem } else { t }, doc.props.unwrap_or_default())
         }
-        _ => (stem, crate::markdown::front_yaml(crate::markdown::front_matter(&text).0).to_string()),
+        _ => (stem, crate::markdown::front_yaml(crate::markdown::front_matter(text.trim_start_matches('\u{feff}')).0).to_string()),
     })
 }
 
@@ -90,34 +96,73 @@ fn rec_id(file: &str, taken: &HashSet<u64>) -> RecId { stable_id(IdKind::Record,
 fn opt_id(field: FieldId, name: &str, taken: &HashSet<u64>) -> OptId { stable_id(IdKind::Option, hash(name), field, 0, |x| taken.contains(&x)) }
 fn hash(s: &str) -> u64 { s.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3)) }
 
-/// The table type a property's values ask for: the one they all have (a date
-/// among date-times is one), else text.
-fn column_type(kinds: &[Kind]) -> (FieldType, bool) {
-    let has = |k: Kind| kinds.contains(&k);
-    let only = |ks: &[Kind]| kinds.iter().all(|k| ks.contains(k));
-    if kinds.is_empty() { return (FieldType::Text, false) }
-    if only(&[Kind::List]) { (FieldType::MultiSelect, false) }
-    else if only(&[Kind::Number]) { (FieldType::Number, false) }
-    else if only(&[Kind::Checkbox]) { (FieldType::Checkbox, false) }
-    else if only(&[Kind::Date, Kind::DateTime]) { (FieldType::Date, has(Kind::DateTime)) }
-    else { (FieldType::Text, false) }
+/// What a property's value is, for its column: its kind, None for YAML the panel doesn't edit.
+fn class(v: &PV, key: &str) -> Option<FieldType> {
+    Some(match v.kind(key)? { Kind::Text => FieldType::Text, Kind::List => FieldType::MultiSelect, Kind::Number => FieldType::Number, Kind::Checkbox => FieldType::Checkbox, Kind::Date | Kind::DateTime => FieldType::Date })
+}
+
+/// The table type a property's values ask for: the one most of them have (text when it's a
+/// tie), and whether a date column keeps times. The values of another kind stay as they are,
+/// shown and never written (`fits`).
+fn column_type(values: &[&PV], key: &str) -> (FieldType, bool) {
+    let mut n: Vec<(FieldType, usize)> = vec![];
+    for v in values { if let Some(c) = class(v, key) { match n.iter_mut().find(|(t, _)| *t == c) { Some(e) => e.1 += 1, None => n.push((c, 1)) } } }
+    let most = n.iter().map(|e| e.1).max().unwrap_or(0);
+    let ty = if most == 0 || n.iter().any(|e| e.0 == FieldType::Text && e.1 == most) { FieldType::Text } else { n.iter().find(|e| e.1 == most).map_or(FieldType::Text, |e| e.0) };
+    (ty, ty == FieldType::Date && values.iter().any(|v| matches!(v, PV::DateTime(_))))
+}
+
+/// The value can be a cell of a column of type `ty`, read and written back as it was.
+fn fits(ty: FieldType, v: &PV) -> bool {
+    match (ty, v) {
+        (FieldType::Text, PV::Text(_)) | (FieldType::MultiSelect, PV::List(_)) | (FieldType::Checkbox, PV::Checkbox(_)) => true,
+        (FieldType::Number, PV::Number(n)) => n.trim().parse::<f64>().is_ok(),
+        (FieldType::Date, PV::Date(d) | PV::DateTime(d)) => date_ms(d).is_some(),
+        _ => false,
+    }
+}
+
+/// What `load` read of each page, by file name, with the size and time it was read at: a
+/// page still so isn't read again (a folder of thousands, looked at again when one changes).
+#[derive(Clone, Debug, Default)]
+pub struct Cache(HashMap<String, (u64, String, String)>);
+
+/// A file's size and time, as one number (`Cache`).
+pub fn file_stamp(path: &Path) -> Option<u64> {
+    let m = std::fs::metadata(path).ok()?;
+    let t = m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos() as u64;
+    Some(t ^ m.len().rotate_left(48))
 }
 
 /// `dir`'s pages as a table named `name`. `views`: the views as `views_json` wrote them (None: one 表格视图).
 pub fn load(dir: &Path, name: &str, views: Option<&str>) -> std::io::Result<(Base, Folder)> {
+    load_with(dir, name, views, &mut Cache::default(), &std::sync::atomic::AtomicUsize::new(0))
+}
+
+/// `load`, reading only the pages `cache` doesn't hold as they are now (and keeping what it read
+/// there), each page counted in `done` as it goes: a big folder shows how far along it is.
+pub fn load_with(dir: &Path, name: &str, views: Option<&str>, cache: &mut Cache, done: &std::sync::atomic::AtomicUsize) -> std::io::Result<(Base, Folder)> {
+    if !dir.is_dir() { return Err(std::io::Error::new(std::io::ErrorKind::NotFound, dir.display().to_string())) }
     let files = page_files(dir);
     let mut pages = vec![];
     for f in &files {
+        let path = dir.join(f);
+        let stamp = file_stamp(&path).unwrap_or(0);
+        let read = match cache.0.get(f) { Some((s, t, y)) if *s == stamp && stamp != 0 => Some((t.clone(), y.clone())), _ => read_page(&path).ok() };
+        done.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         // a page that can't be read is left out, not the whole folder
-        if let Ok((title, yaml)) = read_page(&dir.join(f)) { pages.push((f.clone(), title, props::parse(&yaml))) }
+        let Some((title, yaml)) = read else { continue };
+        cache.0.insert(f.clone(), (stamp, title.clone(), yaml.clone()));
+        pages.push((f.clone(), title, props::parse(&yaml), yaml));
     }
+    cache.0.retain(|f, _| files.contains(f));
     // columns in the order their keys first come, page by page
     let mut keys: Vec<String> = vec![];
-    let mut kinds: HashMap<String, Vec<Kind>> = HashMap::new();
-    for (_, _, ps) in &pages {
+    let mut values: HashMap<String, Vec<&PV>> = HashMap::new();
+    for (_, _, ps, _) in &pages {
         for p in ps {
             if !keys.contains(&p.key) { keys.push(p.key.clone()) }
-            if let Some(k) = p.value.kind(&p.key) && !(matches!(p.value, PV::Text(ref t) if t.is_empty())) { kinds.entry(p.key.clone()).or_default().push(k) }
+            if !(matches!(p.value, PV::Text(ref t) if t.is_empty())) { values.entry(p.key.clone()).or_default().push(&p.value) }
         }
     }
     let mut taken: HashSet<u64> = HashSet::new();
@@ -129,11 +174,11 @@ pub fn load(dir: &Path, name: &str, views: Option<&str>) -> std::io::Result<(Bas
     let mut folder = Folder { dir: dir.to_path_buf(), table, title, ..Default::default() };
     for k in &keys {
         let id = take(col_id(k, &taken), &mut taken);
-        let (ty, time) = column_type(kinds.get(k).map_or(&[][..], Vec::as_slice));
+        let (ty, time) = column_type(values.get(k).map_or(&[][..], Vec::as_slice), k);
         let mut opts = FieldOpts { time, ..Default::default() };
         if ty == FieldType::MultiSelect {
             let mut names: Vec<String> = vec![];
-            for (_, _, ps) in &pages { for p in ps.iter().filter(|p| &p.key == k) { for i in p.value.items() { if !names.contains(&i) { names.push(i) } } } }
+            for (_, _, ps, _) in &pages { for p in ps.iter().filter(|p| &p.key == k && matches!(p.value, PV::List(_))) { for i in p.value.items() { if !names.contains(&i) { names.push(i) } } } }
             for (n, nm) in names.into_iter().enumerate() {
                 let oid = take(opt_id(id, &nm, &taken), &mut taken);
                 opts.options.push(SelectOption { id: oid, name: nm, color: (n % 10) as u8 });
@@ -142,8 +187,9 @@ pub fn load(dir: &Path, name: &str, views: Option<&str>) -> std::io::Result<(Bas
         t.fields.push(Field { id, name: k.clone(), ty, opts, desc: String::new() });
         folder.cols.insert(id, k.clone());
     }
+    let mut locked = HashSet::new();
     let ords = order::keys_between(None, None, pages.len());
-    for ((file, ttl, ps), ord) in pages.into_iter().zip(ords) {
+    for ((file, ttl, ps, yaml), ord) in pages.into_iter().zip(ords) {
         let id = take(rec_id(&file, &taken), &mut taken);
         let modified = std::fs::metadata(dir.join(&file)).and_then(|m| m.modified()).ok()
             .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as i64 + crate::time::local_offset() * 1000);
@@ -152,17 +198,24 @@ pub fn load(dir: &Path, name: &str, views: Option<&str>) -> std::io::Result<(Bas
         r.cells.insert(title, Value::Text(ttl.clone()));
         for f in &t.fields[1..] {
             let Some(p) = ps.iter().find(|p| p.key == f.name) else { continue };
-            let v = cell_of(f, &p.value);
-            if !v.is_empty() { r.cells.insert(f.id, v); }
+            if matches!(p.value, PV::Text(ref s) if s.is_empty()) { continue }
+            let v = if fits(f.ty, &p.value) { cell_of(f, &p.value) } else {
+                // another kind than its column's: shown as written, never changed
+                locked.insert((id, f.id));
+                folder.raw.insert((id, f.id), yaml[p.span.clone()].trim_end_matches(['\n', '\r']).to_string());
+                Value::Text(p.value.display())
+            };
+            if !v.is_empty() || locked.contains(&(id, f.id)) { r.cells.insert(f.id, v); }
         }
-        folder.rows.insert(id, Row { file, title: ttl, cells: r.cells.clone() });
+        let props = written(&t, &locked, &folder.raw, &r);
+        folder.rows.insert(id, Row { file, title: ttl, props });
         t.records.push(r);
     }
     let by_key: HashMap<&str, FieldId> = t.fields.iter().skip(1).map(|f| (f.name.as_str(), f.id)).collect();
     t.views = views.map(|j| views_from(j, title, &by_key)).filter(|v| !v.is_empty())
         .unwrap_or_else(|| vec![View { id: stable_id(IdKind::View, 1, table, 0, |x| taken.contains(&x)), name: "表格视图".into(), kind: ViewKind::Grid, opts: ViewOpts::default() }]);
     taken.extend(t.views.iter().map(|v| v.id));
-    let mut base = Base::default();
+    let mut base = Base { locked, ..Default::default() };
     base.ids.take(taken);
     base.tables.push(t);
     Ok((base, folder))
@@ -206,6 +259,14 @@ fn prop_of(f: &Field, v: &Value) -> Option<PV> {
     })
 }
 
+/// A record's properties as the table writes them (`Row::props`).
+fn written(t: &Table, locked: &HashSet<(RecId, FieldId)>, raw: &HashMap<(RecId, FieldId), String>, r: &Record) -> HashMap<FieldId, PV> {
+    t.fields[1..].iter().filter(|f| writable(f)).filter_map(|f| {
+        let v = if locked.contains(&(r.id, f.id)) { raw.get(&(r.id, f.id)).map(|l| PV::Raw(l.clone())) } else { prop_of(f, r.get(f.id)) };
+        v.map(|v| (f.id, v))
+    }).collect()
+}
+
 /// The columns a property can be written from: not 标题, not computed.
 fn writable(f: &Field) -> bool { !matches!(f.ty, FieldType::Formula | FieldType::Lookup | FieldType::AutoNumber | FieldType::CreatedTime | FieldType::ModifiedTime | FieldType::Link | FieldType::Attachment | FieldType::Note) }
 
@@ -214,27 +275,34 @@ pub fn plan(f: &Folder, base: &Base, dirty: &Dirty) -> Vec<Change> {
     let Some(t) = base.table(f.table) else { return vec![] };
     let mut out = vec![];
     // columns renamed or gone: every page with the property
-    let mut renames = vec![];
-    let mut gone = vec![];
+    let mut renames: Vec<(FieldId, String, String)> = vec![];
+    let mut gone: Vec<(FieldId, String)> = vec![];
     if dirty.schema.contains(&f.table) {
         for (id, key) in &f.cols {
-            match t.field(*id) { Some(fl) if fl.name != *key => renames.push((key.clone(), fl.name.clone())), Some(_) => {}, None => gone.push(key.clone()) }
+            match t.field(*id) { Some(fl) if fl.name != *key => renames.push((*id, key.clone(), fl.name.clone())), Some(_) => {}, None => gone.push((*id, key.clone())) }
         }
     }
     let rows = dirty.rows.get(&f.table);
     let removed = dirty.removed.get(&f.table);
     let mut files: BTreeMap<String, (Vec<(String, String)>, Vec<(String, Option<PV>)>)> = BTreeMap::new();
     for (id, row) in &f.rows {
-        if removed.is_some_and(|r| r.contains(id)) { out.push(Change::Trash { file: f.dir.join(&row.file) }); continue }
+        if removed.is_some_and(|r| r.contains(id)) { out.push(Change::Trash { rec: *id, file: f.dir.join(&row.file) }); continue }
         let e = files.entry(row.file.clone()).or_default();
-        e.0 = renames.clone();
-        e.1.extend(gone.iter().map(|k| (k.clone(), None)));
+        // only the pages that have it: the others aren't touched
+        e.0 = renames.iter().filter(|r| row.props.contains_key(&r.0)).map(|r| (r.1.clone(), r.2.clone())).collect();
+        e.1.extend(gone.iter().filter(|g| row.props.contains_key(&g.0)).map(|g| (g.1.clone(), None)));
         let Some(r) = t.record(*id) else { continue };
         if !rows.is_some_and(|s| s.contains(id)) && !dirty.schema.contains(&f.table) { continue }
         for fl in t.fields[1..].iter().filter(|fl| writable(fl)) {
-            let (now, was) = (r.get(fl.id), row.cells.get(&fl.id).unwrap_or(&Value::Empty));
-            let retyped = f.cols.get(&fl.id).is_some_and(|k| *k == fl.name) && dirty.schema.contains(&f.table) && now != was;
-            if now != was || retyped { e.1.push((fl.name.clone(), prop_of(fl, now))) }
+            let was = row.props.get(&fl.id);
+            // a locked cell is never rewritten from the table: back as it was, or left
+            if base.locked.contains(&(*id, fl.id)) {
+                if was.is_none() && let Some(lines) = f.raw.get(&(*id, fl.id)) { e.1.push((fl.name.clone(), Some(PV::Raw(lines.clone())))) }
+                continue
+            }
+            // compared as written: an option renamed rewrites the pages that have it
+            let now = prop_of(fl, r.get(fl.id));
+            if now.as_ref() != was { e.1.push((fl.name.clone(), now)) }
         }
         if let Some(Value::Text(ttl)) = r.cells.get(&f.title).cloned().or(Some(Value::Text(String::new()))) && ttl.trim() != row.title && !ttl.trim().is_empty() {
             out.push(Change::Rename { file: f.dir.join(&row.file), title: ttl.trim().to_string() });
@@ -255,6 +323,17 @@ pub fn plan(f: &Folder, base: &Base, dirty: &Dirty) -> Vec<Change> {
 pub fn apply(file: &Path, renames: &[(String, String)], sets: &[(String, Option<PV>)]) -> std::io::Result<bool> {
     let name = file.file_name().and_then(|n| n.to_str()).unwrap_or_default();
     let text = std::fs::read_to_string(file)?;
+    let Some(out) = edit_page(name, &text, renames, sets)? else { return Ok(false) };
+    // beside it, then over it: a reader never sees half a page
+    let tmp = file.with_file_name(format!(".{name}.quiet-tmp"));
+    std::fs::write(&tmp, out.as_bytes())?;
+    std::fs::rename(&tmp, file)?;
+    Ok(true)
+}
+
+/// Page `name`'s text `text` with its properties changed as `Props` says (None: nothing changes).
+/// Only the lines of what changed are rewritten; the rest of the file stays byte for byte.
+pub fn edit_page(name: &str, text: &str, renames: &[(String, String)], sets: &[(String, Option<PV>)]) -> std::io::Result<Option<String>> {
     let edit = |yaml: &str| {
         let mut y = yaml.to_string();
         for (a, b) in renames { if props::get(&y, a).is_some() && props::get(&y, b).is_none() { y = props::rename(&y, a, b) } }
@@ -265,25 +344,23 @@ pub fn apply(file: &Path, renames: &[(String, String)], sets: &[(String, Option<
     };
     let out = match page_kind(name) {
         Some(false) => {
-            let mut doc = crate::docxml::parse(&text).map_err(|e| std::io::Error::other(e.to_string()))?;
+            let mut doc = crate::docxml::parse(text).map_err(|e| std::io::Error::other(e.to_string()))?;
             let y = edit(doc.props.as_deref().unwrap_or_default());
-            if doc.props.as_deref().unwrap_or_default() == y { return Ok(false) }
+            if doc.props.as_deref().unwrap_or_default() == y { return Ok(None) }
             doc.props = (!props::is_empty(&y)).then_some(y);
             crate::docxml::serialize(&doc)
         }
         _ => {
-            let (front, body) = crate::markdown::front_matter(&text);
+            // a byte-order mark stays where it is, before the front matter
+            let bom = if text.starts_with('\u{feff}') { "\u{feff}" } else { "" };
+            let (front, body) = crate::markdown::front_matter(&text[bom.len()..]);
             let was = crate::markdown::front_yaml(front);
             let y = edit(was);
-            if y == was { return Ok(false) }
-            format!("{}{body}", crate::markdown::framed_front(&y, front))
+            if y == was { return Ok(None) }
+            format!("{bom}{}{body}", crate::markdown::framed_front(&y, front))
         }
     };
-    // beside it, then over it: a reader never sees half a page
-    let tmp = file.with_file_name(format!(".{name}.quiet-tmp"));
-    std::fs::write(&tmp, out.as_bytes())?;
-    std::fs::rename(&tmp, file)?;
-    Ok(true)
+    Ok(Some(out))
 }
 
 /// A new page's Markdown: front matter holding `sets`, nothing else.
@@ -294,20 +371,36 @@ pub fn new_page(sets: &[(String, PV)]) -> String {
 }
 
 impl Folder {
+    /// Row `rec` is page `file` again (back from the 回收站), its properties as the row has them:
+    /// nothing to write for it.
+    pub fn adopt(&mut self, base: &Base, rec: RecId, file: &str, title: &str) {
+        let Some(r) = base.table(self.table).and_then(|t| t.record(rec)) else { return };
+        let props = written(base.table(self.table).unwrap_or(&Table::default()), &base.locked, &self.raw, r);
+        self.rows.insert(rec, Row { file: file.to_string(), title: title.trim().to_string(), props });
+    }
+
     /// The table as now written: what `plan` compares with next time. `created` maps a new row
     /// to the file it was written to; `renamed` a row's file to its new name.
     pub fn settle(&mut self, base: &Base, created: &[(RecId, String)], renamed: &[(String, String)]) {
         let Some(t) = base.table(self.table) else { return };
-        for (rec, file) in created { self.rows.insert(*rec, Row { file: file.clone(), title: String::new(), cells: HashMap::new() }); }
+        for (rec, file) in created { self.rows.insert(*rec, Row { file: file.clone(), title: String::new(), props: HashMap::new() }); }
         for (from, to) in renamed { for r in self.rows.values_mut() { if r.file == *from { r.file = to.clone() } } }
         self.rows.retain(|id, _| t.record(*id).is_some());
         for (id, row) in self.rows.iter_mut() {
             let Some(r) = t.record(*id) else { continue };
-            row.cells = r.cells.clone();
+            row.props = written(t, &base.locked, &self.raw, r);
             if let Value::Text(s) = r.get(self.title) { row.title = s.trim().to_string() }
         }
         self.cols = t.fields[1..].iter().map(|f| (f.id, f.name.clone())).collect();
     }
+}
+
+/// How many pages have one of properties `keys` (by the table's cells): what deleting or renaming
+/// those columns rewrites, to say before it does.
+pub fn pages_with(f: &Folder, base: &Base, keys: &[String]) -> usize {
+    let Some(t) = base.table(f.table) else { return 0 };
+    let ids: Vec<FieldId> = t.fields[1..].iter().filter(|fl| keys.contains(&fl.name)).map(|fl| fl.id).collect();
+    t.records.iter().filter(|r| f.rows.contains_key(&r.id) && ids.iter().any(|i| !r.get(*i).is_empty() || base.locked.contains(&(r.id, *i)))).count()
 }
 
 /// The table's views, to keep with the folder (its settings), and read back by `load`: each view's
@@ -441,7 +534,7 @@ mod tests {
         assert!(changes.contains(&Change::Create { rec: new, title: "二".into(), sets: vec![("状态".into(), PV::Text("想读".into()))] }));
         assert_eq!(new_page(&[("状态".into(), PV::Text("想读".into()))]), "---\n状态: 想读\n---\n");
         doc.remove_records(t, &[one]);
-        assert!(plan(&f, &doc.base, &doc.dirty).contains(&Change::Trash { file: d.path().join("一.md") }));
+        assert!(plan(&f, &doc.base, &doc.dirty).contains(&Change::Trash { rec: one, file: d.path().join("一.md") }));
     }
 
     #[test]
@@ -456,6 +549,152 @@ mod tests {
         let again = crate::docxml::parse(&std::fs::read_to_string(d.path().join("周报.xml")).unwrap()).unwrap();
         assert_eq!(again.props.as_deref(), Some("状态: 定稿\n"));
         assert_eq!(again.blocks.len(), 1);
+    }
+
+    /// An Obsidian-style folder, read and its table written with nothing changed: every file
+    /// byte for byte as it was. One cell changed: only that line.
+    #[test]
+    fn nothing_changed_writes_nothing() {
+        let files: [(&str, &str); 6] = [
+            ("引号.md", "---\n# 读书清单\ntitle: \"三体\"\naliases: ['ST', \"三体\"]\ntags: [科幻, 小说]   # 流式\n评分: 5\ncreated: 2026-12-01T09:30\n---\n正文\n"),
+            ("嵌套.md", "---\nauthor:\n  name: 刘慈欣\n  born: 1963\n评分: 4\n---\n\n正文\n"),
+            ("回车.md", "---\r\n评分: 3\r\n状态: 在读\r\n---\r\n\r\n正文\r\n"),
+            ("字节序.md", "\u{feff}---\n评分: 2\n---\n正文\n"),
+            ("空.md", ""),
+            ("无属性.md", "# 只有正文\n\n- [ ] 待办\n"),
+        ];
+        let d = dir(&files);
+        let (base, mut f) = load(d.path(), "库", None).unwrap();
+        let mut doc = Doc::new(base);
+        assert!(plan(&f, &doc.base, &doc.dirty).is_empty());
+        // a view changed (sorted, a width): still no page touched
+        let (t, v) = (f.table, doc.base.tables[0].views[0].id);
+        let score = col(&doc.base, "评分");
+        doc.edit_view(t, v, |v| { v.opts.sorts.push(SortBy { field: score, desc: false }); v.opts.widths.insert(score, 200.); });
+        assert!(write(&mut f, &mut doc).is_empty());
+        for (n, text) in files { assert_eq!(std::fs::read(d.path().join(n)).unwrap(), text.as_bytes(), "{n}"); }
+        // one cell: that line, the file's own line breaks, the rest as it was
+        let (hui, bom) = (rec(&doc.base, &f, "回车.md"), rec(&doc.base, &f, "字节序.md"));
+        doc.set_cells(t, vec![(hui, score, Value::Number(5.)), (bom, score, Value::Number(1.))]);
+        write(&mut f, &mut doc);
+        assert_eq!(std::fs::read_to_string(d.path().join("回车.md")).unwrap(), "---\r\n评分: 5\r\n状态: 在读\r\n---\r\n\r\n正文\r\n");
+        assert_eq!(std::fs::read_to_string(d.path().join("字节序.md")).unwrap(), "\u{feff}---\n评分: 1\n---\n正文\n");
+        for (n, text) in files.iter().filter(|(n, _)| !["回车.md", "字节序.md"].contains(n)) { assert_eq!(std::fs::read(d.path().join(n)).unwrap(), text.as_bytes(), "{n}"); }
+    }
+
+    /// A page without properties gets front matter only when a value is put in for it.
+    #[test]
+    fn empty_cells_write_nothing() {
+        let d = dir(&[("有.md", "---\n评分: 5\n---\n正文\n"), ("没有.md", "正文\n")]);
+        let (base, mut f) = load(d.path(), "库", None).unwrap();
+        let mut doc = Doc::new(base);
+        let t = f.table;
+        let done = doc.add_field(t, None, "读完", FieldType::Checkbox, FieldOpts::default()).unwrap();
+        let note = doc.add_field(t, None, "备注", FieldType::Text, FieldOpts::default()).unwrap();
+        let none = rec(&doc.base, &f, "没有.md");
+        // filled and emptied again before the write: nothing
+        doc.set_cells(t, vec![(none, note, Value::Text("x".into()))]);
+        doc.set_cells(t, vec![(none, note, Value::Empty), (none, done, Value::Bool(false))]);
+        write(&mut f, &mut doc);
+        assert_eq!(std::fs::read_to_string(d.path().join("没有.md")).unwrap(), "正文\n");
+        assert_eq!(std::fs::read_to_string(d.path().join("有.md")).unwrap(), "---\n评分: 5\n---\n正文\n");
+        doc.set_cells(t, vec![(none, note, Value::Text("想读".into()))]);
+        write(&mut f, &mut doc);
+        assert_eq!(std::fs::read_to_string(d.path().join("没有.md")).unwrap(), "---\n备注: 想读\n---\n正文\n");
+    }
+
+    /// A property of several kinds: the column takes the kind most pages have; the others are
+    /// shown as written, can't be changed in the table and are never written from it.
+    #[test]
+    fn values_of_another_kind_stay_as_they_are() {
+        let d = dir(&[
+            ("一.md", "---\n评分: 5\n作者:\n  名: 刘慈欣\n---\n"),
+            ("二.md", "---\n评分: 4\n作者: 余华\n---\n"),
+            ("三.md", "---\n评分: \"很好\"\n作者: 钱锺书\n---\n"),
+        ]);
+        let (base, mut f) = load(d.path(), "库", None).unwrap();
+        let (score, author) = (col(&base, "评分"), col(&base, "作者"));
+        assert_eq!((base.tables[0].field(score).unwrap().ty, base.tables[0].field(author).unwrap().ty), (FieldType::Number, FieldType::Text));
+        let (one, three) = (rec(&base, &f, "一.md"), rec(&base, &f, "三.md"));
+        assert_eq!(base.tables[0].record(three).unwrap().get(score), &Value::Text("很好".into()));
+        assert!(base.locked.contains(&(three, score)) && base.locked.contains(&(one, author)));
+        let mut doc = Doc::new(base);
+        let t = f.table;
+        // typed over, pasted over: refused
+        assert!(!doc.set_cells(t, vec![(three, score, Value::Number(1.))]));
+        let before = doc.base.tables[0].record(one).unwrap().get(author).clone();
+        doc.paste(t, &[one], &[author], &[vec!["大刘".into()]]);
+        assert_eq!(doc.base.tables[0].record(one).unwrap().get(author), &before);
+        // the column made text: the number cells convert in the table, the locked ones are not written
+        let mut text = doc.base.tables[0].field(score).unwrap().clone();
+        text.ty = FieldType::Text;
+        doc.change_field(t, text);
+        write(&mut f, &mut doc);
+        assert_eq!(std::fs::read_to_string(d.path().join("三.md")).unwrap(), "---\n评分: \"很好\"\n作者: 钱锺书\n---\n");
+        assert_eq!(std::fs::read_to_string(d.path().join("一.md")).unwrap(), "---\n评分: \"5\"\n作者:\n  名: 刘慈欣\n---\n");
+    }
+
+    /// A column deleted from every page comes back with one undo, its values as they were
+    /// (the locked ones line for line); a rename goes back the same way.
+    #[test]
+    fn a_whole_column_comes_back_with_one_undo() {
+        let d = dir(&[("一.md", "---\n作者:\n  名: 刘慈欣\n评分: 5\n---\n"), ("二.md", "---\n作者: 余华\n评分: 4\n---\n"), ("三.md", "正文\n")]);
+        let (base, mut f) = load(d.path(), "库", None).unwrap();
+        let mut doc = Doc::new(base);
+        let t = f.table;
+        let author = col(&doc.base, "作者");
+        doc.remove_fields(t, &[author]);
+        write(&mut f, &mut doc);
+        assert_eq!(std::fs::read_to_string(d.path().join("一.md")).unwrap(), "---\n评分: 5\n---\n");
+        assert_eq!(std::fs::read_to_string(d.path().join("二.md")).unwrap(), "---\n评分: 4\n---\n");
+        assert!(doc.undo());
+        write(&mut f, &mut doc);
+        assert_eq!(std::fs::read_to_string(d.path().join("一.md")).unwrap(), "---\n评分: 5\n作者:\n  名: 刘慈欣\n---\n");
+        assert_eq!(std::fs::read_to_string(d.path().join("二.md")).unwrap(), "---\n评分: 4\n作者: 余华\n---\n");
+        assert_eq!(std::fs::read_to_string(d.path().join("三.md")).unwrap(), "正文\n");
+        let score = col(&doc.base, "评分");
+        let mut renamed = doc.base.tables[0].field(score).unwrap().clone();
+        renamed.name = "得分".into();
+        doc.change_field(t, renamed);
+        write(&mut f, &mut doc);
+        assert_eq!(std::fs::read_to_string(d.path().join("二.md")).unwrap(), "---\n得分: 4\n作者: 余华\n---\n");
+        assert!(doc.undo());
+        write(&mut f, &mut doc);
+        assert_eq!(std::fs::read_to_string(d.path().join("二.md")).unwrap(), "---\n评分: 4\n作者: 余华\n---\n");
+        assert_eq!(pages_with(&f, &doc.base, &["评分".into()]), 2);
+    }
+
+    /// An option renamed: every page with it says the new name; the others stay as they were.
+    #[test]
+    fn an_option_renamed_renames_it_in_every_page() {
+        let d = dir(&[("一.md", "---\ntags: [科幻, 小说]\n---\n"), ("二.md", "---\ntags:\n  - 小说\n---\n"), ("三.md", "---\ntags: [散文]\n---\n")]);
+        let (base, mut f) = load(d.path(), "库", None).unwrap();
+        let mut doc = Doc::new(base);
+        let tags = col(&doc.base, "tags");
+        let mut fl = doc.base.tables[0].field(tags).unwrap().clone();
+        for o in &mut fl.opts.options { if o.name == "小说" { o.name = "长篇".into() } }
+        doc.change_field(f.table, fl);
+        write(&mut f, &mut doc);
+        assert_eq!(std::fs::read_to_string(d.path().join("一.md")).unwrap(), "---\ntags:\n  - 科幻\n  - 长篇\n---\n");
+        assert_eq!(std::fs::read_to_string(d.path().join("二.md")).unwrap(), "---\ntags:\n  - 长篇\n---\n");
+        assert_eq!(std::fs::read_to_string(d.path().join("三.md")).unwrap(), "---\ntags: [散文]\n---\n");
+    }
+
+    /// A page read once isn't read again while it is the same; one changed is.
+    #[test]
+    fn a_folder_read_again_reads_only_what_changed() {
+        let d = dir(&[("一.md", "---\n评分: 5\n---\n"), ("二.md", "---\n评分: 4\n---\n")]);
+        let mut cache = Cache::default();
+        let n = std::sync::atomic::AtomicUsize::new(0);
+        load_with(d.path(), "库", None, &mut cache, &n).unwrap();
+        assert_eq!(n.load(std::sync::atomic::Ordering::Relaxed), 2);
+        // a stale cache entry for 一.md would show here if it were used: it isn't, the file's time is different
+        cache.0.get_mut("二.md").unwrap().2 = "评分: 9\n".into();
+        std::fs::write(d.path().join("一.md"), "---\n评分: 6\n---\n").unwrap();
+        let (base, f) = load_with(d.path(), "库", None, &mut cache, &n).unwrap();
+        let score = col(&base, "评分");
+        assert_eq!(base.tables[0].record(rec(&base, &f, "一.md")).unwrap().get(score), &Value::Number(6.));
+        assert_eq!(base.tables[0].record(rec(&base, &f, "二.md")).unwrap().get(score), &Value::Number(9.), "the same file: read from the cache");
     }
 
     #[test]

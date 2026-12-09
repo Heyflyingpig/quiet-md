@@ -14,9 +14,20 @@ use std::path::{Path, PathBuf};
 #[derive(Default)]
 pub(crate) struct FolderTables(std::cell::RefCell<HashMap<String, Open>>);
 
-struct Open { dir: PathBuf, view: Entity<TableView>, _subs: Vec<Subscription> }
+struct Open {
+    dir: PathBuf,
+    view: Entity<TableView>,
+    /// Rows deleted, their pages in the 回收站 by id: an undo that puts a row back brings its page back.
+    trashed: HashMap<u64, String>,
+    _subs: Vec<Subscription>,
+}
 
 impl Workspace {
+    /// A 文件夹表 has the keyboard: ⌘Z is its own (its cells, a column taken out of every page).
+    pub(crate) fn folder_table_focused(&self, window: &Window, cx: &App) -> bool {
+        self.folder_page.tables.0.borrow().values().any(|o| o.view.read(cx).focus.contains_focused(window, cx))
+    }
+
     /// The folder on disk behind folder page `folder`: a folder's own, or a top-level folder's.
     fn table_dir(&self, folder: &str) -> Option<PathBuf> {
         match crate::shared_store::top_of_row(folder) { Some(k) => self.store.top_path(k), None => self.store.folder_dir(Some(folder)) }
@@ -54,7 +65,7 @@ impl Workspace {
                 _ => {}
             }),
         ];
-        self.folder_page.tables.0.borrow_mut().insert(folder.to_string(), Open { dir, view, _subs: subs });
+        self.folder_page.tables.0.borrow_mut().insert(folder.to_string(), Open { dir, view, trashed: HashMap::new(), _subs: subs });
     }
 
     /// The document in folder page `folder` that is file `path`.
@@ -69,6 +80,16 @@ impl Workspace {
         let mut trash = vec![];
         for op in ops {
             match op {
+                Change::Create { rec, title, .. } if self.folder_page.tables.0.borrow().get(folder).is_some_and(|o| o.trashed.contains_key(&rec)) => {
+                    let id = self.folder_page.tables.0.borrow_mut().get_mut(folder).and_then(|o| o.trashed.remove(&rec)).unwrap_or_default();
+                    match self.store.restore(&id) {
+                        Ok(_) => {
+                            let file = self.store.file_path(&id).and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_default();
+                            state.update(cx, |s, _| s.folder_restored(rec, &file, &title));
+                        }
+                        Err(e) => self.status = crate::app::SaveStatus::Failed(crate::localized_format!("恢复失败：{}", "Could not restore: {}", crate::settings::diagnostic(&e.to_string()))),
+                    }
+                }
                 Change::Create { rec, title, sets } => {
                     let doc = crate::model::Document { title: crate::model::RichText::plain(title.clone()), ..Default::default() };
                     let front = fdl_core::table::folder::new_page(&sets);
@@ -88,7 +109,10 @@ impl Workspace {
                     let to = self.store.file_path(&id).and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_default();
                     state.update(cx, |s, _| s.folder_renamed(&from, &to, &title));
                 }
-                Change::Trash { file } => if let Some(id) = self.table_row_doc(folder, &file) { trash.push(id) },
+                Change::Trash { rec, file } => if let Some(id) = self.table_row_doc(folder, &file) {
+                    if let Some(o) = self.folder_page.tables.0.borrow_mut().get_mut(folder) { o.trashed.insert(rec, id.clone()); }
+                    trash.push(id)
+                },
                 Change::Props { .. } => {}
             }
         }

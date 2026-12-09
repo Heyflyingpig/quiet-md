@@ -2935,6 +2935,7 @@ pub(crate) fn localize(text: &str, english: bool) -> &str {
         "新建选项" => "Create option",
         "新记录默认填入创建日期" => "Default to the creation date",
         "无法读取数据库" => "Could not read the database",
+        "无法读取文件夹" => "Could not read the folder",
         "无结果" => "No results",
         "日历" => "Calendar",
         "日历视图" => "Calendar view",
