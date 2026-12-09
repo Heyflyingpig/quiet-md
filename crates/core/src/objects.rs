@@ -52,12 +52,75 @@ pub struct HeadFile {
     /// When the head was last written (ms): `due` paces commits by it.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub at: u64,
+    /// Moves since the head (from, to), for the next commit's `Quiet-Moved:` lines: a file's
+    /// versions follow it back past a rename (`versions_of`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub moves: Vec<(String, String)>,
+    /// The line the old per-page snapshots (`.quiet/history/`) were imported into (`import`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub import: Option<Sha>,
+    /// 删除版本: versions hidden here, `<commit>:<path>` (`hide`). Their contents go when no kept
+    /// version uses them any more (`prune`).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub hidden: BTreeSet<String>,
 }
+
+/// A version's key in `HeadFile::hidden`.
+pub fn version_key(commit: &str, path: &str) -> String { format!("{commit}:{path}") }
+
+/// A commit's trailer for a move.
+pub const MOVED: &str = "Quiet-Moved: ";
+/// An imported snapshot's commit message: `Quiet-Import: <page id>/<snapshot name>`.
+pub const IMPORTED: &str = "Quiet-Import: ";
+
+/// The moves a commit's message names.
+pub fn moves_of(message: &str) -> Vec<(String, String)> {
+    message.lines().filter_map(|l| l.strip_prefix(MOVED)?.split_once('\t')).map(|(a, b)| (a.to_string(), b.to_string())).collect()
+}
+
+/// Where `path` was before `moves` (a folder's move carries what's in it).
+pub fn moved_back(path: &str, moves: &[(String, String)]) -> String {
+    for (a, b) in moves.iter().rev() {
+        if path == b { return a.clone() }
+        if let Some(rest) = path.strip_prefix(b.as_str()).and_then(|r| r.strip_prefix('/')) { return format!("{a}/{rest}") }
+    }
+    path.to_string()
+}
+
+/// A file as one commit left it: one version in its history (`versions_of`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Seen {
+    pub commit: Sha,
+    pub time: u64,
+    /// Its path then (it may have moved since).
+    pub path: String,
+    /// None: removed by this commit.
+    pub sha: Option<Sha>,
+    pub size: u64,
+    pub device_name: String,
+}
+
+/// An old snapshot to import: a page's text kept under `.quiet/history/<id>/<name>`, put at the
+/// page's path now.
+pub struct Snap { pub key: String, pub ms: u64, pub rel: String, pub file: PathBuf, pub label: Option<String> }
 
 fn is_zero(n: &u64) -> bool { *n == 0 }
 
 /// Who a commit's writers are: its `Quiet-By:` lines' (writer, batch); none for yours alone.
 fn writers_of(message: &str) -> BTreeSet<(String, String)> { crate::writers::parse(message).into_iter().map(|(w, b, _)| (w, b)).collect() }
+
+#[derive(Clone)]
+enum Cached { Tree(Vec<Item>), Commit(Box<Commit>) }
+/// Trees and commits read, by id (the same in every folder: content-addressed); emptied when full.
+static CACHE: std::sync::Mutex<Option<std::collections::HashMap<Sha, Cached>>> = std::sync::Mutex::new(None);
+const CACHE_MAX: usize = 20_000;
+fn cached(sha: &str) -> Option<Cached> { CACHE.lock().unwrap().as_ref()?.get(sha).cloned() }
+fn cache(sha: &str, c: Cached) {
+    let mut m = CACHE.lock().unwrap();
+    let m = m.get_or_insert_with(Default::default);
+    if m.len() >= CACHE_MAX { m.clear() }
+    m.insert(sha.to_string(), c);
+}
 
 /// One top-level folder's object store, as one device writes it.
 pub struct Objects { dir: PathBuf, root: PathBuf, device: String, device_name: String }
@@ -65,10 +128,9 @@ pub struct Objects { dir: PathBuf, root: PathBuf, device: String, device_name: S
 /// A baseline's message: the files as they were when the history began.
 pub const BASELINE: &str = "Quiet-Baseline";
 
-/// Paths never recorded: the store itself and the older history.
-pub fn recorded(rel: &str) -> bool {
-    !(rel.starts_with(".quiet/objects/") || rel.starts_with(".quiet/history/") || rel.starts_with(".quiet/history-trash/") || rel.is_empty())
-}
+/// Paths recorded: the folder's files.
+/// Quiet's own `.quiet/` (its metadata, trash, this store) is never part of a folder's history.
+pub fn recorded(rel: &str) -> bool { !(rel.is_empty() || rel == ".quiet" || rel.starts_with(".quiet/")) }
 
 impl Objects {
     /// The store of the folder at `root` (its `.quiet/` is `quiet_dir`), as `device` writes it.
@@ -94,21 +156,32 @@ impl Objects {
     }
 
     /// An object's kind and bytes; None when it isn't here (or doesn't match its id: a damaged copy).
+    /// A sync drive's copy of it (iCloud's `<name> 2`, two devices having written it at once) does as well.
     pub fn get(&self, sha: &str) -> Option<(Kind, Vec<u8>)> {
         if sha.len() != 40 { return None }
-        let raw = miniz_oxide::inflate::decompress_to_vec_zlib(&crate::vfs::read(self.path(sha)).ok()?).ok()?;
+        let p = self.path(sha);
+        let bytes = crate::vfs::read(&p).ok().or_else(|| (2..5).find_map(|n| crate::vfs::read(p.with_file_name(format!("{} {n}", &sha[2..]))).ok()))?;
+        let raw = miniz_oxide::inflate::decompress_to_vec_zlib(&bytes).ok()?;
         let nul = raw.iter().position(|&b| b == 0)?;
         let (kind, len) = std::str::from_utf8(&raw[..nul]).ok()?.split_once(' ')?;
         let (kind, bytes) = (Kind::parse(kind)?, raw[nul + 1..].to_vec());
         (len.parse::<usize>().ok()? == bytes.len() && object_sha(kind, &bytes) == sha).then_some((kind, bytes))
     }
 
+    /// Trees and commits never change, so they're read once (`CACHE`).
     pub fn tree(&self, sha: &str) -> Result<Vec<Item>> {
-        match self.get(sha) { Some((Kind::Tree, b)) => Ok(decode_tree(&b).map_err(|e| anyhow::anyhow!("{e}"))?), _ => anyhow::bail!("历史里缺少目录 {}", &sha[..sha.len().min(12)]) }
+        if let Some(Cached::Tree(t)) = cached(sha) { return Ok(t) }
+        match self.get(sha) {
+            Some((Kind::Tree, b)) => { let t = decode_tree(&b).map_err(|e| anyhow::anyhow!("{e}"))?; cache(sha, Cached::Tree(t.clone())); Ok(t) }
+            _ => anyhow::bail!("历史里缺少目录 {}", &sha[..sha.len().min(12)]),
+        }
     }
 
     pub fn commit(&self, sha: &str) -> Option<Commit> {
-        match self.get(sha) { Some((Kind::Commit, b)) => Commit::decode(&b).ok(), _ => None }
+        if let Some(Cached::Commit(c)) = cached(sha) { return Some(*c) }
+        let c = match self.get(sha) { Some((Kind::Commit, b)) => Commit::decode(&b).ok()?, _ => return None };
+        cache(sha, Cached::Commit(Box::new(c.clone())));
+        Some(c)
     }
 
     fn head_path(&self, device: &str) -> PathBuf { self.dir.join("heads").join(format!("{device}.json")) }
@@ -119,7 +192,14 @@ impl Objects {
     }
 
     /// `f` with this device's file to itself: the app and an agent's `quiet` on one computer write the same one.
+    /// Re-entrant on one thread (a commit's message asks `writers`, whose flush reports here).
     fn locked<R>(&self, f: impl FnOnce() -> Result<R>) -> Result<R> {
+        thread_local! { static HELD: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(Vec::new()) }; }
+        if HELD.with(|h| h.borrow().contains(&self.dir)) { return f() }
+        struct Back(PathBuf);
+        impl Drop for Back { fn drop(&mut self) { HELD.with(|h| h.borrow_mut().retain(|d| d != &self.0)) } }
+        HELD.with(|h| h.borrow_mut().push(self.dir.clone()));
+        let _back = Back(self.dir.clone());
         #[cfg(not(target_family = "wasm"))]
         let _lock = {
             let p = crate::store::local_data_dir().join("locks").join(format!("objects-{}.lock", &crate::sync_base::blob_sha(self.dir.to_string_lossy().as_bytes())[..16]));
@@ -151,6 +231,13 @@ impl Objects {
             if h.pending.len() == n { return Ok(()) }
             self.save_head(&h)
         })
+    }
+
+    /// `moves` (from, to) happened: the next commit says so, and a file's versions follow it back.
+    pub fn note_moves(&self, moves: &[(String, String)]) -> Result<()> {
+        let moves: Vec<_> = moves.iter().filter(|(a, b)| recorded(a) && recorded(b)).cloned().collect();
+        if moves.is_empty() { return Ok(()) }
+        self.locked(|| { let mut h = self.head_file(None); h.moves.extend(moves); self.save_head(&h) })
     }
 
     /// Whether Quiet's own saves are due a commit now (`COMMIT_EVERY_MS` since the last).
@@ -204,6 +291,7 @@ impl Objects {
             // Before the history has a starting point the paths wait: a commit of them alone would say the rest didn't exist.
             if h.pending.is_empty() || self.empty() { return Ok(None) }
             let mut changes = vec![];
+            #[cfg_attr(target_family = "wasm", allow(unused_mut))]
             let mut waiting = BTreeSet::new();
             for rel in &h.pending {
                 let p = self.root.join(rel);
@@ -251,8 +339,8 @@ impl Objects {
         let mut trees = vec![];
         let tree = node.write(&mut trees);
         for (_, b) in &trees { self.put(Kind::Tree, b)?; }
-        h.pending.clear();
-        if head.as_ref().is_some_and(|(_, c)| c.tree == tree) { self.save_head(&h)?; return Ok(None) }
+        for (rel, _) in changes { h.pending.remove(rel); }
+        if head.as_ref().is_some_and(|(_, c)| c.tree == tree) { h.moves.clear(); self.save_head(&h)?; return Ok(None) }
         let changed = |from: Option<&str>| -> Result<Vec<String>> {
             let mut out = vec![];
             crate::remote::cloud::object::diff(from, Some(&tree), "", &fetch, &mut out).map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -268,10 +356,12 @@ impl Objects {
             }
             _ => None,
         };
-        let (parent, time, m) = match amend {
-            Some(a) => a,
-            None => (head.as_ref().map(|(s, _)| s.clone()), now_ms, message(&changed(head.as_ref().map(|(_, c)| c.tree.as_str()))?)),
+        let (parent, time, mut m, mut moves) = match amend {
+            Some((p, t, m)) => (p, t, m, head.as_ref().map(|(_, c)| moves_of(&c.message)).unwrap_or_default()),
+            None => (head.as_ref().map(|(s, _)| s.clone()), now_ms, message(&changed(head.as_ref().map(|(_, c)| c.tree.as_str()))?), vec![]),
         };
+        moves.append(&mut h.moves);
+        for (a, b) in &moves { m.push_str(&format!("{MOVED}{a}\t{b}\n")) }
         let sha = self.put(Kind::Commit, &self.make(tree, parent, time, &m).encode())?;
         (h.head, h.open, h.at) = (Some(sha.clone()), true, now_ms);
         self.save_head(&h)?;
@@ -319,8 +409,8 @@ impl Objects {
     pub fn log(&self) -> Vec<(Sha, Commit)> {
         let mut seen = HashSet::new();
         let mut out = vec![];
-        for (_, h) in self.heads() {
-            let mut at = h.head;
+        for at in self.heads().into_iter().flat_map(|(_, h)| [h.head, h.import]) {
+            let mut at = at;
             while let Some(s) = at {
                 if !seen.insert(s.clone()) { break }
                 let Some(c) = self.commit(&s) else { break };
@@ -348,6 +438,180 @@ impl Objects {
         None
     }
 
+    /// `path`'s versions, newest first: each commit that left it different from before (a removal
+    /// as `sha: None`), followed back past moves. One two lines both hold (an import made on two
+    /// devices) is listed once.
+    pub fn versions_of(&self, path: &str) -> Vec<Seen> {
+        let mut out: Vec<Seen> = vec![];
+        let hidden = self.hidden();
+        // A move not yet in a commit (the file renamed since): its versions are under the old name.
+        let mut p = moved_back(path, &self.head_file(None).moves);
+        let mut seen = HashSet::new();
+        for (id, c) in self.log().into_iter().rev() {
+            let now = self.item_at(&c.tree, &p);
+            let back = moved_back(&p, &moves_of(&c.message));
+            let before = c.parent.as_ref().and_then(|s| self.commit(s)).and_then(|pc| self.item_at(&pc.tree, &back));
+            if now.as_ref().map(|i| &i.sha) != before.as_ref().map(|i| &i.sha) && !hidden.contains(&version_key(&id, &p)) && seen.insert((c.time, now.as_ref().map(|i| i.sha.clone()))) {
+                out.push(Seen { commit: id, time: c.time, path: p.clone(), size: now.as_ref().and_then(|i| i.size).unwrap_or(0), sha: now.map(|i| i.sha), device_name: c.device_name });
+            }
+            p = back;
+        }
+        out
+    }
+
+    /// Whether a version's contents can still be read (`blob`): here, or the file on disk now.
+    pub fn readable(&self, sha: &str, path: &str) -> bool {
+        self.has(sha) || (2..5).any(|n| crate::vfs::metadata(self.path(sha).with_file_name(format!("{} {n}", &sha[2..]))).is_ok())
+            || crate::vfs::read(self.root.join(path)).is_ok_and(|b| crate::sync_base::blob_sha(&b) == sha)
+    }
+
+    /// The snapshots already imported, by key (`Snap::key`), from every device's import line.
+    pub fn imported(&self) -> HashSet<String> {
+        let mut out = HashSet::new();
+        for (_, h) in self.heads() {
+            let mut at = h.import;
+            while let Some(s) = at {
+                let Some(c) = self.commit(&s) else { break };
+                if let Some(k) = c.message.strip_prefix(IMPORTED) && !out.insert(k.trim_end().to_string()) { break }
+                at = c.parent;
+            }
+        }
+        out
+    }
+
+    /// Import old snapshots into this device's import line, oldest first, skipping those already
+    /// in one. Each is a commit of its own at the snapshot's time, made the same on every device
+    /// (no device, app or format in it) so two devices importing the same snapshots make the same
+    /// commits. Their names become named versions. How many were imported.
+    pub fn import(&self, snaps: &mut [Snap]) -> Result<usize> {
+        let done = self.imported();
+        snaps.sort_by(|a, b| a.ms.cmp(&b.ms).then(a.key.cmp(&b.key)));
+        self.locked(|| {
+            let mut h = self.head_file(None);
+            let fetch = |s: &str| self.tree(s).map_err(|e| crate::remote::Error::Other(e.to_string()));
+            let mut n = 0;
+            for s in snaps.iter().filter(|s| !done.contains(&s.key) && recorded(&s.rel)) {
+                let Ok(bytes) = crate::vfs::read(&s.file) else { continue };
+                if bytes.len() as u64 > BLOB_LIMIT { continue }
+                let tree = h.import.as_ref().and_then(|c| self.commit(c)).map(|c| c.tree);
+                let mut node = Node::open(tree.as_deref(), &fetch).map_err(|e| anyhow::anyhow!("{e}"))?;
+                let sha = self.put(Kind::Blob, &bytes)?;
+                node.set(&s.rel, Some(Item::file("", sha, bytes.len() as u64, None)), &fetch).map_err(|e| anyhow::anyhow!("{e}"))?;
+                let mut trees = vec![];
+                let tree = node.write(&mut trees);
+                for (_, b) in &trees { self.put(Kind::Tree, b)?; }
+                let c = Commit { v: OBJECT_VERSION, tree, parent: h.import.clone(), device: "import".into(), device_name: String::new(), time: s.ms, message: format!("{IMPORTED}{}\n", s.key), enc: "none".into(), format: 0, app: String::new() };
+                let id = self.put(Kind::Commit, &c.encode())?;
+                if let Some(l) = &s.label { h.names.insert(id.clone(), l.clone()); }
+                h.import = Some(id);
+                n += 1;
+                // A long import is kept as it goes: cut short, it goes on from there next time.
+                if n % 200 == 0 { self.save_head(&h)?; }
+            }
+            if n > 0 { self.save_head(&h)?; }
+            Ok(n)
+        })
+    }
+
+    /// 空间回收 (history-and-sync.md §5.3): the versions kept are each file's newest `limit` (not
+    /// hidden), every device's named versions, every device's head as it is and what each device has
+    /// noted but not yet committed (the files on disk); past `budget` bytes, the oldest of the first
+    /// kind go too. A content goes only when no version kept uses it (one content may be several
+    /// versions': two pages alike, a version changed back). Only contents go: commits and trees stay
+    /// (small), so no line is rewritten and no id changes; a version whose contents went is no longer
+    /// listed (`readable`). Also clears a sync drive's copies of objects (`<name> 2`). The bytes freed.
+    pub fn prune(&self, limit: usize, budget: u64) -> Result<u64> {
+        let fetch = |s: &str| self.tree(s).map_err(|e| crate::remote::Error::Other(e.to_string()));
+        let heads = self.heads();
+        let hidden = self.hidden();
+        // Kept whatever the budget: heads, names, what's noted.
+        let mut fixed: HashSet<Sha> = HashSet::new();
+        for c in heads.iter().filter_map(|(_, h)| h.head.clone()).chain(heads.iter().flat_map(|(_, h)| h.names.keys().cloned())) {
+            let Some(c) = self.commit(&c) else { continue };
+            let mut items = vec![];
+            let _ = crate::remote::cloud::object::walk(&c.tree, "", &fetch, &mut items);
+            fixed.extend(items.into_iter().map(|(_, i)| i.sha));
+        }
+        for p in heads.iter().flat_map(|(_, h)| h.pending.iter()) {
+            if let Ok(b) = crate::vfs::read(self.root.join(p)) { fixed.insert(crate::sync_base::blob_sha(&b)); }
+        }
+        // Every file's versions (not hidden), newest first: the newest `limit` kept, each content at
+        // the time of the newest version keeping it.
+        let mut by_path: BTreeMap<String, Vec<(u64, Sha)>> = BTreeMap::new();
+        for (id, c) in self.log() {
+            let parent = c.parent.as_ref().and_then(|s| self.commit(s)).map(|p| p.tree);
+            let mut out = vec![];
+            if crate::remote::cloud::object::diff(parent.as_deref(), Some(&c.tree), "", &fetch, &mut out).is_err() { continue }
+            for (p, _, new) in out {
+                if let Some(i) = new && !hidden.contains(&version_key(&id, &p)) { by_path.entry(p).or_default().push((c.time, i.sha)) }
+            }
+        }
+        let mut kept: BTreeMap<Sha, u64> = BTreeMap::new();
+        for vs in by_path.values_mut() {
+            vs.sort_by_key(|v| std::cmp::Reverse(v.0));
+            let mut seen = HashSet::new();
+            for (t, s) in vs.iter() {
+                if seen.len() >= limit.max(1) && !seen.contains(s) { break }
+                seen.insert(s.clone());
+                let at = kept.entry(s.clone()).or_insert(0);
+                *at = (*at).max(*t);
+            }
+        }
+        // Over the budget: the oldest kept versions go, a content with them once its newest has.
+        let size = |s: &str| crate::vfs::metadata(self.path(s)).map_or(0, |m| m.len());
+        let mut total: u64 = kept.keys().chain(fixed.iter()).collect::<HashSet<_>>().into_iter().filter(|s| self.has(s)).map(|s| size(s)).sum();
+        if total > budget {
+            let mut old: Vec<(u64, Sha)> = kept.iter().filter(|(s, _)| !fixed.contains(*s)).map(|(s, t)| (*t, s.clone())).collect();
+            old.sort();
+            for (_, s) in old {
+                if total <= budget { break }
+                total = total.saturating_sub(size(&s));
+                kept.remove(&s);
+            }
+        }
+        // Every blob in the store that no version kept uses.
+        let mut freed = 0;
+        let mut blobs: HashSet<Sha> = HashSet::new();
+        for vs in by_path.values() { blobs.extend(vs.iter().map(|(_, s)| s.clone())); }
+        for (id, c) in self.log() {
+            // Hidden versions' contents too, which `by_path` left out.
+            let parent = c.parent.as_ref().and_then(|s| self.commit(s)).map(|p| p.tree);
+            let mut out = vec![];
+            if crate::remote::cloud::object::diff(parent.as_deref(), Some(&c.tree), "", &fetch, &mut out).is_ok() {
+                for (p, _, new) in out { if let Some(i) = new && hidden.contains(&version_key(&id, &p)) { blobs.insert(i.sha); } }
+            }
+        }
+        for s in blobs {
+            if kept.contains_key(&s) || fixed.contains(&s) || !self.has(&s) { continue }
+            freed += size(&s);
+            let _ = crate::vfs::remove_file(self.path(&s));
+        }
+        // A sync drive's copies: the object itself is here.
+        if let Ok(rd) = crate::vfs::read_dir(&self.dir) {
+            for d in rd.flatten().filter(|d| d.file_name().len() == 2) {
+                let Ok(files) = crate::vfs::read_dir(d.path()) else { continue };
+                for f in files.flatten() {
+                    let n = f.file_name().to_string_lossy().into_owned();
+                    if let Some((name, _)) = n.split_once(' ') && name.len() == 38 && crate::vfs::metadata(d.path().join(name)).is_ok() {
+                        freed += f.metadata().map_or(0, |m| m.len());
+                        let _ = crate::vfs::remove_file(f.path());
+                    }
+                }
+            }
+        }
+        Ok(freed)
+    }
+
+    /// 删除版本: the version of `path` that `commit` made is no longer listed, on any device. Its
+    /// contents stay while another version uses them (two pages alike, a version changed back);
+    /// `prune` takes them when none kept does.
+    pub fn hide(&self, commit: &str, path: &str) -> Result<()> {
+        self.locked(|| { let mut h = self.head_file(None); h.hidden.insert(version_key(commit, path)); self.save_head(&h) })
+    }
+
+    /// Every device's hidden versions.
+    pub fn hidden(&self) -> HashSet<String> { self.heads().into_iter().flat_map(|(_, h)| h.hidden).collect() }
+
     /// Contents by blob id: the store's, else a file on disk with that id (one past `BLOB_LIMIT`).
     pub fn blob(&self, sha: &str, path: Option<&str>) -> Option<Vec<u8>> {
         if let Some((Kind::Blob, b)) = self.get(sha) { return Some(b) }
@@ -364,32 +628,74 @@ mod live {
     use crate::provenance::ActorKind;
     use std::sync::Mutex;
 
-    static ON: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+    /// The folders recording, each with its 保留份数 (`Settings::history_limit`) and when it was last pruned.
+    static ON: Mutex<Vec<(PathBuf, usize, u64)>> = Mutex::new(Vec::new());
+    /// How often a folder's space is reclaimed while it's open (`Objects::prune`).
+    const PRUNE_EVERY_MS: u64 = 60 * 60_000;
 
     fn store(root: &Path) -> Objects {
         let d = crate::store::device();
         Objects::at(root, &root.join(crate::store::INTERNAL), &d.id, &d.label())
     }
 
-    fn on(root: &Path) -> bool { ON.lock().unwrap().iter().any(|r| r == root) }
+    fn on(root: &Path) -> bool { ON.lock().unwrap().iter().any(|r| r.0 == root) }
+    /// The folders `enable` was asked about in this process (on or off): the store asks once.
+    static ASKED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+    pub fn asked(root: &Path) -> bool { ASKED.lock().unwrap().iter().any(|r| r == root) }
+
+    /// Whether the folder at `root` records now (`enable`).
+    pub fn recording(root: &Path) -> bool { on(root) }
+
+    /// The store's budget (§5.3): 200 MB or half the folder, the larger; half that on a phone.
+    pub fn budget(folder_bytes: u64) -> u64 {
+        let b = (200u64 << 20).max(folder_bytes / 2);
+        if cfg!(any(target_os = "ios", target_os = "android")) { b / 2 } else { b }
+    }
+
+    fn reclaim(root: &Path) {
+        let Some(limit) = ON.lock().unwrap().iter().find(|r| r.0 == root).map(|r| r.1) else { return };
+        let dir = crate::remote::engine::Dir(root.to_path_buf());
+        let bytes: u64 = crate::remote::engine::Folder::list(&dir).unwrap_or_default().iter().map(|l| l.size).sum();
+        let _ = store(root).prune(limit, budget(bytes));
+    }
 
     /// Whether the store records at all: off by default until the history drawer reads it and its
     /// space is reclaimed (history-and-sync.md §5.3), so a release's disks don't grow by a second copy
     /// of `.quiet/history/`; `QUIET_OBJECTS=1` turns it on for trying it.
-    pub fn wanted() -> bool { cfg!(test) || std::env::var("QUIET_OBJECTS").is_ok_and(|v| v == "1") }
+    pub fn wanted() -> bool {
+        #[cfg(test)]
+        if SNAPSHOTS.with(|s| s.get()) { return false }
+        cfg!(test) || std::env::var("QUIET_OBJECTS").is_ok_and(|v| v == "1")
+    }
 
-    /// The folder at `root` keeps a history from now on (`on`), or no longer. Quiet itself (not an
-    /// agent's short-lived `quiet`) starts it when there's none (`baseline`, in the background: a
-    /// big folder's files are all read once) and commits what was noted while it was closed.
-    pub fn enable(root: &Path, on: bool) {
-        let on = on && wanted();
+    #[cfg(test)]
+    thread_local! { static SNAPSHOTS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+
+    /// Tests of the old per-page snapshots (`.quiet/history/`): `f` with the object store off on this thread.
+    #[cfg(test)]
+    pub fn snapshots<R>(f: impl FnOnce() -> R) -> R {
+        SNAPSHOTS.with(|s| s.set(true));
+        struct Back;
+        impl Drop for Back { fn drop(&mut self) { SNAPSHOTS.with(|s| s.set(false)) } }
+        let _back = Back;
+        f()
+    }
+
+    /// The folder at `root` keeps a history from now on (`setup` given), or no longer (None).
+    /// Quiet itself (not an agent's short-lived `quiet`) starts it when there's none (`baseline`, in
+    /// the background: a big folder's files are all read once), imports the old snapshots, commits
+    /// what was noted while it was closed and reclaims space.
+    pub fn enable(root: &Path, setup: Option<Setup>) {
+        if !wanted() { return }
+        { let mut a = ASKED.lock().unwrap(); if !a.iter().any(|r| r == root) { a.push(root.to_path_buf()) } }
         let mut roots = ON.lock().unwrap();
-        let had = roots.iter().position(|r| r == root);
-        match (had, on) {
-            (None, true) => roots.push(root.to_path_buf()),
-            (Some(i), false) => { roots.remove(i); return }
-            _ => return,
-        }
+        let had = roots.iter().position(|r| r.0 == root);
+        let setup = match (had, setup) {
+            (None, Some(s)) => { roots.push((root.to_path_buf(), s.limit, crate::time::now_ms())); s }
+            (Some(i), Some(s)) => { roots[i].1 = s.limit; return }
+            (Some(i), None) => { roots.remove(i); return }
+            (None, None) => return,
+        };
         drop(roots);
         if crate::provenance::actor().kind != ActorKind::App { return }
         let root = root.to_path_buf();
@@ -397,14 +703,33 @@ mod live {
             background();
             let o = store(&root);
             if o.empty() && let Some(files) = scan(&root, &|| !self::on(&root)) { let _ = o.baseline(&files, crate::time::now_ms()); }
-            if self::on(&root) { let _ = o.commit_pending(&|ps| crate::writers::trailer_for(&root, ps), crate::time::now_ms()); }
+            if !self::on(&root) { return }
+            let _ = o.import(&mut snaps(&root, &setup.pages));
+            let _ = o.commit_pending(&|ps| crate::writers::trailer_for(&root, ps), crate::time::now_ms());
+            reclaim(&root);
         };
         // Tests see it done when the store opens.
         if cfg!(test) { start() } else { let _ = std::thread::Builder::new().name("objects-baseline".into()).spawn(start); }
     }
 
-    /// This thread at the lowest priority the system has (macOS: QoS background, which also throttles its disk reads).
-    fn background() {
+    /// The old snapshots of the folder's pages (`.quiet/history/<id>/`), at each page's path now.
+    fn snaps(root: &Path, pages: &std::collections::HashMap<String, String>) -> Vec<Snap> {
+        let quiet = root.join(crate::store::INTERNAL);
+        let Ok(rd) = crate::vfs::read_dir(quiet.join("history")) else { return vec![] };
+        let mut out = vec![];
+        for d in rd.flatten() {
+            let id = d.file_name().to_string_lossy().into_owned();
+            let Some(rel) = pages.get(&id) else { continue };
+            for v in crate::versions::list(&quiet, &id, false) {
+                let Ok(file) = crate::versions::path(&quiet, &id, &v.name, false) else { continue };
+                out.push(Snap { key: format!("{id}/{}", v.name), ms: v.ms, rel: rel.clone(), file, label: v.label });
+            }
+        }
+        out
+    }
+
+    /// This thread at the lowest priority the system has (`pub(super)`: the baseline's measurement runs as it does) (macOS: QoS background, which also throttles its disk reads).
+    pub(super) fn background() {
         #[cfg(target_os = "macos")]
         unsafe {
             unsafe extern "C" { fn pthread_set_qos_class_self_np(qos: u32, relative: i32) -> i32; }
@@ -457,10 +782,15 @@ mod live {
     /// (`synced`, another device's changes taken in). An agent's batch is a commit (its round's
     /// others join it); Quiet's own saves one at most every `COMMIT_EVERY_MS`, the rest when the folder
     /// closes (`close`); sync's a commit of their own, after what was yours.
-    pub fn flushed(root: &Path, paths: &[String], synced: &[String], actor: ActorKind, message: &dyn Fn(&[String]) -> String) {
+    pub fn flushed(root: &Path, paths: &[String], moves: &[(String, String)], synced: &[String], actor: ActorKind, message: &dyn Fn(&[String]) -> String) {
         if !on(root) { return }
         let o = store(root);
         let now = crate::time::now_ms();
+        let prune = {
+            let mut roots = ON.lock().unwrap();
+            roots.iter_mut().find(|r| r.0 == root).is_some_and(|r| { let due = now.saturating_sub(r.2) >= PRUNE_EVERY_MS; if due { r.2 = now } due })
+        };
+        if prune && !cfg!(test) { let root = root.to_path_buf(); let _ = std::thread::Builder::new().name("objects-prune".into()).spawn(move || { background(); reclaim(&root) }); }
         let r = (|| -> Result<()> {
             if !synced.is_empty() {
                 o.commit_pending(message, now)?;
@@ -469,6 +799,7 @@ mod live {
                 o.seal()?;
             }
             if paths.is_empty() { return Ok(()) }
+            o.note_moves(moves)?;
             o.note(paths)?;
             if actor.is_agent() || o.due(now) { o.commit_pending(message, now)?; }
             Ok(())
@@ -495,9 +826,21 @@ mod live {
     }
 }
 #[cfg(not(target_family = "wasm"))]
-pub use live::{close, enable, flushed, keep, wanted};
+pub use live::{asked, budget, close, enable, flushed, keep, recording, wanted};
+#[cfg(all(test, not(target_family = "wasm")))]
+pub use live::snapshots;
+
+/// What a folder's history starts from, from its store: its 保留份数 and its pages (id → path
+/// in the folder), for the old snapshots under `.quiet/history/<id>/`.
+pub struct Setup { pub limit: usize, pub pages: std::collections::HashMap<String, String> }
 #[cfg(target_family = "wasm")]
-pub fn enable(_root: &Path, _on: bool) {}
+pub fn enable(_root: &Path, _setup: Option<Setup>) {}
+#[cfg(target_family = "wasm")]
+pub fn wanted() -> bool { false }
+#[cfg(target_family = "wasm")]
+pub fn recording(_root: &Path) -> bool { false }
+#[cfg(target_family = "wasm")]
+pub fn asked(_root: &Path) -> bool { true }
 #[cfg(target_family = "wasm")]
 pub fn close(_root: &Path) {}
 #[cfg(target_family = "wasm")]
@@ -565,15 +908,7 @@ mod past {
             Ok(self.item_at(&c.tree, path).map(|it| it.sha))
         }
         fn versions(&self, path: &str) -> Result<Vec<FileVersion>> {
-            // Each commit whose file differs from its parent's: one version (a removal as `sha: None`).
-            let mut out = vec![];
-            for (id, c) in self.log().into_iter().rev() {
-                let now = self.item_at(&c.tree, path);
-                let before = c.parent.as_ref().and_then(|p| self.commit(p)).and_then(|p| self.item_at(&p.tree, path));
-                if now.as_ref().map(|i| &i.sha) == before.as_ref().map(|i| &i.sha) { continue }
-                out.push(FileVersion { commit: id, size: now.as_ref().and_then(|i| i.size).unwrap_or(0), sha: now.map(|i| i.sha), time: c.time, device_name: c.device_name });
-            }
-            Ok(out)
+            Ok(self.versions_of(path).into_iter().map(|v| FileVersion { commit: v.commit, sha: v.sha, size: v.size, time: v.time, device_name: v.device_name }).collect())
         }
         fn blob(&self, sha: &str) -> Result<Option<Vec<u8>>> { Ok(Objects::blob(self, sha, None)) }
     }

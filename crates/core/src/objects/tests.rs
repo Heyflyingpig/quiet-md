@@ -216,9 +216,32 @@ fn baseline_of_a_big_folder() {
     let root = PathBuf::from(root);
     let d = Dir::new("bench");
     let o = Objects::at(&root, &d.0.join(".quiet"), "bench", "bench");
+    super::live::background();
     let t = std::time::Instant::now();
     let files = super::live::scan(&root, &|| false).unwrap();
     let scanned = t.elapsed();
     o.baseline(&files, 0).unwrap();
     eprintln!("{} files: scan {scanned:?}, baseline {:?}, store {} bytes", files.len(), t.elapsed() - scanned, usage(&d.0.join(".quiet")));
+}
+
+/// Two devices writing one object over a sync drive: iCloud keeps both, one as `<name> 2`. Either
+/// reads as the object, and reclaiming clears the copy once the object itself is here.
+#[test]
+fn a_sync_drives_copy_of_an_object_reads_and_is_cleared() {
+    let d = Dir::new("copies");
+    let o = d.store("a");
+    o.baseline(&[], 0).unwrap();
+    d.write("a.md", "one");
+    o.note(["a.md"]).unwrap();
+    let c = o.commit_pending(&|_| "".into(), MIN).unwrap().unwrap();
+    let sha = crate::sync_base::blob_sha(b"one");
+    let p = d.0.join(".quiet/objects").join(&sha[..2]).join(&sha[2..]);
+    let copy = p.with_file_name(format!("{} 2", &sha[2..]));
+    std::fs::rename(&p, &copy).unwrap();
+    assert_eq!(o.blob(&sha, None).as_deref(), Some(&b"one"[..]));
+    assert!(o.readable(&sha, "elsewhere.md"));
+    std::fs::copy(&copy, &p).unwrap();
+    o.prune(20, u64::MAX).unwrap();
+    assert!(p.exists() && !copy.exists());
+    assert_eq!(o.versions_of("a.md")[0].commit, c);
 }

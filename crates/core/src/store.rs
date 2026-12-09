@@ -616,6 +616,9 @@ fn parsed_cache_path(root: &Path, key: &str) -> PathBuf {
 /// (builds tested side by side), so this is a short mutex, not a
 /// single-instance guard. Released when the write is done.
 /// Empty: the lock a batch already holds.
+/// The commit an object store's version name (`<ms>-<commit>.<ext>`) names; None for an old snapshot's.
+fn object_commit(name: &str) -> Option<&str> { name.split_once('-')?.1.split('.').next().filter(|c| c.len() == 40 && c.bytes().all(|b| b.is_ascii_hexdigit())) }
+
 /// The lock files held, and the library whose writes are noted when it goes (`writers::flush`: one batch a lock).
 struct WriteLock(Vec<crate::vfs::File>, Option<PathBuf>);
 
@@ -1757,10 +1760,8 @@ impl Store {
     /// Note who writes this library's files (`writers`), from its first write on.
     fn noting(&self) -> Option<PathBuf> {
         if self.flat { return None }
-        if !crate::writers::watching(&self.top_dir) {
-            crate::writers::watch(&self.top_dir, &self.library_id());
-            crate::objects::enable(&self.top_dir, self.settings().keeps_history());
-        }
+        if !crate::writers::watching(&self.top_dir) { crate::writers::watch(&self.top_dir, &self.library_id()); }
+        if !crate::objects::asked(&self.top_dir) { crate::objects::enable(&self.top_dir, self.objects_setup()); }
         Some(self.top_dir.clone())
     }
 
@@ -3690,7 +3691,8 @@ impl Store {
         if !s.keeps_history() { return }
         let ext = if self.is_markdown(id) { "md" } else { "xml" };
         let base = self.history_base();
-        crate::objects::keep(&self.top_dir, previous.as_bytes());
+        // Recording into the object store: the text is a commit there, and `.quiet/history/` no longer grows.
+        if self.recording() { return self.record_previous(id, previous.as_bytes(), force) }
         let _ = crate::versions::snapshot_unbudgeted(&base, id, ext, previous.as_bytes(), crate::time::now_ms(), s.history_limit(), force);
         if budget { crate::versions::fit_budget(&base); }
     }
@@ -3914,8 +3916,10 @@ impl Store {
                 // The interval only spaces this library's own saves of an editing session: a text it
                 // read (opened, written by another device or program) is always kept (#488).
                 let ours = self.written.borrow().get(id) == Some(&true) && self.loaded.borrow().get(id).is_some_and(|l| l == previous);
-                crate::objects::keep(&self.top_dir, previous.as_bytes());
-                if let Err(e) = crate::versions::snapshot(&self.history_base(), id, ext, previous, crate::time::now_ms(), limit, !ours) {
+                // The object store: a text read (not this library's own save) is a commit of its own now;
+                // its own save's earlier text is in the history already, or a baseline's (contents kept now).
+                if self.recording() { if ours { crate::objects::keep(&self.top_dir, previous.as_bytes()) } else { self.record_previous(id, previous.as_bytes(), true) } }
+                else if let Err(e) = crate::versions::snapshot(&self.history_base(), id, ext, previous, crate::time::now_ms(), limit, !ours) {
                     self.warnings.push(format!("保存版本历史失败：{e}"));
                 }
             }
@@ -4587,22 +4591,134 @@ impl Store {
         self.save_index()
     }
 
-    /// 版本历史: snapshots of one document, newest first.
-    pub fn versions(&self, id: &str) -> Vec<crate::versions::Version> { crate::versions::list(&self.history_base(), id, false) }
+    /// 版本历史: one document's versions, newest first: the object store's (P4a: `<ms>-<commit>.<ext>`,
+    /// each commit that changed its file, followed past moves; the newest may be the file as it is)
+    /// and the old snapshots not yet imported into it (`<ms>-<n>.<ext>`).
+    pub fn versions(&self, id: &str) -> Vec<crate::versions::Version> {
+        let legacy = crate::versions::list(&self.history_base(), id, false);
+        let (Some(o), Some(rel)) = (self.objects(), self.rel_of(id)) else { return legacy };
+        let done = o.imported();
+        let mut out: Vec<_> = legacy.into_iter().filter(|v| !done.contains(&format!("{id}/{}", v.name))).collect();
+        let names = o.names();
+        for v in o.versions_of(&rel) {
+            let Some(sha) = &v.sha else { continue };
+            if !o.readable(sha, &v.path) { continue }
+            let ext = Path::new(&v.path).extension().map_or("xml".into(), |e| e.to_string_lossy().into_owned());
+            out.push(crate::versions::Version { name: format!("{}-{}.{ext}", v.time, v.commit), ms: v.time, size: v.size, label: names.get(&v.commit).cloned() });
+        }
+        out.sort_by(|a, b| b.ms.cmp(&a.ms).then(b.name.cmp(&a.name)));
+        out
+    }
 
-    pub fn version_text(&self, id: &str, name: &str) -> Result<String> { crate::versions::read(&self.history_base(), id, name, false) }
+    /// The object store's version `name` of `id` (`<ms>-<commit>.<ext>`): its contents, the file's
+    /// id then and its path then. None for an old snapshot's name.
+    fn object_version(&self, id: &str, name: &str) -> Option<Result<(Vec<u8>, crate::remote::Sha, String)>> {
+        let commit = object_commit(name)?;
+        let r = (|| {
+            let (o, rel) = (self.objects().context("本机历史版本已关闭")?, self.rel_of(id).context("找不到文档")?);
+            let v = o.versions_of(&rel).into_iter().find(|v| v.commit == commit).context("历史版本已不存在")?;
+            let sha = v.sha.context("历史版本已不存在")?;
+            let bytes = o.blob(&sha, Some(&v.path)).context("历史版本的内容已回收")?;
+            Ok((bytes, sha, v.path))
+        })();
+        Some(r)
+    }
+
+    pub fn version_text(&self, id: &str, name: &str) -> Result<String> {
+        match self.object_version(id, name) {
+            Some(r) => Ok(String::from_utf8(r?.0).context("历史版本不是文本")?),
+            None => crate::versions::read(&self.history_base(), id, name, false),
+        }
+    }
+
+    fn version_bytes(&self, id: &str, name: &str) -> Result<Vec<u8>> {
+        match self.object_version(id, name) { Some(r) => Ok(r?.0), None => crate::versions::read_bytes(&self.history_base(), id, name, false) }
+    }
+
+    /// A version as a file of its own (a 数据表's, which opens and diffs from a file): an old
+    /// snapshot is one; the object store's is written out to this computer's cache (never into the
+    /// folder, which a sync drive would upload), by folder, and goes a day later.
+    fn version_file(&self, id: &str, name: &str) -> Result<PathBuf> {
+        let Some(r) = self.object_version(id, name) else { return crate::versions::path(&self.history_base(), id, name, false) };
+        let (bytes, sha, path) = r?;
+        let ext = Path::new(&path).extension().map_or("sqlite".into(), |e| e.to_string_lossy().into_owned());
+        let tmp = crate::vfs::temp_dir();
+        let base = if cfg!(test) || self.top_dir.starts_with(&tmp) { tmp.join("quiet-md-local") } else { dirs::cache_dir().unwrap_or(tmp).join("quiet-md") };
+        let dir = base.join("versions").join(&crate::sync_base::blob_sha(self.top_dir.to_string_lossy().as_bytes())[..16]);
+        if let Ok(rd) = crate::vfs::read_dir(&dir) {
+            let day = std::time::Duration::from_secs(86_400);
+            for f in rd.flatten() { if f.metadata().ok().and_then(|m| m.modified().ok()).and_then(|m| m.elapsed().ok()).is_some_and(|e| e > day) { let _ = crate::vfs::remove_file(f.path()); } }
+        }
+        let p = dir.join(format!("{sha}.{ext}"));
+        if !p.fs_exists() { crate::vfs::create_dir_all(&dir)?; write_atomic(&p, &bytes)?; }
+        Ok(p)
+    }
+
+    /// `id`'s file, relative to the folder with `/`: its path in the object store.
+    fn rel_of(&self, id: &str) -> Option<String> { self.index.contains_key(id).then(|| crate::paths::portable_in(&self.path(id), &self.top_dir)).flatten() }
+
+    /// The folder's object store, when it has one to read (P4a).
+    fn objects(&self) -> Option<crate::objects::Objects> {
+        if self.flat || !crate::objects::wanted() || !self.history_base().join(crate::objects::DIR).fs_exists() { return None }
+        let d = device();
+        Some(crate::objects::Objects::at(&self.top_dir, &self.history_base(), &d.id, &d.label()))
+    }
+
+    /// Whether this folder records into its object store now (P4a; 设置 › 版本历史 on). The old
+    /// per-page snapshots stop then.
+    fn recording(&self) -> bool { !self.flat && crate::objects::recording(&self.top_dir) }
+
+    /// What the object store starts from (`objects::enable`): None when 版本历史 is off.
+    fn objects_setup(&self) -> Option<crate::objects::Setup> {
+        let s = self.settings();
+        s.keeps_history().then(|| crate::objects::Setup { limit: s.history_limit() as usize, pages: self.index.keys().filter_map(|id| Some((id.clone(), self.rel_of(id)?))).collect() })
+    }
+
+    /// `previous`, the text of `id` about to be replaced, as a commit of its own in the object store
+    /// unless the history has it as the file's latest already; not `force`d, only when the last
+    /// commit is `versions::MIN_INTERVAL` old (another program saving as it is typed in).
+    fn record_previous(&self, id: &str, previous: &[u8], force: bool) { if let Some(rel) = self.rel_of(id) { self.record_previous_at(&rel, previous, force) } }
+
+    fn record_previous_at(&self, rel: &str, previous: &[u8], force: bool) {
+        let Some(o) = self.objects() else { return };
+        let head = o.head().and_then(|c| o.commit(&c));
+        let latest = head.as_ref().and_then(|c| o.item_at(&c.tree, rel)).map(|i| i.sha);
+        let recent = head.is_some_and(|c| crate::time::now_ms().saturating_sub(c.time) < crate::versions::MIN_INTERVAL * 1000);
+        if latest.as_deref() == Some(crate::sync_base::blob_sha(previous).as_str()) || (!force && recent) { let _ = o.keep(previous); return }
+        let _ = o.seal();
+        let _ = o.record(&[(rel.to_string(), Some(previous.to_vec()))], &|ps| crate::writers::trailer_for(&self.top_dir, ps), crate::time::now_ms());
+        let _ = o.seal();
+    }
+
+    /// The object store's commit of what was noted for `id` now (保存当前版本, a restore keeping the
+    /// present first); None when nothing changed since.
+    fn commit_now(&self, id: &str) -> Result<Option<crate::remote::Sha>> {
+        let (o, rel) = (self.objects().context("本机历史版本已关闭")?, self.rel_of(id).context("找不到文档")?);
+        o.note([rel.as_str()])?;
+        let made = o.commit_pending(&|ps| crate::writers::trailer_for(&self.top_dir, ps), crate::time::now_ms())?;
+        o.seal()?;
+        Ok(made)
+    }
 
     /// 本机历史版本's files and bytes in this library (#611).
-    pub fn history_usage(&self) -> (usize, u64) { let (n, b) = crate::versions::usage(&self.history_base()); (n, b + crate::objects::usage(&self.history_base())) }
+    pub fn history_usage(&self) -> (usize, u64) {
+        let (n, b) = crate::versions::usage(&self.history_base());
+        (n + self.objects().map_or(0, |o| o.log().len()), b + crate::objects::usage(&self.history_base()))
+    }
     /// 清除本机历史版本: every snapshot this library keeps and its object store (#611); its cloud history is its own.
     pub fn clear_history(&self) -> Result<()> { crate::versions::clear(&self.history_base())?; crate::objects::clear(&self.history_base()) }
-    pub fn delete_version(&self, id: &str, name: &str) -> Result<()> { crate::versions::remove(&self.history_base(), id, name, false) }
+    pub fn delete_version(&self, id: &str, name: &str) -> Result<()> {
+        match self.object_version(id, name) {
+            Some(r) => { let path = r?.2; self.objects().context("本机历史版本已关闭")?.hide(object_commit(name).unwrap_or(""), &path) }
+            None => crate::versions::remove(&self.history_base(), id, name, false),
+        }
+    }
 
     /// Parse a snapshot into a document, for 另存副本. A 数据表's is its page
     /// showing the snapshot file itself (which opens read-only, being history).
     pub fn version_document(&self, id: &str, name: &str) -> Result<Document> {
         if self.kind(id) == DocKind::Table {
-            let p = crate::versions::path(&self.history_base(), id, name, false)?;
+            let p = self.version_file(id, name)?;
             anyhow::ensure!(p.fs_exists(), "历史版本已不存在");
             let rel = crate::paths::portable_in(&p, &self.top_dir).unwrap_or_default();
             return Ok(crate::table::file_doc(&self.markdown_title(id), &rel));
@@ -4628,6 +4744,13 @@ impl Store {
     pub fn snapshot_table(&self, id: &str, force: bool) -> Result<bool> {
         if !self.settings().keeps_history() { return Ok(false) }
         anyhow::ensure!(self.kind(id) == DocKind::Table, "不是数据库");
+        // SQLite writes its file itself, past `vfs`: the object store is told here.
+        if self.recording() {
+            let o = self.objects().context("本机历史版本已关闭")?;
+            o.note([self.rel_of(id).context("找不到文档")?.as_str()])?;
+            if !force && !o.due(crate::time::now_ms()) { return Ok(false) }
+            return Ok(self.commit_now(id)?.is_some())
+        }
         let path = self.path(id);
         let before = self.versions(id).first().map(|v| v.name.clone());
         // The file and its newest version as they were when last found the same: nothing to
@@ -4648,7 +4771,7 @@ impl Store {
     /// The text a version's changes are counted on: a 数据表's rows as lines.
     fn version_body(&self, id: &str, name: Option<&str>) -> Result<String> {
         if self.kind(id) == DocKind::Table {
-            let p = match name { Some(n) => crate::versions::path(&self.history_base(), id, n, false)?, None => self.path(id) };
+            let p = match name { Some(n) => self.version_file(id, n)?, None => self.path(id) };
             return Ok(crate::table::diff_text(&p));
         }
         match name { Some(n) => self.version_text(id, n), None => Ok(crate::vfs::read_to_string(self.path(id))?) }
@@ -4671,7 +4794,9 @@ impl Store {
 
     /// 命名版本: set or clear a snapshot's name.
     pub fn set_version_label(&self, id: &str, name: &str, label: Option<&str>) -> Result<()> {
-        crate::versions::set_label(&self.history_base(), id, name, label, false)
+        let Some(commit) = object_commit(name) else { return crate::versions::set_label(&self.history_base(), id, name, label, false) };
+        let text: String = label.unwrap_or("").lines().next().unwrap_or("").trim().chars().take(crate::versions::MAX_LABEL).collect();
+        self.objects().context("本机历史版本已关闭")?.name(commit, (!text.is_empty()).then_some(text.as_str()))
     }
 
     /// Restore never loses the present: the current on-disk text becomes a
@@ -4679,16 +4804,20 @@ impl Store {
     pub fn restore_version(&self, id: &str, name: &str) -> Result<Document> {
         // a 数据表: its file now kept as a version, then the version's file put in its place
         if self.kind(id) == DocKind::Table {
-            let bytes = crate::versions::read_bytes(&self.history_base(), id, name, false)?;
+            let bytes = self.version_bytes(id, name)?;
             let _ = self.snapshot_table(id, true);
             write_atomic(&self.path(id), &bytes)?;
             return Ok(crate::table::file_doc(&self.markdown_title(id), &self.index[id].rel));
         }
         let text = self.version_text(id, name)?;
-        let current = crate::vfs::read_to_string(self.path(id)).unwrap_or_default();
-        let ext = if self.is_markdown(id) { "md" } else { "xml" };
         let s = self.settings();
-        if s.keeps_history() { let _ = crate::versions::snapshot(&self.history_base(), id, ext, &current, crate::time::now_ms(), s.history_limit(), true); }
+        // The present first: a commit of it in the object store, else a snapshot.
+        if self.recording() { let _ = self.commit_now(id); }
+        else if s.keeps_history() {
+            let current = crate::vfs::read_to_string(self.path(id)).unwrap_or_default();
+            let ext = if self.is_markdown(id) { "md" } else { "xml" };
+            let _ = crate::versions::snapshot(&self.history_base(), id, ext, &current, crate::time::now_ms(), s.history_limit(), true);
+        }
         self.parse_version(id, name, &text)
     }
 
@@ -4698,6 +4827,7 @@ impl Store {
     pub fn save_version_now(&self, id: &str) -> Result<bool> {
         if !self.settings().keeps_history() { anyhow::bail!("本机历史版本已关闭（设置 › 通用 › 版本历史）") }
         if self.kind(id) == DocKind::Table { return self.snapshot_table(id, true); }
+        if self.recording() { return Ok(self.commit_now(id)?.is_some()) }
         let text = crate::vfs::read_to_string(self.path(id))?;
         let ext = if self.is_markdown(id) { "md" } else { "xml" };
         let before = self.versions(id).len();
@@ -4744,7 +4874,7 @@ impl Store {
             // Not inside `begin_write`: the lock is taken here, so two copies never write this device's file at once.
             let _lock = if self.batch.lock.is_some() { WriteLock(vec![], None) } else { WriteLock(self.lock_files(true)?, self.noting()) };
             meta::commit_over(&self.top_dir, &self.me, &self.clock, &mut self.merged.borrow_mut(), changes, &mut vec![])?;
-            if was.local_history != s.local_history { crate::objects::enable(&self.top_dir, s.keeps_history()); }
+            if was.local_history != s.local_history || was.history_limit != s.history_limit { crate::objects::enable(&self.top_dir, self.objects_setup()); }
             return Ok(())
         }
         let shared = Settings { window_origin: None, window_display: None, window_size: None, quick_note_size: None, document_window_size: None, ..s.clone() };
@@ -4824,7 +4954,12 @@ impl Store {
         self.loaded.borrow_mut().remove(id);
         self.parsed.remove(id);
         let s = self.settings();
-        if s.keeps_history() && let Err(e) = crate::versions::snapshot(&self.history_base(), id, if m.markdown { "md" } else { "xml" }, &text, crate::time::now_ms(), s.history_limit(), true) {
+        if self.recording() {
+            self.record_previous_at(&m.rel, text.as_bytes(), true);
+            // The page's versions go on under its new file: the converted text's commit says it moved.
+            if let (Some(o), Some(new)) = (self.objects(), self.rel_of(id)) { let _ = o.note_moves(&[(m.rel.clone(), new)]); }
+        }
+        else if s.keeps_history() && let Err(e) = crate::versions::snapshot(&self.history_base(), id, if m.markdown { "md" } else { "xml" }, &text, crate::time::now_ms(), s.history_limit(), true) {
             self.warnings.push(format!("保存版本历史失败：{e}"));
         }
         // The old file, under an id of its own, for the 回收站; its 置顶 stays with the converted page.
@@ -5070,35 +5205,138 @@ mod tests {
 
     #[test]
     fn local_history_off_writes_no_versions_and_clearing_removes_them() {
-        let lib = Lib::new("history-off");
+        // The old per-page snapshots (`.quiet/history/`), as a library without the object store keeps them.
+        crate::objects::snapshots(|| {
+            let lib = Lib::new("history-off");
+            let mut s = lib.open();
+            let id = s.create_from(&doc_with("first", "alpha")).unwrap();
+            s.load_for_edit(&id, false).unwrap();
+            s.save(&id, &doc_with("second", "beta")).unwrap();
+            assert_eq!(s.versions(&id).len(), 1);
+            let mut v = s.settings();
+            v.set_keeps_history(false);
+            s.save_settings(&v).unwrap();
+            // Read back from the folder's metadata, as another device or a reopen sees it.
+            assert!(!lib.open().settings().keeps_history());
+            s.save(&id, &doc_with("third", "gamma")).unwrap();
+            s.keep_version(&id, "outside", true, true);
+            assert!(s.save_version_now(&id).is_err());
+            let name = s.versions(&id)[0].name.clone();
+            s.restore_version(&id, &name).unwrap();
+            // The ones kept before stay, until cleared.
+            assert_eq!(s.versions(&id).len(), 1);
+            assert_eq!(s.history_usage().0, 1);
+            s.clear_history().unwrap();
+            assert!(s.versions(&id).is_empty());
+            assert_eq!(s.history_usage(), (0, 0));
+            assert!(!lib.0.join(".quiet").join("history").fs_exists());
+            let mut v = s.settings();
+            v.set_keeps_history(true);
+            s.save_settings(&v).unwrap();
+            assert_eq!(s.settings().local_history, None);
+            s.save_version_now(&id).unwrap();
+            assert_eq!(s.versions(&id).len(), 1);
+        })
+    }
+
+    /// #488 with the object store: a text another device or program wrote is a version once read,
+    /// what was written here last is one when the page is left, 保存当前版本 adds the present, and
+    /// a version restores, takes a name and goes.
+    #[test]
+    fn the_object_store_keeps_what_was_read_and_left() {
+        let lib = Lib::new("objects-488");
         let mut s = lib.open();
-        let id = s.create_from(&doc_with("first", "alpha")).unwrap();
+        let id = s.create_from(&doc_with("note", "first")).unwrap();
         s.load_for_edit(&id, false).unwrap();
-        s.save(&id, &doc_with("second", "beta")).unwrap();
-        assert_eq!(s.versions(&id).len(), 1);
-        let mut v = s.settings();
-        v.set_keeps_history(false);
-        s.save_settings(&v).unwrap();
-        // Read back from the folder's metadata, as another device or a reopen sees it.
-        assert!(!lib.open().settings().keeps_history());
-        s.save(&id, &doc_with("third", "gamma")).unwrap();
-        s.keep_version(&id, "outside", true, true);
-        assert!(s.save_version_now(&id).is_err());
-        let name = s.versions(&id)[0].name.clone();
-        s.restore_version(&id, &name).unwrap();
-        // The ones kept before stay, until cleared.
-        assert_eq!(s.versions(&id).len(), 1);
-        assert_eq!(s.history_usage().0, 1);
-        s.clear_history().unwrap();
-        assert!(s.versions(&id).is_empty());
-        assert_eq!(s.history_usage(), (0, 0));
-        assert!(!lib.0.join(".quiet").join("history").fs_exists());
-        let mut v = s.settings();
-        v.set_keeps_history(true);
-        s.save_settings(&v).unwrap();
-        assert_eq!(s.settings().local_history, None);
+        s.save(&id, &doc_with("note", "second")).unwrap();
+        s.save(&id, &doc_with("note", "third")).unwrap();
+        let text = |s: &Store, v: &crate::versions::Version| s.version_text(&id, &v.name).unwrap();
+        let has = |s: &Store, body: &str| s.versions(&id).iter().any(|v| text(s, v).contains(body));
+        assert!(has(&s, "first"));
+        s.forget_loaded(&id);
+        assert!(has(&s, "third"), "left: what was written here last");
+        // Another device's text, read and saved over: kept.
+        crate::vfs::write(s.path(&id), docxml::serialize(&coloured("note", "from the other device"))).unwrap();
+        s.load_for_edit(&id, false).unwrap();
+        s.save(&id, &doc_with("note", "fourth")).unwrap();
+        assert!(has(&s, "from the other device"));
+        // 保存当前版本: the present is the newest version, and once only.
         s.save_version_now(&id).unwrap();
-        assert_eq!(s.versions(&id).len(), 1);
+        assert!(text(&s, &s.versions(&id)[0]).contains("fourth"));
+        assert!(!s.save_version_now(&id).unwrap());
+        // A name, a restore, a removal.
+        let first = s.versions(&id).into_iter().find(|v| text(&s, v).contains("first")).unwrap();
+        s.set_version_label(&id, &first.name, Some("初稿")).unwrap();
+        assert_eq!(s.versions(&id).into_iter().find(|v| v.name == first.name).unwrap().label.as_deref(), Some("初稿"));
+        assert!(s.restore_version(&id, &first.name).unwrap().plain_text().contains("first"));
+        let other = s.versions(&id).into_iter().find(|v| text(&s, v).contains("from the other device")).unwrap();
+        s.delete_version(&id, &other.name).unwrap();
+        assert!(!has(&s, "from the other device"));
+        // Nothing went to the old snapshots.
+        assert!(!lib.0.join(".quiet/history").fs_exists());
+    }
+
+    /// 删除版本 hides one version: the same contents as another page's version (two pages alike)
+    /// still read there, and reclaiming leaves them while that version is kept.
+    #[test]
+    fn a_deleted_version_leaves_the_same_contents_elsewhere() {
+        let lib = Lib::new("objects-shared");
+        let mut s = lib.open();
+        let a = s.create_from(&doc_with("same", "body")).unwrap();
+        let b = s.create_from_in(&doc_with("same", "body"), None).unwrap();
+        for id in [&a, &b] { s.save_version_now(id).unwrap(); s.load_for_edit(id, false).unwrap(); s.save(id, &doc_with("same", "changed")).unwrap(); s.save_version_now(id).unwrap(); }
+        let old = |s: &Store, id: &str| s.versions(id).into_iter().find(|v| s.version_text(id, &v.name).unwrap().contains("body"));
+        let (va, vb) = (old(&s, &a).unwrap(), old(&s, &b).unwrap());
+        assert_eq!(s.version_text(&a, &va.name).unwrap(), s.version_text(&b, &vb.name).unwrap());
+        s.delete_version(&a, &va.name).unwrap();
+        assert!(old(&s, &a).is_none());
+        assert!(s.version_text(&b, &vb.name).unwrap().contains("body"));
+        let d = device();
+        crate::objects::Objects::at(&lib.0, &lib.0.join(INTERNAL), &d.id, &d.label()).prune(20, u64::MAX).unwrap();
+        assert!(s.version_text(&b, &vb.name).unwrap().contains("body"), "kept by b's version");
+    }
+
+    /// The old snapshots come into the object store when it starts, named ones named; a page's
+    /// versions follow it through a rename; space beyond 保留份数 goes, the newest and named stay.
+    #[test]
+    fn old_snapshots_are_imported_and_space_is_reclaimed() {
+        let lib = Lib::new("objects-import");
+        let id = crate::objects::snapshots(|| {
+            let mut s = lib.open();
+            let id = s.create_from(&doc_with("note", "v0")).unwrap();
+            s.load_for_edit(&id, false).unwrap();
+            for (i, ms) in [(1, 1000u64), (2, 2000), (3, 3000)] {
+                crate::versions::snapshot(&s.history_base(), &id, "xml", &docxml::serialize(&doc_with("note", &format!("old{i}"))), ms, 20, true).unwrap();
+            }
+            let n = s.versions(&id)[1].name.clone();
+            s.set_version_label(&id, &n, Some("留着")).unwrap();
+            id
+        });
+        let mut s = lib.open();
+        let text = |s: &Store, v: &crate::versions::Version| s.version_text(&id, &v.name).unwrap();
+        // Until the folder's first write here, its old snapshots are read as they are.
+        assert!(s.versions(&id).iter().all(|v| super::object_commit(&v.name).is_none()));
+        s.create_from(&doc_with("other", "x")).unwrap();
+        let vs = s.versions(&id);
+        assert!(vs.iter().all(|v| super::object_commit(&v.name).is_some()), "all from the store: {:?}", vs.iter().map(|v| &v.name).collect::<Vec<_>>());
+        assert!(["old1", "old2", "old3"].iter().all(|b| vs.iter().any(|v| text(&s, v).contains(b))));
+        assert_eq!(vs.iter().filter(|v| v.label.as_deref() == Some("留着")).count(), 1);
+        // Opening again imports nothing twice.
+        drop(s);
+        let mut s = lib.open();
+        assert_eq!(s.versions(&id).len(), vs.len());
+        // Renamed: its versions come along.
+        s.load_for_edit(&id, false).unwrap();
+        s.save(&id, &doc_with("renamed", "v1")).unwrap();
+        assert!(s.versions(&id).iter().any(|v| text(&s, v).contains("old1")));
+        // 保留份数 1: only the newest contents and the named stay readable.
+        let d = device();
+        let o = crate::objects::Objects::at(&lib.0, &lib.0.join(INTERNAL), &d.id, &d.label());
+        o.commit_pending(&|_| String::new(), crate::time::now_ms()).unwrap();
+        assert!(o.prune(1, u64::MAX).unwrap() > 0);
+        let left: Vec<String> = s.versions(&id).iter().map(|v| text(&s, v)).collect();
+        assert!(left.iter().any(|t| t.contains("old2")), "named: {left:?}");
+        assert!(!left.iter().any(|t| t.contains("old1") || t.contains("old3")), "{left:?}");
     }
 
     #[test]
@@ -5135,51 +5373,54 @@ mod tests {
 
     #[test]
     fn saves_keep_previous_versions_and_follow_the_trash() {
-        let lib = Lib::new("versions");
-        let mut s = lib.open();
-        let id = s.create_from(&doc_with("first", "alpha")).unwrap();
-        s.load_for_edit(&id, false).unwrap();
-        s.save(&id, &doc_with("second", "beta")).unwrap();
-        assert_eq!(s.versions(&id).len(), 1);
-        // Snapshots stay in `.quiet/`: never a folder in the sidebar or the Finder,
-        // and still found after the retitle renamed the file.
-        assert!(lib.0.join(".quiet").join("history").join(&id).fs_is_dir());
-        assert_eq!(s.list().iter().map(|e| e.id.clone()).collect::<Vec<_>>(), std::slice::from_ref(&id));
-        let name = s.versions(&id)[0].name.clone();
-        assert_eq!(s.version_text(&id, &name).unwrap(), docxml::serialize(&doc_with("first", "alpha")));
-        // Saving identical content again must not create another file.
-        s.save(&id, &doc_with("second", "beta")).unwrap();
-        assert_eq!(s.versions(&id).len(), 1);
-        // The diff compares the reader's text, not the XML tags.
-        let d = s.version_diff(&id, &name, None).unwrap();
-        assert!(d.iter().any(|l| l.text == "alpha" && l.kind == crate::diff::Kind::Removed));
-        assert!(d.iter().any(|l| l.text == "beta" && l.kind == crate::diff::Kind::Added));
-        // Two snapshots compare directly, always in time order: the older
-        // text is removed, the newer one added, whichever was picked first.
-        s.save_version_now(&id).unwrap();
-        let v = s.versions(&id);
-        assert_eq!(v.len(), 2);
-        // The same text again reports "nothing written" instead of piling up.
-        assert!(!s.save_version_now(&id).unwrap());
-        assert_eq!(s.versions(&id).len(), 2);
-        let d = s.version_diff(&id, &v[0].name, Some(&v[1].name)).unwrap();
-        assert!(d.iter().any(|l| l.text == "alpha" && l.kind == crate::diff::Kind::Removed));
-        assert!(d.iter().any(|l| l.text == "beta" && l.kind == crate::diff::Kind::Added));
-        let d = s.version_diff(&id, &v[1].name, Some(&v[0].name)).unwrap();
-        assert!(d.iter().any(|l| l.text == "alpha" && l.kind == crate::diff::Kind::Removed));
-        assert!(d.iter().any(|l| l.text == "beta" && l.kind == crate::diff::Kind::Added));
-        // Restoring first leaves a snapshot of the present.
-        let restored = s.restore_version(&id, &name).unwrap();
-        assert_eq!(restored.title.text, "first");
-        s.save(&id, &restored).unwrap();
-        assert!(s.versions(&id).len() >= 2);
-        s.delete(&id, None).unwrap();
-        assert!(s.versions(&id).is_empty());
-        assert!(lib.0.join(".quiet").join("history-trash").join(&id).fs_is_dir());
-        s.restore(&id).unwrap();
-        assert!(!s.versions(&id).is_empty());
-        s.delete(&id, None).unwrap();
-        s.purge(&id).unwrap();
+        // The old per-page snapshots (`.quiet/history/`), as a library without the object store keeps them.
+        crate::objects::snapshots(|| {
+            let lib = Lib::new("versions");
+            let mut s = lib.open();
+            let id = s.create_from(&doc_with("first", "alpha")).unwrap();
+            s.load_for_edit(&id, false).unwrap();
+            s.save(&id, &doc_with("second", "beta")).unwrap();
+            assert_eq!(s.versions(&id).len(), 1);
+            // Snapshots stay in `.quiet/`: never a folder in the sidebar or the Finder,
+            // and still found after the retitle renamed the file.
+            assert!(lib.0.join(".quiet").join("history").join(&id).fs_is_dir());
+            assert_eq!(s.list().iter().map(|e| e.id.clone()).collect::<Vec<_>>(), std::slice::from_ref(&id));
+            let name = s.versions(&id)[0].name.clone();
+            assert_eq!(s.version_text(&id, &name).unwrap(), docxml::serialize(&doc_with("first", "alpha")));
+            // Saving identical content again must not create another file.
+            s.save(&id, &doc_with("second", "beta")).unwrap();
+            assert_eq!(s.versions(&id).len(), 1);
+            // The diff compares the reader's text, not the XML tags.
+            let d = s.version_diff(&id, &name, None).unwrap();
+            assert!(d.iter().any(|l| l.text == "alpha" && l.kind == crate::diff::Kind::Removed));
+            assert!(d.iter().any(|l| l.text == "beta" && l.kind == crate::diff::Kind::Added));
+            // Two snapshots compare directly, always in time order: the older
+            // text is removed, the newer one added, whichever was picked first.
+            s.save_version_now(&id).unwrap();
+            let v = s.versions(&id);
+            assert_eq!(v.len(), 2);
+            // The same text again reports "nothing written" instead of piling up.
+            assert!(!s.save_version_now(&id).unwrap());
+            assert_eq!(s.versions(&id).len(), 2);
+            let d = s.version_diff(&id, &v[0].name, Some(&v[1].name)).unwrap();
+            assert!(d.iter().any(|l| l.text == "alpha" && l.kind == crate::diff::Kind::Removed));
+            assert!(d.iter().any(|l| l.text == "beta" && l.kind == crate::diff::Kind::Added));
+            let d = s.version_diff(&id, &v[1].name, Some(&v[0].name)).unwrap();
+            assert!(d.iter().any(|l| l.text == "alpha" && l.kind == crate::diff::Kind::Removed));
+            assert!(d.iter().any(|l| l.text == "beta" && l.kind == crate::diff::Kind::Added));
+            // Restoring first leaves a snapshot of the present.
+            let restored = s.restore_version(&id, &name).unwrap();
+            assert_eq!(restored.title.text, "first");
+            s.save(&id, &restored).unwrap();
+            assert!(s.versions(&id).len() >= 2);
+            s.delete(&id, None).unwrap();
+            assert!(s.versions(&id).is_empty());
+            assert!(lib.0.join(".quiet").join("history-trash").join(&id).fs_is_dir());
+            s.restore(&id).unwrap();
+            assert!(!s.versions(&id).is_empty());
+            s.delete(&id, None).unwrap();
+            s.purge(&id).unwrap();
+        })
     }
 
     /// #237: the older layout (everything at the root) is read the same way,
@@ -6524,7 +6765,14 @@ mod tests {
     }
 
     /// #488: every text a page had on disk that something other than the user's editing replaced.
-    fn kept(s: &Store, id: &str) -> Vec<String> { s.versions(id).iter().map(|v| s.version_text(id, &v.name).unwrap()).collect() }
+    /// The texts kept of what replaced them: the versions, not the newest when it is the file as it is
+    /// (the object store's history has the present too; the old snapshots never did).
+    fn kept(s: &Store, id: &str) -> Vec<String> {
+        let vs = s.versions(id);
+        let mut v: Vec<String> = vs.iter().map(|v| s.version_text(id, &v.name).unwrap()).collect();
+        if vs.first().is_some_and(|f| super::object_commit(&f.name).is_some()) && v.first().is_some_and(|t| crate::vfs::read_to_string(s.path(id)).is_ok_and(|now| &now == t)) { v.remove(0); }
+        v
+    }
 
     fn coloured(title: &str, body: &str) -> Document {
         docxml::parse(&format!("<title>{title}</title>\n<p><span text-color=\"red\" background-color=\"yellow\">{body}</span></p>\n")).unwrap()
@@ -6534,24 +6782,27 @@ mod tests {
     /// back): what it showed, the text it replaces, is a version.
     #[test]
     fn an_external_revision_keeps_what_it_replaces() {
-        let lib = Lib::new("external-kept");
-        let mut s = lib.open();
-        let id = s.create_from(&doc_with("note", "plain")).unwrap();
-        let older = crate::vfs::read_to_string(s.path(&id)).unwrap();
-        s.load_for_edit(&id, false).unwrap();
-        s.save(&id, &coloured("note", "red words")).unwrap();
-        let ours = crate::vfs::read_to_string(s.path(&id)).unwrap();
-        crate::vfs::write(s.path(&id), &older).unwrap();
-        assert_eq!(s.refresh_external(&id).unwrap().unwrap().plain_text(), doc_with("note", "plain").plain_text());
-        assert!(kept(&s, &id).contains(&ours), "{:?}", kept(&s, &id));
-        // An empty file is a writer between truncating and writing, never taken in.
-        crate::vfs::write(s.path(&id), "").unwrap();
-        assert!(s.refresh_external(&id).is_err());
-        // Another program saving as it is typed in: what it wrote is taken in, a version every five minutes.
-        let n = kept(&s, &id).len();
-        crate::vfs::write(s.path(&id), &ours).unwrap();
-        assert!(s.refresh_external(&id).unwrap().is_some());
-        assert_eq!(kept(&s, &id).len(), n);
+        // The old per-page snapshots' interval (`.quiet/history/`); the object store's: `the_object_store_keeps_what_was_read_and_left`.
+        crate::objects::snapshots(|| {
+            let lib = Lib::new("external-kept");
+            let mut s = lib.open();
+            let id = s.create_from(&doc_with("note", "plain")).unwrap();
+            let older = crate::vfs::read_to_string(s.path(&id)).unwrap();
+            s.load_for_edit(&id, false).unwrap();
+            s.save(&id, &coloured("note", "red words")).unwrap();
+            let ours = crate::vfs::read_to_string(s.path(&id)).unwrap();
+            crate::vfs::write(s.path(&id), &older).unwrap();
+            assert_eq!(s.refresh_external(&id).unwrap().unwrap().plain_text(), doc_with("note", "plain").plain_text());
+            assert!(kept(&s, &id).contains(&ours), "{:?}", kept(&s, &id));
+            // An empty file is a writer between truncating and writing, never taken in.
+            crate::vfs::write(s.path(&id), "").unwrap();
+            assert!(s.refresh_external(&id).is_err());
+            // Another program saving as it is typed in: what it wrote is taken in, a version every five minutes.
+            let n = kept(&s, &id).len();
+            crate::vfs::write(s.path(&id), &ours).unwrap();
+            assert!(s.refresh_external(&id).unwrap().is_some());
+            assert_eq!(kept(&s, &id).len(), n);
+        })
     }
 
     /// #488: the interval between versions spaces this library's own saves only. Another
@@ -6559,28 +6810,31 @@ mod tests {
     /// what that device wrote, and leaving it keeps what was written here last.
     #[test]
     fn a_text_read_is_kept_whatever_the_interval() {
-        let lib = Lib::new("read-kept");
-        let mut s = lib.open();
-        let id = s.create_from(&doc_with("note", "first")).unwrap();
-        s.load_for_edit(&id, false).unwrap();
-        s.save(&id, &doc_with("note", "second")).unwrap();
-        // Saves in one sitting: the interval holds (one version, of the text first read).
-        s.save(&id, &doc_with("note", "third")).unwrap();
-        assert_eq!(kept(&s, &id).len(), 1);
-        let third = crate::vfs::read_to_string(s.path(&id)).unwrap();
-        s.forget_loaded(&id);
-        assert_eq!(kept(&s, &id)[0], third);
-        let theirs = docxml::serialize(&coloured("note", "from the other device"));
-        crate::vfs::write(s.path(&id), &theirs).unwrap();
-        s.load_for_edit(&id, false).unwrap();
-        s.save(&id, &doc_with("note", "fourth")).unwrap();
-        assert_eq!(kept(&s, &id)[0], theirs);
-        // Leaving keeps what was written here last; leaving a page only read adds nothing.
-        let n = kept(&s, &id).len();
-        s.forget_loaded(&id);
-        s.load_for_edit(&id, false).unwrap();
-        s.forget_loaded(&id);
-        assert_eq!(kept(&s, &id).len(), n + 1);
+        // The old per-page snapshots' interval (`.quiet/history/`); the object store's: `the_object_store_keeps_what_was_read_and_left`.
+        crate::objects::snapshots(|| {
+            let lib = Lib::new("read-kept");
+            let mut s = lib.open();
+            let id = s.create_from(&doc_with("note", "first")).unwrap();
+            s.load_for_edit(&id, false).unwrap();
+            s.save(&id, &doc_with("note", "second")).unwrap();
+            // Saves in one sitting: the interval holds (one version, of the text first read).
+            s.save(&id, &doc_with("note", "third")).unwrap();
+            assert_eq!(kept(&s, &id).len(), 1);
+            let third = crate::vfs::read_to_string(s.path(&id)).unwrap();
+            s.forget_loaded(&id);
+            assert_eq!(kept(&s, &id)[0], third);
+            let theirs = docxml::serialize(&coloured("note", "from the other device"));
+            crate::vfs::write(s.path(&id), &theirs).unwrap();
+            s.load_for_edit(&id, false).unwrap();
+            s.save(&id, &doc_with("note", "fourth")).unwrap();
+            assert_eq!(kept(&s, &id)[0], theirs);
+            // Leaving keeps what was written here last; leaving a page only read adds nothing.
+            let n = kept(&s, &id).len();
+            s.forget_loaded(&id);
+            s.load_for_edit(&id, false).unwrap();
+            s.forget_loaded(&id);
+            assert_eq!(kept(&s, &id).len(), n + 1);
+        })
     }
 
     /// #488: writes that are not the user's editing of the page keep what they replace: a
@@ -9666,26 +9920,29 @@ mod tests {
     #[cfg(not(target_family = "wasm"))]
     #[test]
     fn a_table_unchanged_since_its_version_is_not_read_again() {
-        let lib = Lib::new("table-kept");
-        let mut s = lib.open();
-        let t = s.create_table_in("书单", &crate::table::Base::blank(0), None).unwrap();
-        let names = |s: &Store| s.versions(&t).into_iter().map(|v| v.name).collect::<Vec<_>>();
-        assert!(s.snapshot_table(&t, true).unwrap());
-        assert!(!s.snapshot_table(&t, true).unwrap());
-        assert!(s.tables_kept.borrow().contains_key(&t));
-        // Written: compared again and kept as a new version.
-        let path = s.path(&t);
-        let mut bytes = crate::vfs::read(&path).unwrap();
-        bytes.extend_from_slice(b"changed");
-        crate::vfs::write(&path, &bytes).unwrap();
-        assert!(s.snapshot_table(&t, true).unwrap());
-        assert_eq!(names(&s).len(), 2);
-        assert!(!s.snapshot_table(&t, true).unwrap());
-        // Its newest version removed: the file is kept again.
-        let newest = names(&s)[0].clone();
-        crate::versions::remove(&s.history_base(), &t, &newest, false).unwrap();
-        assert!(s.snapshot_table(&t, true).unwrap());
-        assert_eq!(names(&s).len(), 2);
+        // The old per-page snapshots (`.quiet/history/`), as a library without the object store keeps them.
+        crate::objects::snapshots(|| {
+            let lib = Lib::new("table-kept");
+            let mut s = lib.open();
+            let t = s.create_table_in("书单", &crate::table::Base::blank(0), None).unwrap();
+            let names = |s: &Store| s.versions(&t).into_iter().map(|v| v.name).collect::<Vec<_>>();
+            assert!(s.snapshot_table(&t, true).unwrap());
+            assert!(!s.snapshot_table(&t, true).unwrap());
+            assert!(s.tables_kept.borrow().contains_key(&t));
+            // Written: compared again and kept as a new version.
+            let path = s.path(&t);
+            let mut bytes = crate::vfs::read(&path).unwrap();
+            bytes.extend_from_slice(b"changed");
+            crate::vfs::write(&path, &bytes).unwrap();
+            assert!(s.snapshot_table(&t, true).unwrap());
+            assert_eq!(names(&s).len(), 2);
+            assert!(!s.snapshot_table(&t, true).unwrap());
+            // Its newest version removed: the file is kept again.
+            let newest = names(&s)[0].clone();
+            crate::versions::remove(&s.history_base(), &t, &newest, false).unwrap();
+            assert!(s.snapshot_table(&t, true).unwrap());
+            assert_eq!(names(&s).len(), 2);
+        })
     }
 
     /// A 数据表 with 笔记 columns lives in a folder of its name with its notes

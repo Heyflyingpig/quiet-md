@@ -232,9 +232,10 @@ pub fn flush(dir: &Path) {
     }
     // The folder's own history (`objects`): what was written, as files now, by whom the notes say.
     let paths = |ops: &[Op2]| -> Vec<String> { ops.iter().flat_map(|o| match o { Op2::Write(p) | Op2::Remove(p) => vec![p.clone()], Op2::Rename(a, b) => vec![a.clone(), b.clone()] }).collect() };
-    let mine = paths(&ops.into_iter().map(|(o, _)| o).collect::<Vec<_>>());
+    let ops: Vec<Op2> = ops.into_iter().map(|(o, _)| o).collect();
+    let moves: Vec<(String, String)> = ops.iter().filter_map(|o| match o { Op2::Rename(a, b) => Some((a.clone(), b.clone())), _ => None }).collect();
     let theirs = paths(&synced.iter().filter_map(|o| relative(dir, o)).collect::<Vec<_>>());
-    crate::objects::flushed(dir, &mine, &theirs, actor.kind, &|ps| trailer(&notes(&library), ps));
+    crate::objects::flushed(dir, &paths(&ops), &moves, &theirs, actor.kind, &|ps| trailer(&notes(&library), ps));
 }
 #[cfg(target_family = "wasm")]
 pub fn flush(_dir: &Path) {}
