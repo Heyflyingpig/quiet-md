@@ -51,9 +51,11 @@ pub struct Meta {
     /// Last time the document was opened, for 最近访问 (this computer only).
     #[serde(default)]
     pub opened: u64,
-    /// 页宽设置, remembered per document.
-    #[serde(default, skip_serializing_if = "PageWidth::is_standard")]
-    pub width: PageWidth,
+    /// 页宽设置, remembered per document; `None` follows 设置 › 外观 › 默认页宽.
+    /// Written as before (`"wide"`), and `"standard"` once chosen, so older
+    /// versions read it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<PageWidth>,
     /// Catalogue visibility is remembered independently of document headings.
     #[serde(default = "catalogue_closed_default")]
     pub catalogue_closed: bool,
@@ -182,7 +184,7 @@ impl Default for Meta {
     fn default() -> Self {
         Self {
             folder: None, top_order: None, created: 0, modified: 0, pinned: false, pin_order: None, pinned_at: 0, opened: 0,
-            width: PageWidth::default(), catalogue_closed: true,
+            width: None, catalogue_closed: true,
             parent: None, order: 0, starred: 0, reading: false,
             info: InfoRow::default(), refs_hidden: false, kept: false, table_widths: vec![], table_nowrap: vec![], table_merges: vec![], folds: vec![], wraps: vec![], code_captions: vec![],
             markdown: false, path: None, name: None, rel: String::new(), kind: DocKind::Doc,
@@ -239,10 +241,6 @@ pub enum PageWidth {
 }
 
 impl PageWidth {
-    fn is_standard(&self) -> bool {
-        *self == PageWidth::Standard
-    }
-
     /// Max width of the content column; `None` fills the page.
     pub fn max(self) -> Option<f32> {
         match self {
@@ -720,8 +718,8 @@ struct Attached {
     order: u64,
     #[serde(default, rename = "root_order", skip_serializing_if = "Option::is_none")]
     top_order: Option<u64>,
-    #[serde(default, skip_serializing_if = "PageWidth::is_standard")]
-    width: PageWidth,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    width: Option<PageWidth>,
     #[serde(default = "catalogue_closed_default", skip_serializing_if = "Clone::clone")]
     catalogue_closed: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -4544,7 +4542,7 @@ impl Store {
     pub fn set_width(&mut self, id: &str, width: PageWidth) -> Result<()> {
         let _lock = self.begin_write()?;
         if let Some(m) = self.index.get_mut(id) {
-            m.width = width;
+            m.width = Some(width);
         }
         self.save_index()
     }
@@ -6601,7 +6599,7 @@ mod tests {
         assert_eq!(meta::cached(&lib.0, "aaaa", &first, &mut vec![]).get(&x, "pinned"), Some(&serde_json::Value::Bool(true)));
         a.set_width(&x, PageWidth::Wide).unwrap();
         let m = a.list().into_iter().find(|e| e.id == x).unwrap().meta;
-        assert!(m.pinned && m.width == PageWidth::Wide);
+        assert!(m.pinned && m.width == Some(PageWidth::Wide));
         // Its own write keeps the view current, and a later one by another device still shows.
         meta::commit(&lib.0, &dev("bbbb"), &Default::default(), vec![(x.clone(), "pinned".into(), false.into())], &mut vec![]).unwrap();
         a.set_width(&x, PageWidth::Standard).unwrap();
@@ -6675,7 +6673,7 @@ mod tests {
         assert_eq!(loads(), n, "nothing changed: nothing read again");
         // This device's own writes keep memory and the disk together.
         a.set_width(&x, PageWidth::Wide).unwrap();
-        assert!(a.list().into_iter().find(|e| e.id == x).unwrap().meta.width == PageWidth::Wide);
+        assert!(a.list().into_iter().find(|e| e.id == x).unwrap().meta.width == Some(PageWidth::Wide));
         assert_eq!(loads(), n, "its own write: nothing read again");
         // Another device writes: the next look reads again, and only that once.
         other_pins(&lib, "bbbb", &x, true);
@@ -6890,7 +6888,7 @@ mod tests {
         assert_eq!(merged.get(&x, "pinned"), Some(&serde_json::Value::Bool(false)));
         assert!(merged.get(&x, "width").is_some());
         let m = a.list().into_iter().find(|e| e.id == x).unwrap().meta;
-        assert!(!m.pinned && m.width == PageWidth::Wide);
+        assert!(!m.pinned && m.width == Some(PageWidth::Wide));
         // And a change by this device afterwards still goes on top of it.
         a.set_pinned(&x, true).unwrap();
         assert_eq!(meta::load(&lib.0, "aaaa", &mut vec![]).get(&x, "pinned"), Some(&serde_json::Value::Bool(true)));
@@ -7009,7 +7007,7 @@ mod tests {
         assert!(!file("eeee").fs_exists() && file("dddd").fs_exists());
         assert!(!a.devices().iter().any(|d| d.device.id == "eeee"));
         let m = a.list().into_iter().find(|e| e.id == x).unwrap().meta;
-        assert!(m.pinned && m.width == PageWidth::Wide);
+        assert!(m.pinned && m.width == Some(PageWidth::Wide));
     }
 
     #[test]
@@ -7051,7 +7049,7 @@ mod tests {
         assert!(meta::dir(&lib.0).join(device().id).fs_is_dir() && lib.0.join(".quiet/index.json.v4").fs_is_file() && !lib.0.join(".quiet/index.json").fs_exists());
         let list = s.list();
         let by = |id: &str| list.iter().find(|e| e.id == id).unwrap().meta.clone();
-        assert!(by(&a).pinned && by(&b).width == PageWidth::Wide && by(&b).parent.as_deref() == Some(f.as_str()));
+        assert!(by(&a).pinned && by(&b).width == Some(PageWidth::Wide) && by(&b).parent.as_deref() == Some(f.as_str()));
         assert_eq!(s.settings().history_limit(), 7);
         assert_eq!(s.scroll_top(&a), Some((3, 12.5)));
         assert_eq!(Store::look_at(&lib.0).theme.as_deref(), Some("墨"));
@@ -7759,7 +7757,7 @@ mod tests {
         b.set_width(&x, PageWidth::Wide).unwrap();
         let mut c = Store::open_as(lib.0.clone(), &library_key(&lib.0), dev("cccc")).unwrap();
         let m = c.list().into_iter().find(|e| e.id == x).unwrap().meta;
-        assert!(m.pinned && m.width == PageWidth::Wide);
+        assert!(m.pinned && m.width == Some(PageWidth::Wide));
         // One field: the later write wins, and the earlier device's file drops it on its next write.
         b.set_pinned(&x, false).unwrap();
         assert!(!c.list().into_iter().find(|e| e.id == x).unwrap().meta.pinned);
@@ -7772,7 +7770,7 @@ mod tests {
         a.set_pinned(&y, true).unwrap();
         b.set_width(&y, PageWidth::Wide).unwrap();
         let m = c.list().into_iter().find(|e| e.id == y).unwrap().meta;
-        assert!(m.pinned && m.width == PageWidth::Wide);
+        assert!(m.pinned && m.width == Some(PageWidth::Wide));
         // The top-level folder's own settings, each field on its own.
         let mut st = a.settings();
         st.set_history_limit(9);
@@ -8407,7 +8405,7 @@ mod tests {
         let list = c.list();
         assert_eq!(list.len(), 2);
         assert!(list.iter().find(|e| e.id == one).unwrap().meta.pinned, "b kept a's entry");
-        assert!(list.iter().find(|e| e.id == two).unwrap().meta.width == PageWidth::Wide, "a kept b's entry");
+        assert!(list.iter().find(|e| e.id == two).unwrap().meta.width == Some(PageWidth::Wide), "a kept b's entry");
     }
 
     #[test]
@@ -10616,7 +10614,7 @@ mod tests {
         let list = s.list();
         let inside = |p: &str| list.iter().filter(|e| e.meta.parent.as_deref() == Some(p)).count();
         assert_eq!((inside(&copy), inside(&f)), (5, 5));
-        assert!(list.iter().any(|e| e.meta.parent.as_deref() == Some(&copy) && e.title == "甲" && e.meta.width == PageWidth::Wide));
+        assert!(list.iter().any(|e| e.meta.parent.as_deref() == Some(&copy) && e.title == "甲" && e.meta.width == Some(PageWidth::Wide)));
         assert_eq!(s.index[&copy].parent, None, "beside the original");
         // 撤销: one step, the copy goes; the original stays.
         s.apply_file_history(&changes, false).unwrap();

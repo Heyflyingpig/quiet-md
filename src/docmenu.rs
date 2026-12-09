@@ -94,12 +94,12 @@ impl Workspace {
     pub fn set_page_width(&mut self, width: PageWidth, cx: &mut Context<Self>) {
         let Some(id) = self.current.clone() else { return };
         if let Some(e) = self.entries.edit().iter_mut().find(|e| e.id == id) {
-            e.meta.width = width;
+            e.meta.width = Some(width);
         }
         let _ = self.store.set_width(&id, width);
         if let Some(ed) = &self.editor {
             ed.update(cx, |e, cx| {
-                e.page_width = width;
+                e.page_width = Some(width);
                 cx.notify();
             });
         }
@@ -280,7 +280,7 @@ impl Workspace {
         let Some(id) = self.current.clone() else { return vec![] };
         let entry = self.entries.iter().find(|e| e.id == id);
         let pinned = entry.is_some_and(|e| e.meta.pinned);
-        let width = entry.map(|e| e.meta.width).unwrap_or_default();
+        let width = entry.and_then(|e| e.meta.width).unwrap_or_else(crate::settings::page_width);
         let refs_shown = !entry.is_some_and(|e| e.meta.refs_hidden);
         // which list the 「…」 shows (`items`)
         let page = self.editor.as_ref().map_or(Page::Doc, |e| { let e = e.read(cx); if e.table_file { Page::Table } else if e.board_file { Page::BoardFile } else if e.board_open() { Page::Board } else { Page::Doc } });
@@ -576,7 +576,7 @@ impl Workspace {
         crate::settings::phone_sheet("doc-sheet", title, false, body, |w, _, cx| w.close_doc_menu(cx), window, cx)
     }
 
-    /// 为当前窗口选择合适页宽: 默认 / 较宽 / 全宽 cards. The panel takes its width from its
+    /// 为当前窗口选择合适页宽: 标准 / 较宽 / 全宽 cards (标准, not 默认: 设置 › 默认页宽 may be another). The panel takes its width from its
     /// contents (the caption, or three equal cards each as wide as the longest label) so no
     /// language wraps or runs into a card's edge; the cards share it equally.
     fn width_panel(&self, current: PageWidth, cx: &mut Context<Self>) -> Popover {
@@ -658,7 +658,7 @@ impl Workspace {
                     .grid()
                     .grid_cols_min_content(3)
                     .gap(px(12.))
-                    .child(card("pw-standard", crate::settings::text("默认"), PageWidth::Standard, 20.))
+                    .child(card("pw-standard", crate::settings::text("标准"), PageWidth::Standard, 20.))
                     .child(card("pw-wide", crate::settings::text("较宽"), PageWidth::Wide, 28.))
                     .child(card("pw-full", crate::settings::text("全宽"), PageWidth::Full, 38.)),
             )

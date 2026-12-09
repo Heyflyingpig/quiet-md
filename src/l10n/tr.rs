@@ -306,6 +306,8 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("默认", "Varsayılan"),
     ("较宽", "Geniş"),
     ("全宽", "Tam genişlik"),
+    ("默认页宽", "Varsayılan sayfa genişliği"),
+    ("文档的正文宽度。在单篇文档的「…」菜单里选过页宽的，按它自己的。", "Not metninin genişliği. ··· menüsünden kendi genişliği seçilen not onu korur."),
     ("几秒前", "birkaç saniye önce"),
     ("今天", "Bugün"),
     ("昨天", "Dün"),

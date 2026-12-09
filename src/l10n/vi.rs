@@ -514,6 +514,8 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("默认", "Mặc định"),
     ("较宽", "Rộng hơn"),
     ("全宽", "Toàn chiều rộng"),
+    ("默认页宽", "Độ rộng trang mặc định"),
+    ("文档的正文宽度。在单篇文档的「…」菜单里选过页宽的，按它自己的。", "Độ rộng phần nội dung của ghi chú. Ghi chú đã chọn độ rộng riêng trong menu ··· sẽ giữ nguyên."),
     ("几秒前", "vài giây trước"),
     ("前天", "hôm kia"),
     ("天", "ngày"),

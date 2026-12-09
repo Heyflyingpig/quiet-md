@@ -25,6 +25,7 @@ static TYPEWRITER: AtomicBool = AtomicBool::new(false);
 static DOC_INFO: AtomicBool = AtomicBool::new(true);
 static PARAGRAPH_FOCUS: AtomicBool = AtomicBool::new(false);
 static TITLE_MODE: AtomicU8 = AtomicU8::new(0);
+static PAGE_WIDTH: AtomicU8 = AtomicU8::new(0);
 static PREFS: RwLock<Option<Preferences>> = RwLock::new(None);
 
 /// The active document theme draws blocks the 飞书 way (else Craft's).
@@ -58,6 +59,9 @@ pub fn typewriter() -> bool { TYPEWRITER.load(Ordering::Relaxed) }
 /// 外观 › 标题 (#558): 0 the theme's size, 1 small, 2 hidden (`Preferences::title_size`).
 pub fn title_mode() -> u8 { TITLE_MODE.load(Ordering::Relaxed) }
 fn title_mode_of(pref: &str) -> u8 { match pref { "small" => 1, "hidden" => 2, _ => 0 } }
+/// 外观 › 默认页宽 (#585, #604): the width of a document that hasn't picked its own in 「…」.
+pub fn page_width() -> crate::store::PageWidth { [crate::store::PageWidth::Standard, crate::store::PageWidth::Wide, crate::store::PageWidth::Full][PAGE_WIDTH.load(Ordering::Relaxed) as usize % 3] }
+fn page_width_of(pref: &str) -> u8 { match pref { "wide" => 1, "full" => 2, _ => 0 } }
 /// 外观 › 文档信息: the row under a title with when it was made and last changed (`editor/reading.rs`).
 pub fn doc_info() -> bool { DOC_INFO.load(Ordering::Relaxed) }
 /// 段落聚焦 is on (typewriter.rs).
@@ -187,6 +191,9 @@ pub struct Preferences {
     /// "hidden" (drawn only while the caret is in it or it is empty); empty is the theme's size.
     #[serde(default)]
     pub title_size: String,
+    /// 外观 › 默认页宽: "wide" or "full"; empty is 标准. A document's own width wins.
+    #[serde(default)]
+    pub page_width: String,
     /// When 稍后 put off moving the library to real folders (Unix seconds; 0 never).
     pub migrate_later: u64,
     /// 查找 › `.*`: the find box takes regular expressions.
@@ -283,7 +290,7 @@ fn system_lang() -> Lang {
 impl Default for Preferences {
     fn default() -> Self {
         let lang = system_lang();
-        Preferences { theme: String::new(), feishu: true, english: lang != Lang::Zh, language: lang.code().into(), remote_images: true, quick_hotkey: true, auto_update: true, usage_stats: None, appearance: String::new(), seen_version: String::new(), motion: String::new(), new_default: String::new(), last_new: String::new(), search_engine: String::new(), start_folder: false, browser: String::new(), opaque_window: false, hide_outline: false, outline_right: false, comment_author: String::new(), sidebar_closed: false, local_sidebar_closed: false, ui_font: String::new(), ui_family: String::new(), doc_family: String::new(), code_family: String::new(), doc_size: String::new(), title_size: String::new(), migrate_later: 0, find_regex: false, backspace_to_title: true, cjk_spacing: false, font_favorites: vec![], recent_doc_fonts: vec![], recent_ui_fonts: vec![], recent_code_fonts: vec![], quick_note_folder: String::new(), quick_note_path: String::new(), quick_note_name: String::new(), quick_note_drop_empty: false, sync_proxy: String::new(), typewriter: false, paragraph_focus: false, vim: false, vim_ime: true, spell_check: true, grammar_check: false, spell_lang: String::new(), doc_info: true }
+        Preferences { theme: String::new(), feishu: true, english: lang != Lang::Zh, language: lang.code().into(), remote_images: true, quick_hotkey: true, auto_update: true, usage_stats: None, appearance: String::new(), seen_version: String::new(), motion: String::new(), new_default: String::new(), last_new: String::new(), search_engine: String::new(), start_folder: false, browser: String::new(), opaque_window: false, hide_outline: false, outline_right: false, comment_author: String::new(), sidebar_closed: false, local_sidebar_closed: false, ui_font: String::new(), ui_family: String::new(), doc_family: String::new(), code_family: String::new(), doc_size: String::new(), title_size: String::new(), page_width: String::new(), migrate_later: 0, find_regex: false, backspace_to_title: true, cjk_spacing: false, font_favorites: vec![], recent_doc_fonts: vec![], recent_ui_fonts: vec![], recent_code_fonts: vec![], quick_note_folder: String::new(), quick_note_path: String::new(), quick_note_name: String::new(), quick_note_drop_empty: false, sync_proxy: String::new(), typewriter: false, paragraph_focus: false, vim: false, vim_ime: true, spell_check: true, grammar_check: false, spell_lang: String::new(), doc_info: true }
     }
 }
 
@@ -367,6 +374,7 @@ fn apply(p: Preferences) {
     DOC_INFO.store(p.doc_info, Ordering::Relaxed);
     PARAGRAPH_FOCUS.store(p.paragraph_focus, Ordering::Relaxed);
     TITLE_MODE.store(title_mode_of(&p.title_size), Ordering::Relaxed);
+    PAGE_WIDTH.store(page_width_of(&p.page_width), Ordering::Relaxed);
     VIM.store(p.vim, Ordering::Relaxed);
     VIM_IME.store(p.vim_ime, Ordering::Relaxed);
     SPELL_CHECK.store(p.spell_check, Ordering::Relaxed);
@@ -1614,7 +1622,7 @@ impl Workspace {
         if (p.vim, p.vim_ime) != (old.vim, old.vim_ime) && let Some(ed) = &self.editor { ed.update(cx, |e, cx| e.vim_pref_changed(cx)); }
         let spelling_changed = (p.spell_check, p.grammar_check, &p.spell_lang) != (old.spell_check, old.grammar_check, &old.spell_lang);
         if spelling_changed { crate::spelling::bump(); }
-        if p.theme_id() != old.theme_id() || p.lang() != old.lang() || p.doc_family != old.doc_family || p.doc_size != old.doc_size || p.title_size != old.title_size || p.code_family != old.code_family || p.ui_family != old.ui_family || spelling_changed || sync_dark(cx) {
+        if p.theme_id() != old.theme_id() || p.lang() != old.lang() || p.doc_family != old.doc_family || p.doc_size != old.doc_size || p.title_size != old.title_size || p.page_width != old.page_width || p.code_family != old.code_family || p.ui_family != old.ui_family || spelling_changed || sync_dark(cx) {
             refresh_all(self, cx);
         }
         cx.notify();
@@ -2054,6 +2062,12 @@ impl Workspace {
                                 .child(button("doc-size-minus", "−").on_click(cx.listener(step(-1.))))
                                 .child(div().w(px(56.)).flex().items_center().justify_center().text_size(px(theme::ui_font())).text_color(Theme::text()).child(format!("{pt} pt")))
                                 .child(button("doc-size-plus", "+").on_click(cx.listener(step(1.))))))
+                    }).into_any_element(),
+                    // 默认页宽 (#585, #604): what a document takes until its 「…」 › 页宽 picks one.
+                    row(tr("默认页宽", "Default page width"), desc(tr("文档的正文宽度。在单篇文档的「…」菜单里选过页宽的，按它自己的。", "How wide a note's text runs. A note given its own width in its ··· menu keeps it.")), {
+                        let sel = page_width_of(&prefs().page_width) as usize;
+                        segmented("page-width", &[tr("标准", "Standard"), tr("较宽", "Wide"), tr("全宽", "Full width")], sel,
+                            |w, i, cx| w.set_pref(|p| p.page_width = ["", "wide", "full"][i].into(), cx), cx)
                     }).into_any_element(),
                     // 标题 (#558): the page title's size, or none above the text until the caret goes to it.
                     row(tr("标题", "Title"), desc(tr("文档顶部的大标题。隐藏后只在光标移到标题时显示，标题和文件名不受影响。", "The large title at the top of a note. When hidden it shows only while the caret is in it; the title and file name stay.")), {
@@ -2512,6 +2526,7 @@ pub(crate) fn localize(text: &str, english: bool) -> &str {
         "已复制为 Markdown" => "Copied as Markdown",
         "为当前窗口选择合适页宽" => "Choose a page width for this window",
         "默认" => "Default",
+        "标准" => "Standard",
         "较宽" => "Wide",
         "全宽" => "Full width",
         "几秒前" => "a few seconds ago",
@@ -3304,6 +3319,25 @@ mod prefs_tests {
         assert!(super::quick_new_markdown(&last, false), "no fixed type: the last one made");
         assert!(super::quick_new_markdown(&Preferences::default(), true), "no fixed type: Markdown in a Markdown folder");
         assert!(!super::quick_new_markdown(&Preferences::default(), false));
+    }
+
+    /// 默认页宽 (#585, #604): older preferences are 标准; a document's own width is in the
+    /// index as before, and a document that never picked one has none and follows this.
+    #[test]
+    fn default_page_width() {
+        use crate::store::{Meta, PageWidth};
+        let old: Preferences = serde_json::from_str("{\"theme\":\"craft\"}").unwrap();
+        assert_eq!(super::page_width_of(&old.page_width), 0);
+        assert_eq!(["", "wide", "full"].map(super::page_width_of), [0, 1, 2]);
+        let none = Meta::default();
+        assert_eq!(none.width, None);
+        let json = serde_json::to_string(&none).unwrap();
+        assert!(!json.contains("width"));
+        let wide: Meta = serde_json::from_str(&json.replacen('{', "{\"width\":\"wide\",", 1)).unwrap();
+        assert_eq!(wide.width, Some(PageWidth::Wide));
+        // 标准 picked on purpose is written, so 较宽 as the default doesn't widen it.
+        let std = Meta { width: Some(PageWidth::Standard), ..none.clone() };
+        assert!(serde_json::to_string(&std).unwrap().contains("\"width\":\"standard\""));
     }
 
     /// #510: preferences from before the sidebar was remembered open it; a hidden one is read back.

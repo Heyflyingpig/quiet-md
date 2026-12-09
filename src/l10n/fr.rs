@@ -309,6 +309,8 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("默认", "Par défaut"),
     ("较宽", "Large"),
     ("全宽", "Pleine largeur"),
+    ("默认页宽", "Largeur de page par défaut"),
+    ("文档的正文宽度。在单篇文档的「…」菜单里选过页宽的，按它自己的。", "La largeur du texte d’une note. Une note dont la largeur est choisie dans son menu ··· la garde."),
     ("几秒前", "il y a quelques secondes"),
     ("今天", "Aujourd’hui"),
     ("昨天", "Hier"),

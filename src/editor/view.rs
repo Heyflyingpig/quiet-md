@@ -294,7 +294,8 @@ pub struct Editor {
     pub cm: super::comments::CommentUi,
     pub replace_field: Entity<TextField>,
     /// 页宽设置 of this document.
-    pub page_width: PageWidth,
+    /// The document's own 页宽; `None` follows 设置 › 外观 › 默认页宽.
+    pub page_width: Option<PageWidth>,
     /// Side margins and catalogue state for this frame's pane width.
     pub(super) layout: super::catalogue::PageLayout,
     /// 文档目录 pinned open (per document).
@@ -492,7 +493,7 @@ fn looks_like_url(q: &str) -> bool {
 }
 
 impl Editor {
-    pub fn new(doc: Document, modified: u64, page_width: PageWidth, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(doc: Document, modified: u64, page_width: Option<PageWidth>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let link_field = cx.new(|cx| {
             let mut f = TextField::new("粘贴或输入链接", cx);
             f.tab_events = true;

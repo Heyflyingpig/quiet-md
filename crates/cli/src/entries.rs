@@ -230,7 +230,7 @@ impl Session {
         let e = self.entry_by_id(&it.id).cloned().ok_or_else(|| fail("not_found", it.path.clone()))?;
         let d = &self.docs[i];
         let m = &e.meta;
-        let w = width.unwrap_or(m.width);
+        let w = width.or(m.width).unwrap_or_default();
         let row = info.unwrap_or(m.info);
         Ok(json!({ "path": it.path, "icon": d.doc.icon, "cover": d.doc.cover.as_ref().map(|c| json!({ "src": c.src, "x": c.x, "y": c.y })),
             "width": match w { fdl_core::store::PageWidth::Standard => "standard", fdl_core::store::PageWidth::Wide => "wide", fdl_core::store::PageWidth::Full => "full" },
