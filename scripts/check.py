@@ -53,9 +53,16 @@ def web_scripts():
     try: run(["node", "--test", *map(str, sorted(Path("web").glob("*.test.mjs")))])
     except OSError: print("Skipping the web script tests: no node", file=sys.stderr)
 
-def wasm_installed():
-    try: return "wasm32-unknown-unknown" in subprocess.run(["rustup", "target", "list", "--installed"], capture_output=True, text=True).stdout.split()
+def installed(target):
+    try: return target in subprocess.run(["rustup", "target", "list", "--installed"], capture_output=True, text=True).stdout.split()
     except OSError: return False
+def wasm_installed(): return installed("wasm32-unknown-unknown")
+
+def ios():
+    # The iOS app's code for the simulator (packaging/ios), on a Mac with the target: lint only, no app.
+    if sys.platform == "darwin" and installed("aarch64-apple-ios-sim"):
+        cargo("clippy", "--locked", "--target", "aarch64-apple-ios-sim", "-p", "quiet_md", "-p", "fdl_core", "--", "-D", "warnings",
+              env={**os.environ, "IPHONEOS_DEPLOYMENT_TARGET": "17.0"})
 
 def report():
     for t, cmd in sorted(times, reverse=True)[:6]: print(f"  {t:6.0f}s  {cmd}", file=sys.stderr)
@@ -80,6 +87,7 @@ if args.full:
         cargo("clippy", "--locked", "--target", "wasm32-unknown-unknown", "--bin", "quiet_md")
         cargo("clippy", "--locked", "--target", "wasm32-unknown-unknown", "-p", "quiet_web_sync")
     else: print("Skipping the web (wasm32) check: rustup target add wasm32-unknown-unknown", file=sys.stderr)
+    ios()
     web_scripts()
     # CI runs its own longer fuzz steps; a release checked here also gets the long edit fuzz.
     if not os.environ.get("CI"):
@@ -134,6 +142,7 @@ guide_assets()
 if wasm and wasm_installed():
     if "quiet_md" in crates: cargo("clippy", "--locked", "--target", "wasm32-unknown-unknown", "--bin", "quiet_md")
     if "quiet_web_sync" in crates: cargo("clippy", "--locked", "--target", "wasm32-unknown-unknown", "-p", "quiet_web_sync")
+if wasm and "quiet_md" in crates: ios()
 if web: web_scripts()
 if vendor_sync:
     cargo("test", "--locked", "--manifest-path", "tools/vendor-sync/Cargo.toml", "--target-dir", "target/tools", "--no-fail-fast")
