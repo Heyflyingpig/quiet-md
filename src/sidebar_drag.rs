@@ -506,7 +506,8 @@ impl Workspace {
         // 自动排序 decides the order of the top-level folders' rows as well as of siblings.
         let reorder = !cancel && sorted && held.as_ref() == Some(&d.parent);
         let before = rows.get(d.index).filter(|r| r.entry.meta.parent == d.parent).map(|r| r.entry.id.clone());
-        // A top-level folder: the order of the headings; put back where it was, nothing to write.
+        // A top-level folder: the order of the headings, written to folders.json under 手动排序
+        // (`reorder` cancels it first); the same order again means nothing to write.
         let tops = top.as_ref().map(|k| {
             let was: Vec<String> = self.store.top_folders().into_iter().map(|t| t.0).collect();
             let mut now: Vec<String> = was.iter().filter(|x| *x != k).cloned().collect();
