@@ -2601,7 +2601,10 @@ impl Editor {
 
     /// Fetches queued remote images into the cache (`curl`, off the main thread).
     pub(super) fn start_downloads(&mut self, cx: &mut Context<Self>) {
-        let queued: Vec<String> = self.img.remote.borrow().iter().filter(|(_, s)| **s == Remote::Queued).map(|(u, _)| u.clone()).collect();
+        // A few at a time (#607): a long article pasted at once asked one image host for dozens of
+        // pictures together, and those past what it allows failed. The rest start as these land.
+        let busy = self.img.remote.borrow().values().filter(|s| **s == Remote::Pending).count();
+        let queued: Vec<String> = self.img.remote.borrow().iter().filter(|(_, s)| **s == Remote::Queued).map(|(u, _)| u.clone()).take(MAX_DOWNLOADS.saturating_sub(busy)).collect();
         for url in queued {
             self.img.remote.borrow_mut().insert(url.clone(), Remote::Pending);
             let dest = self.img.remote_path(&url);
@@ -2718,6 +2721,9 @@ fn adopt_file(cached: &Path) -> Option<PathBuf> {
 /// Some image hosts refuse requests that don't look like a browser — 知乎's
 /// zhimg.com answers `curl/8.x` with 403 before it even looks at the path — so
 /// the fetch goes out with a browser's User-Agent.
+/// Remote pictures fetched at once; the others wait their turn.
+const MAX_DOWNLOADS: usize = 4;
+
 const BROWSER_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
 
 fn download(url: &str, dest: &Path) -> bool {
@@ -2728,7 +2734,7 @@ fn download(url: &str, dest: &Path) -> bool {
     let tmp = dest.with_extension(format!("{}.part", uuid::Uuid::new_v4()));
     let Ok(file) = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp) else { return false };
     let mut curl = std::process::Command::new("curl");
-    curl.args(["-q", "-gfsSL", "--proto", "=http,https", "--proto-redir", "=http,https", "--max-time", "60", "-A", BROWSER_UA, "--"])
+    curl.args(["-q", "-gfsSL", "--proto", "=http,https", "--proto-redir", "=http,https", "--connect-timeout", "15", "--max-time", "60", "--retry", "2", "--retry-delay", "1", "-A", BROWSER_UA, "--"])
         .arg(url)
         .stdin(std::process::Stdio::null())
         .stdout(file)

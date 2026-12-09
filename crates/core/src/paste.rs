@@ -660,8 +660,37 @@ fn code_lang(pre: &Handle) -> Option<String> {
     None
 }
 
+/// Where a lazy-loading page (公众号, 知乎, most blogs) keeps a picture's address until it scrolls
+/// into view, `src` being a placeholder meanwhile (#607: the pictures below the fold came in broken).
+const LAZY_SRC: [&str; 8] = ["data-src", "data-original", "data-actualsrc", "data-original-src", "data-lazy-src", "data-lazyload", "data-url", "data-echo"];
+
+/// A web address as written in a page: protocol-relative ones are https.
+fn web_url(s: &str) -> Option<String> {
+    let s = s.trim();
+    let s = match s.strip_prefix("//") { Some(r) => format!("https://{r}"), None => s.to_string() };
+    let l = s.to_ascii_lowercase();
+    (l.starts_with("http://") || l.starts_with("https://")).then_some(s)
+}
+
+/// The picture an `<img>` shows once loaded: its lazy address first, then `src` unless that's a
+/// placeholder (an inline SVG or GIF, or nothing), then the largest of `srcset`.
+fn image_src(n: &Handle) -> Option<String> {
+    if let Some(u) = LAZY_SRC.iter().find_map(|k| attr(n, k).and_then(|v| web_url(&v))) { return Some(u) }
+    let src = attr(n, "src").map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let placeholder = src.as_deref().is_none_or(|s| { let l = s.to_ascii_lowercase(); l.starts_with("data:image/svg") || l.starts_with("data:image/gif") });
+    let set = || attr(n, "srcset").or_else(|| attr(n, "data-srcset")).and_then(|v| {
+        // "a.jpg 1x, b.jpg 2x" / "a.jpg 400w, b.jpg 800w": the last is the largest.
+        v.split(',').filter_map(|c| c.split_whitespace().next().and_then(web_url)).next_back()
+    });
+    match src {
+        Some(_) if placeholder => set().or(src),
+        Some(s) => Some(web_url(&s).unwrap_or(s)),
+        None => set(),
+    }
+}
+
 fn image(n: &Handle) -> Option<Block> {
-    let src = attr(n, "src")?.trim().to_string();
+    let src = image_src(n)?;
     let l = src.to_ascii_lowercase();
     let src = if l.starts_with("http://") || l.starts_with("https://") || l.starts_with("data:image/") {
         src
@@ -2301,6 +2330,26 @@ mod tests {
         let t = table_of(&b).unwrap_or_else(|| panic!("{b:?}"));
         assert_eq!((t.rows.len(), t.rows[0].len()), (2, 2));
         assert_eq!((cell_text(t, 0, 1), cell_text(t, 1, 1)), ("常用中间件".into(), "12".into()));
+    }
+
+    /// #607: copied from a lazy-loading page, the pictures not yet scrolled to carry a placeholder in
+    /// `src` and the picture in a data- attribute (公众号 `data-src`, 知乎 `data-actualsrc` /
+    /// `data-original`), or only a `srcset`.
+    #[test]
+    fn lazy_pictures_paste_their_real_address() {
+        let srcs = |html: &str| html_to_blocks(html).into_iter().filter_map(|b| match b.kind { super::BlockKind::Image { src, .. } => Some(src), _ => None }).collect::<Vec<_>>();
+        let page = concat!(
+            r#"<p>a</p><img src="https://mmbiz.qpic.cn/1.png" data-src="https://mmbiz.qpic.cn/1.png">"#,
+            r#"<img src="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%3E%3C/svg%3E" data-src="https://mmbiz.qpic.cn/2.png?wx_fmt=png">"#,
+            r#"<img src="data:image/svg+xml;utf8,&lt;svg/&gt;" data-actualsrc="https://pic1.zhimg.com/3.jpg" data-original="https://pic1.zhimg.com/3_r.jpg">"#,
+            r#"<img data-original="//pic2.zhimg.com/4.jpg">"#,
+            r#"<img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" srcset="https://x.y/5-400.jpg 400w, https://x.y/5-800.jpg 800w">"#,
+            r#"<img src="//cdn.x.y/6.png"><img src="data:image/png;base64,iVBORw0KGgo=">"#,
+        );
+        assert_eq!(srcs(page), [
+            "https://mmbiz.qpic.cn/1.png", "https://mmbiz.qpic.cn/2.png?wx_fmt=png", "https://pic1.zhimg.com/3_r.jpg",
+            "https://pic2.zhimg.com/4.jpg", "https://x.y/5-800.jpg", "https://cdn.x.y/6.png", "data:image/png;base64,iVBORw0KGgo=",
+        ]);
     }
 
     #[test]
