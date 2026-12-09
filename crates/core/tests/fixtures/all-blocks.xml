@@ -75,6 +75,8 @@
     B --&gt;|是| C[结束]</code></pre>
 <pre lang="mermaid" view="code"><code>sequenceDiagram
     A-&gt;&gt;B: 你好</code></pre>
+<pre lang="html" md-raw="true"><code>&lt;details&gt;
+&lt;summary&gt;更多&lt;/summary&gt;</code></pre>
 <hr/>
 <hr comment-ids="cdivider00001"/>
 <callout emoji="💡" background-color="light-orange" border-color="orange">

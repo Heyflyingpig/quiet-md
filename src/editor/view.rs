@@ -1456,8 +1456,10 @@ impl Editor {
     pub fn set_lang(&mut self, block: BlockId, lang: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.core.checkpoint(core::EditKind::Other);
         if let Some(b) = self.core.block_mut(block)
-            && let BlockKind::Code { lang: l, .. } = &mut b.kind
+            && let BlockKind::Code { lang: l, raw, .. } = &mut b.kind
         {
+            // A Markdown file's HTML block given another language is code in a fence from now on.
+            if l != lang { *raw = false; }
             *l = lang.to_string();
         }
         self.last_lang = lang.to_string();

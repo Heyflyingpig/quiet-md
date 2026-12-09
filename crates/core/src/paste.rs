@@ -622,7 +622,7 @@ fn code(pre: &Handle) -> Block {
     let text = text.replace("\r\n", "\n");
     let text = text.strip_suffix('\n').unwrap_or(&text).to_string();
     let lang = code_lang(pre).map_or(crate::lang::from_token(""), |l| crate::lang::resolve(&l).to_string());
-    Block::new(BlockKind::Code { lang, caption: None, wrap: false, show_code: false }, RichText::plain(text))
+    Block::new(BlockKind::Code { lang, caption: None, wrap: false, show_code: false, raw: false }, RichText::plain(text))
 }
 
 /// Language from `language-x` / `lang-x` / `highlight-source-x` classes or a
@@ -1275,8 +1275,20 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
             // (`dataview`, `query`, a plugin's): guessing one would rewrite it on the next save.
             let word = info.split_whitespace().next().unwrap_or("");
             let lang = if off.file { crate::lang::from_token(word) } else { crate::lang::resolve(word).to_string() };
-            out.push(Block::new(BlockKind::Code { lang, caption: None, wrap: false, show_code: false }, RichText::plain(code.join("\n"))));
+            out.push(Block::new(BlockKind::Code { lang, caption: None, wrap: false, show_code: false, raw: false }, RichText::plain(code.join("\n"))));
             i = j + 1;
+            last_list = false;
+            continue;
+        }
+        // An HTML block (`<div align="center">`, `<details>`, a comment), or MDX's JSX
+        // (`<Note>`) and `import` / `export` lines: its lines as they are, written back so.
+        // (a picture alone on its line stays the picture it is read as below)
+        let para = i > 0 && !lines[i - 1].trim().is_empty() && !lines[i - 1].trim_start().starts_with('#');
+        if off.file && let Some(n) = html_block_len(&lines[i..], para).filter(|&n| !(n == 1 && html_image_line(body).is_some())) {
+            let lang = if esm_line(body) { "JavaScript" } else { "HTML" };
+            let text = lines[i..i + n].join("\n");
+            out.push(Block::new(BlockKind::Code { lang: lang.into(), caption: None, wrap: false, show_code: false, raw: true }, RichText::plain(text)));
+            i += n;
             last_list = false;
             continue;
         }
@@ -1404,6 +1416,135 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
         i += 1;
     }
     out
+}
+
+/// How an HTML block a line opens ends: at the first line holding this (CommonMark's kinds 1–5),
+/// or before a blank line (kinds 6 and 7, MDX's JSX and `import` / `export` lines).
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum HtmlEnd { At(&'static str), Blank }
+
+/// CommonMark's block-level tags (kind 6).
+const HTML_BLOCK_TAGS: &[&str] = &["address", "article", "aside", "base", "basefont", "blockquote", "body", "caption", "center", "col", "colgroup", "dd",
+    "details", "dialog", "dir", "div", "dl", "dt", "fieldset", "figcaption", "figure", "footer", "form", "frame", "frameset", "h1", "h2", "h3", "h4",
+    "h5", "h6", "head", "header", "hr", "html", "iframe", "legend", "li", "link", "main", "menu", "menuitem", "nav", "noframes", "ol", "optgroup",
+    "option", "p", "param", "search", "section", "summary", "table", "tbody", "td", "tfoot", "th", "thead", "title", "tr", "track", "ul"];
+
+/// The HTML block `line` opens, if it does (CommonMark 4.6, and MDX's JSX components and
+/// `import` / `export` lines); `para`: the line goes on from a paragraph, which only kinds 1–6
+/// interrupt.
+fn html_block_start(line: &str, para: bool) -> Option<HtmlEnd> {
+    let t = line.trim_start_matches(' ');
+    if line.len() - t.len() > 3 { return None }
+    let lower = t.get(..t.len().min(12)).map(str::to_ascii_lowercase).unwrap_or_default();
+    // (MDX: what a line at the left edge imports or exports, whole)
+    if line.len() == t.len() && esm_line(t) { return Some(HtmlEnd::Blank) }
+    if !t.starts_with('<') { return None }
+    let after = |n: usize| t[n..].chars().next().is_none_or(|c| c.is_whitespace() || c == '>');
+    for (open, close) in [("<script", "</script>"), ("<pre", "</pre>"), ("<style", "</style>"), ("<textarea", "</textarea>")] {
+        if lower.starts_with(open) && after(open.len()) { return Some(HtmlEnd::At(close)) }
+    }
+    if t.starts_with("<!--") { return Some(HtmlEnd::At("-->")) }
+    if t.starts_with("<?") { return Some(HtmlEnd::At("?>")) }
+    if t.starts_with("<![CDATA[") { return Some(HtmlEnd::At("]]>")) }
+    if t.starts_with("<!") && t[2..].starts_with(|c: char| c.is_ascii_alphabetic()) { return Some(HtmlEnd::At(">")) }
+    let name_at = if t.starts_with("</") { 2 } else { 1 };
+    let name: String = t[name_at..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
+    let ends = |rest: &str| rest.is_empty() || rest.starts_with(|c: char| c.is_whitespace()) || rest.starts_with('>') || rest.starts_with("/>");
+    if !name.is_empty() && HTML_BLOCK_TAGS.contains(&name.to_ascii_lowercase().as_str()) && ends(&t[name_at + name.len()..]) { return Some(HtmlEnd::Blank) }
+    // A JSX component (`<Note>`, `<CardGroup cols={2}>`, `</Tabs>`) or fragment (`<>`), as MDX reads one.
+    if t[name_at..].starts_with(|c: char| c.is_ascii_uppercase()) || t.starts_with("<>") || t.starts_with("</>") { return Some(HtmlEnd::Blank) }
+    // Kind 7: any other whole tag alone on its line, but not going on from a paragraph.
+    let n = inline_html(t).filter(|_| !para && !t.starts_with("<!"))?;
+    let raw = ["script", "style", "pre", "textarea"].contains(&name.to_ascii_lowercase().as_str());
+    (t[n..].trim().is_empty() && !raw).then_some(HtmlEnd::Blank)
+}
+
+/// MDX's ESM: `import … from '…'` / `import '…'`, `export const …`, `export default …`.
+fn esm_line(t: &str) -> bool {
+    static ESM: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(
+        r#"^(?:import\s+(?:[\w$*{},\s]+?\s+from\s+)?(?:'[^'
+]+'|"[^"
+]+")\s*;?\s*$|export\s+(?:default|const|let|var|function|class|async)|export\s*[{*])"#).unwrap());
+    ESM.is_match(t)
+}
+
+/// How many of `lines` the HTML block the first opens takes, if it opens one; `para` as for
+/// `html_block_start`.
+fn html_block_len(lines: &[&str], para: bool) -> Option<usize> {
+    match html_block_start(lines.first()?, para)? {
+        HtmlEnd::At(end) => {
+            let found = lines.iter().position(|l| l.to_ascii_lowercase().contains(end));
+            Some(found.map_or(lines.len(), |k| k + 1))
+        }
+        HtmlEnd::Blank => Some(lines.iter().position(|l| l.trim().is_empty()).unwrap_or(lines.len())),
+    }
+}
+
+/// `text` (a code block's) reads back from a Markdown file as one HTML block holding all of
+/// it, as `Code { raw }` writes it: the reader takes it so again.
+pub fn reads_as_html_block(text: &str) -> bool {
+    let lines: Vec<&str> = text.split('\n').collect();
+    !text.trim().is_empty() && html_block_len(&lines, false) == Some(lines.len()) && !(lines.len() == 1 && html_image_line(text.trim()).is_some())
+}
+
+/// A line of a paragraph that would open an HTML block (or be a picture) when read: its first
+/// `<` is escaped, or an `import` / `export` line's first letter written as a character reference.
+pub fn hold_html_start(line: &str) -> Option<String> {
+    let t = line.trim_start_matches(' ');
+    let lead = line.len() - t.len();
+    if html_block_start(line, false).is_none() && html_image_line(t.trim_end()).is_none() { return None }
+    if t.starts_with('<') { return Some(format!("{}\\{t}", &line[..lead])) }
+    let c = t.chars().next()?;
+    Some(format!("{}&#{};{}", &line[..lead], c as u32, &t[c.len_utf8()..]))
+}
+
+/// The raw HTML `s` starts with, as it may sit among words (CommonMark 6.6): an open tag
+/// with its attributes, a closing tag or a comment. Its length.
+pub fn inline_html(s: &str) -> Option<usize> {
+    let b = s.as_bytes();
+    if b.first() != Some(&b'<') { return None }
+    if let Some(r) = s.strip_prefix("<!--") { return r.find("-->").map(|k| 4 + k + 3).filter(|_| !r.starts_with('>') && !r.starts_with("->")) }
+    let name = |k: usize| -> usize {
+        if !b.get(k).is_some_and(u8::is_ascii_alphabetic) { return 0 }
+        b[k..].iter().take_while(|c| c.is_ascii_alphanumeric() || **c == b'-').count()
+    };
+    if s.starts_with("</") {
+        let n = name(2);
+        if n == 0 { return None }
+        let mut k = 2 + n;
+        while b.get(k).is_some_and(u8::is_ascii_whitespace) { k += 1 }
+        return (b.get(k) == Some(&b'>')).then_some(k + 1);
+    }
+    let n = name(1);
+    if n == 0 { return None }
+    let mut k = 1 + n;
+    loop {
+        let ws = b[k..].iter().take_while(|c| c.is_ascii_whitespace()).count();
+        let at = k + ws;
+        match b.get(at) {
+            Some(b'>') => return Some(at + 1),
+            Some(b'/') if b.get(at + 1) == Some(&b'>') => return Some(at + 2),
+            Some(c) if ws > 0 && (c.is_ascii_alphabetic() || *c == b'_' || *c == b':') => {
+                k = at + b[at..].iter().take_while(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b':' | b'-')).count();
+                // `= value`, unquoted or in quotes.
+                let ws2 = b[k..].iter().take_while(|c| c.is_ascii_whitespace()).count();
+                if b.get(k + ws2) == Some(&b'=') {
+                    k += ws2 + 1;
+                    k += b[k..].iter().take_while(|c| c.is_ascii_whitespace()).count();
+                    match b.get(k) {
+                        Some(&q @ (b'"' | b'\'')) => k += 1 + b[k + 1..].iter().position(|&c| c == q)? + 1,
+                        Some(_) => {
+                            let v = b[k..].iter().take_while(|c| !c.is_ascii_whitespace() && !matches!(c, b'"' | b'\'' | b'=' | b'<' | b'>' | b'`')).count();
+                            if v == 0 { return None }
+                            k += v;
+                        }
+                        None => return None,
+                    }
+                }
+            }
+            _ => return None,
+        }
+    }
 }
 
 /// `![alt][label]` (or `![alt][]`, `![alt]`) filling the whole line, to a definition of the

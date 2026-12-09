@@ -492,6 +492,7 @@ fn parse_block_inner(e: &Element, out: &mut Vec<Block>) {
                     caption: caption_of(e),
                     wrap: e.attr("wrap") == Some("true"),
                     show_code: e.attr("view") == Some("code"),
+                    raw: e.attr("md-raw") == Some("true"),
                 },
                 RichText::plain(text),
             )
@@ -1152,7 +1153,7 @@ fn write_block(b: &Block, s: &mut String, depth: usize) {
             s.push_str("</checkbox>\n");
         }
         BlockKind::Bullet | BlockKind::Ordered { .. } => unreachable!("handled by write_blocks"),
-        BlockKind::Code { lang, caption, wrap, show_code } => {
+        BlockKind::Code { lang, caption, wrap, show_code, raw } => {
             s.push_str(&format!("<pre lang=\"{}\"", esc_attr(&crate::lang::to_token(lang))));
             if let Some(c) = caption {
                 s.push_str(&format!(" caption=\"{}\"", esc_attr(c)));
@@ -1162,6 +1163,9 @@ fn write_block(b: &Block, s: &mut String, depth: usize) {
             }
             if *show_code {
                 s.push_str(" view=\"code\"");
+            }
+            if *raw {
+                s.push_str(" md-raw=\"true\"");
             }
             s.push_str(fo);
             s.push_str(&cm_attr(b));

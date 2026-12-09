@@ -790,7 +790,10 @@ pub enum BlockKind {
     Todo { done: bool },
     /// `show_code`: a Mermaid block shows its source instead of the diagram
     /// (`view="code"`; the diagram is the default, see src/mermaid.rs).
-    Code { lang: String, caption: Option<String>, wrap: bool, show_code: bool },
+    /// `raw`: an HTML block of a Markdown file (`<div>`, `<details>`, a JSX `<Note>`,
+    /// MDX's `import` / `export` lines), its source shown here and written back as it
+    /// is, without a fence (DocxXML `md-raw="true"`).
+    Code { lang: String, caption: Option<String>, wrap: bool, show_code: bool, raw: bool },
     Quote,
     Callout {
         emoji: String,

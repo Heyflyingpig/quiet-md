@@ -33,7 +33,7 @@ pub fn parse_kind(s: &str) -> Option<BlockKind> {
         "ordered" => BlockKind::Ordered { seq: None },
         "todo" => BlockKind::Todo { done: false },
         "quote" => BlockKind::Quote,
-        "code" => BlockKind::Code { lang: String::new(), caption: None, wrap: false, show_code: false },
+        "code" => BlockKind::Code { lang: String::new(), caption: None, wrap: false, show_code: false, raw: false },
         h if h.len() == 2 && h.starts_with('h') => match h[1..].parse::<u8>() { Ok(l @ 1..=9) => BlockKind::Heading { level: l, seq_auto: false }, _ => return None },
         _ => return None,
     })
