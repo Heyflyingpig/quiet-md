@@ -142,6 +142,8 @@ Write one command per line. Lines beginning with `#` are comments. See the top o
 - `FDL_TREE_WRITE_DELAY=<ms>` holds every background write of the tree (a sidebar drop, 重命名) back that long, so a script can act while it is on its way.
 - `QUIET_MD_COMPONENTS=1` opens only the 组件库 panel (`src/gallery/`, the same as `quiet_md --components`): no main window and no library; the script plays in the panel.
 
+A click on something that has just appeared (a confirmation dialog, a menu) can miss when the window has not drawn since: its hit areas are still the previous frame's, and the press goes to whatever was there before. Move onto it first and wait a moment, then click (`move 790 445`, `wait 500`, `click 795 449`).
+
 ## Rules for running scripts
 
 The harness runs on a computer someone may be using.
