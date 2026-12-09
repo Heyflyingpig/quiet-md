@@ -4592,7 +4592,7 @@ impl Store {
     }
 
     /// 版本历史: one document's versions, newest first: the object store's (P4a: `<ms>-<commit>.<ext>`,
-    /// each commit that changed its file, followed past moves; the newest may be the file as it is)
+    /// each commit that changed its file, followed past moves; the file as it is only when saved as a version)
     /// and the old snapshots not yet imported into it (`<ms>-<n>.<ext>`).
     pub fn versions(&self, id: &str) -> Vec<crate::versions::Version> {
         let legacy = crate::versions::list(&self.history_base(), id, false);
@@ -4600,8 +4600,13 @@ impl Store {
         let done = o.imported();
         let mut out: Vec<_> = legacy.into_iter().filter(|v| !done.contains(&format!("{id}/{}", v.name))).collect();
         let names = o.names();
+        // The file as it is isn't one of its versions (as the old snapshots never listed it), unless saved as one (保存当前版本).
+        let now = crate::vfs::read(self.path(id)).ok().map(|b| crate::sync_base::blob_sha(&b));
+        let saved = o.saved();
+        let mut first = true;
         for v in o.versions_of(&rel) {
-            let Some(sha) = &v.sha else { continue };
+            let Some(sha) = &v.sha else { first = false; continue };
+            if std::mem::take(&mut first) && now.as_ref() == Some(sha) && !saved.contains(&crate::objects::version_key(&v.commit, &v.path)) && !names.contains_key(&v.commit) { continue }
             if !o.readable(sha, &v.path) { continue }
             let ext = Path::new(&v.path).extension().map_or("xml".into(), |e| e.to_string_lossy().into_owned());
             out.push(crate::versions::Version { name: format!("{}-{}.{ext}", v.time, v.commit), ms: v.time, size: v.size, label: names.get(&v.commit).cloned() });
@@ -4688,6 +4693,7 @@ impl Store {
         let _ = o.seal();
         let _ = o.record(&[(rel.to_string(), Some(previous.to_vec()))], &|ps| crate::writers::trailer_for(&self.top_dir, ps), crate::time::now_ms());
         let _ = o.seal();
+        let _ = o.mark_saved(rel);
     }
 
     /// The object store's commit of what was noted for `id` now (保存当前版本, a restore keeping the
@@ -4697,7 +4703,10 @@ impl Store {
         o.note([rel.as_str()])?;
         let made = o.commit_pending(&|ps| crate::writers::trailer_for(&self.top_dir, ps), crate::time::now_ms())?;
         o.seal()?;
-        Ok(made)
+        // Kept on purpose: listed even while it is the file as it is. Already committed (an agent's write
+        // is a commit at once): that commit's version is the one saved.
+        let marked = o.mark_saved(&rel)?;
+        Ok(made.or_else(|| marked.then(|| o.head()).flatten()))
     }
 
     /// 本机历史版本's files and bytes in this library (#611).
@@ -6765,14 +6774,7 @@ mod tests {
     }
 
     /// #488: every text a page had on disk that something other than the user's editing replaced.
-    /// The texts kept of what replaced them: the versions, not the newest when it is the file as it is
-    /// (the object store's history has the present too; the old snapshots never did).
-    fn kept(s: &Store, id: &str) -> Vec<String> {
-        let vs = s.versions(id);
-        let mut v: Vec<String> = vs.iter().map(|v| s.version_text(id, &v.name).unwrap()).collect();
-        if vs.first().is_some_and(|f| super::object_commit(&f.name).is_some()) && v.first().is_some_and(|t| crate::vfs::read_to_string(s.path(id)).is_ok_and(|now| &now == t)) { v.remove(0); }
-        v
-    }
+    fn kept(s: &Store, id: &str) -> Vec<String> { s.versions(id).iter().map(|v| s.version_text(id, &v.name).unwrap()).collect() }
 
     fn coloured(title: &str, body: &str) -> Document {
         docxml::parse(&format!("<title>{title}</title>\n<p><span text-color=\"red\" background-color=\"yellow\">{body}</span></p>\n")).unwrap()

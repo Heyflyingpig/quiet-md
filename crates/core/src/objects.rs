@@ -63,6 +63,10 @@ pub struct HeadFile {
     /// version uses them any more (`prune`).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub hidden: BTreeSet<String>,
+    /// Versions kept on purpose (保存当前版本, the present a restore keeps, a text read or about to be
+    /// rewritten), `<commit>:<path>`: listed even while one is the file as it is.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub saved: BTreeSet<String>,
 }
 
 /// A version's key in `HeadFile::hidden`.
@@ -609,6 +613,18 @@ impl Objects {
         self.locked(|| { let mut h = self.head_file(None); h.hidden.insert(version_key(commit, path)); self.save_head(&h) })
     }
 
+    /// The version of `path` its latest change made is kept on purpose (`HeadFile::saved`); whether
+    /// it wasn't already.
+    pub fn mark_saved(&self, path: &str) -> Result<bool> {
+        let Some(v) = self.versions_of(path).into_iter().next().filter(|v| v.sha.is_some()) else { return Ok(false) };
+        let key = version_key(&v.commit, &v.path);
+        if self.saved().contains(&key) { return Ok(false) }
+        self.locked(|| { let mut h = self.head_file(None); h.saved.insert(key); self.save_head(&h)?; Ok(true) })
+    }
+
+    /// Every device's versions kept on purpose.
+    pub fn saved(&self) -> HashSet<String> { self.heads().into_iter().flat_map(|(_, h)| h.saved).collect() }
+
     /// Every device's hidden versions.
     pub fn hidden(&self) -> HashSet<String> { self.heads().into_iter().flat_map(|(_, h)| h.hidden).collect() }
 
@@ -639,6 +655,15 @@ mod live {
     }
 
     fn on(root: &Path) -> bool { ON.lock().unwrap().iter().any(|r| r.0 == root) }
+    /// Each folder's background start (`enable`), for `settle`.
+    static RUNNING: Mutex<Vec<(PathBuf, std::thread::JoinHandle<()>)>> = Mutex::new(Vec::new());
+
+    /// Wait for the folder's background start to finish (a test removing its folder after).
+    pub fn settle(root: &Path) {
+        let mine: Vec<_> = { let mut r = RUNNING.lock().unwrap(); let (m, rest): (Vec<_>, Vec<_>) = r.drain(..).partition(|(p, _)| p == root); *r = rest; m };
+        for (_, h) in mine { let _ = h.join(); }
+    }
+
     /// The folders `enable` was asked about in this process (on or off): the store asks once.
     static ASKED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
     pub fn asked(root: &Path) -> bool { ASKED.lock().unwrap().iter().any(|r| r == root) }
@@ -659,13 +684,12 @@ mod live {
         let _ = store(root).prune(limit, budget(bytes));
     }
 
-    /// Whether the store records at all: off by default until the history drawer reads it and its
-    /// space is reclaimed (history-and-sync.md §5.3), so a release's disks don't grow by a second copy
-    /// of `.quiet/history/`; `QUIET_OBJECTS=1` turns it on for trying it.
+    /// Whether the store records at all: on (0.2.6), `QUIET_OBJECTS=0` turns it off (the old
+    /// per-page snapshots in `.quiet/history/` then, as before).
     pub fn wanted() -> bool {
         #[cfg(test)]
         if SNAPSHOTS.with(|s| s.get()) { return false }
-        cfg!(test) || std::env::var("QUIET_OBJECTS").is_ok_and(|v| v == "1")
+        std::env::var("QUIET_OBJECTS").map_or(true, |v| v != "0")
     }
 
     #[cfg(test)]
@@ -699,6 +723,7 @@ mod live {
         drop(roots);
         if crate::provenance::actor().kind != ActorKind::App { return }
         let root = root.to_path_buf();
+        let root_key = root.clone();
         let start = move || {
             background();
             let o = store(&root);
@@ -709,7 +734,7 @@ mod live {
             reclaim(&root);
         };
         // Tests see it done when the store opens.
-        if cfg!(test) { start() } else { let _ = std::thread::Builder::new().name("objects-baseline".into()).spawn(start); }
+        if cfg!(test) { start() } else if let Ok(h) = std::thread::Builder::new().name("objects-baseline".into()).spawn(start) { RUNNING.lock().unwrap().push((root_key, h)); }
     }
 
     /// The old snapshots of the folder's pages (`.quiet/history/<id>/`), at each page's path now.
@@ -826,7 +851,7 @@ mod live {
     }
 }
 #[cfg(not(target_family = "wasm"))]
-pub use live::{asked, budget, close, enable, flushed, keep, recording, wanted};
+pub use live::{asked, budget, close, enable, flushed, keep, recording, settle, wanted};
 #[cfg(all(test, not(target_family = "wasm")))]
 pub use live::snapshots;
 
@@ -841,6 +866,8 @@ pub fn wanted() -> bool { false }
 pub fn recording(_root: &Path) -> bool { false }
 #[cfg(target_family = "wasm")]
 pub fn asked(_root: &Path) -> bool { true }
+#[cfg(target_family = "wasm")]
+pub fn settle(_root: &Path) {}
 #[cfg(target_family = "wasm")]
 pub fn close(_root: &Path) {}
 #[cfg(target_family = "wasm")]
