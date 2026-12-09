@@ -1087,6 +1087,26 @@ impl Document {
     }
 
     /// Plain text of the whole document (for search and snippets).
+    /// Its tags: its 属性's `tags`, then the `#标签` in its text (code and
+    /// links aside), each once (`props::tags`, `props::body_tags`).
+    pub fn tags(&self) -> Vec<String> {
+        let mut out = self.props.as_deref().map(crate::props::tags).unwrap_or_default();
+        fn walk(blocks: &[Block], out: &mut Vec<String>) {
+            for b in blocks {
+                if !matches!(b.kind, BlockKind::Code { .. }) && b.text.text.contains('#') {
+                    for (r, m) in b.text.spans() { if !m.code && m.link.is_none() { crate::props::body_tags(&b.text.text[r], out) } }
+                }
+                walk(&b.children, out);
+                if let BlockKind::Table(t) = &b.kind { for c in t.rows.iter().flatten() { walk(&c.blocks, out) } }
+            }
+        }
+        walk(&self.blocks, &mut out);
+        out
+    }
+
+    /// The other names `[[…]]` finds it by (`props::aliases`).
+    pub fn aliases(&self) -> Vec<String> { self.props.as_deref().map(crate::props::aliases).unwrap_or_default() }
+
     pub fn plain_text(&self) -> String {
         let mut out = String::new();
         fn walk(blocks: &[Block], out: &mut String) {

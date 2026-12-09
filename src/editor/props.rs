@@ -278,7 +278,12 @@ impl Editor {
                             let mut items = props::get(&src, &k).map(|p| p.value.items()).unwrap_or_default();
                             if i < items.len() { items.remove(i); }
                             e.write_props(props::set(&src, &k, &Value::List(items)), window, cx);
-                        }))));
+                        }))
+                        // a tag (not being edited): the pages with it, in 搜索
+                        .when(!adding && matches!(key, "tags" | "tag"), |c| { let t = it.clone(); c.cursor_pointer().on_mouse_down(MouseButton::Left, cx.listener(move |_, _, _, cx| {
+                            cx.stop_propagation();
+                            cx.emit(super::view::EditorEvent::Search(format!("tag:{}", t.trim_start_matches('#'))));
+                        })) })));
                 }
                 if let Some((_, f)) = editing.filter(|_| adding) {
                     d = d.child(div().min_w(px(80.)).flex_1().child(field(f)));

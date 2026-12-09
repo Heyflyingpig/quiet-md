@@ -224,6 +224,44 @@ pub fn merge3(base: &str, ours: &str, theirs: &str) -> (String, bool) {
     (out, clash)
 }
 
+/// The page's tags: its `tags` (Obsidian also reads `tag`), without a leading `#`, each once.
+pub fn tags(src: &str) -> Vec<String> { named_items(src, &["tags", "tag"], true) }
+
+/// The other names the page answers to (`aliases`, or `alias`): `[[别名]]` finds it.
+pub fn aliases(src: &str) -> Vec<String> { named_items(src, &["aliases", "alias"], false) }
+
+fn named_items(src: &str, keys: &[&str], tag: bool) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    for p in parse(src).into_iter().filter(|p| keys.contains(&p.key.as_str())) {
+        for i in p.value.items() {
+            // Obsidian's older `tags: a, b` (and `a b`) are several
+            let parts: Vec<&str> = if tag { i.split([',', ' ']).collect() } else { vec![i.as_str()] };
+            for t in parts {
+                let t = t.trim();
+                let t = if tag { t.trim_start_matches('#') } else { t };
+                if !t.is_empty() && !out.iter().any(|o| o.eq_ignore_ascii_case(t)) { out.push(t.to_string()) }
+            }
+        }
+    }
+    out
+}
+
+/// The `#标签` written in `text` (a line of a page, code aside), as Obsidian
+/// reads them: `#` after a space, the line's start or a full-width mark (`，`), then letters, digits,
+/// `_`, `-` and `/`, not all digits. Without the `#`.
+pub fn body_tags(text: &str, out: &mut Vec<String>) {
+    let mut prev: Option<char> = None;
+    for (i, c) in text.char_indices() {
+        if c == '#' && prev.is_none_or(|p| p.is_whitespace() || !p.is_ascii() && !p.is_alphanumeric()) {
+            let rest = &text[i + 1..];
+            let end = rest.find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '-' | '/'))).unwrap_or(rest.len());
+            let t = rest[..end].trim_end_matches('/');
+            if !t.is_empty() && !t.chars().all(|c| c.is_ascii_digit()) && !out.iter().any(|o| o.eq_ignore_ascii_case(t)) { out.push(t.to_string()) }
+        }
+        prev = Some(c);
+    }
+}
+
 /// A new property's name: `base`, else `base 1`, `base 2`…
 pub fn free_key(src: &str, base: &str) -> String {
     let taken: Vec<String> = parse(src).into_iter().map(|p| p.key).collect();
@@ -530,6 +568,18 @@ mod tests {
         let crlf = src.replace('\n', "\r\n");
         assert_eq!(values(&crlf).len(), v.len());
         assert_eq!(set(&crlf, "rating", &Number("4".into())), crlf.replace("rating: .5", "rating: 4"));
+    }
+
+    #[test]
+    fn tags_and_aliases() {
+        assert_eq!(tags("tags:\n  - 读书\n  - \"#科幻\"\n  - 读书\n"), ["读书", "科幻"]);
+        assert_eq!(tags("tags: a, b c\n"), ["a", "b", "c"]);
+        assert_eq!(tags("tag: x\n"), ["x"]);
+        assert_eq!(aliases("aliases: [三体 I, Three Body]\n"), ["三体 I", "Three Body"]);
+        assert_eq!(aliases("alias: 别名\n"), ["别名"]);
+        let mut t = vec![];
+        body_tags("今天 #读书/科幻 读了 #2024 和 a#b，#书单。", &mut t);
+        assert_eq!(t, ["读书/科幻", "书单"]);
     }
 
     #[test]

@@ -1555,7 +1555,7 @@ mod sort_tests {
             reminders: vec![],
             links: vec![],
             note: None,
-            top: String::new(),
+            top: String::new(), tags: vec![], aliases: vec![],
         }
     }
 
