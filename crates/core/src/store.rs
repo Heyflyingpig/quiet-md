@@ -96,6 +96,10 @@ pub struct Meta {
     /// `table_widths` lists tables (`markdown::table_merges`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub table_merges: Vec<Vec<[u32; 4]>>,
+    /// Beside `table_merges`, each table as the file showed it (`markdown::table_key`): its merges
+    /// come back only to a table that still matches, not to another in its place.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub table_merge_keys: Vec<u32>,
     /// A Markdown file's folded headings, list items and code blocks, which its text cannot
     /// hold (#531): each by what it says (`markdown::folds`); one edited since opens again.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -186,7 +190,7 @@ impl Default for Meta {
             folder: None, top_order: None, created: 0, modified: 0, pinned: false, pin_order: None, pinned_at: 0, opened: 0,
             width: None, catalogue_closed: true,
             parent: None, order: 0, starred: 0, reading: false,
-            info: InfoRow::default(), refs_hidden: false, kept: false, table_widths: vec![], table_nowrap: vec![], table_merges: vec![], folds: vec![], wraps: vec![], code_captions: vec![],
+            info: InfoRow::default(), refs_hidden: false, kept: false, table_widths: vec![], table_nowrap: vec![], table_merges: vec![], table_merge_keys: vec![], folds: vec![], wraps: vec![], code_captions: vec![],
             markdown: false, path: None, name: None, rel: String::new(), kind: DocKind::Doc,
         }
     }
@@ -745,6 +749,8 @@ struct Attached {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     table_merges: Vec<Vec<[u32; 4]>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    table_merge_keys: Vec<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     folds: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     wraps: Vec<String>,
@@ -757,13 +763,13 @@ type DiskIndex = BTreeMap<String, Attached>;
 impl Attached {
     fn of(id: &str, m: &Meta) -> Self {
         Attached { id: id.to_string(), created: m.created, modified: m.modified, pinned: m.pinned, starred: 0, pin_order: m.pin_order.clone(), pinned_at: m.pinned_at, order: m.order, top_order: m.top_order,
-            width: m.width, catalogue_closed: m.catalogue_closed, reading: m.reading, info: m.info, refs_hidden: m.refs_hidden, kept: m.kept, table_widths: m.table_widths.clone(), table_nowrap: m.table_nowrap.clone(), table_merges: m.table_merges.clone(), folds: m.folds.clone(), wraps: m.wraps.clone(), code_captions: m.code_captions.clone() }
+            width: m.width, catalogue_closed: m.catalogue_closed, reading: m.reading, info: m.info, refs_hidden: m.refs_hidden, kept: m.kept, table_widths: m.table_widths.clone(), table_nowrap: m.table_nowrap.clone(), table_merges: m.table_merges.clone(), table_merge_keys: m.table_merge_keys.clone(), folds: m.folds.clone(), wraps: m.wraps.clone(), code_captions: m.code_captions.clone() }
     }
     /// `starred` is read (`take_star`), and `of` writes it no more: saving drops it from the disk.
     fn meta(&self) -> Meta {
         Meta { created: self.created, modified: self.modified, pinned: self.pinned || self.starred > 0, pin_order: self.pin_order.clone(),
             pinned_at: if self.pinned_at > 0 || self.pinned { self.pinned_at } else { self.starred }, order: self.order, top_order: self.top_order,
-            width: self.width, catalogue_closed: self.catalogue_closed, reading: self.reading, info: self.info, refs_hidden: self.refs_hidden, kept: self.kept, table_widths: self.table_widths.clone(), table_nowrap: self.table_nowrap.clone(), table_merges: self.table_merges.clone(), folds: self.folds.clone(), wraps: self.wraps.clone(), code_captions: self.code_captions.clone(), ..Default::default() }
+            width: self.width, catalogue_closed: self.catalogue_closed, reading: self.reading, info: self.info, refs_hidden: self.refs_hidden, kept: self.kept, table_widths: self.table_widths.clone(), table_nowrap: self.table_nowrap.clone(), table_merges: self.table_merges.clone(), table_merge_keys: self.table_merge_keys.clone(), folds: self.folds.clone(), wraps: self.wraps.clone(), code_captions: self.code_captions.clone(), ..Default::default() }
     }
 }
 
@@ -2539,7 +2545,7 @@ impl Store {
         if let Some(w) = self.index.get(id).map(|m| &m.table_widths).filter(|w| !w.is_empty()) { crate::markdown::apply_table_widths(&mut doc.blocks, w); }
         if let Some(w) = self.index.get(id).map(|m| &m.table_nowrap).filter(|w| !w.is_empty()) { crate::markdown::apply_table_nowrap(&mut doc.blocks, w); }
         // Merged cells (#615).
-        if let Some(w) = self.index.get(id).map(|m| &m.table_merges).filter(|w| !w.is_empty()) { crate::markdown::apply_table_merges(&mut doc.blocks, w); }
+        if let Some(m) = self.index.get(id).filter(|m| !m.table_merges.is_empty()) { crate::markdown::apply_table_merges(&mut doc.blocks, &m.table_merges, &m.table_merge_keys); }
         // Folds too (#531).
         if let Some(f) = self.index.get(id).map(|m| &m.folds).filter(|f| !f.is_empty()) { crate::markdown::apply_folds(&mut doc.blocks, f); }
         // And code blocks set to wrap (#564).
@@ -3924,7 +3930,7 @@ impl Store {
         let m = self.index.get_mut(id).ok_or_else(|| anyhow::anyhow!("文档不存在"))?;
         m.modified = t;
         // A column resized, a heading folded or code set to wrap in a Markdown file leaves its text as it was: they go here.
-        if let Some((w, n, merges, f, c, names)) = widths { m.table_widths = w; m.table_nowrap = n; m.table_merges = merges; m.folds = f; m.wraps = c; m.code_captions = names; }
+        if let Some((w, n, merges, f, c, names)) = widths { m.table_widths = w; m.table_nowrap = n; (m.table_merges, m.table_merge_keys) = merges; m.folds = f; m.wraps = c; m.code_captions = names; }
         let m = m.clone();
         self.save_index()?;
         // What `list` read of it is stale (a link added, for `relocate`); it reads it again anyway.
@@ -5396,6 +5402,28 @@ mod tests {
         let d = s.load_for_edit(&id, false).unwrap();
         let crate::model::BlockKind::Table(t) = &d.blocks[0].kind else { panic!() };
         assert_eq!(t.rows[1][0].rowspan, 1, "{}", crate::vfs::read_to_string(lib.0.join("M.md")).unwrap());
+        // another table put in its place, the same size with the same cells empty: the merge kept for the
+        // first table isn't given to it
+        drop(s);
+        let mut s = lib.open();
+        let mut d = s.load_for_edit(&id, false).unwrap();
+        let crate::model::BlockKind::Table(t) = &mut d.blocks[0].kind else { panic!() };
+        t.merge(crate::model::CellRange { top: 1, left: 0, bottom: 3, right: 0 });
+        s.save(&id, &d).unwrap();
+        let text = crate::vfs::read_to_string(lib.0.join("M.md")).unwrap();
+        drop(s);
+        crate::vfs::write(lib.0.join("M.md"), text.replace('x', "y").replace("| 4 |", "| 9 |")).unwrap();
+        let s = lib.open();
+        let d = s.load_for_edit(&id, false).unwrap();
+        let crate::model::BlockKind::Table(t) = &d.blocks[0].kind else { panic!() };
+        assert_eq!(t.rows[1][0].rowspan, 1, "{}", crate::vfs::read_to_string(lib.0.join("M.md")).unwrap());
+        // metadata from before the keys (merges alone): none given back
+        let mut m = crate::store::Meta::default();
+        m.table_merges = vec![vec![[1, 0, 3, 1]]];
+        let mut blocks = crate::markdown::parse_file("| a | b |\n| --- | --- |\n| 1 | 2 |\n|  | 4 |\n|  | 6 |\n", "M", None).blocks;
+        crate::markdown::apply_table_merges(&mut blocks, &m.table_merges, &m.table_merge_keys);
+        let crate::model::BlockKind::Table(t) = &blocks[0].kind else { panic!() };
+        assert_eq!(t.rows[1][0].rowspan, 1);
     }
 
     #[test]

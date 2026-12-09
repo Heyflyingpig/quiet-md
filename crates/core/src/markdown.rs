@@ -693,30 +693,54 @@ pub fn apply_table_nowrap(blocks: &mut [Block], nowrap: &[Vec<bool>]) {
 
 /// The merged cells of the tables in `blocks` for a Markdown file's Meta (#615), which a pipe table
 /// cannot hold: per table as `table_widths` lists them, `[row, col, rows, cols]` of each cell spanning
-/// more than one slot; none at all when no table has one.
-pub fn table_merges(blocks: &[Block]) -> Vec<Vec<[u32; 4]>> {
-    fn walk(blocks: &[Block], out: &mut Vec<Vec<[u32; 4]>>) {
+/// more than one slot, and beside them each table's `table_key`; none at all when no table has one.
+pub fn table_merges(blocks: &[Block]) -> (Vec<Vec<[u32; 4]>>, Vec<u32>) {
+    fn walk(blocks: &[Block], out: &mut (Vec<Vec<[u32; 4]>>, Vec<u32>)) {
         for b in blocks {
             if let BlockKind::Table(t) = &b.kind {
-                out.push(t.cells().filter(|(_, _, c)| c.rowspan > 1 || c.colspan > 1).map(|(r, col, c)| [r as u32, col as u32, c.rowspan, c.colspan]).collect());
+                out.0.push(t.cells().filter(|(_, _, c)| c.rowspan > 1 || c.colspan > 1).map(|(r, col, c)| [r as u32, col as u32, c.rowspan, c.colspan]).collect());
+                out.1.push(table_key(t));
             }
             walk(&b.children, out);
         }
     }
-    let mut out = vec![];
+    let mut out = (vec![], vec![]);
     walk(blocks, &mut out);
-    if out.iter().all(Vec::is_empty) { out.clear(); }
+    if out.0.iter().all(Vec::is_empty) { out = (vec![], vec![]); }
     out
 }
 
-/// `table_merges` given back to the tables of `blocks`: a merge only where it still fits and the
-/// slots it covers are empty, as the file writes them (words put there in another editor stay
-/// cells of their own).
-pub fn apply_table_merges(blocks: &mut [Block], merges: &[Vec<[u32; 4]>]) {
-    fn walk(blocks: &mut [Block], merges: &[Vec<[u32; 4]>], n: &mut usize) {
+/// A table as its Markdown file shows it, to tell whether merges kept for it still belong to it:
+/// its size and every slot's words, spaces aside (a slot a merge covers counts as empty, as the
+/// file writes it). Changed in another editor, or another table in its place: a different key.
+/// FNV-1a, so the same in every build.
+fn table_key(t: &Table) -> u32 {
+    fn eat(h: &mut u32, bytes: &[u8]) { for &x in bytes { *h ^= x as u32; *h = h.wrapping_mul(0x0100_0193); } }
+    fn words(bs: &[Block], out: &mut String) { for b in bs { out.extend(b.text.text.chars().filter(|c| !c.is_whitespace())); words(&b.children, out); } }
+    let mut h = 0x811c_9dc5;
+    eat(&mut h, &(t.rows.len() as u32).to_le_bytes());
+    eat(&mut h, &(t.ncols() as u32).to_le_bytes());
+    for row in &t.rows {
+        for cell in row {
+            let mut s = String::new();
+            if !cell.is_covered() { words(&cell.blocks, &mut s); }
+            eat(&mut h, s.as_bytes());
+            eat(&mut h, &[0x1f]);
+        }
+    }
+    h
+}
+
+/// `table_merges` given back to the tables of `blocks`: only to a table whose key is still the one
+/// kept beside its merges (none kept: none given back), and then a merge only where it still fits
+/// and the slots it covers are empty, as the file writes them.
+pub fn apply_table_merges(blocks: &mut [Block], merges: &[Vec<[u32; 4]>], keys: &[u32]) {
+    if keys.len() != merges.len() { return }
+    fn walk(blocks: &mut [Block], merges: &[Vec<[u32; 4]>], keys: &[u32], n: &mut usize) {
         for b in blocks {
             if let BlockKind::Table(t) = &mut b.kind {
-                for &[r, c, rs, cs] in merges.get(*n).map(Vec::as_slice).unwrap_or(&[]) {
+                let mine = keys.get(*n).is_some_and(|k| *k == table_key(t));
+                for &[r, c, rs, cs] in merges.get(*n).filter(|_| mine).map(Vec::as_slice).unwrap_or(&[]) {
                     let (r, c, rs, cs) = (r as usize, c as usize, rs.max(1) as usize, cs.max(1) as usize);
                     if r + rs > t.rows.len() || c + cs > t.ncols() || rs * cs < 2 { continue }
                     let fits = (r..r + rs).all(|row| (c..c + cs).all(|col| {
@@ -728,10 +752,10 @@ pub fn apply_table_merges(blocks: &mut [Block], merges: &[Vec<[u32; 4]>]) {
                 }
                 *n += 1;
             }
-            walk(&mut b.children, merges, n);
+            walk(&mut b.children, merges, keys, n);
         }
     }
-    walk(blocks, merges, &mut 0);
+    walk(blocks, merges, keys, &mut 0);
 }
 
 /// The folded blocks of `blocks` for a Markdown file's Meta (#531), which its text cannot hold.
