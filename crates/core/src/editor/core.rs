@@ -409,6 +409,19 @@ pub struct RemovedComment {
     pub thread: crate::comments::Thread,
     at: usize,
     anchors: Vec<(BlockId, Option<Range<usize>>, String)>,
+    /// Each undo then redo step's anchors, for a history still `depth` deep.
+    history: Vec<Vec<(BlockId, Option<Range<usize>>, String)>>,
+    depth: (usize, usize),
+}
+
+/// Where thread `id` is anchored in `doc`, as `mark_comment` takes it.
+fn comment_anchors(doc: &Document, id: &str) -> Vec<(BlockId, Option<Range<usize>>, String)> {
+    let mut words: HashMap<BlockId, String> = HashMap::default();
+    doc.for_each_block(|b| { words.insert(b.id, b.text.text.clone()); });
+    crate::comments::spans(doc).into_iter().filter(|s| s.id == id).map(|s| {
+        let w = s.range.as_ref().and_then(|r| words.get(&s.block).and_then(|t| t.get(r.clone()))).unwrap_or_default().to_string();
+        (s.block, s.range, w)
+    }).collect()
 }
 
 fn mark_comment(doc: &mut Document, id: &str, anchors: &[(BlockId, Option<Range<usize>>, String)]) {
@@ -2967,25 +2980,24 @@ impl Core {
     /// it, or one of its replies, was deleted (删除's 撤销).
     pub fn comment_snapshot(&self, id: &str) -> Option<RemovedComment> {
         let at = self.doc.comments.iter().position(|t| t.id == id)?;
-        let mut anchors = vec![];
-        for s in crate::comments::spans(&self.doc).into_iter().filter(|s| s.id == id) {
-            let words = s.range.as_ref().and_then(|r| self.block(s.block).and_then(|b| b.text.text.get(r.clone()))).unwrap_or_default().to_string();
-            anchors.push((s.block, s.range, words));
-        }
-        Some(RemovedComment { thread: self.doc.comments[at].clone(), at, anchors })
+        let history = self.undo.iter().chain(self.redo.iter()).map(|s| comment_anchors(&s.doc, id)).collect();
+        Some(RemovedComment { thread: self.doc.comments[at].clone(), at, anchors: comment_anchors(&self.doc, id), history, depth: (self.undo.len(), self.redo.len()) })
     }
 
     /// Puts a thread back as `comment_snapshot` saw it: its replies, its place in the list and its
-    /// anchors on the words still there (in the history too, as `add_comment` marks them).
+    /// anchors on the words still there, and in the history as each step had them (undoing past the
+    /// delete finds them as they were) while the history is as it was then.
     pub fn restore_comment(&mut self, r: RemovedComment) -> bool {
-        let RemovedComment { thread, at, anchors } = r;
+        let RemovedComment { thread, at, anchors, history, depth } = r;
         if let Some(t) = self.thread_mut(&thread.id) {
             *t = thread;
         } else {
             let id = thread.id.clone();
             mark_comment(&mut self.doc, &id, &anchors);
-            for snapshot in self.undo.iter_mut().chain(self.redo.iter_mut()) {
-                mark_comment(&mut std::sync::Arc::make_mut(snapshot).doc, &id, &anchors);
+            let same = depth == (self.undo.len(), self.redo.len());
+            for (i, snapshot) in self.undo.iter_mut().chain(self.redo.iter_mut()).enumerate() {
+                let a = if same { &history[i] } else { &anchors };
+                mark_comment(&mut std::sync::Arc::make_mut(snapshot).doc, &id, a);
             }
             let at = at.min(self.doc.comments.len());
             self.doc.comments.insert(at, thread);
