@@ -1013,7 +1013,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("从侧栏移除「{}」？", "¿Quitar «{}» de la barra lateral?"),
     ("切换深色 / 浅色", "Cambiar entre modo oscuro y claro"),
     ("{}还在 iCloud 上没有下载，这次没有读取", "{} aún no se ha descargado de iCloud y no se leyó esta vez"),
-    ("{}还在 iCloud 上没有下载，没有写入，以免覆盖其他设备的内容", "{} aún no se ha descargado de iCloud y no se escribió para no sobrescribir los datos de otro dispositivo"),
+    ("{}被 iCloud 移到了云端（优化 Mac 储存空间），这次没能下载回来；为免覆盖其他设备的内容，没有保存。请确认已联网、iCloud 云盘正常，稍后再试", "{} se movió a iCloud (Optimizar almacenamiento del Mac) y no se pudo descargar a tiempo; no se guardó nada para no sobrescribir los datos de otro dispositivo. Comprueba la conexión e iCloud Drive y vuelve a intentarlo"),
     ("这篇文档还在从 iCloud 下载，请稍后再打开", "Este documento aún se está descargando de iCloud. Vuelve a abrirlo en un momento."),
     ("正在从 iCloud 下载…", "Descargando de iCloud…"),
     ("思源笔记属性", "Atributos de SiYuan"),

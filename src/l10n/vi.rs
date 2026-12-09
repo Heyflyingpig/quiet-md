@@ -1297,7 +1297,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("从侧栏移除「{}」？", "Gỡ “{}” khỏi thanh bên?"),
     ("切换深色 / 浅色", "Chuyển chế độ tối / sáng"),
     ("{}还在 iCloud 上没有下载，这次没有读取", "{} vẫn ở trên iCloud chưa tải về, lần này chưa đọc"),
-    ("{}还在 iCloud 上没有下载，没有写入，以免覆盖其他设备的内容", "{} vẫn ở trên iCloud chưa tải về, không ghi vào để tránh ghi đè nội dung của thiết bị khác"),
+    ("{}被 iCloud 移到了云端（优化 Mac 储存空间），这次没能下载回来；为免覆盖其他设备的内容，没有保存。请确认已联网、iCloud 云盘正常，稍后再试", "{} đã được iCloud chuyển lên đám mây (Tối ưu hóa dung lượng máy Mac) và không tải về kịp; để tránh ghi đè nội dung của thiết bị khác, chưa lưu gì. Hãy kiểm tra kết nối mạng và iCloud Drive rồi thử lại"),
     ("这篇文档还在从 iCloud 下载，请稍后再打开", "Tài liệu này vẫn đang tải từ iCloud, hãy mở lại sau một lát"),
     ("正在从 iCloud 下载…", "Đang tải từ iCloud…"),
     ("思源笔记属性", "Thuộc tính SiYuan"),

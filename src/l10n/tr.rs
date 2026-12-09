@@ -1046,7 +1046,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("从侧栏移除「{}」？", "“{}” kenar çubuğundan kaldırılsın mı?"),
     ("切换深色 / 浅色", "Karanlık modu aç / kapat"),
     ("{}还在 iCloud 上没有下载，这次没有读取", "{} henüz iCloud'dan indirilmedi, bu sefer okunmadı"),
-    ("{}还在 iCloud 上没有下载，没有写入，以免覆盖其他设备的内容", "{} henüz iCloud'dan indirilmedi; başka bir cihazın verilerinin üzerine yazmamak için yazılmadı"),
+    ("{}被 iCloud 移到了云端（优化 Mac 储存空间），这次没能下载回来；为免覆盖其他设备的内容，没有保存。请确认已联网、iCloud 云盘正常，稍后再试", "{} iCloud'a taşındı (Mac Depolama Alanını Optimize Et) ve zamanında indirilemedi; başka bir cihazın verilerinin üzerine yazmamak için hiçbir şey kaydedilmedi. İnternet bağlantınızı ve iCloud Drive'ı kontrol edip yeniden deneyin"),
     ("这篇文档还在从 iCloud 下载，请稍后再打开", "Bu belge hâlâ iCloud'dan indiriliyor. Birazdan yeniden açın."),
     ("正在从 iCloud 下载…", "iCloud'dan indiriliyor…"),
     ("思源笔记属性", "SiYuan öznitelikleri"),

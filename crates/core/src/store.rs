@@ -911,7 +911,7 @@ fn decoded(text: &str) -> String {
 /// the disk (a sync costs up to a good part of a second on a busy disk): a
 /// crash can leave an old, empty or torn copy, which its reader discards.
 fn not_written(path: &Path) -> anyhow::Error {
-    anyhow::anyhow!("{}还在 iCloud 上没有下载，没有写入，以免覆盖其他设备的内容", path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default())
+    anyhow::anyhow!("{}被 iCloud 移到了云端（优化 Mac 储存空间），这次没能下载回来；为免覆盖其他设备的内容，没有保存。请确认已联网、iCloud 云盘正常，稍后再试", path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default())
 }
 
 fn write_cache(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
@@ -943,6 +943,67 @@ pub(crate) fn hold_dataless(path: &Path) -> bool {
 }
 
 fn held(path: &Path) -> bool { HELD.lock().unwrap().iter().any(|p| p == path) }
+
+/// `path` read after all: no longer held (see `HELD`). Only for a file whose
+/// reader goes on from what it read, as this device's metadata does.
+pub(crate) fn unhold(path: &Path) { HELD.lock().unwrap().retain(|p| p != path); }
+
+/// Whether only iCloud's placeholder (`.<name>.icloud`, macOS before 14)
+/// stands where `path` will be.
+pub(crate) fn placeholder_only(path: &Path) -> bool { !path.fs_exists() && layout::placeholder(path).is_some_and(|p| p.fs_exists()) }
+
+/// Whether `path` is still only in iCloud: a dataless file, or a placeholder.
+pub(crate) fn in_cloud(path: &Path) -> bool { crate::vfs::is_dataless(path) || placeholder_only(path) }
+
+/// How long a write waits for files of this device's own to come down
+/// from iCloud (优化 Mac 储存空间 moves even those to the cloud), and how
+/// long after it gave up it asks again without waiting.
+const FETCH_WAIT: std::time::Duration = std::time::Duration::from_millis(if cfg!(test) { 300 } else { 6000 });
+const FETCH_RESPITE: std::time::Duration = std::time::Duration::from_secs(30);
+
+#[cfg(test)]
+thread_local! {
+    /// Files this test's iCloud brings down when asked (`fetch`).
+    static ARRIVING: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+/// Have this test's iCloud bring `path` down when asked.
+#[cfg(test)]
+pub(crate) fn arrives_when_asked(path: &Path) { ARRIVING.with(|a| a.borrow_mut().push(path.to_path_buf())); }
+
+/// Ask iCloud to download `path` (dataless, or with a placeholder for it).
+fn ask_download(path: &Path) {
+    #[cfg(test)]
+    if ARRIVING.with(|a| a.borrow().iter().any(|p| p == path)) {
+        crate::vfs::set_dataless(path, false);
+        if let Some(ph) = layout::placeholder(path).filter(|ph| ph.fs_exists()) { let _ = crate::vfs::rename(ph, path); }
+        return;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let ask = layout::placeholder(path).filter(|ph| !path.fs_exists() && ph.fs_exists()).unwrap_or_else(|| path.to_path_buf());
+        let _ = std::process::Command::new("/usr/bin/brctl").arg("download").arg(ask).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = path;
+}
+
+/// Ask iCloud for `paths` and wait up to `FETCH_WAIT` for them (not again
+/// within `FETCH_RESPITE` of giving up: offline, every change would wait);
+/// whether every one is here now. Those that came are no longer held: the
+/// caller reads them again before writing.
+pub(crate) fn fetch(paths: &[PathBuf]) -> bool {
+    static GAVE_UP: std::sync::Mutex<Option<web_time::Instant>> = std::sync::Mutex::new(None);
+    for p in paths { ask_download(p); }
+    let here = || paths.iter().all(|p| !in_cloud(p));
+    #[cfg(not(target_family = "wasm"))]
+    if !here() && GAVE_UP.lock().unwrap().is_none_or(|t| t.elapsed() >= FETCH_RESPITE) {
+        let start = web_time::Instant::now();
+        while !here() && start.elapsed() < FETCH_WAIT { std::thread::sleep(std::time::Duration::from_millis(40)); }
+        if !here() { *GAVE_UP.lock().unwrap() = Some(web_time::Instant::now()); }
+    }
+    HELD.lock().unwrap().retain(|h| !paths.contains(h) || in_cloud(h));
+    here()
+}
 
 /// The warning for a file of the library's own passed over by `hold_dataless`.
 pub(crate) fn not_downloaded(what: &str) -> String { format!("{what}还在 iCloud 上没有下载，这次没有读取") }
@@ -995,7 +1056,7 @@ fn reread<T: serde::de::DeserializeOwned>(path: &std::path::Path) -> Option<T> {
 /// `<name>.bak` for `load_json`. Unchanged contents are not rewritten (a
 /// synced library would upload every rewrite).
 fn save_json<T: Serialize>(path: &std::path::Path, v: &T) -> Result<()> {
-    if hold_dataless(path) { return Err(not_written(path)) }
+    if hold_dataless(path) || placeholder_only(path) { return Err(not_written(path)) }
     let bytes = serde_json::to_vec_pretty(v)?;
     match crate::vfs::read(path) {
         Ok(old) if old == bytes => return Ok(()),
@@ -10199,6 +10260,60 @@ mod tests {
         assert_eq!(crate::vfs::read(&marker).unwrap(), format);
         let names: Vec<String> = crate::vfs::read_dir(meta::dir(&lib.0)).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
         assert!(names.iter().all(|n| !n.contains(".corrupt-")), "{names:?}");
+    }
+
+    /// 优化 Mac 储存空间 moved this device's `device.json` to the cloud: a
+    /// new document, a pin, a rename still go through, the file left as it is.
+    #[test]
+    fn own_device_file_in_cloud_does_not_stop_writes() {
+        let lib = Lib::new("dataless-device");
+        let mut s = lib.open();
+        let id = s.create_from(&doc("一")).unwrap();
+        let device = meta::dir(&lib.0).join(device().id).join("device.json");
+        let before = crate::vfs::read(&device).unwrap();
+        crate::vfs::set_dataless(&device, true);
+        let mut s = lib.open();
+        let two = s.create_from(&doc("二")).unwrap();
+        s.set_pinned(&id, true).unwrap();
+        s.rename(&two, "三").unwrap();
+        assert_eq!(crate::vfs::read(&device).unwrap(), before);
+        let list = s.list();
+        assert!(list.iter().any(|e| e.id == id && e.meta.pinned) && list.iter().any(|e| e.id == two && e.title == "三"));
+    }
+
+    /// This device's shards moved to the cloud (dataless, or as `.<name>.icloud`
+    /// before macOS 14) are brought down before a write, and what they hold kept;
+    /// one that doesn't come is not written over.
+    #[test]
+    fn own_shards_in_cloud_are_fetched_before_writing() {
+        for placeholder in [false, true] {
+            let lib = Lib::new(if placeholder { "icloud-shards" } else { "dataless-shards" });
+            let mut s = lib.open();
+            let id = s.create_from(&doc("一")).unwrap();
+            s.set_pinned(&id, true).unwrap();
+            let own = meta::dir(&lib.0).join(device().id);
+            let mine: Vec<PathBuf> = crate::vfs::read_dir(&own).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "json")).collect();
+            let away = |on: bool| for p in &mine {
+                if placeholder { if on { crate::vfs::rename(p, layout::placeholder(p).unwrap()).unwrap(); } else if let Some(ph) = layout::placeholder(p).filter(|ph| ph.fs_exists()) { crate::vfs::rename(ph, p).unwrap(); } }
+                else { crate::vfs::set_dataless(p, on); }
+            };
+            // Not coming down (offline): a change to what they hold is refused, nothing written over.
+            away(true);
+            let mut s = lib.open();
+            assert!(s.rename(&id, "改").is_err(), "{placeholder}");
+            assert!(mine.iter().all(|p| in_cloud(p)), "{placeholder}");
+            away(false);
+            // Coming down when asked: written, the pin kept.
+            let mut s = lib.open();
+            away(true);
+            for p in &mine { arrives_when_asked(p); }
+            let two = s.create_from(&doc("二")).unwrap();
+            s.rename(&id, "改").unwrap();
+            assert!(mine.iter().all(|p| !in_cloud(p)), "{placeholder}");
+            let list = lib.open().list();
+            assert!(list.iter().any(|e| e.id == id && e.meta.pinned && e.title == "改"), "{placeholder}");
+            assert!(list.iter().any(|e| e.id == two), "{placeholder}");
+        }
     }
 
     /// #406: 回收站 lists a page still only in iCloud without reading it.
