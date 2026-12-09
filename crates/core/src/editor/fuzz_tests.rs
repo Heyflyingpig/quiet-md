@@ -209,6 +209,15 @@ fn step(c: &mut Core, rng: &mut Rng, vim: &mut super::vim::VimState, base: &mut 
                 c.delete_selected_blocks();
                 return "select_all+delete_selected_blocks".into();
             }
+            if c.in_block_mode() && rng.chance(50) {
+                // a paste over the selected blocks (#632)
+                let s = *rng.pick(MARKDOWN);
+                c.begin_group();
+                c.paste_over_block_sel();
+                c.paste_markdown(s);
+                c.end_group();
+                return format!("select_all+paste_over_block_sel({s:?})");
+            }
             "select_all".into()
         }
         13 => {

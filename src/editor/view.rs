@@ -2473,12 +2473,11 @@ impl Editor {
             ClipboardEntry::ExternalPaths(files) => Some(files.paths()),
             _ => None,
         }));
-        if self.core.in_block_mode() {
-            // Paste after the selected blocks.
-            if let Some(last) = self.core.block_sel_ids().last().copied() {
-                self.core.clear_block_sel();
-                self.core.caret_to_end_of(last);
-            }
+        // Over selected blocks (⌘A twice) the paste replaces them (#632), in one undo step.
+        let over_blocks = self.core.in_block_mode();
+        if over_blocks {
+            self.core.begin_group();
+            self.core.paste_over_block_sel();
         }
         let head = self.core.sel.head.block;
         let rich_target = head != TITLE && !self.core.is_code(head);
@@ -2526,6 +2525,7 @@ impl Editor {
             // in as a drop puts them, the pictures first and the rest as attachments after them.
             let (files, target) = (files.to_vec(), self.caret_drop());
             self.slash = None;
+            if over_blocks { self.core.end_group(); }
             return self.insert_files(&files, target, None, window, cx);
         } else if let Some(b) = html.filter(|b| !restates(b)) {
             let remote = super::image::pasted_remote(&b);
@@ -2572,6 +2572,7 @@ impl Editor {
                 self.core.paste_markdown(&s);
             }
         }
+        if over_blocks { self.core.end_group(); }
         if let Some(msg) = self.core.notice.take() {
             self.toast(msg, cx);
         }

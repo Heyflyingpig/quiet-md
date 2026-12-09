@@ -3383,6 +3383,26 @@ impl Core {
         self.block_sel_move(down, true);
     }
 
+    /// Paste over a block selection (#632, as Feishu does): the blocks go and an empty
+    /// paragraph takes their place, the caret in it, so what is pasted next replaces them.
+    /// Run it with the paste in one edit group, so they undo as one step.
+    pub fn paste_over_block_sel(&mut self) {
+        let ids = self.block_sel_ids();
+        let Some(&last) = ids.last() else { return };
+        self.checkpoint(EditKind::Other);
+        self.break_coalescing();
+        let p = Block::text("");
+        let nid = p.id;
+        self.insert_after(last, p);
+        for id in ids.iter().rev() {
+            self.remove_subtree(*id);
+        }
+        self.normalize();
+        self.block_sel = None;
+        self.sel = Selection::caret(Pos::new(nid, 0));
+        self.fix_selection();
+    }
+
     /// Backspace / Delete in block mode.
     pub fn delete_selected_blocks(&mut self) {
         let ids = self.block_sel_ids();
@@ -4539,6 +4559,39 @@ mod tests {
         assert!(!c.block(code).unwrap().folded, "{}", xml(&c));
         let c = doc("<title>T</title><pre lang=\"plaintext\" folded=\"true\"><code>x</code></pre>");
         assert_eq!(c.sel.head.block, TITLE, "opening never starts inside folded code");
+    }
+
+    #[test]
+    fn paste_replaces_a_block_selection() {
+        // ⌘A twice, then paste (#632): the whole body is replaced, in one undo step.
+        let src = "<title>T</title><p>one</p><h1>two</h1><p>three</p>";
+        let mut c = doc(src);
+        c.sel = Selection::caret(Pos::new(id(&c, 1), 1));
+        c.select_all();
+        c.select_all();
+        assert!(c.in_block_mode());
+        c.begin_group();
+        c.paste_over_block_sel();
+        c.paste_markdown("new\nlines");
+        c.end_group();
+        let x = xml(&c);
+        assert!(x.contains("new") && x.contains("lines") && !x.contains("one") && !x.contains("two") && !x.contains("three"), "{x}");
+        c.undo();
+        assert_eq!(xml(&c), xml(&doc(src)));
+        // One line over one selected block, and ⌘A once (the paragraph's text).
+        let mut c = doc(src);
+        c.select_block(id(&c, 2));
+        c.begin_group();
+        c.paste_over_block_sel();
+        c.paste_text("x");
+        c.end_group();
+        let x = xml(&c);
+        assert!(x.contains("<p>one</p>") && x.contains("<p>x</p>") && !x.contains("two"), "{x}");
+        let mut c = doc(src);
+        c.sel = Selection::caret(Pos::new(id(&c, 1), 1));
+        c.select_all();
+        c.paste_text("y");
+        assert!(xml(&c).contains("<p>y</p>") && !xml(&c).contains("one"), "{}", xml(&c));
     }
 
     #[test]
