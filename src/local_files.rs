@@ -11,7 +11,7 @@ use gpui::*;
 use std::path::PathBuf;
 
 /// What 打开文件… offers: Markdown, edited in place.
-pub const MARKDOWN_EXTS: [&str; 3] = ["md", "markdown", "mdown"];
+pub const MARKDOWN_EXTS: [&str; 4] = ["md", "markdown", "mdown", "mdx"];
 
 pub fn is_markdown_path(p: &std::path::Path) -> bool {
     p.extension().and_then(|e| e.to_str()).is_some_and(|e| MARKDOWN_EXTS.contains(&e.to_ascii_lowercase().as_str()))

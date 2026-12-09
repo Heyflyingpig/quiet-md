@@ -20,7 +20,7 @@ pub struct ExportMd {
     pub all: bool,
 }
 
-const MARKDOWN_EXTS: [&str; 4] = ["md", "markdown", "mark", "txt"];
+const MARKDOWN_EXTS: [&str; 6] = ["md", "markdown", "mdown", "mdx", "mark", "txt"];
 
 /// What the header's 导入 menu picks.
 #[derive(Clone, Copy)]
@@ -659,7 +659,7 @@ impl Workspace {
         cx.notify();
         let picked = crate::devtools::take_pick();
         let (folders, extensions): (bool, &[&str]) = match kind {
-            ImportKind::Markdown => (false, &["md", "markdown", "mdown"]),
+            ImportKind::Markdown => (false, &["md", "markdown", "mdown", "mdx"]),
             ImportKind::Folder => (true, &[]),
             // A workspace or notebook folder, or a `.sy.zip`.
             ImportKind::SiYuan => (true, &["zip"]),

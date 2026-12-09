@@ -48,7 +48,7 @@ const IN_ASSETS = "(path LIKE '.assets/%' OR path LIKE '%/.assets/%')";
 const TYPE = `CASE WHEN path LIKE '.quiet/trash/%' THEN 'trash' WHEN path LIKE '.quiet/%' THEN 'internal'
   WHEN lower(path) LIKE '%.sqlite' THEN 'tables'
   WHEN ${ext(["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "heic", "avif", "tif", "tiff"])} THEN 'pictures'
-  WHEN NOT ${IN_ASSETS} AND (${ext(["xml", "md", "markdown", "mdown", "excalidraw"])}) THEN 'documents' ELSE 'files' END`;
+  WHEN NOT ${IN_ASSETS} AND (${ext(["xml", "md", "markdown", "mdown", "mdx", "excalidraw"])}) THEN 'documents' ELSE 'files' END`;
 /** A row of the history index that an older version only is (later rows at its path, or a removal). */
 const SUPERSEDED = "(f.sha IS NULL OR EXISTS (SELECT 1 FROM file_versions g WHERE g.path = f.path AND g.seq > f.seq))";
 const USER_PATH = "path NOT LIKE '.quiet/%'";
