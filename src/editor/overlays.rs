@@ -366,7 +366,7 @@ impl Editor {
         let menu_el = match self.menu.clone() {
             Some(Menu::Ctx { pos, kind, sub }) => self.ctx_menu(pos, kind, sub, cx),
             Some(Menu::OrderedNumber { block, pos, edit, depth }) => self.ordered_number_menu(block, pos, edit, depth, cx),
-            Some(Menu::Block { block, sub }) => self.block_menu(block, sub, cx),
+            Some(Menu::Block { block, sub }) => self.block_menu(block, sub, window, cx),
             Some(Menu::Link { block, range, only_link }) => self.link_panel(block, range, only_link, window, cx),
             Some(Menu::Equation { block, offset }) => self.equation_editor(block, offset, window, cx),
             Some(Menu::Lang { block, selected }) => self.lang_menu(block, selected, cx),
@@ -487,6 +487,8 @@ impl Editor {
         // `beside`: the handle menu's 在下方添加 row (its top-left in window
         // coordinates); the panel opens right next to the menu.
         let (anchor_top, anchor_bottom, selected, beside) = match (&self.slash, &self.menu) {
+            // from the keyboard bar's +: over the button (the menu goes over, `hang` below)
+            (Some(s), _) if let Some((foot, _)) = self.bar_hang(false, window) => (foot, foot, s.selected, None),
             (Some(s), _) => {
                 let (p, lh) = self.point_of(Pos::new(s.block, s.trigger))?;
                 (p, point(p.x, p.y + lh), s.selected, None)
@@ -496,8 +498,8 @@ impl Editor {
                 (point(r.right() + px(4.), r.top()), point(r.right() + px(4.), r.top()), *selected, None)
             }
             (None, Some(Menu::Block { block, sub: Some(BlockSub::Add(selected)) })) => {
-                let r = self.handle_rect(*block, false)?;
-                let p = point(r.left() + px(MENU_W), r.bottom() + px(4. + self.block_menu_add_y(*block)));
+                let o = self.block_menu_origin(*block, window)?;
+                let p = point(o.x + px(MENU_W), o.y + px(self.block_menu_add_y(*block)));
                 (p, p, *selected, Some(p))
             }
             _ => return None,
@@ -512,7 +514,8 @@ impl Editor {
         let floor = self.key_bar_top(window).map_or(vh - f32::from(insets.ime.bottom).max(f32::from(insets.safe_area.bottom)), f32::from) - 8.;
         let ceiling = f32::from(insets.safe_area.top) + 8.;
         let below = floor - f32::from(anchor_bottom.y);
-        let over = below < 240. && f32::from(anchor_top.y) - ceiling > below;
+        let hang = self.slash.is_some() && self.bar_hang(false, window).is_some();
+        let over = hang || below < 240. && f32::from(anchor_top.y) - ceiling > below;
         let max_h = SLASH_MAX_H.min(if over { f32::from(anchor_top.y) - ceiling } else { below }).max(ROW_H * 2.);
         // the scrollbar's lane, while the menu scrolls, widens it: the rows keep their width
         let lane = self.slash_bar.room(PAD);
@@ -746,12 +749,23 @@ impl Editor {
 
     // ---- block menu
 
-    fn block_menu(&self, block: BlockId, sub: Option<BlockSub>, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// The block menu's top-left: under the block's handle, or (opened from the keyboard
+    /// bar) over the bar's ⠿, its foot 4pt above the bar, as high as it is tall.
+    fn block_menu_origin(&self, block: BlockId, window: &Window) -> Option<Point<Pixels>> {
+        if let Some((foot, room)) = self.bar_hang(true, window) {
+            let h = (self.block_menu_add_y(block) + ROW_H + PAD).min(room);
+            return Some(point(foot.x, foot.y - px(h)));
+        }
         let r = self.handle_rect(block, false)?;
+        Some(point(r.left(), r.bottom() + px(4.)))
+    }
+
+    fn block_menu(&self, block: BlockId, sub: Option<BlockSub>, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let origin = self.block_menu_origin(block, window)?;
         let b = self.core.block(block)?;
         let kind = b.kind.clone();
         if let BlockKind::Table(t) = &kind {
-            return self.table_block_menu(block, (t.header_rows > 0, t.header_col), sub, r, cx);
+            return self.table_block_menu(block, (t.header_rows > 0, t.header_col), sub, origin, cx);
         }
         let shape = menus::MenuShape::of(&kind);
         // 两端对齐只出现在有正文的段落上：标题、表格单元格与引用容器不提供。
@@ -888,7 +902,7 @@ impl Editor {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(m)
             .children(sub_el);
-        Some(at(self.rel(point(r.left(), r.bottom() + px(4.))), Anchor::TopLeft, el))
+        Some(at(self.rel(origin), Anchor::TopLeft, el))
     }
 
     /// Top of the 在下方添加 row inside the handle menu (mirrors its layout).
@@ -1850,7 +1864,7 @@ impl Editor {
 
     /// The handle menu of a table: 缩进›, 剪切 / 复制 / 删除, the 标题行 /
     /// 标题列 switches, 均分列宽 and 在下方添加.
-    fn table_block_menu(&self, block: BlockId, (hrow, hcol): (bool, bool), sub: Option<BlockSub>, r: Bounds<Pixels>, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn table_block_menu(&self, block: BlockId, (hrow, hcol): (bool, bool), sub: Option<BlockSub>, origin: Point<Pixels>, cx: &mut Context<Self>) -> Option<AnyElement> {
         let act = |a: BlockAct| {
             cx.listener(move |e: &mut Editor, _: &MouseDownEvent, window, cx| {
                 cx.stop_propagation();
@@ -1909,6 +1923,6 @@ impl Editor {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(m)
             .children(sub_el);
-        Some(at(self.rel(point(r.left(), r.bottom() + px(4.))), Anchor::TopLeft, el))
+        Some(at(self.rel(origin), Anchor::TopLeft, el))
     }
 }

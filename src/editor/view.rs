@@ -1056,6 +1056,7 @@ impl Editor {
         let before = &text[..trigger];
         if before.is_empty() || before.ends_with(char::is_whitespace) {
             self.slash = Some(Slash { block: h.block, trigger, start: h.offset, selected: 0, pick: false });
+            self.touch.from_bar = false;
             self.slash_scroll.set_offset(Point::default());
         }
     }
@@ -2924,11 +2925,13 @@ impl Editor {
     }
 
     pub fn on_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // A caret counts as tapped on only when it showed: this note in focus.
+        let showing = self.focus.is_focused(window);
         window.focus(&self.focus, cx);
         self.cm.text_sel = None;
         self.hide_peek(cx);
         self.tables.quiet_caption = None;
-        let was = self.core.sel.is_collapsed().then_some(self.core.sel.head);
+        let was = (showing && self.core.sel.is_collapsed()).then_some(self.core.sel.head);
         self.touch.menu = false;
         self.touch_down(ev, window, cx);
         self.reminder_blur(window, cx);
@@ -3376,6 +3379,7 @@ impl Editor {
 
     /// Handle (⋮⋮) click: select the block and open its menu; "+" opens the add panel.
     pub fn open_block_menu(&mut self, block: BlockId, add: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.touch.from_bar = false;
         window.focus(&self.focus, cx);
         self.slash = None;
         self.menu_hovered = false;
@@ -3500,8 +3504,9 @@ impl Editor {
             self.core.markdown_divider();
         }
         self.core.markdown_inline_shortcut();
-        if s == "/" || s == "、" {
-            self.maybe_open_slash(s.len());
+        // " /": the keyboard bar's 插入 after a word (touch.rs `insert_slash`)
+        if s == "/" || s == "、" || s == " /" {
+            self.maybe_open_slash(s.trim_start().len());
         } else if let Some(c) = s.chars().last().filter(|c| matches!(c, '@' | '＠')) {
             self.maybe_open_mention(c.len_utf8());
         }
