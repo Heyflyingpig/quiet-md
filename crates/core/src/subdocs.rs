@@ -190,6 +190,50 @@ impl Store {
         }
     }
 
+    /// 移动到 a Quiet page. Keep the table's row (and its notes, if it has any) whole.
+    pub fn move_database_into_page(&mut self, id: &str, page: &str) -> Result<()> {
+        self.batch(|s| {
+            s.check_database_move(id)?;
+            s.with_child_folder(page, |s, folder| s.move_in_tree(id, Some(folder), None))
+        })?
+    }
+
+    pub fn move_database_across_into_page(&mut self, to: &mut Store, id: &str, page: &str) -> Result<()> {
+        self.check_database_move(id)?;
+        to.with_child_folder(page, |to, folder| self.move_across(to, id, Some(folder), crate::store::Place::Before(None)))
+    }
+
+    fn check_database_move(&self, id: &str) -> Result<()> {
+        let table = self.note_of(id).unwrap_or_else(|| id.to_string());
+        anyhow::ensure!(self.index_has(id) && self.index.get(&table).is_some_and(|m| !m.local() && m.kind == DocKind::Table), "不是文档库里的数据库");
+        Ok(())
+    }
+
+    /// Create a page's folder only for the confirmed write. If the move fails, put the page back.
+    fn with_child_folder(&mut self, page: &str, write: impl FnOnce(&mut Self, &str) -> Result<()>) -> Result<()> {
+        let (folder, original) = self.batch(|s| -> Result<_> {
+            anyhow::ensure!(s.index_has(page), "目标页面已不存在");
+            let original = s.index.get(page).filter(|m| m.folder.is_none() && s.folder_of_note(page).is_none()).cloned();
+            Ok((s.child_folder(page)?, original))
+        })??;
+        let result = write(self, &folder);
+        if let (Err(_), Some(original)) = (&result, original) {
+            let rollback = self.batch(|s| -> Result<()> {
+                let rel = s.index.get(&folder).ok_or_else(|| anyhow::anyhow!("目标文件夹已不存在"))?.rel.clone();
+                anyhow::ensure!(s.folder_of_note(page).as_deref() == Some(&folder), "目标页面的位置已改变");
+                anyhow::ensure!(!s.index.iter().any(|(id, m)| id != page && m.parent.as_deref() == Some(&folder)), "目标页面已有其他子文档");
+                anyhow::ensure!(!s.abs(&original.rel).fs_try_exists()?, "目标页面的原位置已被占用");
+                s.relocate(&[(page.to_string(), original.rel)])?;
+                if let Some(m) = s.index.get_mut(page) { (m.order, m.top_order) = (original.order, original.top_order); }
+                let dir = s.abs(&rel);
+                if crate::vfs::remove_dir(&dir).is_ok() { s.index.remove(&folder); }
+                s.save_index()
+            }).and_then(|r| r);
+            if let Err(e) = rollback { self.warnings.push(format!("未能恢复目标页面的位置：{e}")); }
+        }
+        result
+    }
+
     /// The table's path and whether its visible row belongs directly to the page.
     pub(super) fn child_table_place(&self, owner: &str, target: &str, retitling: Option<&str>) -> Option<(&Meta, bool)> {
         let table = self.index.get(target).filter(|m| m.folder.is_none() && !m.local() && m.kind == DocKind::Table)?;

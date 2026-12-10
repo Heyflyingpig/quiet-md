@@ -5010,6 +5010,75 @@ mod tests {
         assert!(s.load(&owner).unwrap().blocks[1..3].iter().all(|b| matches!(b.kind, BlockKind::Text)));
     }
 
+    #[test]
+    fn move_database_into_page_wraps_once_and_can_be_undone() {
+        use crate::model::{Block, BlockKind, InlineDocLink, InlineKind, Marks, RichText};
+        let lib = Lib::new("database-move-into-page");
+        let mut s = lib.open();
+        let owner = s.create_from(&doc("Original")).unwrap();
+        let from = s.child_folder(&owner).unwrap();
+        let base = crate::table::Base::blank_named(1, "Tasks", "Name");
+        let table = s.create_table_in("Tasks", &base, Some(&from)).unwrap();
+        let mut source = s.load(&owner).unwrap();
+        source.blocks = vec![Block::new(BlockKind::DataTable(s.child_table_ref(&owner, &table).unwrap()), RichText::default())];
+        s.save(&owner, &source).unwrap();
+        let target = s.create_from(&doc("Plan")).unwrap();
+        let original = s.file_path(&target).unwrap();
+        let journal = s.track_file_changes();
+        s.move_database_into_page(&table, &target).unwrap();
+        let changes = journal.take();
+        let folder = s.folder_of_note(&target).unwrap();
+        assert!(s.load(&target).unwrap().doc_links().is_empty());
+        assert!(s.child_table_ref(&target, &table).is_some());
+        assert!(s.child_table_ref(&owner, &table).is_none());
+        let source = s.load(&owner).unwrap();
+        assert!(matches!(source.blocks[0].kind, BlockKind::Text));
+        assert_eq!(source.doc_links()[0].target, table);
+        assert_eq!(crate::table::sqlite::load(&s.file_path(&table).unwrap()).unwrap().tables[0].id, base.tables[0].id);
+
+        s.apply_file_history(&changes, false).unwrap();
+        assert!(s.child_table_ref(&owner, &table).is_some());
+        assert!(s.folder_of_note(&target).is_none());
+        assert_eq!(s.file_path(&target).unwrap(), original);
+        s.apply_file_history(&changes, true).unwrap();
+        assert_eq!(s.folder_of_note(&target).as_deref(), Some(folder.as_str()));
+        assert!(s.child_table_ref(&target, &table).is_some());
+
+        let linked = s.create_from(&doc("Linked Plan")).unwrap();
+        let reference = InlineDocLink { id: table.clone(), title: "Tasks".into() };
+        let mut d = s.load(&linked).unwrap();
+        let mut p = RichText::default();
+        p.push("\u{fffc}", Marks { inline: Some(docxml::to_inline(InlineKind::DocLink(reference))), ..Default::default() });
+        d.blocks = vec![Block::new(BlockKind::Text, p)];
+        s.save(&linked, &d).unwrap();
+        let existing = s.child_folder(&linked).unwrap();
+        s.move_database_into_page(&table, &linked).unwrap();
+        assert_eq!(s.folder_of_note(&linked).as_deref(), Some(existing.as_str()));
+        assert!(s.child_table_ref(&linked, &table).is_some());
+        let d = s.load(&linked).unwrap();
+        assert!(matches!(d.blocks[0].kind, BlockKind::Text));
+        assert_eq!(d.doc_links()[0].target, table);
+    }
+
+    #[test]
+    fn move_database_into_page_rolls_back_a_failed_cross_library_move() {
+        let lib = Lib::new("database-cross-move-failure");
+        let mut source = lib.open();
+        let table = source.create_table_in("Tasks", &crate::table::Base::blank_named(1, "Tasks", "Name"), None).unwrap();
+        let row = source.table_folder(&table).unwrap();
+        let before = source.file_path(&table).unwrap();
+        // A separate library inside the database's own folder cannot receive that folder.
+        let mut target = Store::open_at(before.parent().unwrap().join("Nested")).unwrap();
+        let page = target.create_from(&doc("Plan")).unwrap();
+        let page_before = target.file_path(&page).unwrap();
+        assert!(source.move_database_across_into_page(&mut target, &row, &page).is_err());
+        target.list();
+        assert!(target.folder_of_note(&page).is_none());
+        assert_eq!(target.file_path(&page).unwrap(), page_before);
+        assert_eq!(source.file_path(&table).unwrap(), before);
+        assert!(before.fs_is_file());
+    }
+
     /// A quick note's subfolder: the folders along the path are found by name, made where missing.
     #[test]
     fn folder_at_finds_or_makes_the_path() {

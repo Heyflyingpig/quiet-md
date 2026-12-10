@@ -669,7 +669,21 @@ impl SharedStore {
     /// A child page of document `id` (#357): `id` becomes its folder's 正文, in its own top-level folder.
     pub fn create_child(&mut self, id: &str, doc: &Document) -> Result<String> { self.on_res(id, |s| s.create_child(id, doc)) }
     /// A top-level folder's own row is a folder, never a 正文: it takes no child page this way.
-    pub fn can_have_children(&self, id: &str) -> bool { top_of_row(id).is_none() && self.on(id, |s| s.can_have_children(id)).unwrap_or(false) }
+    pub fn can_have_children(&self, id: &str) -> bool {
+        top_of_row(id).is_none() && self.0.borrow_mut().tops.store_of(id).is_some_and(|s| s.can_have_children(id))
+    }
+    pub fn move_database_into_page(&self, id: &str, page: &str) -> Result<()> {
+        if let Some((from, to)) = self.crossing(id, Some(page)) {
+            let mut sh = self.0.borrow_mut();
+            let (a, b) = sh.tops.pair(&from, &to).ok_or_else(no_folder)?;
+            let result = a.move_database_across_into_page(b, id, page);
+            sh.tops.forget_owners();
+            result
+        } else {
+            self.same_top(id, Some(page))?;
+            self.on_res(id, |s| s.move_database_into_page(id, page))
+        }
+    }
     pub fn child_table_ref(&self, owner: &str, target: &str) -> Option<crate::table::TableRef> { self.on(owner, |s| s.child_table_ref(owner, target)).flatten() }
     #[cfg(not(target_family = "wasm"))]
     pub fn create_child_table(&mut self, owner: &str, title: &str) -> Result<String> {

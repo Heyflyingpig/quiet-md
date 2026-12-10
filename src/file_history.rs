@@ -278,6 +278,11 @@ impl Workspace {
         let keys: Vec<String> = keys.iter().enumerate().filter(|(i, k)| !keys[..*i].contains(k)).map(|(_, k)| k.clone()).collect();
         let writers = self.store.writers(&keys);
         if writers.is_empty() || writers.len() != keys.len() { self.file_history.busy = false; self.entries.set(previous); self.file_history.requests.clear(); return; }
+        // Moving into a page's first child folder: redo creates the folder before the cross-library
+        // move, and undo moves the database out before removing that folder.
+        let (wrapped, across): (Vec<_>, Vec<_>) = across.into_iter().partition(|a| record.changes.iter().any(|c| {
+            a.after.parent.as_ref() == Some(&c.id) && c.before.is_none() && c.after.as_ref().is_some_and(|s| s.folder)
+        }));
         let task = cx.background_executor().spawn(async move {
             let mut ws = writers;
             let at = |ws: &[(String, u64, crate::store::Store)], k: &str| ws.iter().position(|w| w.0 == k).unwrap();
@@ -290,8 +295,10 @@ impl Workspace {
             };
             let mut result = Ok(());
             if redo { for a in &across { result = result.and_then(|_| cross(&mut ws, a)); } }
+            else { for a in wrapped.iter().rev() { result = result.and_then(|_| cross(&mut ws, a)); } }
             for (k, changes) in &groups { let i = at(&ws, k); result = result.and_then(|_| ws[i].2.apply_file_history(changes, redo)); }
             if !redo { for a in across.iter().rev() { result = result.and_then(|_| cross(&mut ws, a)); } }
+            else { for a in &wrapped { result = result.and_then(|_| cross(&mut ws, a)); } }
             let lists: Vec<(String, u64, crate::store::Store, Vec<Entry>)> = ws.into_iter().map(|(k, n, mut w)| { let e = w.list(); (k, n, w, e) }).collect();
             (result, lists)
         });
