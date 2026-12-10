@@ -25,7 +25,7 @@ fn source_for(home: &Home, key: &str, path: &Path) -> R<(&'static str, Box<dyn S
         return Err(fail("no_history", format!("{} keeps no history yet: it doesn't sync", name_of(path))).hint("`quiet sync on FOLDER` syncs it; its history starts then"))
     };
     let r = run(home)?;
-    Ok(("cloud", Box::new(CloudHistory::new(&r, api(home), &l.library, Some(l.path.clone())))))
+    Ok(("cloud", Box::new(CloudHistory::new(&r, api(home), &l.library, Some(l.path.clone())).map_err(|e| fail("locked", e.to_string()))?)))
 }
 
 fn export_one(home: &Home, key: &str, path: &Path, dest: &Path) -> R<Value> {
@@ -200,7 +200,7 @@ fn when(s: &str) -> R<u64> { ops::when(s).ok_or_else(|| fail("bad_args", format!
 
 fn open(home: &Home, link: &Link) -> R<Hist> {
     let r = run(home)?;
-    let src = CloudHistory::new(&r, api(home), &link.library, Some(link.path.clone()));
+    let src = CloudHistory::new(&r, api(home), &link.library, Some(link.path.clone())).map_err(|e| fail("locked", e.to_string()))?;
     Hist::open(Box::new(src), link.path.clone()).map_err(|e| match e.downcast_ref::<Problem>() {
         Some(p) if p.code == "no_history" => fail("no_history", format!("{} has no history in the cloud yet", name_of(&link.path))),
         _ => said(e),

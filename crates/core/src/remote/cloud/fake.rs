@@ -523,6 +523,28 @@ impl Inner {
                 if l.enc.is_some() { l.meta = b.meta } else { l.name = b.name }
                 ok(&self.library(id))
             }
+            ("POST", ["encrypt"]) => {
+                let b: api::EncryptLibrary = body(req)?;
+                let l = &self.libraries[id];
+                if l.enc.is_some() { return Err((400, "bad_request", "encrypted already".into())) }
+                if l.head != b.expect { return Err((409, "head_moved", serde_json::to_string(&head(l)).unwrap())) }
+                for c in &b.commits {
+                    if !self.get(user, c, Kind::Commit).is_some_and(|x| x.starts_with(e2ee::keys::MAGIC)) { return Err((400, "bad_object", "not an encrypted commit".into())) }
+                    let (_, missing) = self.closure(user, c);
+                    if !missing.is_empty() { return Err((409, "missing_objects", missing.join(","))) }
+                }
+                let m = self.library_keys.entry(id.to_string()).or_default();
+                for k in b.keys { m.entry(k.epoch).or_insert(k.sealed); }
+                let l = self.libraries.get_mut(id).unwrap();
+                let t = super::client::now();
+                l.log = b.commits.iter().enumerate().map(|(i, c)| LogEntry { seq: l.seq + 1 + i as u64, commit: c.clone(), parent: None, time: t, device_name: String::new(), message: String::new() }).collect();
+                l.seq += b.commits.len() as u64;
+                l.head = b.commits.last().cloned();
+                l.enc = Some(api::ENC_E2EE.into());
+                l.meta = Some(b.meta);
+                l.name = String::new();
+                ok(&head(l))
+            }
             ("GET", ["keys"]) => ok(&self.keys_of(id)),
             ("PUT", ["keys"]) => {
                 let b: api::LibraryKeys = body(req)?;

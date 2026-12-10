@@ -170,6 +170,10 @@ pub enum Codec {
     Sealed(std::sync::Arc<crate::remote::cloud::e2ee::vault::Vault>),
 }
 
+/// What reading an end-to-end encrypted library without its keys says (the service says it too, refusing a
+/// plaintext commit there): the folder is then marked encrypted, unlocked and synced again ([`super::local`]).
+pub const ENCRYPTED: &str = "this folder is end-to-end encrypted";
+
 impl Codec {
     pub fn sealed(&self) -> bool { matches!(self, Codec::Sealed(_)) }
     /// The epoch new objects are sealed in.
@@ -187,6 +191,7 @@ impl Codec {
     pub fn open(&self, id: &str, kind: Kind, stored: Vec<u8>) -> Result<Vec<u8>> {
         match self {
             Codec::Plain if object_sha(kind, &stored) == id => Ok(stored),
+            Codec::Plain if stored.starts_with(crate::remote::cloud::e2ee::keys::MAGIC) => Err(Error::Other(ENCRYPTED.into())),
             Codec::Plain => Err(Error::Other(format!("object {id} came back different"))),
             Codec::Sealed(v) => {
                 let o = v.open(id, &stored).map_err(|e| Error::Other(format!("object {id}: {e}")))?;

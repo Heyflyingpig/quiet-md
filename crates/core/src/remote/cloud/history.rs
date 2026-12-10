@@ -24,8 +24,8 @@ pub struct CloudHistory {
 }
 
 impl CloudHistory {
-    pub fn new(run: &Run, api: Api, library: &str, folder: Option<PathBuf>) -> Self {
-        CloudHistory { api, remote: run.remote(library), library: library.to_string(), folder, on_disk: Mutex::new(None) }
+    pub fn new(run: &Run, api: Api, library: &str, folder: Option<PathBuf>) -> crate::remote::Result<Self> {
+        Ok(CloudHistory { api, remote: run.remote(library)?, library: library.to_string(), folder, on_disk: Mutex::new(None) })
     }
 
     fn disk_index(&self) -> HashMap<String, PathBuf> {

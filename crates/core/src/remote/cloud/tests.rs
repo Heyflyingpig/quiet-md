@@ -1132,7 +1132,7 @@ fn keys_set_up_pair_recover_and_remove() {
     assert_eq!(dev_b.files()["x.md"], "after C left");
     // C can't: not on the list any more, no key for the new epoch; its old vault fails on the new objects.
     assert!(unlock(&api, DeviceKeys::decode(&c.device.encode()).unwrap(), Some(&c.trusted())).is_err());
-    assert!(c.vault(&api, &lib.id).is_ok_and(|v| v.current == 1), "it keeps only what it had");
+    assert!(c.vault(&api, &lib.id).is_err(), "it has no key for the new epoch");
     assert!(dev_c.sync().is_err(), "a removed device reads nothing written since");
     assert_eq!(dev_c.files()["x.md"], "from A");
     // Nor can it move the head: its commits aren't taken.

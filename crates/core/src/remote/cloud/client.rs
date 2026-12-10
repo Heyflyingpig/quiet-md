@@ -192,6 +192,58 @@ impl QuietCloud {
         Ok(())
     }
 
+    /// An encrypted copy of plaintext commit `plain` (its time, device and message as they were,
+    /// `migrated_from` naming it) on encrypted commit `parent`, with `changes` over it: its objects
+    /// uploaded (only those missing: a migration cut short goes on where it was), the head left
+    /// alone (cloud-e2ee.md §8). The same contents under the same key give the same ids.
+    pub fn seal_copy(&self, parent: Option<&str>, plain: &Commit, plain_id: &str, changes: &[(String, Option<Vec<u8>>)]) -> Result<Sha> {
+        let Codec::Sealed(v) = &self.codec else { return Err(Error::Other("not an encrypted library".into())) };
+        let base_tree = match parent { Some(p) => Some(self.commit_obj(p)?.tree), None => None };
+        let fetch = |s: &str| self.tree_items(s);
+        let mut root = Node::open(base_tree.as_deref(), &fetch)?;
+        let mut objs: Vec<(Sha, Kind, std::borrow::Cow<[u8]>)> = vec![];
+        for (path, bytes) in changes {
+            match bytes {
+                Some(b) => { let (item, o) = object::file_objects_in(&self.codec, "", b); objs.extend(o); root.set(path, Some(item), &fetch)? }
+                None => root.set(path, None, &fetch)?,
+            }
+        }
+        let mut trees = vec![];
+        let tree = root.write_in(&self.codec, &mut trees);
+        objs.extend(trees.into_iter().map(|(s, b)| (s, Kind::Tree, b.into())));
+        let n = match parent { Some(p) => self.sealed_commit(p)?.n + 1, None => 1 };
+        let mut c = super::e2ee::vault::SealedCommit {
+            v: super::e2ee::vault::COMMIT_VERSION, tree: tree.clone(), e: v.current, parent: parent.map(Into::into), n,
+            device: plain.device.clone(), device_name: plain.device_name.clone(), time: plain.time, message: plain.message.clone(),
+            format: plain.format, app: plain.app.clone(), migrated_from: Some(plain_id.into()), signer: String::new(), sig: String::new(),
+        };
+        v.sign(&mut c);
+        let (id, env) = self.codec.seal(Kind::Commit, serde_json::to_vec(&c).expect("a commit encodes").into(), &[tree]);
+        self.heights.lock().unwrap().insert(id.clone(), n);
+        objs.push((id.clone(), Kind::Commit, env.into_owned().into()));
+        let mut seen = std::collections::HashSet::new();
+        objs.retain(|(s, _, _)| seen.insert(s.clone()));
+        let ids: Vec<Sha> = objs.iter().map(|(s, _, _)| s.clone()).collect();
+        let missing: HashSet<Sha> = self.missing(&ids)?.into_iter().collect();
+        let need: Vec<(&str, Kind, &[u8])> = objs.iter().filter(|(s, _, _)| missing.contains(s)).map(|(s, k, b)| (s.as_str(), *k, &**b)).collect();
+        for part in Self::parts(&need) { self.upload(&part, None)? }
+        Ok(id)
+    }
+
+    /// The encrypted commit at or below `head` that was made from plaintext commit `plain` (a device
+    /// that synced before the library was encrypted takes it as where it was, §8).
+    pub fn find_migrated(&self, head: &str, plain: &str) -> Result<Option<Sha>> {
+        let mut at = Some(head.to_string());
+        for _ in 0..100_000 {
+            let Some(c) = at else { break };
+            let sc = self.sealed_commit(&c)?;
+            if sc.migrated_from.as_deref() == Some(plain) { return Ok(Some(c)) }
+            if sc.migrated_from.is_none() && sc.n == 0 { break }
+            at = sc.parent;
+        }
+        Ok(None)
+    }
+
     /// The id an object is stored under: a plaintext blob id → its sealed blob's, in an encrypted library.
     pub(crate) fn stored_id(&self, sha: &str) -> Sha {
         if !self.sealed() { return sha.into() }

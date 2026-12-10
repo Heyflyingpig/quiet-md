@@ -268,7 +268,9 @@ impl Unlocked {
     pub fn vault(&self, svc: &dyn KeyService, library: &str) -> Result<Vault> {
         let mut keys = vec![];
         for k in svc.library_keys(library)? {
-            let Some(ark) = self.arks.get(&k.epoch) else { continue };
+            // A key of an epoch this device wasn't given: the keys rotated since (read the log
+            // again), or this device was removed. Never write on in an older epoch.
+            let Some(ark) = self.arks.get(&k.epoch) else { return fail("this device is behind on the folder's keys") };
             keys.push((k.epoch, *unwrap_library_key(ark, library, k.epoch, &b64::dec(&k.sealed)?)?));
         }
         if keys.is_empty() { return fail("this device has no key for that folder") }

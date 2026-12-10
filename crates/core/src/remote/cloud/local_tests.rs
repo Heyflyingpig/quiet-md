@@ -1255,3 +1255,95 @@ fn folders_here_pair_with_the_clouds_copies() {
     let two = pair(&a.api(), &[("copy".into(), copy.root.clone(), "Notes".into()), ("same".into(), same.root.clone(), "Notes".into())], &free);
     assert_eq!((two.get("same"), two.get("copy")), (Some(&lib), None));
 }
+
+/// End-to-end encryption through the app's own path (cloud-e2ee.md): a folder synced into an
+/// encrypted library, a second computer locked out until it has the keys (the recovery key here),
+/// then both editing; the keys come back after a restart from what the device keeps; the service
+/// holds no names or contents.
+#[test]
+fn an_encrypted_folder_syncs_between_two_computers() {
+    use crate::remote::cloud::e2ee::account::{DeviceKeys, recover, setup};
+    let cloud = Arc::new(FakeCloud::new());
+    let (a, b) = (Pc::new(&cloud, "Mac"), Pc::new(&cloud, "PC"));
+    assert!(a.home.unlocked(&a.api()).unwrap().is_none(), "no keys before they are set up");
+    let (u, rk) = setup(&a.api(), DeviceKeys::generate(&a.id), "Mac").unwrap();
+    a.home.set_device_keys(&u.device).unwrap();
+    let u = a.home.keep_unlocked(u);
+    let (lib, _) = a.api().create_encrypted(&u.lock().unwrap(), "机密笔记").unwrap();
+    a.home.update(|c| c.encrypted.insert(lib.id.clone())).unwrap();
+    a.write("计划X/秘密文件.md", "绝密内容-alpha-7c1f");
+    a.write("b.md", "second");
+    a.on(Some(&lib.id));
+    assert!(synced(&a.state()), "{:?}", a.state());
+    assert!(a.home.floor(&lib.id).is_some(), "the highest commit seen is kept");
+
+    // The other computer joins the library; without the keys it can't read it.
+    b.on(Some(&format!("+{}", lib.id)));
+    assert!(b.home.is_encrypted(&lib.id), "joining an encrypted library marks it");
+    assert!(matches!(b.sync(), Err(Error::Auth(m)) if m == LOCKED));
+    let ub = recover(&b.api(), &rk, DeviceKeys::generate(&b.id), "PC").unwrap();
+    b.home.set_device_keys(&ub.device).unwrap();
+    b.home.keep_unlocked(ub);
+    assert!(synced(&b.state()), "{:?}", b.state());
+    assert_eq!(a.files(), b.files());
+    b.write("b.md", "edited on PC");
+    assert!(synced(&b.state()));
+    let r = a.sync();
+    assert!(r.is_ok(), "{r:?}");
+    assert_eq!(a.files()["b.md"], "edited on PC");
+
+    // After a restart: the keys from what the device kept, the log checked against the entry it saw last.
+    let again = Home::at(&a.home.data, BASE);
+    assert!(again.unlocked(&a.api()).unwrap().is_some());
+    let stored = cloud.stored();
+    for s in ["绝密内容-alpha-7c1f", "秘密文件", "计划X", "机密笔记", "edited on PC"] {
+        assert!(!stored.windows(s.len()).any(|w| w == s.as_bytes()), "{s} is on the service");
+    }
+}
+
+/// A plaintext library encrypted from one computer (cloud-e2ee.md §8): its history copied, the
+/// head swapped; the other computer, synced before, finds out on its next sync and goes on from the
+/// copy of where it was, with no download and nothing lost on either side.
+#[test]
+fn a_plaintext_folder_is_encrypted_and_the_other_computer_goes_on() {
+    use crate::remote::cloud::e2ee::account::{DeviceKeys, recover, setup};
+    let cloud = Arc::new(FakeCloud::new());
+    let (a, b) = (Pc::new(&cloud, "Mac"), Pc::new(&cloud, "PC"));
+    a.write("a.md", "one");
+    let lib = a.on(None).library;
+    assert!(synced(&a.state()));
+    a.write("a.md", "two");
+    a.write("计划/b.md", "b");
+    assert!(synced(&a.state()));
+    b.write(".quiet/format.json", "{}");
+    b.on(Some(&format!("+{lib}")));
+    assert!(synced(&b.state()));
+    let (u, rk) = setup(&a.api(), DeviceKeys::generate(&a.id), "Mac").unwrap();
+    a.home.set_device_keys(&u.device).unwrap();
+    a.home.keep_unlocked(u);
+    let ub = recover(&b.api(), &rk, DeviceKeys::generate(&b.id), "PC").unwrap();
+    b.home.set_device_keys(&ub.device).unwrap();
+    b.home.keep_unlocked(ub);
+
+    let before = a.api().log(&lib, 100).unwrap().commits.len();
+    let steps = std::cell::Cell::new(0);
+    encrypt_folder(&a.run(), &a.link(), "Notes", &|_, _| steps.set(steps.get() + 1)).unwrap();
+    assert!(a.home.is_encrypted(&lib));
+    assert_eq!(steps.get(), before, "every commit copied");
+    let l = a.api().libraries().unwrap().into_iter().find(|l| l.id == lib).unwrap();
+    assert!(l.encrypted() && l.name.is_empty());
+    assert_eq!(a.api().log(&lib, 100).unwrap().commits.len(), before, "the history came along");
+    // Both carry on: A from its own swap, B from the copy of where it was.
+    a.write("a.md", "three");
+    let r = a.sync();
+    assert!(r.is_ok(), "{r:?}");
+    let r = b.sync();
+    assert!(r.is_ok(), "{r:?}");
+    assert!(b.home.is_encrypted(&lib), "the other computer finds out");
+    assert_eq!(a.files(), b.files());
+    assert_eq!(b.files()["a.md"], "three");
+    b.write("计划/b.md", "from PC");
+    assert!(b.sync().is_ok());
+    assert!(a.sync().is_ok());
+    assert_eq!(a.files()["计划/b.md"], "from PC");
+}

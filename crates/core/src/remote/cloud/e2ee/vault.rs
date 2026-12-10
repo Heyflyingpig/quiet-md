@@ -67,12 +67,15 @@ impl Vault {
             .map_err(|_| Error("a commit whose signature doesn't hold".into()))?;
         let known = if self.signers.is_empty() { (c.signer == self.signer_hex()).then_some(true) } else { self.signers.get(&c.signer).copied() };
         match known {
-            None => fail("a commit signed by a device not on the device list"),
+            None => fail(UNKNOWN_SIGNER),
             Some(false) if head => fail("a new commit from a removed device"),
             _ => Ok(()),
         }
     }
 }
+
+/// A commit whose signer this device's copy of the device list doesn't have (yet: read it again).
+pub const UNKNOWN_SIGNER: &str = "a commit signed by a device not on the device list";
 
 fn signed(library: &str, c: &SealedCommit) -> Vec<u8> {
     [b"QX1 commit\0".as_slice(), library.as_bytes(), b"\0", &serde_json::to_vec(c).expect("a commit encodes")].concat()

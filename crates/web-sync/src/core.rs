@@ -401,7 +401,7 @@ impl Worker {
         if state.commit.is_some() || !state.repo.is_empty() && state.repo != link.library { return Ok(none) }
         let room = room.saturating_sub(self.home.ahead.bytes());
         let run = self.run()?;
-        let remote = run.remote(&link.library);
+        let remote = run.remote(&link.library)?;
         let Some(head) = remote.head("main")? else { return Ok(none) };
         use fdl_core::remote::engine::{BATCH_BYTES, BATCH_COUNT, BATCH_SMALL};
         let mut tree: Vec<_> = remote.tree(&head)?.into_iter().filter(|e| fdl_core::remote::engine::synced(&e.path)).collect();
@@ -514,7 +514,7 @@ impl Worker {
         out
     }
 
-    fn remote(&self, lib: &str) -> Result<QuietCloud> { Ok(self.run()?.remote(lib)) }
+    fn remote(&self, lib: &str) -> Result<QuietCloud> { self.run()?.remote(lib) }
 
     pub fn history(&self, lib: &str, path: &str) -> Result<Vec<FileVersion>> { self.api().history(lib, path) }
     pub fn version(&self, lib: &str, sha: &str) -> Result<Vec<u8>> { self.remote(lib)?.blob(sha) }
