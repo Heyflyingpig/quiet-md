@@ -82,6 +82,8 @@ pub(crate) fn inline_header(v: &TableView, t: &Table, view: &View, cx: &Context<
     let open = v.popup.is_some();
     let right = div().flex_none().flex().items_center().gap(px(4.)).when(!open, |d| d.invisible().group_hover("tb-block", |s| s.visible()))
         .child(tool_icons(v, t, view, false, cx))
+        .when(v.child_database, |d| d.child(icon_button("tb-in-more", "ellipsis", false).has_popup().relative().child(v.anchor("tb-in-more"))
+            .on_click(cx.listener(|v, _, window, cx| if v.popup_open_from("tb-in-more") { v.close_popup(window, cx) } else { v.hang_popup("tb-in-more", crate::design::Align::End, |v, pos| v.open_popup(pos, Popup::More, cx)) }))))
         .child(div().flex_none().w(px(1.)).h(px(16.)).mx(px(4.)).bg(line()))
         .child(icon_button("tb-in-full", "maximize", false).tip_above(crate::settings::text("全屏"), None).on_click(cx.listener(|_, _, _, cx| cx.emit(TableEvent::Expand))));
     // an active filter / sort / group shows even at rest: the rows are not all there
@@ -304,6 +306,8 @@ fn cell_menu(v: &TableView, t: &Table, view: &View, rec: RecId, cx: &Context<Tab
 
 fn more_menu(v: &TableView, cx: &Context<TableView>) -> AnyElement {
     shell("tb-more-menu", crate::design::menu_w::SM, v.popup_room(), cx)
+        .when(v.child_database, |p| p.child(menu_item("tb-mm-link", "link", crate::settings::tr("转换为链接", "Convert to link"), false)
+            .on_click(cx.listener(|v, _, window, cx| { v.finish(window, cx); v.close_popup(window, cx); cx.emit(TableEvent::ConvertToLink); }))))
         .child(menu_item("tb-mm-export", "export", label("导出为 CSV"), false).on_click(cx.listener(|v, _, window, cx| { v.close_popup(window, cx); keys::export_csv(v, window, cx); })))
         .child(menu_item("tb-mm-md", "copy", label("复制为 Markdown 表格"), false).on_click(cx.listener(|v, _, window, cx| { keys::copy(v, true, cx); v.close_popup(window, cx); })))
         .into_any_element()

@@ -5,6 +5,7 @@
 //! `.sqlite` file opens straight into the full view.
 
 use super::render::R;
+use super::core::Pos;
 use super::view::{Editor, EditorEvent};
 use crate::editor_theme::Theme;
 use crate::model::{Block, BlockId, BlockKind};
@@ -15,7 +16,7 @@ use std::collections::HashMap;
 #[derive(Default)]
 pub struct DataTablesUi {
     /// A view per 数据库 block of the page.
-    views: HashMap<BlockId, (Entity<TableView>, Subscription)>,
+    views: HashMap<BlockId, (Entity<TableView>, Subscription, std::path::PathBuf)>,
     /// The block shown over the whole pane.
     open: Option<BlockId>,
     /// A side being dragged: the block, where the press was, the width then, which side (+1 right, −1 left), the width now.
@@ -80,31 +81,77 @@ impl R<'_> {
 use gpui::prelude::FluentBuilder;
 
 impl Editor {
+    pub fn set_child_databases(&mut self, tables: HashMap<String, TableRef>, can_create: bool, cx: &mut Context<Self>) {
+        self.links.child_tables = tables;
+        self.links.can_create_child_table = can_create;
+        if self.read_only || !cx.has_global::<crate::shared_store::SharedStore>() { return }
+        let store = cx.global::<crate::shared_store::SharedStore>().clone();
+        let owner = self.links.me.clone();
+        self.core.follow_child_tables(|id| store.kind(id) == crate::store::DocKind::Table && store.top_of(id).is_some() && store.child_table_ref(&owner, id).is_none());
+    }
+
+    pub(super) fn ask_child_database_delete(&mut self, block: Option<BlockId>, cx: &mut Context<Self>) -> bool {
+        let ids = self.core.child_tables_in_selection(block).into_iter().filter(|id| self.links.child_tables.contains_key(id)).collect::<Vec<_>>();
+        if ids.is_empty() { return false }
+        let selection = block.is_none().then_some((self.core.generation, self.core.sel, self.core.block_sel));
+        cx.emit(EditorEvent::DeleteChildDatabases(ids, selection));
+        true
+    }
+
+    pub(super) fn expand_child_database(&mut self, pos: Pos, target: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only || !self.links.child_tables.contains_key(target) { return }
+        let Some(t) = cx.global::<crate::shared_store::SharedStore>().child_table_ref(&self.links.me, target) else { return };
+        if self.core.expand_child_table(pos, t).is_some() {
+            self.hide_button_card(cx);
+            self.changed(window, cx);
+        }
+    }
+
     /// A view for every 数据库 block of the page; views of blocks that are gone are dropped.
     pub(super) fn sync_tables(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // a build without 数据库: no view ever opens its file; the block stays a placeholder
         let mut blocks: Vec<(BlockId, TableRef)> = vec![];
-        self.core.doc.for_each_block(|b| if let BlockKind::DataTable(t) = &b.kind { blocks.push((b.id, t.clone())) });
-        if blocks.is_empty() && self.datatables.views.is_empty() { return; }
-        self.datatables.views.retain(|id, _| blocks.iter().any(|b| b.0 == *id));
-        let lost = self.datatables.open.is_some_and(|id| !self.datatables.views.contains_key(&id) && !blocks.iter().any(|b| b.0 == id)) || std::mem::take(&mut self.datatables.reopen);
-        if lost { self.datatables.open = None; }
-        // a standalone file's page was replaced (a version previewed, or back): its table fills the pane again
-        if lost && self.table_file && let Some(&(id, _)) = blocks.first() { cx.defer_in(window, move |e, window, cx| e.open_table(id, window, cx)); }
+        self.core.doc.for_each_block(|b| if let BlockKind::DataTable(t) = &b.kind {
+            if let Some(child) = &t.child {
+                if self.read_only || child.href.is_some() { return }
+                let Some(live) = self.links.child_tables.get(&child.link.id) else { return };
+                blocks.push((b.id, TableRef { src: live.src.clone(), ..t.clone() }));
+            } else { blocks.push((b.id, t.clone())); }
+        });
+        if blocks.is_empty() && self.datatables.views.is_empty() && self.datatables.open.is_none() { return; }
         let root = crate::store::Store::active_dir();
+        let preview = self.read_only && !self.table_file;
+        let standalone = self.table_file;
+        self.datatables.views.retain(|id, (view, _, path)| {
+            blocks.iter().any(|b| b.0 == *id && *path == root.join(&b.1.src))
+                && (standalone || view.read(cx).state.read(cx).read_only == preview)
+        });
+        let gone = self.datatables.open.is_some_and(|id| !self.datatables.views.contains_key(&id));
+        let reopen = std::mem::take(&mut self.datatables.reopen);
+        if gone { self.datatables.open = None; }
+        // a standalone file's page was replaced (a version previewed, or back): its table fills the pane again
+        if (gone || reopen) && self.table_file && let Some(&(id, _)) = blocks.first() { cx.defer_in(window, move |e, window, cx| e.open_table(id, window, cx)); }
         for (id, t) in blocks {
             if self.datatables.views.contains_key(&id) { continue; }
-            let state = BaseState::open(&root.join(&t.src), cx);
-            let standalone = self.table_file;
+            let path = root.join(&t.src);
+            let state = if preview { BaseState::open_read_only(path.clone(), cx) } else { BaseState::open(&path, cx) };
             let view = cx.new(|cx| TableView::new(state, &t, standalone, standalone, window, cx));
+            view.update(cx, |v, _| v.child_database = t.child.is_some());
             let sub = cx.subscribe_in(&view, window, move |e, view, ev: &TableEvent, window, cx| match ev {
                 TableEvent::Expand => e.open_table(id, window, cx),
                 TableEvent::Close => e.close_table(window, cx),
+                TableEvent::ConvertToLink => {
+                    if e.read_only { return }
+                    view.update(cx, |v, cx| v.finish(window, cx));
+                    if e.datatables.open == Some(id) { e.close_table(window, cx); }
+                    if e.core.collapse_child_table(id) { e.focus_handle(cx).focus(window, cx); e.changed(window, cx); }
+                }
                 // which table and view shows: the block remembers
                 TableEvent::Shown => {
+                    if e.read_only { return }
                     let Some(BlockKind::DataTable(old)) = e.core.block(id).map(|b| b.kind.clone()) else { return };
                     let (table, shown) = view.read(cx).shown(cx);
-                    let new = TableRef { src: old.src.clone(), table, view: shown, height: view.read(cx).height, width: old.width };
+                    let new = TableRef { table, view: shown, height: view.read(cx).height, ..old };
                     if !e.table_file && e.core.set_table_ref(id, new) { e.changed_preserving_viewport(window, cx); }
                 }
                 // 笔记 cells: the workspace opens, lists and keeps the notes
@@ -113,7 +160,7 @@ impl Editor {
                 TableEvent::NoteSaved(n) => cx.emit(EditorEvent::NoteSaved(n.clone())),
                 TableEvent::Toast(msg) => e.toast_kind(crate::ui::ToastKind::Info, msg, cx),
             });
-            self.datatables.views.insert(id, (view, sub));
+            self.datatables.views.insert(id, (view, sub, path));
         }
     }
 
@@ -170,7 +217,7 @@ impl Editor {
 
     /// Keep what the page's tables have in progress (a cell being edited): the page is being saved or left.
     pub fn commit_tables(&mut self, cx: &mut Context<Self>) {
-        for (view, _) in self.datatables.views.values() { view.update(cx, |v, cx| v.commit_pending(cx)); }
+        for (view, _, _) in self.datatables.views.values() { view.update(cx, |v, cx| v.commit_pending(cx)); }
     }
 
     /// ⌘F with a 数据库 in front: its own 查找 (the table full-pane, a database file's page, or a table
@@ -214,7 +261,11 @@ impl Editor {
     /// A standalone table's file moved (its page was renamed).
     pub fn table_file_at(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
         if !self.table_file { return }
-        for (view, _) in self.datatables.views.values() { let state = view.read(cx).state.clone(); state.update(cx, |s, cx| s.moved(path, cx)); }
+        for (view, _, cached) in self.datatables.views.values_mut() {
+            *cached = path.to_path_buf();
+            let state = view.read(cx).state.clone();
+            state.update(cx, |s, cx| s.moved(path, cx));
+        }
     }
 
 }

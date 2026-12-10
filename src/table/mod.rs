@@ -61,6 +61,15 @@ pub struct BaseState {
 }
 
 impl BaseState {
+    /// A page preview can show the file without joining its writable views.
+    pub fn open_read_only(path: PathBuf, cx: &mut App) -> Entity<Self> {
+        cx.new(|_| {
+            let mut s = Self { doc: Doc::default(), path, error: None, stamp: None, save: None, read_only: true };
+            s.read();
+            s
+        })
+    }
+
     /// The state of the file at `path`, read now if no view has it open.
     pub fn open(path: &Path, cx: &mut App) -> Entity<BaseState> {
         if let Some(s) = cx.default_global::<Hub>().0.get(path).and_then(|w| w.upgrade()) { return s; }
@@ -156,6 +165,7 @@ pub enum TableEvent {
     Close,
     /// Open this view over the whole pane.
     Expand,
+    ConvertToLink,
     /// The table or view shown changed: the block remembers which.
     Shown,
     /// 笔记: open this note over the whole pane (整页打开).
@@ -263,6 +273,7 @@ pub struct TableView {
     pub full: bool,
     /// A table file's own view: there is no page to go back to.
     pub standalone: bool,
+    pub child_database: bool,
     /// The block's height in a page.
     pub height: f32,
     /// The view's rows, computed against `Doc::rev`.
@@ -369,7 +380,7 @@ impl TableView {
             fdl_core::table::shown(base, shown).map(|(t, v)| (t.id, v.id)).unwrap_or((0, 0))
         };
         TableView {
-            state, focus: cx.focus_handle(), table, view, full, standalone, height: shown.height,
+            state, focus: cx.focus_handle(), table, view, full, standalone, child_database: false, height: shown.height,
             result: Default::default(), tops: Default::default(), order: Default::default(), row_of: Default::default(), result_key: (u64::MAX, 0, 0, 0, 0),
             sel: None, rows_sel: HashSet::new(), col_sel: vec![], editing: None, input, aux, scroll: point(0., 0.),
             body: Rc::new(Cell::new(Bounds::default())), lanes: Cell::new((0., 0.)), drag: None, popup: None, dropdown: None, rename: None,

@@ -346,7 +346,7 @@ pub enum View {
 #[derive(Clone, Debug)]
 pub enum Confirm {
     /// 删除 (to the 回收站); `batch` for the 批量操作 selection.
-    Delete { ids: Vec<String>, batch: bool },
+    Delete { ids: Vec<String>, batch: bool, selection: Option<ChildDeleteSelection> },
     /// 回收站 → 恢复.
     Restore(String),
     /// 回收站 → 彻底删除.
@@ -397,10 +397,16 @@ pub enum DropImport { Files(Vec<std::path::PathBuf>) }
 /// What to do once the open document is safely on disk (or its changes given up).
 pub type AfterSave = Box<dyn FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>)>;
 
-#[derive(Default)]
-/// One top-level folder's lists as a background writer left them (`SharedStore::merge_entries`).
-struct ListedDocs { root: String, entries: crate::shared_store::Rows, trash: Vec<crate::store::TrashEntry>, warnings: Vec<String> }
-struct DeletedDocs { deleted: Vec<String>, errors: Vec<String>, changes: Vec<crate::store::FileDelta> }
+#[derive(Clone, Debug)]
+pub struct ChildDeleteSelection {
+    editor: Entity<Editor>,
+    generation: u64,
+    range: crate::editor::core::Selection,
+    blocks: Option<crate::editor::core::BlockSel>,
+    tables: Vec<String>,
+}
+
+struct DeletedDocs { deleted: Vec<String>, tables: Vec<String>, errors: Vec<String>, changes: Vec<crate::store::FileDelta> }
 
 /// Inline 重命名 of a sidebar row.
 pub struct Rename {
@@ -649,6 +655,7 @@ impl Workspace {
             let (entries, trash) = (entries.clone(), trash.map(<[_]>::to_vec));
             let _ = handle.update(cx, |ws, _, cx| {
                 ws.entries.set(entries); if let Some(trash) = trash { ws.trash = trash; } ws.sort();
+                ws.sync_links(cx);
                 cx.notify();
             });
         }
@@ -1307,6 +1314,19 @@ impl Workspace {
             EditorEvent::OpenRelative(url) => this.open_relative(url, window, cx),
             EditorEvent::OpenFile(path) => this.open_in_own_window(path, window, cx),
             EditorEvent::OpenDoc(id) => this.open(id, window, cx),
+            EditorEvent::CreateChildDatabase => cx.defer_in(window, |w, window, cx| w.create_child_database(window, cx)),
+            EditorEvent::DeleteChildDatabases(ids, range) => {
+                let mut rows: Vec<_> = ids.iter().map(|id| this.row_of(id)).collect();
+                rows.sort();
+                rows.dedup();
+                if rows.is_empty() { return }
+                let selection = range.and_then(|(generation, range, blocks)| Some(ChildDeleteSelection {
+                    editor: this.editor.clone()?, generation, range, blocks, tables: ids.clone(),
+                }));
+                let batch = rows.len() > 1;
+                this.confirm = Some(Confirm::Delete { ids: rows, batch, selection });
+                cx.notify();
+            }
             EditorEvent::OpenDocAt(id, ordinal) => this.open_at(id, *ordinal, window, cx),
             EditorEvent::HideRefs => this.ask_refs(false, cx),
             // from inside the editor's own update: leave once that finishes
@@ -1439,15 +1459,44 @@ impl Workspace {
         self.doc_menu = false;
         self.doc_sub = None;
         // A document with children goes with them, folder and all.
-        self.confirm = Some(Confirm::Delete { ids: vec![self.row_of(id)], batch: false });
+        self.confirm = Some(Confirm::Delete { ids: vec![self.row_of(id)], batch: false, selection: None });
+        cx.notify();
+    }
+
+    fn create_child_database(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(owner), Some(ed)) = (self.current.clone(), self.editor.clone()) else { return };
+        let Some(at) = ed.read(cx).child_database_insert_at() else { return };
+        if self.preview.is_some() || !self.store.can_have_children(&owner) || self.store.file_task_busy() || !self.flush(cx) { return }
+        self.settle_tree_writes(cx);
+        let title = crate::settings::text("未命名数据库");
+        let target = match self.store.create_child_table(&owner, title) {
+            Ok(id) => id,
+            Err(error) => { self.show_toast_kind(ToastKind::Error, &crate::settings::diagnostic(&error.to_string()), cx); return; }
+        };
+        let entries = self.store.list();
+        self.sync_peers(cx, &entries, None);
+        self.entries.set(entries);
+        self.sort();
+        self.sync_sub_pages(cx);
+        let table = self.store.child_table_ref(&owner, &target);
+        if let Some(table) = table.filter(|_| ed.read(cx).child_database_insert_at() == Some(at)) {
+            ed.update(cx, |e, cx| e.insert_child_database(table, window, cx));
+        } else {
+            self.show_toast_kind(ToastKind::Info, crate::settings::tr("数据库已创建，请通过 @ 引用插入。", "Database created. Use @ to insert it."), cx);
+        }
         cx.notify();
     }
 
     /// Move documents to the trash; if the open one goes, open the next.
     pub fn delete_docs(&mut self, ids: &[String], window: &mut Window, cx: &mut Context<Self>) {
+        self.delete_docs_selected(ids, None, window, cx);
+    }
+
+    pub(crate) fn delete_docs_selected(&mut self, ids: &[String], selection: Option<ChildDeleteSelection>, window: &mut Window, cx: &mut Context<Self>) {
         if self.store.file_task_busy() || self.file_history.busy { return; }
         let later = ids.to_vec();
-        if self.after_tree_writes(move |w, window, cx| w.delete_docs(&later, window, cx)) { return; }
+        let picked = selection.clone();
+        if self.after_tree_writes(move |w, window, cx| w.delete_docs_selected(&later, picked, window, cx)) { return; }
         // A top-level folder's row is never deleted this way: it leaves the sidebar (从侧栏移除).
         let ids: Vec<String> = ids.iter().filter(|id| crate::shared_store::top_of_row(id).is_none()).cloned().collect();
         let ids = &ids[..];
@@ -1488,12 +1537,14 @@ impl Workspace {
             while let Some(p) = up.clone().filter(|p| going(self, p)) { up = self.entries.iter().find(|e| e.id == p).and_then(|e| e.meta.parent.clone()) }
             up.or_else(|| self.store.top_of(f).map(|k| crate::shared_store::top_row(&k)))
         });
-        if self.current.as_ref().is_some_and(|c| going(self, c)) {
+        if self.current.as_ref().is_some_and(|c| going(self, c)) || groups.iter().any(|(id, _)| self.store.kind(id) == crate::store::DocKind::Table) {
             let retry = ids.to_vec();
-            if !self.save_before(cx, move |w, window, cx| w.delete_docs(&retry, window, cx)) {
+            let picked = selection.clone();
+            if !self.save_before(cx, move |w, window, cx| w.delete_docs_selected(&retry, picked, window, cx)) {
                 return;
             }
         }
+        self.commit_open_tables(cx);
         let Some(task_guard) = self.store.begin_file_task() else { return };
         // Off the sidebar before its folder goes (nothing is written there afterwards); back with 撤销.
         let taken = if inner.is_empty() { vec![] } else { self.store.take_tops_within(&dirs) };
@@ -1502,25 +1553,28 @@ impl Workspace {
             self.tops_changed(cx);
         }
         // A selection may span top-level folders: one writer, and one write, per top-level folder.
-        let mut writers: Vec<(String, crate::store::Store, Vec<(String, Option<String>)>)> = vec![];
+        let mut grouped: HashMap<String, Vec<(String, Option<String>)>> = HashMap::default();
         for g in groups {
             let Some(key) = self.store.top_of(&g.0) else { continue };
-            match writers.iter_mut().find(|(k, _, _)| *k == key) {
-                Some((_, _, v)) => v.push(g),
-                None => if let Some(w) = self.store.top_writer(&key) { writers.push((key, w, vec![g])); },
-            }
+            grouped.entry(key).or_default().push(g);
         }
+        let writers = self.store.writers(&grouped.keys().cloned().collect::<Vec<_>>());
         let keys = self.sidebar_keys(window, cx);
         let task = cx.background_executor().spawn(async move {
-            let (mut done, mut listed) = (DeletedDocs { deleted: vec![], errors: vec![], changes: vec![] }, vec![]);
-            for (key, mut writer, groups) in writers {
+            let (mut done, mut listed) = (DeletedDocs { deleted: vec![], tables: vec![], errors: vec![], changes: vec![] }, vec![]);
+            for (key, revision, mut writer) in writers {
+                let Some(groups) = grouped.remove(&key) else { continue };
+                let tables: Vec<_> = groups.iter().filter(|(id, _)| writer.kind(id) == crate::store::DocKind::Table).map(|(id, _)| id.clone()).collect();
                 let journal = writer.track_file_changes();
                 // One write for all of them: each index write waits for the disk.
                 let (deleted, result) = writer.delete_many(&groups);
                 done.deleted.extend(deleted);
                 done.errors.extend(result.err().map(|e| crate::localized_format!("删除失败：{}", "Could not delete document: {}", crate::settings::diagnostic(&e.to_string()))));
-                let warnings = writer.take_warnings();
-                listed.push(ListedDocs { root: key, entries: writer.list().into(), trash: writer.list_trash(), warnings });
+                done.tables.extend(tables.into_iter().filter(|id| writer.file_path(id).is_none()));
+                let entries = writer.list();
+                let trash = writer.list_trash();
+                done.errors.extend(writer.take_warnings().iter().map(|s| crate::settings::diagnostic(s)));
+                listed.push((key, revision, writer, entries, trash));
                 done.changes.extend(journal.take());
             }
             (done, listed)
@@ -1535,11 +1589,9 @@ impl Workspace {
         cx.spawn_in(window, async move |this, cx| {
             let (done, lists) = task.await;
             let _ = this.update_in(cx, |w, window, cx| {
-                let mut listed = ListedDocs { root: String::new(), entries: w.entries.shared(), trash: w.trash.clone(), warnings: vec![] };
-                for l in lists {
-                    listed.entries = w.store.merge_entries(&l.root, std::sync::Arc::unwrap_or_clone(l.entries));
-                    listed.trash = w.store.merge_trash(&l.root, l.trash);
-                    listed.warnings.extend(l.warnings);
+                for (key, revision, writer, entries, trash) in lists {
+                    w.entries.set(w.store.adopt_written(&key, revision, writer, entries));
+                    w.trash = w.store.merge_trash(&key, trash);
                 }
                 if w.current.as_ref().is_some_and(|c| done.deleted.contains(c)) {
                     w.save_task = None;
@@ -1548,8 +1600,21 @@ impl Workspace {
                     w.editor = None;
                     w.editor_sub = None;
                 }
-                w.sync_peers(cx, &listed.entries, Some(&listed.trash));
-                w.entries.set(listed.entries); w.trash = listed.trash;
+                let selection_changed = selection.is_some_and(|s| {
+                    if w.editor.as_ref() != Some(&s.editor) || !s.tables.iter().all(|id| done.tables.contains(id)) { return false }
+                    s.editor.update(cx, |e, _| {
+                        if e.core.generation != s.generation || e.core.sel != s.range || e.core.block_sel != s.blocks { return false }
+                        if s.blocks.is_some() { e.core.delete_selected_blocks(); }
+                        else if !s.range.is_collapsed() { e.core.delete_selection(); }
+                        else { return false }
+                        true
+                    })
+                });
+                w.forget_child_tables(&done.tables, cx);
+                for peer in Self::other_workspaces(cx) { peer.update(cx, |w, cx| w.forget_child_tables(&done.tables, cx)); }
+                drop(task_guard);
+                if selection_changed && let Some(ed) = w.editor.clone() { ed.update(cx, |e, cx| e.changed(window, cx)); }
+                w.sync_peers(cx, &w.entries.shared(), Some(&w.trash));
                 let mut back_to = back_to;
                 if w.folder_current.as_ref().is_some_and(|id| done.deleted.contains(id)) {
                     w.folder_current = None;
@@ -1558,7 +1623,7 @@ impl Workspace {
                 w.row_menu = None;
                 let folder_left = back_to.filter(|f| matches!(w.view, View::Doc | View::Default) && (w.entries.iter().any(|e| e.id == *f) || crate::shared_store::top_of_row(f).is_some_and(|k| w.store.top_path(k).is_some())));
                 // Opening waits while a file task runs (`save_before`): this one is done.
-                if w.current.is_none() && let Some(f) = folder_left { drop(task_guard); w.open_folder(&f, window, cx); }
+                if w.current.is_none() && let Some(f) = folder_left { w.open_folder(&f, window, cx); }
                 else if w.current.is_none() && w.view != View::Folder {
                     let view = w.view;
                     match w.entries.first().map(|e| e.id.clone()) {
@@ -1572,8 +1637,7 @@ impl Workspace {
                 if !stayed.is_empty() { w.store.put_back(stayed); w.tops_changed(cx); }
                 if !taken.is_empty() { w.file_change_took_tops(token, taken); }
                 w.sync_sub_pages(cx);
-                let mut errors = done.errors;
-                errors.extend(listed.warnings.iter().map(|s| crate::settings::diagnostic(s)));
+                let errors = done.errors;
                 if errors.is_empty() { w.show_toast(crate::settings::text("删除成功"), cx); }
                 else {
                     let msg = errors.join("；");
@@ -1583,6 +1647,40 @@ impl Workspace {
                 cx.notify();
             });
         }).detach();
+    }
+
+    pub(crate) fn refresh_restored_child_tables(&self, owner: &str, cx: &mut Context<Self>) {
+        let mut views = Vec::new();
+        let mut collect = |ws: &Self| {
+            if ws.current.as_deref() == Some(owner) {
+                views.push((ws.unsaved, ws.editor.clone().filter(|_| ws.preview.is_none())));
+            }
+            for state in ws.tabs.panes.iter().flat_map(|p| &p.tabs).filter_map(|tab| tab.state.as_ref()) {
+                if state.current.as_deref() == Some(owner) {
+                    views.push((state.unsaved, state.editor.clone().filter(|_| state.preview.is_none())));
+                }
+            }
+        };
+        collect(self);
+        for peer in Self::other_workspaces(cx) { collect(peer.read(cx)); }
+        // A dirty editor must retain its old save baseline for the normal disk merge.
+        if views.iter().any(|(dirty, _)| *dirty) || views.iter().all(|(_, ed)| ed.is_none()) { return }
+        if let Ok(doc) = self.store.with(Some(owner), |s| s.load_for_edit(owner, false)) {
+            let core = crate::editor::core::Core::new(doc);
+            for ed in views.into_iter().filter_map(|(_, ed)| ed) { ed.update(cx, |e, cx| e.receive_markdown(&core, cx)); }
+        }
+    }
+
+    fn forget_child_tables(&mut self, gone: &[String], cx: &mut Context<Self>) {
+        if gone.is_empty() { return }
+        let forget = |editor: &Option<Entity<Editor>>, preview: &mut Option<crate::history::Preview>, cx: &mut Context<Self>| {
+            if let Some(preview) = preview { preview.core.forget_child_tables(gone); }
+            else if let Some(ed) = editor { ed.update(cx, |e, cx| if e.core.forget_child_tables(gone) { cx.notify(); }); }
+        };
+        forget(&self.editor, &mut self.preview, cx);
+        for state in self.tabs.panes.iter_mut().flat_map(|p| &mut p.tabs).filter_map(|tab| tab.state.as_mut()) {
+            forget(&state.editor, &mut state.preview, cx);
+        }
     }
 
     pub fn toggle_pin(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -2031,6 +2129,15 @@ impl Workspace {
         !self.unsaved
     }
 
+    pub(crate) fn commit_open_tables(&self, cx: &mut Context<Self>) {
+        let editors = |w: &Workspace| w.editor.iter().cloned().chain(w.tabs.panes.iter().flat_map(|p| &p.tabs)
+            .filter_map(|t| t.state.as_ref()?.editor.clone())).collect::<Vec<_>>();
+        let mut open = editors(self);
+        for peer in Self::other_workspaces(cx) { open.extend(editors(peer.read(cx))); }
+        for ed in open { ed.update(cx, |e, cx| e.commit_tables(cx)); }
+        crate::table::flush_all(cx);
+    }
+
     /// Save the open document before something replaces it. When the save
     /// fails nothing is replaced: the 保存失败 dialog offers 重试 / 放弃修改
     /// and runs `then` after either.
@@ -2137,6 +2244,7 @@ impl Workspace {
     /// Hand the open document the library's titles and the documents
     /// linking to it (双向链接).
     pub(crate) fn sync_links(&mut self, cx: &mut Context<Self>) {
+        self.sync_child_database_editors(cx);
         let (Some(id), Some(ed)) = (self.current.clone(), self.editor.clone()) else { return };
         // A file in two nested top-level folders is offered once, as the open document's top-level folder has it.
         let twins = self.store.twins(&self.entries, &self.store.top_of(&id).unwrap_or_default());
@@ -2159,11 +2267,30 @@ impl Workspace {
             })
             .collect();
         // 子文档: the pages under it, in the sidebar's order — only a folder's 正文 has any (#357).
-        let children = if self.entries.iter().any(|e| e.note.as_deref() == Some(id.as_str())) {
-            crate::tree::Tree::with_overrides(&self.entries, Some(self.folder_page.order()), Some(self.folder_page.overrides())).doc_children(&id).iter().map(|e| crate::tree::child_ref(e)).collect()
-        } else { vec![] };
+        let tree = crate::tree::Tree::with_overrides(&self.entries, Some(self.folder_page.order()), Some(self.folder_page.overrides()));
+        let children = tree.doc_children(&id).iter().map(|e| crate::tree::child_ref(e)).collect();
+        let child_tables = tree.doc_children(&id).iter().filter_map(|row| {
+            let target = row.note.as_ref().unwrap_or(&row.id);
+            self.store.child_table_ref(&id, target).map(|t| (target.clone(), t))
+        }).collect();
+        let can_create_child_table = self.store.can_have_children(&id);
         let hidden = self.entries.iter().find(|e| e.id == id).is_some_and(|e| e.meta.refs_hidden);
-        ed.update(cx, |e, cx| e.set_links(id, docs, backlinks, children, hidden, cx));
+        ed.update(cx, |e, cx| {
+            e.set_links(id, docs, backlinks, children, hidden, cx);
+            e.set_child_databases(child_tables, can_create_child_table, cx);
+        });
+    }
+
+    fn sync_child_database_editors(&self, cx: &mut Context<Self>) {
+        let tree = crate::tree::Tree::new(&self.entries);
+        for state in self.tabs.panes.iter().flat_map(|p| &p.tabs).filter_map(|tab| tab.state.as_ref()) {
+            let (Some(owner), Some(ed)) = (&state.current, &state.editor) else { continue };
+            let tables = tree.doc_children(owner).iter().filter_map(|row| {
+                let id = row.note.as_ref().unwrap_or(&row.id);
+                self.store.child_table_ref(owner, id).map(|t| (id.clone(), t))
+            }).collect();
+            ed.update(cx, |e, cx| e.set_child_databases(tables, self.store.can_have_children(owner), cx));
+        }
     }
 
     /// A 反向引用 line: open that document at its `ordinal`th block.

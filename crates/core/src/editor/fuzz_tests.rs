@@ -149,7 +149,17 @@ fn step(c: &mut Core, rng: &mut Rng, vim: &mut super::vim::VimState, base: &mut 
     }
     let us = c.units();
     let any = |rng: &mut Rng| rng.pick(&us).id;
-    match rng.below(33) {
+    match rng.below(34) {
+        33 => {
+            let id = c.sel.head.block;
+            if !c.collapse_child_table(id) && c.can_place_child_table(id) {
+                let l = InlineDocLink { id: "database-id".into(), title: "Tasks".into() };
+                if let Some(pos) = c.insert_doc_link(&l) {
+                    c.expand_child_table(pos, crate::table::TableRef::child(l, ""));
+                }
+            }
+            "child database conversion".into()
+        }
         0..=2 => {
             let s = *rng.pick(TEXTS);
             c.insert_text(s);

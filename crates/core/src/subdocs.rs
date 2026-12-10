@@ -13,6 +13,28 @@
 
 use super::*;
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TrashedChildTables {
+    pub(super) owner: String,
+    /// Blocks and their closest surviving neighbours, in document order.
+    positions: Vec<ChildTablePosition>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct ChildTablePosition {
+    xml: String,
+    before: Option<String>,
+    after: Option<String>,
+}
+
+fn block_xml(block: &crate::model::Block) -> String {
+    docxml::serialize_compact(&Document { blocks: vec![block.clone()], ..Document::default() })
+}
+
+fn shows_child_table(block: &crate::model::Block, target: &str) -> bool {
+    matches!(&block.kind, crate::model::BlockKind::DataTable(t) if t.child.as_ref().is_some_and(|c| c.href.is_none() && c.link.id == target))
+}
+
 /// Whether `m` sits in a folder named like itself: a document (not a
 /// Markdown file or a 画板) in the library, `X/X.xml`, or a 数据表, `X/X.sqlite`.
 pub(super) fn note_shape(m: &Meta) -> bool {
@@ -40,6 +62,68 @@ pub(super) fn mark_notes(notes: &HashMap<String, String>, out: &mut [Entry]) {
 }
 
 impl Store {
+    pub(super) fn child_table_positions(&self, target: &str, going: &[(String, Option<String>)]) -> Option<TrashedChildTables> {
+        let table = self.index.get(target)?;
+        let row = self.folder_of_note(target).and_then(|id| self.index.get(&id)).unwrap_or(table);
+        let owner = self.note_of(row.parent.as_deref()?)?;
+        if going.iter().any(|(id, _)| id == &owner) { return None }
+        let doc = self.load(&owner).ok()?;
+        let positions: Vec<_> = doc.blocks.iter().enumerate().filter(|(_, b)| shows_child_table(b, target)).map(|(i, b)| {
+            let other = |b: &&crate::model::Block| !shows_child_table(b, target);
+            ChildTablePosition { xml: block_xml(b), before: doc.blocks[..i].iter().rev().find(other).map(block_xml), after: doc.blocks[i + 1..].iter().find(other).map(block_xml) }
+        }).collect();
+        if positions.is_empty() { None } else { Some(TrashedChildTables { owner, positions }) }
+    }
+
+    pub(super) fn remove_trashed_child_tables(&mut self, target: &str, positions: &TrashedChildTables) -> Result<()> {
+        let owner = &positions.owner;
+        let mut doc = self.load(owner)?;
+        doc.blocks.retain(|b| !shows_child_table(b, target));
+        if doc.blocks.is_empty() { doc.blocks.push(crate::model::Block::text("")); }
+        self.write_child_table_page(owner, &doc)
+    }
+
+    pub(super) fn restore_child_tables(&mut self, target: &str, positions: &TrashedChildTables) -> Result<()> {
+        let owner = &positions.owner;
+        if self.child_table_ref(owner, target).is_none() { return Ok(()) }
+        let mut doc = self.load(owner)?;
+        if doc.blocks.iter().any(|b| shows_child_table(b, target)) { return Ok(()) }
+        let anchors: Vec<_> = doc.blocks.iter().map(block_xml).collect();
+        let unique = |key: &str| {
+            let mut found = anchors.iter().enumerate().filter(|(_, xml)| xml.as_str() == key).map(|(i, _)| i);
+            found.next().filter(|_| found.next().is_none())
+        };
+        let mut placements = Vec::new();
+        for (order, pos) in positions.positions.iter().enumerate() {
+            let mut fragment = docxml::parse(&pos.xml)?;
+            let Some(mut block) = fragment.blocks.pop() else { continue };
+            if !shows_child_table(&block, target) { continue }
+            block.id = block.fresh_ids().id;
+            let before = pos.before.as_deref().and_then(unique).map(|i| i + 1);
+            let after = pos.after.as_deref().and_then(unique);
+            let slot = match (before, after) {
+                (Some(i), Some(j)) if i == j => i,
+                (Some(i), None) => i,
+                (None, Some(i)) => i,
+                _ => doc.blocks.len(),
+            };
+            placements.push((slot, order, block));
+        }
+        placements.sort_by_key(|(slot, order, _)| (*slot, *order));
+        for (slot, _, block) in placements.into_iter().rev() { doc.blocks.insert(slot, block); }
+        self.write_child_table_page(owner, &doc)
+    }
+
+    fn write_child_table_page(&mut self, owner: &str, doc: &Document) -> Result<()> {
+        let before = self.read_doc_text(owner)?;
+        let out = self.serialize_doc(owner, doc, None);
+        if out == before { return Ok(()) }
+        self.keep_version(owner, &before, true, true);
+        write_atomic(&self.path(owner), out.as_bytes())?;
+        self.parsed.remove(owner);
+        Ok(())
+    }
+
     /// Every folder's 正文 (folder id → document id).
     pub(super) fn folder_notes(&self) -> HashMap<String, String> {
         let mut out: HashMap<String, String> = HashMap::new();
@@ -93,12 +177,35 @@ impl Store {
     /// is first moved into a folder of its own name, which takes its place.
     /// Returns the new document's id; the steps are recorded for 撤销.
     pub fn create_child(&mut self, id: &str, doc: &Document) -> Result<String> {
-        anyhow::ensure!(self.can_have_children(id), "不能在这里新建子文档");
-        let folder = match self.index.get(id) {
-            Some(m) if m.folder.is_some() => id.to_string(),
-            _ => match self.folder_of_note(id) { Some(f) => f, None => self.wrap_in_folder(id)? },
-        };
+        let folder = self.child_folder(id)?;
         self.create_from_in(doc, Some(&folder))
+    }
+
+    /// Resolve the owning folder, wrapping a page on its first child insertion.
+    pub fn child_folder(&mut self, id: &str) -> Result<String> {
+        anyhow::ensure!(self.can_have_children(id), "不能在这里新建子文档");
+        match self.index.get(id) {
+            Some(m) if m.folder.is_some() => Ok(id.to_string()),
+            _ => match self.folder_of_note(id) { Some(f) => Ok(f), None => self.wrap_in_folder(id) },
+        }
+    }
+
+    /// The table's path and whether its visible row belongs directly to the page.
+    pub(super) fn child_table_place(&self, owner: &str, target: &str, retitling: Option<&str>) -> Option<(&Meta, bool)> {
+        let table = self.index.get(target).filter(|m| m.folder.is_none() && !m.local() && m.kind == DocKind::Table)?;
+        let representative = |id: &str| self.folder_of_note(id).or_else(|| {
+            (retitling == Some(id)).then(|| self.index.get(id)?.parent.clone()).flatten()
+        });
+        let parent = representative(target).and_then(|f| self.index.get(&f)).unwrap_or(table).parent.as_deref();
+        let owner_folder = representative(owner);
+        Some((table, owner_folder.is_some() && owner_folder.as_deref() == parent))
+    }
+
+    pub fn child_table_ref(&self, owner: &str, target: &str) -> Option<crate::table::TableRef> {
+        let (table, true) = self.child_table_place(owner, target, None)? else { return None };
+        let title = table.name.clone().unwrap_or_default();
+        let link = crate::model::InlineDocLink { id: target.to_string(), title };
+        Some(crate::table::TableRef::child(link, self.path(target).to_string_lossy()))
     }
 
     /// Put document `id` in a new folder named like its file, as its 正文
@@ -145,9 +252,9 @@ impl Store {
             let to = join_rel(&frel, &self.free_name(&frel, &name, other_ext.as_deref(), None));
             self.relocate(&[(other, to)])?;
         }
-        if name != base_name(&frel) { self.relocate(&[(folder.to_string(), join_rel(&dir, &name))])?; }
+        if name != base_name(&frel) { self.relocate_retitle(&[(folder.to_string(), join_rel(&dir, &name))], Some(id))?; }
         let to = join_rel(&self.index[folder].rel, &want);
-        if self.index[id].rel != to { self.relocate(&[(id.to_string(), to)])?; }
+        if self.index[id].rel != to { self.relocate_retitle(&[(id.to_string(), to)], Some(id))?; }
         Ok(())
     }
 }

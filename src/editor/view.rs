@@ -31,6 +31,8 @@ pub enum EditorEvent {
     Catalogue(bool),
     /// A 子页面列表 item or an @文档 link was clicked.
     OpenDoc(String),
+    CreateChildDatabase,
+    DeleteChildDatabases(Vec<String>, Option<(u64, Selection, Option<super::core::BlockSel>)>),
     OpenRelative(String),
     /// An attachment Quiet edits itself (`local_files::opens_here`): in a window of its own.
     OpenFile(std::path::PathBuf),
@@ -1193,12 +1195,26 @@ impl Editor {
 
     /// `size` is the (rows, cols) picked in the "+" panel's size picker.
     pub fn run_slash_sized(&mut self, kind: SlashKind, size: Option<(usize, usize)>, window: &mut Window, cx: &mut Context<Self>) {
-        self.run_slash_with(kind, size, crate::model::ButtonAction::OpenLink, window, cx)
+        self.run_slash_with(kind, size, crate::model::ButtonAction::OpenLink, None, window, cx)
     }
 
     /// 按钮's type submenu.
     pub(super) fn run_slash_button(&mut self, action: crate::model::ButtonAction, window: &mut Window, cx: &mut Context<Self>) {
-        self.run_slash_with(SlashKind::Button, None, action, window, cx)
+        self.run_slash_with(SlashKind::Button, None, action, None, window, cx)
+    }
+
+    pub fn child_database_insert_at(&self) -> Option<BlockId> {
+        let at = match self.menu {
+            Some(Menu::Block { block, sub: Some(BlockSub::Add(_)) }) | Some(Menu::Add { block, .. }) => block,
+            _ => self.core.sel.head.block,
+        };
+        (!self.read_only && self.core.can_place_child_table(at)).then_some(at)
+    }
+
+    pub fn insert_child_database(&mut self, table: crate::table::TableRef, window: &mut Window, cx: &mut Context<Self>) {
+        self.core.begin_group();
+        self.run_slash_with(SlashKind::DataTable, None, crate::model::ButtonAction::OpenLink, Some(table), window, cx);
+        self.core.end_group();
     }
 
     fn run_slash_with(
@@ -1206,12 +1222,17 @@ impl Editor {
         kind: SlashKind,
         size: Option<(usize, usize)>,
         action: crate::model::ButtonAction,
+        child_table: Option<crate::table::TableRef>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         // Whatever asks (the slash menu lists only these), a Markdown file gets
         // only blocks it can keep.
         if self.markdown && !menus::markdown_ok(kind) { return; }
+        if matches!(kind, SlashKind::DataTable) && child_table.is_none() && self.links.can_create_child_table {
+            if self.child_database_insert_at().is_some() { cx.emit(EditorEvent::CreateChildDatabase); }
+            return;
+        }
         if let Some(s) = self.slash.take() {
             let end = self.core.sel.head.offset.max(s.start);
             self.core.sel = Selection { anchor: Pos::new(s.block, s.trigger), head: Pos::new(s.block, end) };
@@ -1296,8 +1317,8 @@ impl Editor {
             }
             // an empty 数据库 in a file of its own, shown in the page
             SlashKind::DataTable => {
-                let Some(src) = new_table_file() else { return };
-                let nid = self.core.insert_block(Block::new(BlockKind::DataTable(crate::table::TableRef::new(src)), RichText::default()));
+                let Some(table) = child_table.or_else(|| new_table_file().map(crate::table::TableRef::new)) else { return };
+                let nid = self.core.insert_block(Block::new(BlockKind::DataTable(table), RichText::default()));
                 let p = self.core.ensure_paragraph_after(nid);
                 self.core.sel = Selection::caret(Pos::new(p, 0));
                 return self.changed(window, cx);
@@ -2029,6 +2050,7 @@ impl Editor {
         if self.cropping() {
             return self.cancel_crop(cx);
         }
+        if self.core.cell_sel.is_none() && self.ask_child_database_delete(None, cx) { return }
         if self.core.cell_sel.is_some() {
             self.core.table_clear_cells();
         } else if self.core.in_block_mode() {
@@ -2051,6 +2073,7 @@ impl Editor {
         if self.cropping() {
             return self.cancel_crop(cx);
         }
+        if self.core.cell_sel.is_none() && self.ask_child_database_delete(None, cx) { return }
         if self.core.cell_sel.is_some() {
             self.core.table_clear_cells();
         } else if self.core.in_block_mode() {
@@ -2071,6 +2094,7 @@ impl Editor {
         if self.cropping() {
             return self.cancel_crop(cx);
         }
+        if self.ask_child_database_delete(None, cx) { return }
         if self.core.in_block_mode() {
             self.core.delete_selected_blocks();
         } else {
@@ -2089,6 +2113,7 @@ impl Editor {
         if self.cropping() {
             return self.cancel_crop(cx);
         }
+        if self.ask_child_database_delete(None, cx) { return }
         if self.core.in_block_mode() {
             self.core.delete_selected_blocks();
         } else if self.core.sel.is_collapsed() {
@@ -2116,6 +2141,7 @@ impl Editor {
         if self.cropping() {
             return self.cancel_crop(cx);
         }
+        if self.ask_child_database_delete(None, cx) { return }
         if self.core.in_block_mode() {
             self.core.delete_selected_blocks();
         } else {
@@ -2434,7 +2460,14 @@ impl Editor {
         // Into a Markdown file only what it can keep (no 高亮块, 分栏, attachments, 提醒 ...).
         let md = self.markdown;
         let keep = |b: Vec<Block>| if md { crate::markdown::keepable(b) } else { b };
-        let internal = meta.and_then(|xml| docxml::parse(&xml).ok()).map(|d| keep(d.blocks)).filter(|b| !b.is_empty());
+        let internal = meta.and_then(|xml| docxml::parse(&xml).ok()).map(|mut d| {
+            d.map_child_tables(|b| {
+                if matches!(&b.kind, BlockKind::DataTable(t) if t.child.as_ref().is_some_and(|c| !self.links.child_tables.contains_key(&c.link.id))) {
+                    b.child_table_to_link();
+                }
+            });
+            keep(d.blocks)
+        }).filter(|b| !b.is_empty());
         let html = match &fake {
             Some(f) => f.html.clone(),
             // Math in the text keeps the HTML out (chat apps' HTML drops it), not in a spreadsheet's cells.
@@ -3330,6 +3363,7 @@ impl Editor {
                 return cx.notify();
             }
             BlockAct::Delete => {
+                if self.ask_child_database_delete(Some(block), cx) { return }
                 self.core.select_block(block);
                 self.core.delete_selected_blocks();
             }

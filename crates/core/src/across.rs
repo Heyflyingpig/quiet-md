@@ -228,6 +228,12 @@ impl Store {
                 Some(new.to_string_lossy().into_owned())
             });
             changed |= doc.doc_links().iter().any(|l| self.index.contains_key(&l.target));
+            doc.map_child_tables(|b| {
+                if matches!(&b.kind, crate::model::BlockKind::DataTable(t) if t.child.as_ref().is_some_and(|c| !new_rel.contains_key(&c.link.id) && self.index.contains_key(&c.link.id))) {
+                    b.child_table_to_link();
+                    changed = true;
+                }
+            });
             if !changed { continue; }
             let out = to.serialize_doc(&k, &doc, to.is_markdown(&k).then_some(text.as_str()));
             // The page as it was stays a version; its history goes along below (#488).
@@ -324,6 +330,12 @@ impl Store {
                 Some(dst_top.join(r).to_string_lossy().into_owned())
             });
             changed |= doc.doc_links().iter().any(|l| gone.contains_key(&l.target));
+            doc.map_child_tables(|b| {
+                if matches!(&b.kind, crate::model::BlockKind::DataTable(t) if t.child.as_ref().is_some_and(|c| gone.contains_key(&c.link.id))) {
+                    b.child_table_to_link();
+                    changed = true;
+                }
+            });
             if !changed { continue; }
             let out = self.serialize_doc(&k, &doc, self.is_markdown(&k).then_some(text.as_str()));
             if out == text { continue; }
@@ -436,6 +448,31 @@ mod tests {
     }
     fn entry(s: &mut Store, id: &str) -> Option<Entry> { s.list().into_iter().find(|e| e.id == id) }
     fn moving_left(l: &Lib) -> usize { crate::vfs::read_dir(l.0.join(".quiet/moving")).map(|d| d.count()).unwrap_or(0) }
+
+    #[test]
+    fn child_database_follows_its_owner_across_libraries() {
+        let (la, lb) = (Lib::new("inline-a"), Lib::new("inline-b"));
+        let (mut a, mut b) = (la.open(), lb.open());
+        let owner = a.create_from(&doc("Project")).unwrap();
+        let folder = a.child_folder(&owner).unwrap();
+        let table = a.create_table_in("Tasks", &crate::table::Base::blank_named(1, "Tasks", "Name"), Some(&folder)).unwrap();
+        let mut d = a.load(&owner).unwrap();
+        d.blocks = vec![Block::new(BlockKind::DataTable(a.child_table_ref(&owner, &table).unwrap()), Default::default())];
+        a.save(&owner, &d).unwrap();
+        a.list();
+        a.move_across(&mut b, &folder, None, Place::Before(None)).unwrap();
+        drop(b);
+        let mut b = lb.open();
+        let d = b.load(&owner).unwrap();
+        assert!(matches!(&d.blocks[0].kind, BlockKind::DataTable(t) if t.src == b.file_path(&table).unwrap().to_string_lossy()));
+        b.move_across(&mut a, &table, None, Place::Before(None)).unwrap();
+        drop(b);
+        let b = lb.open();
+        let d = b.load(&owner).unwrap();
+        assert!(matches!(d.blocks[0].kind, BlockKind::Text));
+        assert_eq!(d.doc_links()[0].target, table);
+        assert!(la.open().file_path(&table).unwrap().is_file());
+    }
 
     /// The folder a page moved out of to another top-level folder, left empty, still shows.
     #[test]

@@ -111,7 +111,7 @@ fn slashed(p: &Path) -> String { p.components().map(|c| c.as_os_str().to_string_
 
 fn place(v: &TableView, cx: &App) -> Option<Place> {
     // a table of its own in the library: not one kept inside a page (`.assets`), not a version being looked at
-    if !v.standalone { return None; }
+    if !v.standalone && !v.child_database { return None; }
     let st = v.state.read(cx);
     if st.read_only { return None; }
     let store = store(cx)?;

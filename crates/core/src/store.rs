@@ -360,6 +360,8 @@ pub struct Trashed {
     /// Such pages are listed, restored and purged with that page.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    child_tables: Option<subdocs::TrashedChildTables>,
 }
 
 /// A row of the 回收站 page: a deleted page and how many went with it.
@@ -1979,10 +1981,11 @@ impl Store {
         let shape = |index: &HashMap<String, Meta>| {
             let key = |m: &Meta| if m.folder.is_some() { format!("{}/", m.rel) } else { m.rel.clone() };
             let path_of = |id: &Option<String>| id.as_ref().and_then(|p| index.get(p)).map(key);
-            let mut rows: Vec<(String, Option<String>, Meta)> = index.values().filter(|m| !m.local()).map(|m| (key(m), path_of(&m.parent), m.clone())).collect();
-            rows.sort_by(|a, b| (&a.1, a.2.top_order.unwrap_or(0), a.2.order, &a.0).cmp(&(&b.1, b.2.top_order.unwrap_or(0), b.2.order, &b.0)));
+            let mut rows: Vec<_> = index.iter().filter(|(_, m)| !m.local()).map(|(id, m)| (key(m), path_of(&m.parent), m.clone(), id)).collect();
+            // The sidebar and the on-disk rank keys break equal places by ID.
+            rows.sort_by(|a, b| (&a.1, a.2.place(), a.3).cmp(&(&b.1, b.2.place(), b.3)));
             let mut place: HashMap<Option<String>, u64> = HashMap::new();
-            rows.into_iter().map(|(k, parent, mut m)| {
+            rows.into_iter().map(|(k, parent, mut m, _)| {
                 let n = place.entry(parent.clone()).or_default();
                 *n += 1;
                 let placed = m.top_order.is_some() || m.order > 0;
@@ -2407,6 +2410,28 @@ impl Store {
                 *i = docxml::to_inline(crate::model::InlineKind::DocLink(crate::model::InlineDocLink { id: id.to_string(), title: l.title }));
             }
         });
+        doc.map_child_tables(|b| {
+            let crate::model::BlockKind::DataTable(t) = &mut b.kind else { return };
+            let Some(child) = &mut t.child else { return };
+            if self.index.contains_key(&child.link.id) || self.trash.contains_key(&child.link.id) {
+                child.href = None;
+            }
+        });
+    }
+
+    /// Resolve each marked table from the index. A missing target never opens src.
+    fn sync_child_tables(&self, id: &str, doc: &mut Document, retitling: Option<&str>) {
+        doc.map_child_tables(|b| {
+            let crate::model::BlockKind::DataTable(t) = &mut b.kind else { return };
+            let Some(child) = &mut t.child else { return };
+            t.src.clear();
+            if child.href.is_some() { return }
+            if let Some((table, direct)) = self.child_table_place(id, &child.link.id, retitling) {
+                if let Some(title) = &table.name { child.link.title.clone_from(title); }
+                if direct { t.src = self.path(&child.link.id).to_string_lossy().into_owned(); }
+                else { b.child_table_to_link(); }
+            }
+        });
     }
 
     /// The other way: mentions of documents in the library (or in the 回收站,
@@ -2417,6 +2442,15 @@ impl Store {
             if docxml::doc_link_href(&i.xml).is_some() { return; }
             let target = self.index.get(&l.id).or_else(|| self.trash.get(&l.id).map(|t| &t.meta)).filter(|m| !m.local() && m.folder.is_none() && !m.rel.is_empty());
             if let Some(m) = target { i.xml = docxml::doc_link_href_xml(&layout::relative(dir, &m.rel), &l.title); }
+        });
+        doc.map_child_tables(|b| {
+            let crate::model::BlockKind::DataTable(t) = &mut b.kind else { return };
+            let Some(child) = &mut t.child else { return };
+            if child.href.is_some() { return }
+            let m = self.index.get(&child.link.id).or_else(|| self.trash.get(&child.link.id).map(|t| &t.meta));
+            if let Some(m) = m.filter(|m| !m.local() && m.folder.is_none() && m.kind == DocKind::Table) {
+                child.href = Some(layout::relative(dir, &m.rel));
+            }
         });
     }
 
@@ -2441,11 +2475,16 @@ impl Store {
 
     /// `text` (a file's contents) as a document.
     fn parse_doc(&self, id: &str, text: &str) -> Result<Document> {
+        self.parse_doc_retitle(id, text, None)
+    }
+
+    fn parse_doc_retitle(&self, id: &str, text: &str, retitling: Option<&str>) -> Result<Document> {
         if self.kind(id) == DocKind::Board { return crate::whiteboard::parse_file(text, &self.markdown_title(id)); }
         if self.kind(id) == DocKind::Table { return Ok(crate::table::file_doc(&self.markdown_title(id), &self.index[id].rel)); }
         if !self.is_markdown(id) {
             let mut doc = docxml::parse(text)?;
             if text.contains("href=") { self.links_to_ids(&self.doc_dir(id), &mut doc); }
+            if text.contains("<child-datatable") { self.sync_child_tables(id, &mut doc, retitling); }
             self.sources_here(id, &mut doc, false);
             return Ok(doc);
         }
@@ -2572,6 +2611,7 @@ impl Store {
             let doc = portable.as_ref().unwrap_or(doc);
             if !self.flat && !doc.doc_links().is_empty() {
                 let mut doc = doc.clone();
+                self.sync_child_tables(id, &mut doc, None);
                 self.links_to_paths(&self.doc_dir(id), &mut doc);
                 return (docxml::serialize(&doc), vec![]);
             }
@@ -2861,6 +2901,10 @@ impl Store {
     /// first, then the paths of what is inside moved folders, then the links
     /// that pointed at them or out of them, so no mention breaks.
     fn relocate(&mut self, moves: &[(String, String)]) -> Result<()> {
+        self.relocate_retitle(moves, None)
+    }
+
+    fn relocate_retitle(&mut self, moves: &[(String, String)], retitling: Option<&str>) -> Result<()> {
         anyhow::ensure!(!self.flat, "旧格式的文档库没有真实文件夹");
         let left: Vec<String> = moves.iter().filter_map(|(id, _)| self.index.get(id)?.parent.clone()).collect();
         let mut new_rel: HashMap<String, String> = HashMap::new();
@@ -2935,14 +2979,14 @@ impl Store {
             let (here, dir, parsed) = (affected.contains(k.as_str()), parent_rel(&m.rel), self.parsed.get(k).map(|p| &p.2));
             let to = new_rel.get(k).map_or(dir, |r| parent_rel(r));
             let after = |id: &str| new_rel.get(id).or_else(|| self.index.get(id).map(|m| &m.rel));
-            let mentions = !m.markdown && parsed.is_none_or(|p| p.links.iter().any(|l| self.index.get(&l.target).zip(after(&l.target)).is_some_and(|(t, now)| layout::relative(dir, &t.rel) != layout::relative(to, now))));
+            let mentions = !m.markdown && parsed.is_none_or(|p| p.links.iter().any(|l| self.index.get(&l.target).zip(after(&l.target)).is_some_and(|(t, now)| affected.contains(l.target.as_str()) || here && layout::relative(dir, &t.rel) != layout::relative(to, now))));
             // Links to files and the pictures not in `.assets` (`file_refs`), as paths from the file.
             let files = parsed.is_none_or(|p| p.files.iter().any(|h| if here { layout::rebase_link(dir, to, h, &moved).is_some() } else { layout::link_path(dir, h).is_some_and(|t| moved(&t).is_some()) }));
             let wikis = m.markdown && parsed.is_none_or(|p| p.files.iter().filter_map(|h| h.strip_prefix("quiet-wiki:")).any(|raw| wiki_hit(raw, here))) && updates(k);
             if !mentions && !files && !wikis { continue; }
             let Ok(text) = crate::vfs::read_to_string(self.path(k)) else { continue };
-            if !files && !wikis && !text.contains("type=\"doc\"") { continue; }
-            let Ok(doc) = self.parse_doc(k, &text) else { continue };
+            if !files && !wikis && !text.contains("type=\"doc\"") && !text.contains("<child-datatable") { continue; }
+            let Ok(doc) = self.parse_doc_retitle(k, &text, retitling) else { continue };
             // Each `[[…]]` target that reads elsewhere after the move, and how it is written then.
             let mut wiki: HashMap<String, String> = HashMap::new();
             if wikis && let Some((_, vault)) = self.wiki_dirs(k) {
@@ -2998,9 +3042,14 @@ impl Store {
                 resourced |= if markdown { crate::paths::portable(at, &from) != crate::paths::portable(new.as_deref().unwrap_or(at), &to) } else { new.is_some() };
                 new.map(|p| p.to_string_lossy().into_owned())
             });
-            let mentioned = !markdown && doc.doc_links().iter().any(|l| self.index.get(&l.target).is_some_and(|t| layout::relative(&was, was_at.get(&l.target).unwrap_or(&t.rel)) != layout::relative(&dir, &t.rel)));
+            let mentioned = !markdown && doc.doc_links().iter().any(|l| self.index.get(&l.target).is_some_and(|t| affected.contains(l.target.as_str()) || layout::relative(&was, was_at.get(&l.target).unwrap_or(&t.rel)) != layout::relative(&dir, &t.rel)));
             if !relinked && !resourced && !mentioned { continue; }
-            let out = self.serialize_doc(&k, &doc, markdown.then_some(text.as_str()));
+            let out = if retitling.is_some() && !markdown {
+                self.sync_child_tables(&k, &mut doc, retitling);
+                self.links_to_paths(&dir, &mut doc);
+                let portable = self.portable_sources(&k, &doc);
+                docxml::serialize(portable.as_ref().unwrap_or(&doc))
+            } else { self.serialize_doc(&k, &doc, markdown.then_some(text.as_str())) };
             if out == text { continue; }
             self.keep_version(&k, &text, true, false);
             kept = true;
@@ -4126,7 +4175,8 @@ impl Store {
             let target = self.trash_path(id);
             anyhow::ensure!(!target.fs_try_exists()? && !targets.contains(&target), "回收站已存在同名文档，未覆盖：{id}");
             let meta = self.index.get(id).cloned().unwrap_or_default();
-            trash.insert(id.clone(), Trashed { meta, deleted: now(), root: root.clone() });
+            let child_tables = (meta.kind == DocKind::Table && meta.folder.is_none()).then(|| self.child_table_positions(id, items)).flatten();
+            trash.insert(id.clone(), Trashed { meta, deleted: now(), root: root.clone(), child_tables });
             targets.push(target);
         }
         crate::vfs::create_dir_all(self.trash_dir())?;
@@ -4144,6 +4194,9 @@ impl Store {
             if !folder { crate::versions::move_to_trash(&self.history_base(), id); }
             self.index.remove(id);
             self.loaded.borrow_mut().remove(id);
+            if let Some(tables) = self.trash.get(id).and_then(|t| t.child_tables.clone()) && let Err(e) = self.remove_trashed_child_tables(id, &tables) {
+                self.warnings.push(format!("数据库已移入回收站，但未能更新正文：{e}"));
+            }
             if record { self.record_file_change(id, before); }
         }
         if let Some((n, _)) = &failed {
@@ -4207,6 +4260,10 @@ impl Store {
         out
     }
 
+    pub fn trashed_child_table_owners(&self, id: &str) -> Vec<String> {
+        self.trash_group(id).iter().filter_map(|id| Some(self.trash.get(id)?.child_tables.as_ref()?.owner.clone())).collect()
+    }
+
     /// The 回收站, newest first: one row per deleted page (its child pages
     /// ride along). Files trashed by older versions are adopted, and pages
     /// past the 自动删除 days (`Settings::trash_days`) are removed for good.
@@ -4252,7 +4309,7 @@ impl Store {
                     // Modification time is not deletion time. Recovered orphans
                     // get a full retention period instead of immediate expiry.
                     let meta = Meta { created: t, modified: t, markdown, kind, name: (markdown || !kind.is_doc()).then(|| "未命名".into()), ..Default::default() };
-                    self.trash.insert(id.clone(), Trashed { meta, deleted: now(), root: None });
+                    self.trash.insert(id.clone(), Trashed { meta, deleted: now(), root: None, child_tables: None });
                     dirty = true;
                 }
                 on_disk.insert(id);
@@ -4362,7 +4419,7 @@ impl Store {
         meta.path = None;
         let text = if meta.folder.is_none() && !meta.named_by_file() { crate::vfs::read_to_string(&src).ok() } else { None };
         // Read where it was, so relative links resolve as they did.
-        let doc = text.as_deref().filter(|x| x.contains("type=\"doc\"")).and_then(|x| {
+        let doc = text.as_deref().filter(|x| x.contains("type=\"doc\"") || x.contains("<child-datatable")).and_then(|x| {
             let mut d = docxml::parse(x).ok()?;
             self.links_to_ids(parent_rel(&t.meta.rel), &mut d);
             Some(d)
@@ -4397,6 +4454,9 @@ impl Store {
         }
         self.save_index()?;
         self.record_file_change(id, None);
+        if let Some(tables) = t.child_tables && let Err(e) = self.restore_child_tables(id, &tables) {
+            self.warnings.push(format!("数据库已恢复，但未能还原正文中的表格，请使用 @ 重新插入：{e}"));
+        }
         if outside { self.warnings.push(FROM_OUTSIDE.into()); }
         Ok(())
     }
@@ -4889,6 +4949,65 @@ mod tests {
         let mut d = doc(title);
         d.blocks.push(crate::model::Block::text(body));
         d
+    }
+
+    #[test]
+    fn child_database_follows_rename_move_and_trash_on_disk() {
+        use crate::model::{Block, BlockKind, RichText};
+        let lib = Lib::new("child-database");
+        let mut s = lib.open();
+        let owner = s.create_from(&doc("Project")).unwrap();
+        let folder = s.child_folder(&owner).unwrap();
+        let base = crate::table::Base::blank_named(1, "Tasks", "Name");
+        let table = s.create_table_in("Tasks", &base, Some(&folder)).unwrap();
+        let other = s.create_table_in("Tasks", &base, Some(&folder)).unwrap();
+        assert_ne!(s.file_path(&table), s.file_path(&other));
+        let (tid, field) = (base.tables[0].id, base.tables[0].fields[0].id);
+        let mut data = crate::table::Doc::default();
+        data.replace(base);
+        let value = crate::table::Value::Text("Persisted task".into());
+        let record = data.add_records(tid, None, 1, &[(field, value.clone())])[0];
+        crate::table::sqlite::save(&s.file_path(&table).unwrap(), &data.base, &data.dirty).unwrap();
+        let mut d = s.load(&owner).unwrap();
+        let new_block = |s: &Store| Block::new(BlockKind::DataTable(s.child_table_ref(&owner, &table).unwrap()), RichText::default());
+        d.blocks = vec![Block::text("Before"), new_block(&s), new_block(&s), Block::text("After")];
+        s.save(&owner, &d).unwrap();
+        assert!(s.read_doc_text(&owner).unwrap().contains("<child-datatable href=\"Tasks.sqlite\""));
+        s.list();
+        s.rename(&table, "Renamed tasks").unwrap();
+        s.rename(&owner, "Renamed project").unwrap();
+        let parent = s.create_folder("Archive", None).unwrap();
+        s.set_parent(&folder, Some(&parent)).unwrap();
+        drop(s);
+        let mut s = lib.open();
+        let d = s.load(&owner).unwrap();
+        let BlockKind::DataTable(t) = &d.blocks[1].kind else { panic!("lost inline table after rename") };
+        assert_eq!(Path::new(&t.src), s.file_path(&table).unwrap());
+        let reopened = crate::table::sqlite::load(Path::new(&t.src)).unwrap();
+        assert_eq!(reopened.tables[0].name, "Tasks");
+        assert_eq!(reopened.tables[0].record(record).unwrap().get(field), &value);
+        s.delete(&table, None).unwrap();
+        assert!(s.file_path(&table).is_none());
+        assert_eq!(s.load(&owner).unwrap().blocks.len(), 2);
+        drop(s);
+        let mut s = lib.open();
+        s.restore(&table).unwrap();
+        let restored = crate::table::sqlite::load(&s.file_path(&table).unwrap()).unwrap();
+        assert_eq!(restored.tables[0].record(record).unwrap().get(field), &value);
+        let d = s.load(&owner).unwrap();
+        assert_eq!(d.blocks.len(), 4);
+        assert!(d.blocks[1..3].iter().all(|b| matches!(b.kind, BlockKind::DataTable(_))));
+        let sub = s.create_folder("Nested", Some(&folder)).unwrap();
+        s.list();
+        s.set_parent(&table, Some(&sub)).unwrap();
+        drop(s);
+        let mut s = lib.open();
+        let d = s.load(&owner).unwrap();
+        assert!(d.blocks[1..3].iter().all(|b| matches!(b.kind, BlockKind::Text)));
+        assert_eq!(d.doc_links().iter().map(|l| &l.target).collect::<Vec<_>>(), vec![&table, &table]);
+        s.set_parent(&table, Some(&folder)).unwrap();
+        assert!(s.child_table_ref(&owner, &table).is_some());
+        assert!(s.load(&owner).unwrap().blocks[1..3].iter().all(|b| matches!(b.kind, BlockKind::Text)));
     }
 
     /// A quick note's subfolder: the folders along the path are found by name, made where missing.
@@ -7956,7 +8075,7 @@ mod tests {
     fn ids_that_are_not_names_are_dropped() {
         for id in ["../x", "a/b", "a\\b", "a.b", "..", ".", "", "CON", "x:y", " a", "a\u{0}b"] { assert!(!safe_entry_id(id), "{id:?}"); }
         for id in ["3376bc32-b9ee-5acb-85c2-4b0329cab590", "far", "笔记", "ｆｕｌｌ", "📘"] { assert!(safe_entry_id(id), "{id:?}"); }
-        let t = Trashed { meta: Meta::default(), deleted: now(), root: None };
+        let t = Trashed { meta: Meta::default(), deleted: now(), root: None, child_tables: None };
         let ok = uuid::Uuid::new_v4().to_string();
         let kept = checked_trash([("../../x".to_string(), t.clone()), ("a/b".into(), t.clone()), (ok.clone(), t.clone())].into());
         assert_eq!(kept.keys().collect::<Vec<_>>(), [&ok]);
@@ -8318,7 +8437,7 @@ mod tests {
             let id = uuid::Uuid::new_v4().to_string();
             crate::vfs::create_dir_all(self.lib.0.join("trash")).unwrap();
             crate::vfs::write(self.lib.0.join("trash").join(format!("{id}.xml")), docxml::serialize(&doc(title))).unwrap();
-            self.trash.insert(id.clone(), Trashed { meta: Meta { created: 1, modified: 1, ..Default::default() }, deleted: now(), root: None });
+            self.trash.insert(id.clone(), Trashed { meta: Meta { created: 1, modified: 1, ..Default::default() }, deleted: now(), root: None, child_tables: None });
             id
         }
         fn write(&self) {

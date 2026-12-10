@@ -193,6 +193,7 @@ impl Workspace {
     fn save_next_tree_write(&mut self, cx: &mut Context<Self>) {
         if self.tree_writes.saving { return; }
         let Some(write) = self.tree_writes.pending.front().cloned() else { return self.run_after_tree_writes(cx) };
+        self.commit_open_tables(cx);
         // Asked as it starts: a move queued behind one into another top-level folder finds its pages there.
         if let TreeWrite::Move(m) = &write && let Some((from, to)) = self.store.crossing(&m.id, m.parent.as_deref()) { return self.save_cross_write(m.clone(), from, to, cx); }
         let Some((key, n, mut writer)) = self.store.tree_writer_at(write.id()) else { self.tree_writes.pending.pop_front(); return self.save_next_tree_write(cx); };

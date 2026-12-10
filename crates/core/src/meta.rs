@@ -473,17 +473,20 @@ pub(super) fn keys_of(fields: &HashMap<String, BTreeMap<String, Value>>) -> Hash
 /// (or a key cannot be read), the folder gets fresh keys throughout.
 pub(super) fn to_keys(fields: &mut HashMap<String, BTreeMap<String, Value>>, keys: &HashMap<String, String>) {
     use crate::board::fractional_index::{generate_n_keys_between, validate_order_key};
-    let mut groups: BTreeMap<String, Vec<(u64, String)>> = BTreeMap::new();
+    let mut groups = BTreeMap::<String, Vec<_>>::new();
     for (id, f) in fields.iter_mut() {
         let Some(path) = f.get("path").and_then(Value::as_str).map(str::to_string) else { continue };
         let field = place_field(&path).0;
         let rank = f.get(field).and_then(Value::as_u64).unwrap_or(0);
         f.remove(field);
-        if rank > 0 { groups.entry(parent_of(&path).to_string()).or_default().push((rank, id.clone())); }
+        // A restored item can share a rank with a sibling. Keep the same
+        // order as the sidebar until ranks are compacted by the next read.
+        let modified = f.get("modified").and_then(Value::as_u64).unwrap_or_default();
+        if rank > 0 { groups.entry(parent_of(&path).to_string()).or_default().push((rank, std::cmp::Reverse(modified), id.clone())); }
     }
     for (_, mut g) in groups {
         g.sort();
-        let ids: Vec<&String> = g.iter().map(|(_, id)| id).collect();
+        let ids: Vec<&String> = g.iter().map(|(_, _, id)| id).collect();
         let old: Vec<Option<&str>> = ids.iter().map(|id| keys.get(*id).map(String::as_str).filter(|k| validate_order_key(k).is_ok())).collect();
         let keep = longest_run(&ids, &old);
         let mut new: Vec<Option<String>> = old.iter().zip(&keep).map(|(k, keep)| if *keep { k.map(str::to_string) } else { None }).collect();
@@ -1109,6 +1112,7 @@ pub(super) fn trashed_value(t: &Trashed) -> Value {
     let mut v = serde_json::json!({ "from": if folder { format!("{}/", t.meta.rel) } else { t.meta.rel.clone() }, "at": t.deleted, "meta": fields });
     if let Some(p) = &t.meta.parent { v["parent"] = Value::String(p.clone()); }
     if let Some(r) = &t.root { v["root"] = Value::String(r.clone()); }
+    if let Some(tables) = &t.child_tables { v["child_tables"] = serde_json::json!(tables); }
     v
 }
 
@@ -1125,7 +1129,7 @@ pub(super) fn trashed_of(v: &Value) -> Option<Trashed> {
     derive_tree(&mut one);
     let mut meta = one.remove("").unwrap_or_default();
     meta.parent = v.get("parent").and_then(Value::as_str).map(str::to_string);
-    Some(Trashed { meta, deleted: v.get("at")?.as_u64()?, root: v.get("root").and_then(Value::as_str).map(str::to_string) })
+    Some(Trashed { meta, deleted: v.get("at")?.as_u64()?, root: v.get("root").and_then(Value::as_str).map(str::to_string), child_tables: v.get("child_tables").and_then(|v| serde_json::from_value(v.clone()).ok()) })
 }
 
 /// FORMAT 5 → 6 (sync.md 3.3): the 回收站's `trash/index.json` becomes this

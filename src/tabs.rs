@@ -466,6 +466,7 @@ impl Workspace {
         } else { window.focus(&self.focus, cx); }
         let shown = if self.view == View::Doc { self.current.clone() } else { self.folder_current.clone() };
         if let Some(id) = shown && self.store.set_active(&id) { cx.defer(crate::settings::top_switched); }
+        self.sync_links(cx);
         // the disk may have moved on while it waited (#497)
         crate::disk_watch::look_again();
         // a sibling tab or window on its page edited it meanwhile, and saved or not

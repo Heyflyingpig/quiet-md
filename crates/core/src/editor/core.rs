@@ -477,6 +477,15 @@ pub struct Core {
     typed_in_equation: Option<Pos>,
     /// An open edit group (`begin_group`): its edits are one undo step.
     group: EditGroup,
+    /// Neighbours that still belong to the same split paragraph in this editor.
+    child_splits: HashMap<BlockId, ChildTableSplit>,
+}
+
+#[derive(Clone)]
+struct ChildTableSplit {
+    before: Option<(BlockId, RichText)>,
+    after: Option<(BlockId, RichText)>,
+    marks: Marks,
 }
 
 /// Vim's undo unit (one command, or one Insert from the command that began it to Esc), however
@@ -516,6 +525,7 @@ impl Core {
             markdown: false,
             typed_in_equation: None,
             group: EditGroup(None),
+            child_splits: HashMap::default(),
         }
     }
 
@@ -1322,6 +1332,122 @@ impl Core {
 
     pub fn doc_link_at(&self, p: Pos) -> Option<InlineDocLink> {
         self.object_at(p)?.doc_link().cloned()
+    }
+
+    pub fn can_place_child_table(&self, id: BlockId) -> bool {
+        self.doc.blocks.iter().any(|b| b.id == id && matches!(b.kind, BlockKind::Text) && b.children.is_empty())
+    }
+
+    /// Split the paragraph at the mention, retaining the surrounding runs.
+    pub fn expand_child_table(&mut self, pos: Pos, table: crate::table::TableRef) -> Option<BlockId> {
+        if !self.can_place_child_table(pos.block) { return None }
+        let link = self.doc_link_at(pos)?;
+        if table.child.as_ref()?.link.id != link.id { return None }
+        let block = self.block(pos.block)?.clone();
+        let end = pos.offset.checked_add(EQUATION.len())?;
+        if block.text.text.get(pos.offset..end) != Some(EQUATION) { return None }
+        let before = block.text.slice(0..pos.offset);
+        let after = block.text.slice(end..block.text.len());
+        let mut body = Block::new(BlockKind::DataTable(table), RichText::default());
+        let marks = block.text.marks_at(pos.offset);
+        body.comments.clone_from(&marks.comments);
+        let id = body.id;
+        self.checkpoint(EditKind::Other);
+        self.break_coalescing();
+        let i = self.doc.blocks.iter().position(|b| b.id == pos.block)?;
+        let part = |text| { let mut b = block.fresh_ids(); b.text = text; b };
+        let before = (!before.is_empty()).then(|| part(before));
+        let after = (!after.is_empty()).then(|| part(after));
+        let anchor = |b: &Block| (b.id, b.text.clone());
+        self.child_splits.insert(id, ChildTableSplit { before: before.as_ref().map(anchor), after: after.as_ref().map(anchor), marks });
+        let parts = before.into_iter().chain(std::iter::once(body)).chain(after);
+        self.doc.blocks.splice(i..i + 1, parts);
+        self.block_sel = None;
+        self.sel = Selection::caret(Pos::new(id, 0));
+        Some(id)
+    }
+
+    pub fn collapse_child_table(&mut self, id: BlockId) -> bool {
+        if !matches!(self.kind_of(id), Some(BlockKind::DataTable(t)) if t.child.is_some()) { return false }
+        self.checkpoint(EditKind::Other);
+        self.break_coalescing();
+        if !self.block_mut(id).is_some_and(Block::child_table_to_link) { return false }
+        let mut end = EQUATION.len();
+        if let Some(split) = self.child_splits.get(&id)
+            && let Some(i) = self.doc.blocks.iter().position(|b| b.id == id)
+        {
+            let same = |b: Option<&Block>, anchor: &Option<(BlockId, RichText)>| anchor.as_ref().is_none_or(|(id, text)| {
+                b.is_some_and(|b| b.id == *id && b.text == *text && matches!(b.kind, BlockKind::Text) && b.children.is_empty())
+            });
+            let before = i.checked_sub(1).and_then(|n| self.doc.blocks.get(n));
+            let after = self.doc.blocks.get(i + 1);
+            if same(before, &split.before) && same(after, &split.after) {
+                let mut b = self.doc.blocks[i].clone();
+                let inline = b.text.marks_at(0).inline;
+                let mut text = split.before.as_ref().map_or_else(RichText::default, |(_, t)| t.clone());
+                text.push(EQUATION, Marks { inline, ..split.marks.clone() });
+                end = text.len();
+                if let Some((_, tail)) = &split.after { text.replace(end..end, tail); }
+                if let Some(style) = before.filter(|_| split.before.is_some()).or_else(|| after.filter(|_| split.after.is_some())) {
+                    b.align = style.align;
+                    b.bg.clone_from(&style.bg);
+                }
+                b.text = text;
+                self.doc.blocks.splice(i - usize::from(split.before.is_some())..=i + usize::from(split.after.is_some()), [b]);
+            }
+        }
+        self.block_sel = None;
+        self.sel = Selection::caret(Pos::new(id, end));
+        true
+    }
+
+    /// External ownership changes also apply to snapshots so undo cannot reopen a moved table.
+    pub fn follow_child_tables(&mut self, moved: impl Fn(&str) -> bool) {
+        let follow = |b: &mut Block| {
+            if matches!(&b.kind, BlockKind::DataTable(t) if t.child.as_ref().is_some_and(|c| c.href.is_none() && moved(&c.link.id))) {
+                b.child_table_to_link();
+            }
+        };
+        let mut changed = false;
+        self.doc.map_child_tables(|b| { follow(b); changed |= matches!(b.kind, BlockKind::Text); });
+        for s in self.undo.iter_mut().chain(self.redo.iter_mut()) { std::sync::Arc::make_mut(s).doc.map_child_tables(follow); }
+        if changed { self.generation += 1; self.fix_selection(); }
+    }
+
+    pub fn child_tables_in_selection(&self, block: Option<BlockId>) -> Vec<String> {
+        let ids = if let Some(id) = block { vec![id] }
+        else if self.in_block_mode() { self.block_sel_ids() }
+        else {
+            let (s, e) = self.ordered();
+            if s == e { vec![s.block] } else {
+                let units = self.units();
+                let (Some(a), Some(b)) = (self.unit_index(&units, s.block), self.unit_index(&units, e.block)) else { return vec![] };
+                units[a..=b].iter().map(|u| u.id).collect()
+            }
+        };
+        ids.into_iter().filter_map(|id| {
+            let BlockKind::DataTable(t) = self.kind_of(id)? else { return None };
+            Some(t.child.as_ref()?.link.id.clone())
+        }).collect()
+    }
+
+    /// File history owns a database deletion. Text undo can restore the text
+    /// around it, but cannot recreate a block whose file went to the trash.
+    pub fn forget_child_tables(&mut self, gone: &[String]) -> bool {
+        let prune = |doc: &mut Document| {
+            let before = doc.blocks.len();
+            doc.blocks.retain(|b| !matches!(&b.kind, BlockKind::DataTable(t)
+                if t.child.as_ref().is_some_and(|c| gone.contains(&c.link.id))));
+            if before == doc.blocks.len() { return false }
+            if doc.blocks.is_empty() { doc.blocks.push(Block::text("")); }
+            true
+        };
+        for s in self.undo.iter_mut().chain(self.redo.iter_mut()) { prune(&mut std::sync::Arc::make_mut(s).doc); }
+        if !prune(&mut self.doc) { return false }
+        self.generation += 1;
+        self.block_sel = None;
+        self.fix_selection();
+        true
     }
 
     /// The LaTeX source of the equation at `p`.

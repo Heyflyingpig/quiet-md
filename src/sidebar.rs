@@ -589,7 +589,7 @@ impl Workspace {
     pub(crate) fn ask_batch_delete(&mut self, cx: &mut Context<Self>) {
         let ids = self.checked();
         if !ids.is_empty() {
-            self.confirm = Some(Confirm::Delete { ids, batch: true });
+            self.confirm = Some(Confirm::Delete { ids, batch: true, selection: None });
             self.row_menu = None;
             cx.notify();
         }

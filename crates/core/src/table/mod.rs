@@ -44,10 +44,23 @@ pub struct TableRef {
     pub height: f32,
     /// Dragged wider or narrower than the text column, centred on it (None: the column's width).
     pub width: Option<f32>,
+    /// A library database owned by the page. While open, its target is an id
+    /// and src is derived from the index. On disk, href is relative to the page.
+    pub child: Option<ChildTable>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChildTable {
+    pub link: crate::model::InlineDocLink,
+    pub href: Option<String>,
 }
 
 impl TableRef {
-    pub fn new(src: impl Into<String>) -> Self { TableRef { src: src.into(), table: None, view: None, height: DEFAULT_HEIGHT, width: None } }
+    pub fn new(src: impl Into<String>) -> Self { TableRef { src: src.into(), table: None, view: None, height: DEFAULT_HEIGHT, width: None, child: None } }
+
+    pub fn child(link: crate::model::InlineDocLink, src: impl Into<String>) -> Self {
+        Self { child: Some(ChildTable { link, href: None }), ..Self::new(src) }
+    }
 }
 
 /// A table file as the page the store hands out: its title and one 数据表 block showing it.
