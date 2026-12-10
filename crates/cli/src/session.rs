@@ -721,7 +721,7 @@ impl Session {
         let heads: Vec<Value> = all.iter().filter_map(|it| {
             let level = blocks::heading_level(it.block)?;
             let seq_auto = matches!(it.block.kind, BlockKind::Heading { seq_auto: true, .. });
-            let chars: usize = blocks::section(doc, it.block.id).iter().filter_map(|id| blocks::find(doc, *id)).map(sub_chars).sum();
+            let chars: usize = blocks::section_at(doc, &it.path).iter().map(sub_chars).sum();
             Some(json!({ "ref": blocks::pin(it), "level": level, "seq_auto": seq_auto, "text": blocks::text_of(it.block), "chars": chars }))
         }).collect();
         let mut v = self.info(i);
