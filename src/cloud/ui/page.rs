@@ -152,8 +152,9 @@ fn links(s: &CloudStatus, on: &OnAct) -> Div {
     let devices = if s.devices.is_empty() { String::new() } else { crate::localized_count!(s.devices.len(), "{} 台", "{}", "{}", s.devices.len()) };
     let rows = [(Sub::SignIns, ways.join(tr("、", ", "))), (Sub::Devices, devices), (Sub::Export, export)];
     let g = geo();
-    group("sync-links", None, rows.into_iter().map(|(sub, note)| {
-        div().id(SharedString::from(format!("sync-go-{sub:?}"))).w_full().px(px(g.item_px)).py(px(g.item_py)).flex().items_center().gap(px(12.)).cursor_pointer()
+    let n = rows.len();
+    group("sync-links", None, rows.into_iter().enumerate().map(|(i, (sub, note))| {
+        crate::settings::card_edges(div(), i == 0, i + 1 == n).id(SharedString::from(format!("sync-go-{sub:?}"))).w_full().px(px(g.item_px)).py(px(g.item_py)).flex().items_center().gap(px(12.)).cursor_pointer()
             .hover(|d| d.bg(color::accent())).active(|d| d.bg(color::accent()))
             .child(div().flex_1().min_w_0().truncate().text_size(px(g.text)).line_height(px(g.text * 1.375)).text_color(color::foreground()).child(sub.title()))
             .child(div().flex_none().text_size(px(g.text)).line_height(px(g.text * 1.5)).text_color(color::muted_foreground()).child(note))
@@ -367,7 +368,8 @@ pub fn folders(s: &CloudStatus, view: View, on: &OnAct, local: Option<Local>) ->
         vec![div().px(px(g.item_px)).py(px(g.item_py)).text_size(px(g.text)).text_color(color::muted_foreground()).child(if web() { tr("这个浏览器里还没有打开文件夹。", "No folders are open in this browser yet.") } else if phone_like() { tr("这台设备上还没有文件夹。", "There are no folders on this device yet.") } else { tr("这台电脑上还没有文件夹。", "There are no folders on this computer yet.") }).into_any_element()]
     } else { s.folders.iter().map(|f| folder_row(f, signed_in, on, places.remove(&f.key), drives.get(&f.key).map(String::as_str), s.paired.contains_key(&f.key)).children(under.remove(&f.key)).into_any_element()).collect() };
     rows.extend(add);
-    let fold = |which: Fold, open: bool, label: String| div().id(SharedString::from(format!("sync-fold-{which:?}"))).w_full().px(px(g.item_px)).py(px(g.item_py)).flex().items_center().gap(px(8.)).cursor_pointer()
+    // a fold row closed at the end of the card is its last row
+    let fold = |which: Fold, open: bool, label: String, last: bool| crate::settings::card_edges(div(), false, last && !open).id(SharedString::from(format!("sync-fold-{which:?}"))).w_full().px(px(g.item_px)).py(px(g.item_py)).flex().items_center().gap(px(8.)).cursor_pointer()
         .hover(|d| d.bg(color::accent()))
         .child(icon(if open { "chevron-down" } else { "chevron-right" }, 16., color::muted_foreground()))
         .child(div().flex_1().min_w_0().truncate().text_size(px(g.text)).line_height(px(g.text * 1.5)).text_color(color::muted_foreground()).child(label))
@@ -376,11 +378,11 @@ pub fn folders(s: &CloudStatus, view: View, on: &OnAct, local: Option<Local>) ->
         .into_any_element();
     if signed_in && !s.elsewhere.is_empty() {
         let n = s.elsewhere.len();
-        rows.push(fold(Fold::Elsewhere, view.elsewhere, crate::localized_count!(n, "云端还有 {} 个文件夹", "{} more folder in the cloud", "{} more folders in the cloud", n)));
+        rows.push(fold(Fold::Elsewhere, view.elsewhere, crate::localized_count!(n, "云端还有 {} 个文件夹", "{} more folder in the cloud", "{} more folders in the cloud", n), s.deleted.is_empty()));
         if view.elsewhere { rows.extend(s.elsewhere.iter().map(|l| elsewhere_row(l, on).pl(px(24.)).into_any_element())) }
     }
     if signed_in && !s.deleted.is_empty() {
-        rows.push(fold(Fold::Deleted, view.deleted, crate::localized_format!("最近删除（{}）", "Recently removed ({})", s.deleted.len())));
+        rows.push(fold(Fold::Deleted, view.deleted, crate::localized_format!("最近删除（{}）", "Recently removed ({})", s.deleted.len()), true));
         if view.deleted { rows.extend(s.deleted.iter().map(|d| deleted_row(d, on).pl(px(24.)).into_any_element())) }
     }
     group("sync-folders", Some(tr("文件夹", "Folders")), rows)

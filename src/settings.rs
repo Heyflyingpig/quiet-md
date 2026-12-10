@@ -646,6 +646,14 @@ pub(crate) fn group(id: impl Into<ElementId>, title: Option<&'static str>, rows:
     div().w_full().flex().flex_col().gap(px(crate::design::geo().label_gap)).children(title.map(caption)).child(card)
 }
 
+/// A pressable row of a `group` card rounds its outer corners as the card does, so its hover
+/// fill stays inside the card (a clip here is square: the card's own corners don't trim it).
+pub(crate) fn card_edges<E: Styled>(e: E, first: bool, last: bool) -> E {
+    let r = px(crate::design::geo().card_r);
+    let e = if first { e.rounded_t(r) } else { e };
+    if last { e.rounded_b(r) } else { e }
+}
+
 pub(crate) fn caption(t: &'static str) -> Div {
     div().px(px(4.)).text_size(px(theme::ui_font())).line_height(px(theme::ui_font() + 5.)).font_weight(FontWeight::SEMIBOLD).text_color(Theme::sidebar_section()).child(t)
 }
