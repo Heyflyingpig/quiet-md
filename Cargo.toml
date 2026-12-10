@@ -20,7 +20,7 @@ embed-xiaolai = []
 
 # `fdl_core` is the GPUI-free document engine; plain `cargo test` covers both.
 [workspace]
-members = ["crates/core", "crates/cli", "crates/web-sync", "vendor/xim-ctext"]
+members = ["crates/core", "crates/cli", "crates/cli-shim", "crates/web-sync", "vendor/xim-ctext"]
 # vendor/zed holds path dependencies with self-contained manifests, not members.
 # vendor/xim-ctext is a member so its tests run (vendor/xim-ctext/README.md).
 exclude = ["vendor", "tools/vendor-sync"]
@@ -85,6 +85,11 @@ gpui_platform = { path = "vendor/zed/crates/gpui_platform", features = ["font-ki
 libloading = "0.8"
 # The tray icon (tray.rs): StatusNotifierItem over D-Bus, on the zbus GPUI already uses.
 ksni = { version = "0.3", default-features = false, features = ["async-io", "blocking"] }
+
+# The `quiet` command line, run from the app's own binary (src/main.rs `cli_args`): one binary in
+# the package instead of two. Linux packages still ship crates/cli's own.
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+quiet_cli = { path = "crates/cli" }
 
 [target.'cfg(target_os = "android")'.dependencies]
 gpui_android = { path = "vendor/gpui_android" }

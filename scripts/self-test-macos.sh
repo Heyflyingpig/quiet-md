@@ -22,6 +22,8 @@ codesign --verify --deep --strict "$app"
 if codesign -dv "$app" 2>&1 | grep -q '^TeamIdentifier=[A-Z0-9]'; then
   spctl --assess --type execute "$app"
 fi
+# The command line is the app's binary by another name (a link, src/main.rs `cli_args`).
+[ -L "$app/Contents/MacOS/quiet" ] && QUIET_NO_TELEMETRY=1 "$app/Contents/MacOS/quiet" version | grep -q '^quiet [0-9]' || { echo "Contents/MacOS/quiet does not run as the command line" >&2; exit 1; }
 status=0
 "$app/Contents/MacOS/quiet_md" --self-test "$out/run" "$out/report.json" || status=$?
 echo "self-test output: $out"

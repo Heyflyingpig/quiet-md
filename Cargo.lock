@@ -5954,6 +5954,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "quiet_cli_shim"
+version = "0.0.0"
+dependencies = [
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "quiet_md"
 version = "0.2.6"
 dependencies = [
@@ -5999,6 +6006,7 @@ dependencies = [
  "png 0.18.1",
  "qrcode",
  "quick-xml 0.37.5",
+ "quiet_cli",
  "raw-window-handle",
  "regex",
  "resvg",
