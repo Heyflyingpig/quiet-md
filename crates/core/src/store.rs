@@ -2887,10 +2887,13 @@ impl Store {
         r
     }
 
-    /// Write a document's file; in a batch its folder is synced at the end.
+    /// Write a document's file; in a batch its folder is synced at the end. A batch orders each file
+    /// before its rename (`Flush::Ordered`: never torn) and leaves the drive's cache to the one full
+    /// sync of each folder in `end_batch`, which flushes every file written before it: importing
+    /// 1,500 notes waited on the drive 1,500 times (docs/performance/import-2026-12-11.md).
     fn write_file(&self, path: &Path, bytes: &[u8]) -> Result<()> {
         if self.batch.lock.is_none() { return write_atomic(path, bytes); }
-        write_atomic_then(path, bytes, false)?;
+        write_atomic_with(path, bytes, false, Flush::Ordered)?;
         if let Some(dir) = path.parent() {
             let mut dirs = self.batch.dirs.borrow_mut();
             if !dirs.iter().any(|d| d == dir) { dirs.push(dir.to_path_buf()); }
