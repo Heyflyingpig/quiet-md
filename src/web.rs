@@ -163,6 +163,13 @@ fn snap_tick(cx: &mut App) {
 /// Set when a lazy fetch settled: the windows redraw the picture, or its missing state.
 static ARRIVED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Whether the page embeds the app without a window frame (an agent's side panel sets
+/// `window.QUIET_MD_EMBED`): no traffic lights to leave room for.
+pub fn embedded() -> bool {
+    thread_local! { static EMBED: bool = web_sys::window().and_then(|w| js_sys::Reflect::get(&w, &"QUIET_MD_EMBED".into()).ok()).is_some_and(|v| v.is_truthy()); }
+    EMBED.with(|e| *e)
+}
+
 fn status(text: &str) {
     if let Some(el) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.get_element_by_id("status")) { el.set_text_content(Some(text)); }
 }
@@ -184,6 +191,19 @@ pub fn main() {
     // The web client's page has its skeleton (web/boot.js) and says nothing over it.
     if crate::cloud::web_client() { return cloud_main() }
     status("Loading…");
+    // In an agent's panel: the user's own library, from the local server (web_panel.rs).
+    if let Some((origin, token)) = crate::web_panel::config() {
+        wasm_bindgen_futures::spawn_local(async move {
+            let (library, fonts) = futures::join!(crate::web_panel::boot(origin, token), futures::future::join_all(FONTS.iter().map(|f| fetch_font(f))));
+            match library {
+                Ok(n) => log::info!("{n} files mirrored"),
+                Err(e) => { status(&e); log::error!("{e}"); return }
+            }
+            status("");
+            run(fonts.into_iter().flatten().map(Cow::Owned).collect());
+        });
+        return;
+    }
     wasm_bindgen_futures::spawn_local(async {
         let root = store::Store::active_dir();
         let url = library_url();
@@ -402,7 +422,7 @@ fn run(fonts: Vec<Cow<'static, [u8]>>) {
         cx.spawn(async |cx| loop {
             cx.background_executor().timer(std::time::Duration::from_millis(150)).await;
             if DRAWN.load(std::sync::atomic::Ordering::Relaxed) { skeleton_off() }
-            if ARRIVED.swap(false, std::sync::atomic::Ordering::Relaxed) { cx.update(|cx| cx.refresh_windows()) }
+            if ARRIVED.swap(false, std::sync::atomic::Ordering::Relaxed) | crate::web_panel::CHANGED.swap(false, std::sync::atomic::Ordering::Relaxed) { cx.update(|cx| cx.refresh_windows()) }
             save_tick();
             if crate::cloud::web_client() { cx.update(crate::cloud::web::pump); cx.update(snap_tick); cx.update(crate::web_state::tick); }
         }).detach();

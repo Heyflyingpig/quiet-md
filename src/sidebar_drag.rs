@@ -206,6 +206,8 @@ pub(crate) struct SidebarDrag {
     shown: Rc<Vec<Row>>,
     /// Width and hovered row when every row spring reached rest in the ordinary tree layout.
     settled: Option<(f32, Option<String>)>,
+    /// The sidebar's width last frame: resizing it moves every row's right edge with it at once.
+    last_width: Option<f32>,
     leaving: FxHashMap<String, Leaving>,
     hovered: Option<String>,
     primed: bool,
@@ -720,6 +722,10 @@ impl Workspace {
         let ordinary = dragged.is_none() && slot.is_none() && receiving.is_none() && fd.drawers.is_empty();
         let at_rest = ordinary && Rc::ptr_eq(&fd.shown, &rows) && fd.settled.as_ref().is_some_and(|(w, h)| *w == width && *h == fd.hovered);
         let mut drawn = if at_rest { targets.clone() } else { Vec::with_capacity(rows.len()) };
+        // Dragging the sidebar's edge: the rows' widths follow it in the same frame as the edge
+        // (a spring chasing it trailed the edge by several frames, most visibly in the web build's
+        // panel); only the 8pt inset of a folder receiving a drop still eases.
+        let resized = fd.last_width.replace(width).map_or(0., |w| width - w);
         if !at_rest {
             let hovered = fd.hovered.as_deref().filter(|id| dragged.is_none() && position(id).is_some());
             for (i, r) in rows.iter().enumerate() {
@@ -750,6 +756,7 @@ impl Workspace {
                 if !high && fx.hover.p != fx.hover.to { fx.hover.p = fx.hover.to; fx.hover.v = 0.; }
                 let spring = fd.springs.get_mut(id).expect("inserted above");
                 spring.target = target;
+                if resized != 0. { spring.p[2] += resized; }
                 // A drawer starting moves the rows below it itself: their places
                 // jump to the new layout and the drawer's edge carries them there.
                 if started && fx.lift.p < 0.005 { spring.p[1] = target[1]; spring.v[1] = 0.; }

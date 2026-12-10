@@ -388,24 +388,46 @@ impl Workspace {
     pub fn restore_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((id, name)) = self.history.as_ref().and_then(|h| h.selected.clone().map(|n| (h.id.clone(), n))) else { return };
         if cloud_commit(&name).is_some() { return self.restore_cloud(window, cx) }
+        self.restore_to(&id, &name, window, cx);
+    }
+
+    /// In an agent's panel: another program (the agent, through the `quiet` CLI) changed the open
+    /// document and the editor took it in. 撤销 writes back what the editor held before, as
+    /// 版本历史 › 恢复 would (versions are kept only every so often, so not the newest of them).
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn offer_undo_external(&mut self, id: &str, before: crate::model::Document, cx: &mut Context<Self>) {
+        if !fdl_core::vfs::mirrored() { return }
+        let (id, ws) = (id.to_string(), cx.entity().downgrade());
+        self.show_toast_with(crate::design::Toast::new(crate::editor_ui::ToastKind::Info, crate::settings::tr("这篇在别处改过，已载入", "Changed elsewhere, reloaded"))
+            .action(crate::settings::tr("撤销", "Undo"), move |window, cx| { let _ = ws.update(cx, |w, cx| if w.current.as_deref() == Some(id.as_str()) {
+                w.put_back(&id, before.clone(), crate::settings::tr("已撤销那次改动", "Undid that change"), window, cx) }); }), cx);
+    }
+
+    fn restore_to(&mut self, id: &str, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         // a 数据库 writes as it is edited: nothing of the present may be pending when its file is replaced
-        let table = self.is_table(&id);
+        let table = self.is_table(id);
         // a build without 数据库 leaves its file as it is
         if table { if let Some(ed) = self.editor.clone() { ed.update(cx, |e, cx| e.commit_tables(cx)); } crate::table::flush_all(cx); }
-        let doc = match self.store.restore_version(&id, &name) {
+        let doc = match self.store.restore_version(id, name) {
             Ok(d) => d,
             Err(e) => return self.set_history_error(e.to_string(), cx),
         };
+        self.put_back(id, doc, crate::settings::tr("已恢复到所选版本", "Restored that version"), window, cx);
+    }
+
+    /// `doc` as `id`'s text, saved and shown.
+    fn put_back(&mut self, id: &str, doc: crate::model::Document, done: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let table = self.is_table(id);
         // Leave the preview first: from here on the editor holds the live
         // document again, and `flush` must work.
         self.exit_preview(cx);
         self.history = None;
-        if self.store.save(&id, &doc).is_err() {
+        if self.store.save(id, &doc).is_err() {
             self.show_toast_with(crate::design::Toast::new(crate::editor_ui::ToastKind::Error, crate::settings::tr("恢复失败", "Restore failed"))
                 .description(crate::settings::tr("当前版本保持原样", "The current version stays as it was")), cx);
             return;
         }
-        if table && let Some(p) = self.store.file_path(&id) { crate::table::reload(&p, cx); }
+        if table && let Some(p) = self.store.file_path(id) { crate::table::reload(&p, cx); }
         if let Some(ed) = &self.editor {
             ed.update(cx, |e, cx| { if e.table_file { e.reset_tables(); } e.receive_document(&Core::new(doc), cx) });
         }
@@ -414,7 +436,7 @@ impl Workspace {
         self.sync_document(window, cx);
         self.entries.set(self.store.list());
         self.sort();
-        self.show_toast_kind(crate::editor_ui::ToastKind::Success, crate::settings::tr("已恢复到所选版本", "Restored that version"), cx);
+        self.show_toast_kind(crate::editor_ui::ToastKind::Success, done, cx);
     }
 
     pub fn version_as_copy(&mut self, window: &mut Window, cx: &mut Context<Self>) {

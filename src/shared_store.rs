@@ -693,18 +693,19 @@ impl SharedStore {
     /// A top-level folder's own row is a folder, never a 正文: it takes no child page this way.
     pub fn can_have_children(&self, id: &str) -> bool { top_of_row(id).is_none() && self.on(id, |s| s.can_have_children(id)).unwrap_or(false) }
     pub fn create_board_in(&mut self, title: &str, board: &crate::whiteboard::Board, parent: Option<&str>) -> Result<String> { self.put(parent, |s, parent| s.create_board_in(title, board, parent)) }
-    #[cfg(not(target_family = "wasm"))]
-    pub fn create_table_in(&mut self, title: &str, base: &crate::table::Base, parent: Option<&str>) -> Result<String> { self.put(parent, |s, parent| s.create_table_in(title, base, parent)) }
-    #[cfg(target_family = "wasm")]
-    pub fn create_table_in(&mut self, _title: &str, _base: &crate::table::Base, _parent: Option<&str>) -> Result<String> { anyhow::bail!("unsupported") }
-    #[cfg(not(target_family = "wasm"))]
-    pub fn copy_table_version(&mut self, src: &str, name: &str, title: &str) -> Result<String> { self.on_res(src, |s| s.copy_table_version(src, name, title)) }
-    #[cfg(target_family = "wasm")]
-    pub fn copy_table_version(&mut self, _src: &str, _name: &str, _title: &str) -> Result<String> { anyhow::bail!("unsupported") }
-    #[cfg(not(target_family = "wasm"))]
-    pub fn snapshot_table(&self, id: &str, force: bool) -> Result<bool> { self.on_res(id, |s| s.snapshot_table(id, force)) }
-    #[cfg(target_family = "wasm")]
-    pub fn snapshot_table(&self, _id: &str, _force: bool) -> Result<bool> { Ok(false) }
+    /// The 数据表 calls: unsupported in the web build unless the agent panel's server reads table files (`table::sqlite::available`).
+    pub fn create_table_in(&mut self, title: &str, base: &crate::table::Base, parent: Option<&str>) -> Result<String> {
+        anyhow::ensure!(fdl_core::table::sqlite::available(), "unsupported");
+        self.put(parent, |s, parent| s.create_table_in(title, base, parent))
+    }
+    pub fn copy_table_version(&mut self, src: &str, name: &str, title: &str) -> Result<String> {
+        anyhow::ensure!(fdl_core::table::sqlite::available(), "unsupported");
+        self.on_res(src, |s| s.copy_table_version(src, name, title))
+    }
+    pub fn snapshot_table(&self, id: &str, force: bool) -> Result<bool> {
+        if !fdl_core::table::sqlite::available() { return Ok(false) }
+        self.on_res(id, |s| s.snapshot_table(id, force))
+    }
     /// A Markdown file opened where it is: in the top-level folder holding it, else with the
     /// library already keeping it, else kept with the active top-level folder's 本机文件; with
     /// no top-level folder open, in the app's own library for them (#520, `TopFolders::loose`).

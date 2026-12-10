@@ -203,7 +203,6 @@ pub fn ours(path: &Path, kind: DocKind, markdown: bool) -> bool {
             while n < head.len() { match f.read(&mut head[n..]) { Ok(0) | Err(_) => break, Ok(k) => n += k } }
             docxml_head(&head[..n])
         }
-        #[cfg(not(target_family = "wasm"))]
         DocKind::Table => crate::table::sqlite::is_table_file(path),
         _ => true,
     }

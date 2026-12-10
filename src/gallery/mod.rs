@@ -69,7 +69,7 @@ const PAGES: [(&str, &str, Page); 16] = [
     ("表格", "表头、行、勾选、选区、填色、分组、添加记录、统计", pages::grid),
     ("记录详情", "展开一条记录", pages::record),
     ("单元格编辑器", "日期、关联、编辑选项", pages::editors),
-    ("编辑器工具条", "Toggle、ButtonGroup、Toolbar；选中文字工具条、块手柄", pages::toolbars),
+    ("编辑器工具条", "Toggle、ButtonGroup、Toolbar；选中文字工具条、块手柄；Agent 面板的问 Codex", pages::toolbars),
     ("同步", "云同步：设置 › 同步的各状态、文件夹行、侧栏标记、冲突提示条；Progress、Avatar、Spinner、StatusDot、Notice", sync::sync),
     ("版本历史", "版本历史抽屉的行：云端版本、Agent 的一轮、文件夹的改动和文件；设置 › 同步的 Git 镜像", history::history),
 ];

@@ -1,0 +1,5 @@
+{
+  "name": "quiet",
+  "version": "0.2.0",
+  "description": "Quiet, your notes app, as an MCP App: the editable notes panel (quiet mcp --app), plus the quiet and quiet_run tools."
+}

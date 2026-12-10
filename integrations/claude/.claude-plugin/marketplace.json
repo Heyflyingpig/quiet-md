@@ -1,0 +1,7 @@
+{
+  "name": "quiet-local",
+  "owner": { "name": "Quiet" },
+  "plugins": [
+    { "name": "quiet", "source": "./plugins/quiet", "description": "Quiet, your notes app, in the conversation: browse, edit and send a passage to Claude." }
+  ]
+}

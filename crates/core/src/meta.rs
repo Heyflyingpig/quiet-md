@@ -953,9 +953,15 @@ pub fn device() -> Device {
     }).clone();
     let named = NAME.read().unwrap_or_else(|e| e.into_inner());
     if !named.is_empty() { d.name = named.clone(); }
+    let on = PLATFORM.read().unwrap_or_else(|e| e.into_inner());
+    if !on.is_empty() { d.platform = on.clone(); }
     d
 }
 
+/// The system this device is, for a build that runs elsewhere than it (the web build in an agent's
+/// panel: the computer whose files it writes, as its server says).
+pub fn set_device_platform(os: &str) { *PLATFORM.write().unwrap_or_else(|e| e.into_inner()) = os.trim().to_string(); }
+static PLATFORM: std::sync::RwLock<String> = std::sync::RwLock::new(String::new());
 /// A name handed in by the app at launch (an iPhone's model, the browser's
 /// "Chrome on macOS"), over the system's (`whoami_host`). Set it before the
 /// first top-level folder opens; an empty name keeps the system's.

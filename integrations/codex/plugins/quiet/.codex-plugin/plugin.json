@@ -1,0 +1,12 @@
+{
+  "name": "quiet",
+  "version": "0.2.0",
+  "description": "Quiet itself in the side panel: your notes, editable, beside the conversation; send a selection or a comment to the thread.",
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "Quiet",
+    "shortDescription": "Edit your Quiet notes beside the conversation",
+    "category": "Productivity",
+    "defaultPrompt": ["Open my Quiet notes"]
+  }
+}

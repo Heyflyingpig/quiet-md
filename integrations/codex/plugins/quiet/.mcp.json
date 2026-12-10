@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "quiet": {
+      "command": "/bin/sh",
+      "args": ["./launch.sh"],
+      "cwd": "."
+    }
+  }
+}

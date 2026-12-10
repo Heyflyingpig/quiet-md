@@ -25,7 +25,7 @@ pub use shape::FolderShape;
 use layout::{parent_rel, base_name, stem_of, join_rel};
 #[path = "migrate.rs"] mod migrate;
 #[path = "meta.rs"] mod meta;
-pub use meta::{Device, DeviceInfo, device, set_device_name, origins};
+pub use meta::{Device, DeviceInfo, device, set_device_name, set_device_platform, origins};
 pub use migrate::{MigrationState, ConsentReason, DeviceHint, MigrationReport, RestoreReport, SyncService, sync_of, sync_drive, set_ubiquity_probe};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -831,6 +831,9 @@ pub struct OutsideMerge {
 
 /// The library this run uses once first launch has picked it.
 static ROOT: std::sync::RwLock<Option<PathBuf>> = std::sync::RwLock::new(None);
+/// The web build in an agent's panel: where its server shows Quiet's preferences (read only).
+#[cfg(target_family = "wasm")]
+static WEB_SETTINGS: std::sync::RwLock<Option<PathBuf>> = std::sync::RwLock::new(None);
 
 /// Rename `tmp` over `path`. On Windows a file another program has just
 /// opened (the virus scanner or the search indexer looking at what was
@@ -1267,6 +1270,10 @@ impl Store {
         Self::legacy_dir()
     }
 
+    /// The web build's `settings_dir`, in place of the one beside its library (an agent's panel).
+    #[cfg(target_family = "wasm")]
+    pub fn set_web_settings_dir(d: PathBuf) { *WEB_SETTINGS.write().unwrap() = Some(d); }
+
     /// Make `root` the one `active_dir` names: the top-level folder of the document in front.
     pub fn set_active_dir(root: &Path) {
         let mut r = ROOT.write().unwrap();
@@ -1315,6 +1322,8 @@ impl Store {
     /// them from the library that held them; that copy stays for older builds.
     pub fn settings_dir() -> PathBuf {
         let legacy = || { let root = Self::legacy_dir(); if Self::flat_at(&root) { root } else { root.join(INTERNAL) } };
+        #[cfg(target_family = "wasm")]
+        if let Some(d) = WEB_SETTINGS.read().unwrap().clone() { return d }
         if std::env::var_os("QUIET_MD_HOME").is_some() || cfg!(target_family = "wasm") {
             let d = legacy();
             let _ = crate::vfs::create_dir_all(&d);
@@ -1450,10 +1459,8 @@ impl Store {
         }
         /// A 数据表's values, a line each.
         fn table_text(path: &Path) -> Result<String> {
-            #[cfg(not(target_family = "wasm"))]
-            return crate::table::sqlite::all_text(path);
-            #[cfg(target_family = "wasm")]
-            anyhow::bail!("{} is a 数据库, not readable here", path.display())
+            anyhow::ensure!(crate::table::sqlite::available(), "{} is a 数据库, not readable here", path.display());
+            crate::table::sqlite::all_text(path)
         }
         let flat = Self::flat_at(&root);
         let internal = if flat { root.clone() } else { root.join(INTERNAL) };
@@ -3122,8 +3129,7 @@ impl Store {
         }
         // 数据表's 笔记 cells are paths too, relative to the table's file: they follow a note
         // that moved, and a table that did.
-        #[cfg(not(target_family = "wasm"))]
-        {
+        if crate::table::sqlite::available() {
             let was: HashMap<&str, &str> = old_rel.iter().map(|(old, new)| (new.as_str(), old.as_str())).collect();
             let tables: Vec<String> = self.index.iter().filter(|(_, m)| m.folder.is_none() && !m.local() && m.kind == DocKind::Table).map(|(_, m)| m.rel.clone()).collect();
             for now in tables {
@@ -4040,7 +4046,6 @@ impl Store {
 
     /// A new 数据表 in folder `parent`: a `.sqlite` file named `title`, holding
     /// `base` (`Base::blank_named`, or an imported CSV). Only in the folder layout.
-    #[cfg(not(target_family = "wasm"))]
     pub fn create_table_in(&mut self, title: &str, base: &crate::table::Base, parent: Option<&str>) -> Result<String> {
         anyhow::ensure!(!self.flat, "旧格式的文档库不能新建数据库");
         let id = uuid::Uuid::new_v4().to_string();
@@ -4058,7 +4063,6 @@ impl Store {
     }
 
     /// 创建副本 of a 数据表 (`duplicate`): its file copied under `title` into folder `parent`.
-    #[cfg(not(target_family = "wasm"))]
     pub(super) fn copy_table_in(&mut self, src: &str, title: &str, parent: Option<&str>) -> Result<String> {
         anyhow::ensure!(!self.flat && self.kind(src) == DocKind::Table, "不是数据库");
         let id = uuid::Uuid::new_v4().to_string();
@@ -4078,7 +4082,6 @@ impl Store {
     }
 
     /// 另存副本 of a 数据表's version: the snapshot's file as a new 数据表 named `title`, beside the original.
-    #[cfg(not(target_family = "wasm"))]
     pub fn copy_table_version(&mut self, src: &str, name: &str, title: &str) -> Result<String> {
         anyhow::ensure!(!self.flat && self.kind(src) == DocKind::Table, "不是数据库");
         let bytes = crate::versions::read_bytes(&self.history_base(), src, name, false)?;
@@ -4780,9 +4783,9 @@ impl Store {
 
     /// A 数据表's file kept as a version: `force` is 保存当前版本 (no interval;
     /// the same file as the newest version still adds nothing).
-    #[cfg(not(target_family = "wasm"))]
     pub fn snapshot_table(&self, id: &str, force: bool) -> Result<bool> {
         if !self.settings().keeps_history() { return Ok(false) }
+        anyhow::ensure!(crate::table::sqlite::available(), "数据表 isn't available here");
         anyhow::ensure!(self.kind(id) == DocKind::Table, "不是数据库");
         // SQLite writes its file itself, past `vfs`: the object store is told here.
         if self.recording() {
@@ -4804,9 +4807,6 @@ impl Store {
         if force && let (Some(seen), Some(name)) = (seen, &after) { self.tables_kept.borrow_mut().insert(id.to_string(), (seen, name.clone())); }
         Ok(after != before)
     }
-    /// The web build has no 数据表 (no SQLite).
-    #[cfg(target_family = "wasm")]
-    pub fn snapshot_table(&self, _id: &str, _force: bool) -> Result<bool> { anyhow::bail!("数据表 isn't available here") }
 
     /// The text a version's changes are counted on: a 数据表's rows as lines.
     fn version_body(&self, id: &str, name: Option<&str>) -> Result<String> {

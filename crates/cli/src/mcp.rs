@@ -1,12 +1,14 @@
 //! `quiet mcp`: the CLI as an MCP server (JSON-RPC 2.0, one message per
 //! line on stdin/stdout) for agents with no shell. Two tools only, so the
 //! schemas cost little context: `quiet` runs a command line, `quiet_run` a
-//! script. Each call opens the library afresh, as a command would.
+//! script. Each call opens the library afresh, as a command would. With
+//! `--app`, Quiet itself in the agent's side panel too (`panel`).
 
 use std::io::{BufRead, Write};
 
 use serde_json::{Value, json};
 
+use crate::panel::Panel;
 use crate::{Input, execute};
 
 const INSTRUCTIONS: &str = "Quiet is a notes library of documents, boards and databases. Read the guide first: call `quiet` with args [\"skill\"]. Use `quiet` for one step (outline, read a section, insert…) and `quiet_run` for anything with a loop or several steps.";
@@ -67,7 +69,7 @@ fn answer(id: &Value, result: Value) -> Value { json!({ "jsonrpc": "2.0", "id": 
 fn error(id: &Value, code: i64, message: &str) -> Value { json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } }) }
 
 /// One message in, the reply (None for a notification).
-fn handle(msg: &Value, library: &[String]) -> Option<Value> {
+fn handle(msg: &Value, library: &[String], panel: Option<&Panel>) -> Option<Value> {
     let id = msg.get("id")?.clone();
     let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
     let params = msg.get("params").cloned().unwrap_or(json!({}));
@@ -79,16 +81,26 @@ fn handle(msg: &Value, library: &[String]) -> Option<Value> {
             if actor.name.is_empty() { actor.name = pretty_client(client); }
             fdl_core::provenance::set_actor(actor);
             let version = params.get("protocolVersion").and_then(Value::as_str).unwrap_or("2025-06-18");
-            answer(&id, json!({ "protocolVersion": version, "capabilities": { "tools": {} }, "serverInfo": { "name": "quiet", "version": env!("CARGO_PKG_VERSION") }, "instructions": INSTRUCTIONS }))
+            let mut caps = json!({ "tools": {} });
+            // The composer's @-mentions search the library (openai/mcp-extensions: `extensions`, older hosts `experimental`).
+            if panel.is_some() { let m = json!({ "openai/mentions": { "searchTool": "search_notes" } }); caps["resources"] = json!({}); caps["extensions"] = m.clone(); caps["experimental"] = m; }
+            answer(&id, json!({ "protocolVersion": version, "capabilities": caps, "serverInfo": { "name": "quiet", "title": "Quiet", "version": env!("CARGO_PKG_VERSION") }, "instructions": INSTRUCTIONS }))
         }
         "ping" => answer(&id, json!({})),
-        "tools/list" => answer(&id, json!({ "tools": tools() })),
+        "tools/list" => { let mut t = tools(); if let (Some(p), Some(a)) = (panel, t.as_array_mut()) { a.extend(p.tools()); } answer(&id, json!({ "tools": t })) }
         "tools/call" => {
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
+            if let Some(r) = panel.and_then(|p| p.call(name, params.get("arguments").unwrap_or(&json!({})))) { return Some(answer(&id, r)); }
             let (text, failed) = call(name, params.get("arguments").unwrap_or(&json!({})), library);
             answer(&id, json!({ "content": [{ "type": "text", "text": text }], "isError": failed }))
         }
-        "resources/list" => answer(&id, json!({ "resources": [] })),
+        "resources/list" => answer(&id, json!({ "resources": panel.map_or(json!([]), Panel::resources) })),
+        "resources/templates/list" => answer(&id, json!({ "resourceTemplates": panel.map_or(json!([]), Panel::templates) })),
+        "resources/read" => match panel.map(|p| p.read(params.get("uri").and_then(Value::as_str).unwrap_or(""))) {
+            Some(Ok(v)) => answer(&id, v),
+            Some(Err(e)) => error(&id, -32002, &e),
+            None => error(&id, -32002, "no resources without --app"),
+        },
         "prompts/list" => answer(&id, json!({ "prompts": [] })),
         _ => error(&id, -32601, &format!("method not found: {method}")),
     })
@@ -97,14 +109,19 @@ fn handle(msg: &Value, library: &[String]) -> Option<Value> {
 pub fn serve(args: Vec<String>) -> i32 {
     // `--library DIR` applies to every call.
     let library: Vec<String> = ["--library"].iter().flat_map(|k| match args.iter().position(|a| a == k) { Some(i) if i + 1 < args.len() => vec![k.to_string(), args[i + 1].clone()], _ => vec![] }).collect();
+    // `--app`: the panel's HTTP server, for as long as the client keeps stdin open.
+    let panel = if args.iter().any(|a| a == "--app") {
+        match crate::panel::start(&args, &library) { Ok(p) => Some(p), Err(e) => { eprintln!("quiet mcp --app: {e}"); return 1; } }
+    } else { None };
+    let panel = panel.as_deref();
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout();
     for line in stdin.lock().lines() {
         let Ok(line) = line else { break };
         if line.trim().is_empty() { continue; }
         let reply = match serde_json::from_str::<Value>(&line) {
-            Ok(Value::Array(batch)) => { let r: Vec<Value> = batch.iter().filter_map(|m| handle(m, &library)).collect(); (!r.is_empty()).then(|| json!(r)) }
-            Ok(msg) => handle(&msg, &library),
+            Ok(Value::Array(batch)) => { let r: Vec<Value> = batch.iter().filter_map(|m| handle(m, &library, panel)).collect(); (!r.is_empty()).then(|| json!(r)) }
+            Ok(msg) => handle(&msg, &library, panel),
             Err(e) => Some(error(&Value::Null, -32700, &format!("parse error: {e}"))),
         };
         if let Some(r) = reply && writeln!(stdout, "{r}").and_then(|_| stdout.flush()).is_err() { break; }

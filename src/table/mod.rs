@@ -233,19 +233,17 @@ impl BaseState {
         src.map.rows.get(&rec).map(|r| self.path.join(&r.file))
     }
 
-    #[cfg(not(target_family = "wasm"))]
     fn read(&mut self) {
+        // the web build with no way to the file (the site, the web app): the sample
+        if !sqlite::available() { self.doc.replace(sample::demo(field::now())); return; }
         match sqlite::load_marked(&self.path) {
             // what the file lacks (sort keys of a format 1 file, rows added elsewhere) is written now
             Ok((base, dirty)) => { self.doc.replace(base); self.doc.dirty = dirty; self.error = None; self.stamp = sqlite::stamp(&self.path); self.write(); }
             Err(e) => self.error = Some(format!("{}：{e}", crate::settings::label("无法读取数据库")).into()),
         }
     }
-    #[cfg(target_family = "wasm")]
-    fn read(&mut self) { self.doc.replace(sample::demo(field::now())); }
 
     /// Write what changed, now.
-    #[cfg(not(target_family = "wasm"))]
     pub fn write(&mut self) {
         self.save = None;
         if self.read_only || self.doc.dirty.is_clean() || self.path.as_os_str().is_empty() { self.doc.dirty = Dirty::default(); return; }
@@ -259,15 +257,25 @@ impl BaseState {
             self.stamp = Self::folder_stamp(&self.path);
             return;
         }
+        if !sqlite::available() { self.doc.dirty = Dirty::default(); return; }
         // never write a new file where one was: it moved or was deleted under us
-        if !self.path.exists() { log::error!("数据库文件不在原处，未写入 {}", self.path.display()); return; }
-        match sqlite::save(&self.path, &self.doc.base, &self.doc.dirty) {
+        if !fdl_core::vfs::PathExt::fs_exists(self.path.as_path()) { log::error!("数据库文件不在原处，未写入 {}", self.path.display()); return; }
+        #[cfg(not(target_family = "wasm"))]
+        let done = sqlite::save(&self.path, &self.doc.base, &self.doc.dirty);
+        // An agent's panel writes over the stamp it read: rows written elsewhere meanwhile are written
+        // over row by row, as the desktop does; a change to the tables' shape would undo theirs, so
+        // the file is read again instead.
+        #[cfg(target_family = "wasm")]
+        let done = match sqlite::save_over(&self.path, &self.doc.base, &self.doc.dirty, self.stamp) {
+            Err(e) if e.is::<sqlite::Changed>() && self.doc.dirty.schema.is_empty() && self.doc.dirty.dropped.is_empty() => sqlite::save(&self.path, &self.doc.base, &self.doc.dirty),
+            Err(e) if e.is::<sqlite::Changed>() => { log::error!("数据库在别处改过了，重新读取 {}", self.path.display()); self.doc.dirty = Dirty::default(); self.read(); return; }
+            r => r,
+        };
+        match done {
             Ok(()) => { self.doc.dirty = Dirty::default(); self.stamp = sqlite::stamp(&self.path); }
             Err(e) => log::error!("数据库保存失败 {}: {e}", self.path.display()),
         }
     }
-    #[cfg(target_family = "wasm")]
-    pub fn write(&mut self) { self.save = None; self.doc.dirty = Dirty::default(); }
 
     /// Change the base; views redraw and the file is written shortly after.
     pub fn edit<R>(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Doc) -> R) -> R {
@@ -295,15 +303,12 @@ impl BaseState {
 
     /// Another program (or another copy of the app) wrote the file: read it
     /// again, unless we hold changes of our own.
-    #[cfg(not(target_family = "wasm"))]
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         // a folder follows the library's watch (`follow_folders`), not this look every couple of seconds
-        if self.path.as_os_str().is_empty() || !self.doc.dirty.is_clean() || self.folder.is_some() { return; }
+        if !sqlite::available() || self.path.as_os_str().is_empty() || !self.doc.dirty.is_clean() || self.folder.is_some() { return; }
         let now = sqlite::stamp(&self.path);
         if now.is_some() && now != self.stamp { self.read(); cx.notify(); }
     }
-    #[cfg(target_family = "wasm")]
-    pub fn refresh(&mut self, _cx: &mut Context<Self>) {}
 
     /// The file moved (its page was renamed): later writes follow it.
     pub fn moved(&mut self, to: &Path, cx: &mut App) {
@@ -375,6 +380,8 @@ pub enum TableEvent {
     NoteSaved(Box<NoteSaved>),
     /// A short note for the page around it to show (a link that does not open).
     Toast(&'static str),
+    /// 问 Codex (an agent's panel): the selection, for the page to quote into the conversation with where it is.
+    Ask(crate::agent_panel::TablePick),
 }
 
 /// A note as its save left it, for the rows that list it.

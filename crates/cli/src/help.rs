@@ -63,6 +63,7 @@ pub const HELP: &str = "quiet — read, search, edit and script a Quiet library
   quiet call OP [JSON]                   any operation by name (what run's lib calls)
   quiet batch [JSON|-]                   several operations as one commit
   quiet mcp                              serve these as MCP tools on stdio
+  quiet mcp --app [--web DIR]            the same, and Quiet itself in an agent's side panel
   quiet guide                            the full guide for agents (script API included)
   quiet guide import [--in FOLDER] [--lang zh|en]   the 开始指南 as a new folder
   quiet help COMMAND                     one command in detail
@@ -542,7 +543,16 @@ app; that is `quiet open`).
 
 An MCP server on stdin/stdout with two tools: `quiet` (a command line) and
 `quiet_run` (a script). For agents that speak MCP but have no shell. E.g. in
-an MCP client's settings: {\"command\": \"quiet\", \"args\": [\"mcp\"]}"),
+an MCP client's settings: {\"command\": \"quiet\", \"args\": [\"mcp\"]}
+
+  quiet mcp --app [--web DIR] [--library DIR]
+
+Also Quiet itself in the agent's side panel (Codex's MCP Apps): the tools
+`open_quiet`, `open_in_quiet` and `search_notes` (the composer's @-mentions),
+the page `ui://quiet/panel` and each document as `quiet://doc/PATH`. The page
+edits the real files through a server on 127.0.0.1 (a random port, a token of
+its own), which takes the same write lock as the app. DIR: the web build
+(else QUIET_WEB_DIR, else ../Resources/web beside this program)."),
     (&["folders"], "quiet folders [ls] | quiet folders add PATH [--force] | quiet folders remove NAME|PATH|KEY
 quiet folders rename NAME|PATH|KEY NEW | quiet folders order NAME|KEY…
 

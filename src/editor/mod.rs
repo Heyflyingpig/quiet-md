@@ -1,3 +1,4 @@
+mod agent_note;
 mod bidi;
 mod board;
 mod datatable;

@@ -3819,13 +3819,12 @@ fn guard<A: Action, F: Fn(&mut Editor, &A, &mut Window, &mut Context<Editor>) + 
 
 impl Editor { pub(crate) fn refresh_theme(&mut self) { self.items_key = None; self.menu = None; } }
 
-/// A blank `.sqlite` in the library's assets for a new 数据库 block; its path relative to the library.
-#[cfg(not(target_family = "wasm"))]
+/// A blank `.sqlite` in the library's assets for a new 数据库 block; its path relative to the library
+/// (None in the web build, unless an agent's panel, whose server makes it).
 fn new_table_file() -> Option<String> {
+    if !crate::table::sqlite::available() { return None }
     let name = format!("{}.sqlite", uuid::Uuid::new_v4());
     let path = crate::store::Store::assets_dir().join(&name);
     crate::table::sqlite::create(&path, &crate::table::blank_base()).ok()?;
     fdl_core::paths::portable_in(&path, &crate::store::Store::active_dir())
 }
-#[cfg(target_family = "wasm")]
-fn new_table_file() -> Option<String> { None }

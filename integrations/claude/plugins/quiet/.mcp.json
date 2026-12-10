@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "quiet": {
+      "command": "/bin/sh",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/launch.sh"]
+    }
+  }
+}

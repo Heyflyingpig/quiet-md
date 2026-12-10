@@ -1,0 +1,150 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Quiet</title>
+<!-- The panel's page (integrations/codex/PANEL.md, "The page and the app"): `quiet mcp --app` serves it as
+     ui://quiet/panel with {{ORIGIN}} (its 127.0.0.1 server) and {{TOKEN}} filled in. It boots the web build
+     from that server and is the app's bridge to the host (MCP Apps: JSON-RPC 2.0 over postMessage). -->
+<link rel="modulepreload" href="{{ORIGIN}}/web/quiet_md.js">
+<link rel="preload" as="fetch" crossorigin href="{{ORIGIN}}/web/quiet_md_bg.wasm" type="application/wasm">
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #f4f5f4; }
+  @media (prefers-color-scheme: dark) { html:not([data-theme="light"]), html:not([data-theme="light"]) body { background: #1f2020; } }
+  html[data-theme="dark"], html[data-theme="dark"] body { background: #1f2020; }
+  canvas { display: block; width: 100%; height: 100%; outline: none; }
+  #status { position: fixed; inset: 0; display: grid; place-items: center; padding: 0 24px; text-align: center; font: 500 14px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif; color: #6b716e; pointer-events: none; }
+  #status:empty { display: none; }
+</style>
+</head>
+<body>
+<div id="status">Loading…</div>
+<script>
+(() => {
+  const ORIGIN = "{{ORIGIN}}", WEB = ORIGIN + "/web/";
+  window.QUIET_MD_EMBED = true;
+  window.QUIET_MD_PANEL = { origin: ORIGIN, token: "{{TOKEN}}" };
+  // Kept for a look from DevTools (integrations/codex/dev/shoot.mjs), never shown.
+  window.quietErrors = [];
+  const err = console.error.bind(console);
+  console.error = (...a) => { window.quietErrors.push(a.map(String).join(" ").slice(0, 600)); err(...a); };
+  // The page is a srcdoc (or about:blank) document: `<base href>` doesn't reach the module's
+  // fetches, so a relative URL (`fonts/Inter-Regular.ttf`) is the web build's, a rooted one the server's.
+  const resolve = (u) => typeof u !== "string" || /^[a-z][a-z0-9+.-]*:/i.test(u) ? u : u.startsWith("/") ? ORIGIN + u : WEB + u.replace(/^\.\//, "");
+  const fetch0 = window.fetch.bind(window);
+  window.fetch = (u, o) => fetch0(resolve(u), o);
+  const open0 = XMLHttpRequest.prototype.open;
+  XMLHttpRequest.prototype.open = function (m, u, ...rest) { return open0.call(this, m, resolve(u), ...rest); };
+
+  // ---- the host (MCP Apps 2026-01-26; OpenAI's extensions for the composer draft)
+  const host = { ready: false, caps: {}, info: {} };
+  const waiting = new Map();
+  let next = 1;
+  const post = (m) => { try { parent.postMessage({ jsonrpc: "2.0", ...m }, "*"); } catch (e) {} };
+  const request = (method, params) => new Promise((ok, no) => {
+    const id = next++;
+    waiting.set(id, { ok, no });
+    post({ id, method, params });
+  });
+  const notify = (method, params) => post({ method, params });
+
+  // ---- the app (window.quietPanel, set by src/agent_panel.rs once it is up): asks wait for it
+  const asks = [];
+  const ask = (name, arg) => { asks.push([name, arg]); flush(); };
+  const flush = () => {
+    const p = window.quietPanel;
+    if (!p) return void setTimeout(flush, 200);
+    while (asks.length) { const [name, arg] = asks.shift(); try { p[name] && p[name](arg); } catch (e) { console.error(e); } }
+  };
+  const theme = (t) => {
+    if (t !== "light" && t !== "dark") return;
+    document.documentElement.dataset.theme = t;
+    document.documentElement.style.colorScheme = t;
+    ask("theme", t);
+  };
+  const context = (c) => { if (c && c.theme) theme(c.theme); };
+  const showPath = (p) => { if (typeof p === "string" && p) ask("open", p); };
+
+  window.addEventListener("message", (ev) => {
+    if (ev.source !== parent) return;
+    const m = ev.data;
+    if (!m || m.jsonrpc !== "2.0") return;
+    if (m.method === undefined) {
+      const w = waiting.get(m.id);
+      if (!w) return;
+      waiting.delete(m.id);
+      return m.error ? w.no(m.error) : w.ok(m.result);
+    }
+    if (m.id !== undefined) {
+      // Requests from the host: ui/resource-teardown (nothing to keep: every change is on disk), ping.
+      const known = m.method === "ui/resource-teardown" || m.method === "ping";
+      return post(known ? { id: m.id, result: {} } : { id: m.id, error: { code: -32601, message: "Method not found: " + m.method } });
+    }
+    const p = m.params || {};
+    switch (m.method) {
+      case "ui/notifications/tool-input": showPath(p.arguments && p.arguments.path); break;
+      case "ui/notifications/tool-result": showPath(p.structuredContent && p.structuredContent.path); break;
+      case "ui/notifications/host-context-changed": context(p); break;
+    }
+  });
+
+  // The app hands `[{ text, title? }]` (JSON): a title makes the block an item of its own, one label
+  // the user can remove (OpenAI's `openai/title`); in the model context it is the label's group too.
+  const blocks = (j, group) => {
+    let list; try { list = JSON.parse(j); } catch (e) { list = [{ text: String(j) }]; }
+    if (!Array.isArray(list)) list = [list];
+    return list.map((b) => {
+      const meta = b.title ? (group ? { "openai/title": b.title, "openai/group": { title: b.title } } : { "openai/title": b.title }) : undefined;
+      return meta ? { type: "text", text: String(b.text), _meta: meta } : { type: "text", text: String(b.text) };
+    });
+  };
+  // send:false needs the host to say it drafts (OpenAI's `openai/message`); a host that doesn't would send it.
+  const drafts = () => !!(host.caps.experimental && host.caps.experimental["openai/message"]) || /codex|openai|chatgpt/i.test(host.info.name || "");
+  const message = (t, send) => {
+    if (!host.ready || (!send && !drafts())) return false;
+    request("ui/message", { role: "user", content: blocks(t, false), _meta: { "openai/message": { send } } }).catch((e) => console.error("ui/message", e));
+    return true;
+  };
+  // Claude has no composer drafts: a quote goes into the model context (MCP Apps' standard
+  // ui/update-model-context), after the open document, until the next quote replaces it.
+  const isClaude = () => /claude|anthropic/i.test(host.info.name || "");
+  let lastContext = null, quote = null;
+  const pushContext = () => {
+    if (!host.ready || !lastContext) return false;
+    request("ui/update-model-context", { content: blocks(lastContext, true).concat(quote ? blocks(quote, true) : []) }).catch((e) => console.error("ui/update-model-context", e));
+    return true;
+  };
+  window.quietHost = {
+    available: () => host.ready,
+    isClaude: () => host.ready && isClaude(),
+    draft: (t) => { if (drafts()) return message(t, false); if (!host.ready || !isClaude()) return false; quote = t; return pushContext() || (lastContext = "[]", pushContext()); },
+    send: (t) => message(t, true),
+    context: (t) => { lastContext = t; return pushContext(); },
+    openApp: (target) => { if (!host.ready) return false; request("tools/call", { name: "open_in_quiet", arguments: { path: String(target) } }).catch((e) => console.error("open_in_quiet", e)); return true; },
+  };
+
+  if (parent !== window) {
+    request("ui/initialize", {
+      appInfo: { name: "Quiet", version: "1" },
+      appCapabilities: { availableDisplayModes: ["inline", "fullscreen"] },
+      protocolVersion: "2026-01-26",
+    }).then((r) => {
+      host.ready = true;
+      host.caps = (r && r.hostCapabilities) || {};
+      host.info = (r && r.hostInfo) || {};
+      context(r && r.hostContext);
+      notify("ui/notifications/initialized", {});
+    }, (e) => console.error("ui/initialize", e));
+  }
+
+  // ---- boot
+  const status = (t) => { document.getElementById("status").textContent = t; };
+  const zh = /^zh/i.test(navigator.language || "");
+  import(WEB + "quiet_md.js")
+    .then(({ default: init }) => init({ module_or_path: WEB + "quiet_md_bg.wasm" }))
+    .catch((e) => { console.error(e); status((zh ? "Quiet 无法在这里启动：" : "Quiet could not start here: ") + (e && e.message || e)); });
+})();
+</script>
+</body>
+</html>

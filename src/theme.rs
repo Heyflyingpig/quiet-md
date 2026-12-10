@@ -667,9 +667,16 @@ pub const SIDEBAR_MIN_CONTENT: f32 = 540.0;
 /// Left inset of the header controls that sit beside the macOS traffic lights.
 // On PC, 12pt padding + 4pt margin + half the 28pt button aligns with the sidebar icon at 30pt.
 // The web demo is framed as a macOS window, its traffic lights drawn by the page; the web client
-// (app.quiet.md) fills the browser tab and has none, so its controls sit at the left as on Windows.
+// (app.quiet.md) fills the browser tab and an agent's side panel (`window.QUIET_MD_EMBED`) frames
+// none, so there its controls sit at the left as on Windows.
 /// Whether the window has traffic lights at its top left (macOS, and the web demo's drawn ones).
-pub fn traffic_lights() -> bool { cfg!(target_os = "macos") || (cfg!(target_family = "wasm") && !crate::cloud::web_client()) }
+pub fn traffic_lights() -> bool { cfg!(target_os = "macos") || (cfg!(target_family = "wasm") && !crate::cloud::web_client() && !embedded()) }
+fn embedded() -> bool {
+    #[cfg(target_family = "wasm")]
+    return crate::web::embedded();
+    #[cfg(not(target_family = "wasm"))]
+    return false;
+}
 pub fn traffic_lights_w() -> f32 { if traffic_lights() { 92.0 } else { 12.0 } }
 
 /// (font size, line height, margin top, margin bottom) per block.

@@ -49,6 +49,13 @@ cp "$binary" "$cli" "$app/Contents/MacOS/"
 # (`atos -o <dSYM> -l <base> <addresses>`) and crash reports, matched by UUID.
 ditto -c -k --norsrc --noextattr --noqtn --keepParent "$binary.dSYM/" "$out/dSYM-quiet-md-$version-macos-$arch.zip"
 cp LICENSE THIRD_PARTY.md "$app/Contents/Resources/"
+# WEB_PANEL=1: the web build in Resources/web too, for Quiet in an agent's side panel
+# (`quiet mcp --app`, integrations/codex/PANEL.md). Off until the panel ships: about 22 MB.
+if [ -n "${WEB_PANEL:-}" ]; then
+  web/build.sh "$out/web"
+  rm -rf "$out/web/libraries" "$out/web/index.html"
+  mv "$out/web" "$app/Contents/Resources/web"
+fi
 icons="$out/AppIcon.iconset"
 mkdir -p "$icons"
 for size in 16 32 128 256 512; do

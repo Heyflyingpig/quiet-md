@@ -77,8 +77,7 @@ impl Store {
             }
         }
         // The 数据库 that name a picture (an attachment cell, an image of its own), here and among the pictures.
-        #[cfg(not(target_family = "wasm"))]
-        if renamed {
+        if renamed && crate::table::sqlite::available() {
             for (n, _) in pages.iter().filter(|(n, _)| n.ends_with(".sqlite")) { crate::table::sqlite::replace_text(&top.join(n), from, &to)?; }
             for p in made.iter().filter(|p| p.extension().is_some_and(|e| e == "sqlite")) { crate::table::sqlite::replace_text(p, from, &to)?; }
         }

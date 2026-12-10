@@ -59,6 +59,8 @@ pub enum BoardEvent {
     Changed,
     /// A note for the user (the window's toast).
     Toast(String),
+    /// 问 Codex (an agent's panel): the selected elements, for the page to quote with where they are.
+    Ask(Vec<crate::agent_panel::BoardItem>),
 }
 
 /// Room the chrome takes from the canvas edges when fitting (screen px):

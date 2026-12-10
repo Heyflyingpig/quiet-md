@@ -40,7 +40,8 @@ pub enum BaseOp {
 }
 
 /// What changed since the file was last written.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Dirty {
     /// Tables whose columns, order or name changed (or that are new): rewritten whole.
     pub schema: HashSet<TableId>,

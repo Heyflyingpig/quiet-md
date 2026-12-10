@@ -90,8 +90,7 @@ impl Store {
             for k in kids { self.copy_into(&k, (note.as_deref() == Some(&k)).then_some(title), Some(&new), copies)?; }
             return Ok(new);
         }
-        #[cfg(not(target_family = "wasm"))]
-        if m.kind == DocKind::Table {
+        if m.kind == DocKind::Table && crate::table::sqlite::available() {
             let own = title.map_or_else(|| stem_of(base_name(&m.rel)).to_string(), str::to_string);
             let new = self.copy_table_in(id, &own, parent)?;
             copies.push((id.to_string(), new.clone()));
@@ -127,8 +126,7 @@ impl Store {
             let (Some(o), Some(m)) = (self.index.get(old), self.index.get(new)) else { continue };
             if m.folder.is_some() { continue; }
             let (was, dir) = (parent_rel(&o.rel).to_string(), parent_rel(&m.rel).to_string());
-            #[cfg(not(target_family = "wasm"))]
-            if m.kind == DocKind::Table {
+            if m.kind == DocKind::Table && crate::table::sqlite::available() {
                 // A 笔记 cell is a path from the table's file, as the original's.
                 let r = crate::table::sqlite::rewrite_notes(&self.path(new), |href| {
                     let target = layout::resolve(&was, href)?;

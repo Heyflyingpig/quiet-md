@@ -151,10 +151,13 @@ pub fn export_head(base: &Base, t: &Table, view: &View, records: &[usize], cols:
 }
 
 /// A view as a GFM table. An empty one still has its header and rule.
-pub fn to_markdown(base: &Base, t: &Table, view: &View, records: &[usize]) -> String {
+pub fn to_markdown(base: &Base, t: &Table, view: &View, records: &[usize]) -> String { markdown_grid(&export(base, t, view, records)) }
+
+/// Rows of text as a Markdown table, the first the header.
+pub fn markdown_grid(rows: &[Vec<String>]) -> String {
     let cell = |s: &String| { let s = s.replace('|', "\\|").replace("\r\n", "<br>").replace(['\n', '\r'], "<br>"); if s.is_empty() { " ".to_string() } else { format!(" {s} ") } };
     let mut out = String::new();
-    for (i, row) in export(base, t, view, records).iter().enumerate() {
+    for (i, row) in rows.iter().enumerate() {
         if row.is_empty() { return String::new(); }
         out.push('|');
         for c in row { out.push_str(&cell(c)); out.push('|'); }

@@ -117,8 +117,15 @@ static WEB_LISTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool
 /// open and close; the app follows the list (the site's demo keeps its one fixed library).
 pub fn set_web_listed() { WEB_LISTED.store(true, std::sync::atomic::Ordering::Relaxed) }
 pub fn web_listed() -> bool { WEB_LISTED.load(std::sync::atomic::Ordering::Relaxed) }
+/// The web build in an agent's panel: the top-level folders its server mirrors.
+#[cfg(target_family = "wasm")]
+static WEB_LIST: std::sync::Mutex<Option<Vec<TopFolderEntry>>> = std::sync::Mutex::new(None);
 
 impl TopFolders {
+    /// The web build's top-level folders, in place of its one library in memory (an agent's panel).
+    #[cfg(target_family = "wasm")]
+    pub fn set_web(list: Vec<TopFolderEntry>) { *WEB_LIST.lock().unwrap() = Some(list); }
+
     /// `folders.json`: beside the other things this computer keeps, or where
     /// `QUIET_MD_FOLDERS` says (test runs with several top-level folders, which must not
     /// touch this computer's list).
@@ -153,6 +160,8 @@ impl TopFolders {
             let path = PathBuf::from(home);
             return (vec![TopFolderEntry { key: crate::store::library_key(&path), path, bookmark: None, added: 0 }], true);
         }
+        #[cfg(target_family = "wasm")]
+        if let Some(v) = WEB_LIST.lock().unwrap().clone() { return (v, true); }
         // The web client: the cloud libraries open in this browser, listed by the page. iOS
         // likewise: a phone holds only cloud folders it has opened, so nothing is made for it.
         if web_listed() || cfg!(mobile) { return (Self::read_list(&Self::list_file()).unwrap_or_default(), false); }

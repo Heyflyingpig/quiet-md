@@ -281,8 +281,7 @@ impl Store {
         }
         // 数据表's 笔记 cells, paths from the table's file: those of a moved table that leave
         // the moved folder, and those of a table left behind that point into it.
-        #[cfg(not(target_family = "wasm"))]
-        for (k, now) in new_rel.iter().filter(|(k, _)| to.index.get(*k).is_some_and(|c| c.folder.is_none() && c.kind == DocKind::Table)) {
+        for (k, now) in new_rel.iter().filter(|(k, _)| crate::table::sqlite::available() && to.index.get(*k).is_some_and(|c| c.folder.is_none() && c.kind == DocKind::Table)) {
             let (was, now_dir) = (parent_rel(&self.index[k].rel).to_string(), parent_rel(now).to_string());
             let r = crate::table::sqlite::rewrite_notes(&to.abs(now), |href| {
                 let target = layout::resolve(&was, href)?;
@@ -337,8 +336,7 @@ impl Store {
                 Err(e) => self.warnings.push(format!("未能更新文档中的链接（{}）：{e}", self.index[&k].rel)),
             }
         }
-        #[cfg(not(target_family = "wasm"))]
-        {
+        if crate::table::sqlite::available() {
             let tables: Vec<String> = self.index.values().filter(|c| c.folder.is_none() && !c.local() && c.kind == DocKind::Table).map(|c| c.rel.clone()).collect();
             for now in tables {
                 let dir = parent_rel(&now).to_string();

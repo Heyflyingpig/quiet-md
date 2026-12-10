@@ -38,6 +38,10 @@ A Quiet database file. Each of its tables is a SQL table of the same name; its c
 - Every other column can be edited directly, and rows, columns and tables added or removed: Quiet takes it all in the next time it reads the file, adding option names it has not seen.
 - Option colours, number and date formats, formulas and whether a field is a unique key (`unique`: a mark, duplicates are not refused) are in `_fields.options`; views (filter, sort, group, widths…) in `_views.config`; the order of tables in `_tables`.";
 
+/// Whether table files can be read and written here: always, where there is SQLite (the web
+/// build's `sqlite_remote.rs` answers for itself).
+pub const fn available() -> bool { true }
+
 /// Make the file (an error if it is there already) and write `base` to it.
 pub fn create(path: &Path, base: &Base) -> Result<()> {
     if path.exists() { bail!("{} already exists", path.display()); }
