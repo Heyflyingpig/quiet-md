@@ -256,6 +256,10 @@ pub struct Preferences {
     /// 插入菜单样式 (`insert_tiles`): "" the list, "tiles" every block at once in columns.
     #[serde(default)]
     pub insert_menu: String,
+    /// Other apps' link schemes (`whatsapp`, `obsidian` …) opened without asking: 始终允许 in the ask
+    /// (`external_link`). This computer's, never the library's, which a shared folder could carry.
+    #[serde(default)]
+    pub link_schemes: Vec<String>,
     /// Vim 编辑模式 (src/editor/vim.rs, from #286): the editor takes Vim's keys. Off by default.
     pub vim: bool,
     /// Vim 编辑模式 › 自动切换输入法: outside Insert the system input method steps aside
@@ -315,7 +319,7 @@ fn system_lang() -> Lang {
 impl Default for Preferences {
     fn default() -> Self {
         let lang = system_lang();
-        Preferences { theme: String::new(), feishu: true, english: lang != Lang::Zh, language: lang.code().into(), remote_images: true, quick_hotkey: true, auto_update: true, usage_stats: None, appearance: String::new(), seen_version: String::new(), update_offered: String::new(), close_to_tray: true, tray_hinted: false, motion: String::new(), new_default: String::new(), last_new: String::new(), search_engine: String::new(), start_folder: false, browser: String::new(), opaque_window: false, emoji_style: String::new(), hide_outline: false, outline_right: false, profile_name: String::new(), profile_avatar: String::new(), comment_pane: String::new(), sidebar_closed: false, ui_font: String::new(), ui_family: String::new(), doc_family: String::new(), code_family: String::new(), doc_size: String::new(), title_size: String::new(), page_width: String::new(), migrate_later: 0, find_regex: false, backspace_to_title: true, cjk_spacing: false, font_favorites: vec![], recent_doc_fonts: vec![], recent_ui_fonts: vec![], recent_code_fonts: vec![], quick_note_folder: String::new(), quick_note_path: String::new(), quick_note_name: String::new(), quick_note_drop_empty: false, sync_proxy: String::new(), typewriter: false, paragraph_focus: false, insert_menu: String::new(), vim: false, vim_ime: true, spell_check: true, grammar_check: false, spell_lang: String::new(), doc_info: false, image_width: String::new() }
+        Preferences { theme: String::new(), feishu: true, english: lang != Lang::Zh, language: lang.code().into(), remote_images: true, quick_hotkey: true, auto_update: true, usage_stats: None, appearance: String::new(), seen_version: String::new(), update_offered: String::new(), close_to_tray: true, tray_hinted: false, motion: String::new(), new_default: String::new(), last_new: String::new(), search_engine: String::new(), start_folder: false, browser: String::new(), opaque_window: false, emoji_style: String::new(), hide_outline: false, outline_right: false, profile_name: String::new(), profile_avatar: String::new(), comment_pane: String::new(), sidebar_closed: false, ui_font: String::new(), ui_family: String::new(), doc_family: String::new(), code_family: String::new(), doc_size: String::new(), title_size: String::new(), page_width: String::new(), migrate_later: 0, find_regex: false, backspace_to_title: true, cjk_spacing: false, font_favorites: vec![], recent_doc_fonts: vec![], recent_ui_fonts: vec![], recent_code_fonts: vec![], quick_note_folder: String::new(), quick_note_path: String::new(), quick_note_name: String::new(), quick_note_drop_empty: false, sync_proxy: String::new(), typewriter: false, paragraph_focus: false, insert_menu: String::new(), link_schemes: vec![], vim: false, vim_ime: true, spell_check: true, grammar_check: false, spell_lang: String::new(), doc_info: false, image_width: String::new() }
     }
 }
 

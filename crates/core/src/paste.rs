@@ -294,6 +294,53 @@ pub fn link_ok(h: &str) -> bool {
     ["http://", "https://", "mailto:", "ftp://"].iter().any(|p| l.starts_with(p))
 }
 
+/// Schemes a link never opens: they run script, show local or browser-internal pages, or reach the
+/// system's own handlers that have been used to run code from a link (Follina's `ms-msdt:`,
+/// `search-ms:`, `ms-officecmd:`, Windows' `shell:`).
+pub const REFUSED_SCHEMES: [&str; 18] = ["javascript", "vbscript", "livescript", "data", "blob", "about", "jar", "view-source", "chrome", "chrome-extension",
+    "ms-msdt", "search-ms", "search", "ms-officecmd", "ms-cxh", "ms-cxh-full", "shell", "res"];
+
+/// A URL scheme as RFC 3986 spells one: a letter, then letters, digits, `+`, `-` or `.`.
+pub fn scheme_of(s: &str) -> Option<&str> {
+    let (scheme, _) = s.split_once(':')?;
+    let mut c = scheme.chars();
+    (c.next().is_some_and(|c| c.is_ascii_alphabetic()) && c.all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))).then_some(scheme)
+}
+
+/// `C:\…` or `C:/…`: a Windows drive.
+pub fn windows_drive(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/')
+}
+
+/// A link to a file or folder on this computer by its full path (#581): `file://…`, `/…` (not
+/// `//…`), `~/…`, `C:\…`, `\\server\share`.
+pub fn path_link(s: &str) -> bool {
+    let s = s.trim();
+    !s.chars().any(char::is_control) && (s.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("file://")) && s.len() > 7
+        || s == "~" || s.starts_with("~/") || s.starts_with('/') && !s.starts_with("//") || windows_drive(s) || s.starts_with("\\\\"))
+}
+
+/// Another app's link (#603, `whatsapp://send?phone=…`, `obsidian://open?…`, `tel:…`): its scheme,
+/// lowercased. Not a web address (`localhost:8080`, `example.com:443`), a Windows drive, a file
+/// link or a web page's scheme; nor one with spaces in it.
+pub fn app_link(s: &str) -> Option<String> {
+    let s = s.trim();
+    let scheme = scheme_of(s)?;
+    let rest = &s[scheme.len() + 1..];
+    let lower = scheme.to_ascii_lowercase();
+    if scheme.len() < 2 || scheme.contains('.') || ["localhost", "file", "http", "https", "mailto"].contains(&lower.as_str()) { return None }
+    // `host:8080/…`: a port, not a scheme
+    if rest.split('/').next().is_some_and(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit())) { return None }
+    (!rest.is_empty() && !rest.chars().any(|c| c.is_control() || c.is_whitespace())).then_some(lower)
+}
+
+/// A link out of Quiet that is not a web page and may be kept in a page: a file or folder on this
+/// computer, or another app's link that isn't refused (`REFUSED_SCHEMES`).
+pub fn outside_link(s: &str) -> bool {
+    path_link(s) || app_link(s).is_some_and(|scheme| !REFUSED_SCHEMES.contains(&scheme.as_str()))
+}
+
 /// Relative Markdown file references, including fragments on the current page.
 pub fn relative_link(s: &str) -> bool {
     !s.is_empty() && !s.contains([':', '\\']) && !s.starts_with('/') && !s.chars().any(char::is_control)
@@ -966,7 +1013,7 @@ pub fn link_def(line: &str) -> Option<(String, &str)> {
     let title = after.trim();
     let titled = title.is_empty() || (after.starts_with(char::is_whitespace) && title.len() >= 2
         && [('"', '"'), ('\'', '\''), ('(', ')')].iter().any(|&(a, b)| title.starts_with(a) && title.ends_with(b)));
-    (titled && !url.is_empty() && (link_ok(url) || relative_link(url) || url.starts_with("www."))).then(|| (ref_label(label), url))
+    (titled && !url.is_empty() && (link_ok(url) || relative_link(url) || url.starts_with("www.") || outside_link(url))).then(|| (ref_label(label), url))
 }
 
 /// A reference link at the start of `s` to a definition of the text being read:
@@ -2281,7 +2328,7 @@ fn link_at(s: &str) -> Option<(&str, &str, usize)> {
     let end = inner.find(')')?;
     let target = inner[..end].trim();
     let url = if let Some(inner) = target.strip_prefix('<').and_then(|s| s.split_once('>')) { inner.0 } else { target.split_whitespace().next().unwrap_or("").trim_matches(['<', '>']) };
-    if url.is_empty() || !(link_ok(url) || relative_link(url) || url.starts_with("www.")) {
+    if url.is_empty() || !(link_ok(url) || relative_link(url) || url.starts_with("www.") || outside_link(url)) {
         return None;
     }
     Some((&s[1..close], url, close + 1 + 1 + end + 1))

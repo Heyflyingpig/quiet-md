@@ -723,7 +723,7 @@ pub(crate) fn render(v: &TableView, base: &Base, t: &Table, view: &View, window:
                         .when(link.is_some(), |d| { use crate::ui::TipExt; d.tip("打开链接", Some(crate::shortcuts::keys(crate::settings::text("⌘ + 点击")))) })
                         .when_some(cut.filter(|_| link.is_none()), |d, cut| crate::ui::tip_cut_text(d, match r.get(f.id) { Value::Text(s) | Value::Error(s) => s.clone(), v => field::display_in(base, f, v) }.into(), move || cut.get()))
                         .on_mouse_down(MouseButton::Left, cx.listener(move |v, ev: &MouseDownEvent, window, cx| {
-                            if crate::shortcuts::secondary(&ev.modifiers) && let Some(url) = &link { if !crate::editor::open_link(cx, url) { cx.emit(super::TableEvent::Toast(crate::editor::link_not_opened())); } return; }
+                            if crate::shortcuts::secondary(&ev.modifiers) && let Some(url) = &link { if !crate::editor::follow_link(cx, url) { cx.emit(super::TableEvent::Toast(crate::editor::link_not_opened())); } return; }
                             if v.editing == Some(id) { return; }
                             v.commit_edit(true, window, cx);
                             window.focus(&v.focus, cx);

@@ -178,8 +178,8 @@ impl Workspace {
 
     /// A relative link (`[周报](../工作/周报.md)`, `[报告](附件/报告.pdf)`,
     /// `[[page]]`): a document of the library, or a Markdown file, opens
-    /// here; any other file opens in its app, and a folder, or a file that
-    /// would run a program, shows in the Finder.
+    /// here; any other file opens in its app, a folder in the system's file
+    /// manager, and a file that would run a program asks first (`external_link`).
     pub(crate) fn open_relative(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(source) = self.current.as_deref().and_then(|id| self.store.file_path(id)) else { return };
         // A move may have just rewritten the link on disk.
@@ -200,29 +200,7 @@ impl Workspace {
                 (if name.is_empty() { source.clone() } else { dir.join(&name) }, crate::markdown::percent_decode(anchor))
             }
         };
-        let Some(path) = path.fs_canonicalize().ok().filter(|p| p.fs_exists()) else {
-            self.show_toast_kind(ToastKind::Error, tr("文件已移走或删除", "The file was moved or deleted"), cx);
-            return;
-        };
-        // A folder of the library (a Markdown page's `@` mention of one, #471) opens as its page.
-        let folder = path.fs_is_dir().then(|| self.entries.iter().find(|e| e.meta.folder.is_some()
-            && self.store.folder_dir(Some(&e.id)).and_then(|d| d.fs_canonicalize().ok()).is_some_and(|d| d == path)).map(|e| e.id.clone())).flatten();
-        if let Some(id) = folder { self.open_folder(&id, window, cx); return; }
-        let existing = self.entries.iter().find(|e| self.store.file_path(&e.id)
-            .is_some_and(|p| p.file_name() == path.file_name() && p.fs_canonicalize().is_ok_and(|p| p == path))).map(|e| e.id.clone());
-        if existing.is_none() && !(is_markdown_path(&path) && path.fs_is_file()) {
-            if path.fs_is_file() && !runs_program(&path) { cx.open_with_system(&path); } else { cx.reveal_path(&path); }
-            return;
-        }
-        let id = existing.or_else(|| self.store.open_local(&path).ok());
-        let Some(id) = id else { return };
-        self.entries.set(self.store.list());
-        self.sort();
-        if self.try_open(&id, window, cx) && !anchor.is_empty() && let Some(ed) = &self.editor {
-            ed.update(cx, |e, cx| {
-                if let Some(id) = crate::markdown::find_heading(&e.core.doc, &anchor) { e.scroll_to_block(id, cx); }
-            });
-        }
+        self.open_local_path(&path, &anchor, window, cx);
     }
 
 }
@@ -231,7 +209,8 @@ impl Workspace {
 fn is_link(s: &str) -> bool { s.get(..fdl_core::app_url::SCHEME.len() + 3).is_some_and(|p| p.eq_ignore_ascii_case(&format!("{}://", fdl_core::app_url::SCHEME))) }
 
 /// Opening it would run something (an app, a script, an installer): a link
-/// in a note someone sent must not, so it only shows in the Finder.
+/// in a note someone sent must not do so unasked (`external_link`), and an
+/// attachment only shows in the Finder.
 pub(crate) fn runs_program(p: &std::path::Path) -> bool {
     const RUN: &[&str] = &["app", "command", "tool", "terminal", "sh", "bash", "zsh", "csh", "fish", "py", "pyw", "pl", "rb", "php", "js", "jse",
         "scpt", "applescript", "workflow", "action", "pkg", "mpkg", "dmg", "jar", "exe", "com", "bat", "cmd", "msi", "msix", "ps1", "vbs", "vbe",

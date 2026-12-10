@@ -35,7 +35,7 @@
 <p><span background-color="medium-gray">中灰色</span> <span background-color="gray">灰色</span> <span background-color="red">红色</span> <span background-color="orange">橙色</span> <span background-color="yellow">黄色</span> <span background-color="green">绿色</span> <span background-color="blue">蓝色</span> <span background-color="purple">紫色</span></p>
 <p>颜色可以组合使用：<span text-color="red" background-color="light-red">需要关注</span>，或者<span text-color="green" background-color="light-green">已检查完成</span>。按 <code>⌘ ⌥ H</code> 可以把上次用过的颜色应用到新的选区。要去掉颜色，在颜色面板里点“恢复默认”。</p>
 <h2>段落背景</h2><p background-color="light-blue">想给整段文字上色，打开它的块菜单，选一个背景颜色即可。这一段用的是浅蓝色。</p><p background-color="light-green">相邻且背景色相同的段落，看起来会连成一整块。</p>
-<h1>链接</h1><p>选中文字后按 <code>⌘ K</code> 添加网址，比如 <a href="https://www.apple.com/macos/">macOS 官网</a>。没有选中文字时，可以同时填写链接文字和网址。</p>
+<h1>链接</h1><p>选中文字后按 <code>⌘ K</code> 添加网址，比如 <a href="https://www.apple.com/macos/">macOS 官网</a>。没有选中文字时，可以同时填写链接文字和网址。</p><p>链接也可以指向电脑上的文件或文件夹：在链接面板里点“本地文件…”选一个，或者直接粘贴路径。点开时文件用对应的应用打开，文件夹在访达里打开；程序、脚本和安装包会先问一句，不会直接运行。<code>whatsapp://</code>、<code>obsidian://</code> 这类其他应用的链接也能用，第一次打开某一种时会先确认，可以勾选“始终允许”。</p>
 <ul><li>输入以 <code>https://</code>、<code>http://</code> 或 <code>www.</code> 开头的地址，再输入一个空格，它就会变成链接。</li><li>鼠标悬停在链接上，可以编辑、移除链接或复制地址。</li><li>点击链接会在浏览器中打开。</li><li>要链接到本文的某个标题，在网址栏输入 <code>#</code> 再选择标题，比如这个指向 <a href="#任务">任务</a> 的链接。点击后会滚动到那里。</li><li>要在笔记之间互相链接，输入 <code>@</code> 即可，详见 {{doc:organize}}。</li></ul>
 <h1>段落排版</h1><h2>新段落与换行</h2><p><code>Enter</code> 开始一个新段落。<code>⇧ Enter</code> 在当前段落内换行。<br/>这一行和上一行属于同一个段落。</p>
 <h2>对齐</h2><p align="center">用 <code>⌘ ⇧ E</code> 居中对齐。</p><p align="right">用 <code>⌘ ⇧ R</code> 右对齐。</p><p>用 <code>⌘ ⇧ L</code> 恢复左对齐。块菜单里也有这些选项。</p>

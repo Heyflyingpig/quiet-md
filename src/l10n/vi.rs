@@ -2348,4 +2348,13 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("还没有评论", "Chưa có bình luận"),
     ("重新打开", "Mở lại"),
     ("链接已复制", "Đã sao chép liên kết"),
+    ("运行「{}」？", "Chạy “{}”?"),
+    ("这是一个程序、脚本或安装包，打开它会在这台电脑上运行。只打开来源可信的文件。", "Đây là chương trình, tập lệnh hoặc trình cài đặt: mở nó sẽ chạy nó trên máy tính này. Chỉ mở tệp từ nguồn đáng tin cậy."),
+    ("运行", "Chạy"),
+    ("用其他应用打开链接？", "Mở liên kết bằng ứng dụng khác?"),
+    ("这个链接会交给这台电脑上处理 {}: 链接的应用：{}", "Liên kết sẽ được chuyển cho ứng dụng trên máy tính này xử lý liên kết {}: {}"),
+    ("始终允许 {}: 链接", "Luôn cho phép liên kết {}"),
+    ("没有能打开 {}: 链接的应用", "Không có ứng dụng nào mở được liên kết {}"),
+    ("本地文件…", "Tệp cục bộ…"),
+    ("选择文件或文件夹", "Chọn tệp hoặc thư mục"),
 ];

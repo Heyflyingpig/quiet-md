@@ -2361,4 +2361,13 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("还没有评论", "Pas encore de commentaires"),
     ("重新打开", "Rouvrir"),
     ("链接已复制", "Lien copié"),
+    ("运行「{}」？", "Exécuter « {} » ?"),
+    ("这是一个程序、脚本或安装包，打开它会在这台电脑上运行。只打开来源可信的文件。", "C’est un programme, un script ou un programme d’installation : l’ouvrir l’exécute sur cet ordinateur. N’ouvrez que des fichiers d’une source de confiance."),
+    ("运行", "Exécuter"),
+    ("用其他应用打开链接？", "Ouvrir le lien dans une autre app ?"),
+    ("这个链接会交给这台电脑上处理 {}: 链接的应用：{}", "Le lien sera confié à l’app de cet ordinateur qui gère les liens {} : {}"),
+    ("始终允许 {}: 链接", "Toujours autoriser les liens {}"),
+    ("没有能打开 {}: 链接的应用", "Aucune app ne peut ouvrir les liens {}"),
+    ("本地文件…", "Fichier local…"),
+    ("选择文件或文件夹", "Choisir un fichier ou un dossier"),
 ];

@@ -467,6 +467,8 @@ impl Workspace {
             Confirm::EmptyTrashOf(key, _, _) => self.empty_trash_of(&key, cx),
             Confirm::Space(a) => a.run(cx),
             Confirm::HistoryOff => self.set_keeps_history(false, window, cx),
+            Confirm::RunFile(path) => self.run_file(&path, cx),
+            Confirm::OpenApp { url, scheme, always } => self.allow_app_link(&url, &scheme, always, cx),
             Confirm::ClearHistory(..) => self.clear_history(cx),
             Confirm::Rollback(v) => crate::update::rollback(v, cx),
             #[cfg(not(target_family = "wasm"))]
@@ -783,6 +785,19 @@ impl Workspace {
                 crate::settings::tr("选择其他位置…", "Choose Another Location…"),
                 false,
             ),
+            Confirm::RunFile(path) => (
+                crate::localized_format!("运行「{}」？", "Run “{}”?", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
+                format!("{}\n{}", crate::settings::tr("这是一个程序、脚本或安装包，打开它会在这台电脑上运行。只打开来源可信的文件。",
+                    "This is a program, script or installer: opening it runs it on this computer. Only open files from a source you trust."), crate::external_link::shown(&path.to_string_lossy())),
+                crate::settings::tr("运行", "Run"),
+                true,
+            ),
+            Confirm::OpenApp { url, scheme, .. } => (
+                crate::settings::tr("用其他应用打开链接？", "Open the link in another app?").to_string(),
+                crate::localized_format!("这个链接会交给这台电脑上处理 {}: 链接的应用：{}", "The link goes to the app on this computer that handles {}: links: {}", scheme, url),
+                crate::settings::tr("打开", "Open"),
+                false,
+            ),
             Confirm::SaveFailed => (
                 crate::settings::text("文档保存失败").to_string(),
                 crate::localized_format!("{}。可以重试或另存副本；重新载入将放弃未保存的修改并载入磁盘内容。", "{}. Retry or save a copy. Reload discards unsaved changes and loads the document from disk.", self.save_error()),
@@ -792,6 +807,7 @@ impl Workspace {
         };
         let no_ask = match c {
             Confirm::Refs { show: false, no_ask } => Some(*no_ask),
+            Confirm::OpenApp { always, .. } => Some(*always),
             _ => None,
         };
         // A phone confirms a destructive step it started as iOS does: an action sheet up from the bottom.
@@ -833,13 +849,15 @@ impl Workspace {
                             .gap(px(8.))
                             .cursor_control()
                             .on_click(cx.listener(|w, _, _, cx| {
-                                if let Some(Confirm::Refs { no_ask, .. }) = &mut w.confirm {
-                                    *no_ask = !*no_ask;
+                                match &mut w.confirm {
+                                    Some(Confirm::Refs { no_ask, .. }) => *no_ask = !*no_ask,
+                                    Some(Confirm::OpenApp { always, .. }) => *always = !*always,
+                                    _ => {}
                                 }
                                 cx.notify();
                             }))
                             .child(Checkbox::new(on))
-                            .child(ui_text(crate::settings::text("不再提示"))), 6.)
+                            .child(ui_text(match c { Confirm::OpenApp { scheme, .. } => crate::localized_format!("始终允许 {}: 链接", "Always allow {}: links", scheme).into(), _ => SharedString::from(crate::settings::text("不再提示")) })), 6.)
                     })))
                     .child(Button::outline("confirm-cancel").label(if matches!(c, Confirm::Migrate(_) | Confirm::LibraryFailed { .. }) { crate::settings::tr("稍后", "Later") } else { crate::settings::text("取消") }).when(danger, |b| b.autofocus()).on_click(cx.listener(|w, _, _, cx| {
                         // 稍后 asks again in a week, not at every launch.
@@ -851,6 +869,13 @@ impl Workspace {
                         .child(Button::destructive("confirm-clear").label(crate::settings::tr("清除", "Clear")).on_click(cx.listener(|w, _, _, cx| {
                             w.confirm = None;
                             crate::cloud::Cloud::forget_browser(cx);
+                            cx.notify();
+                        })))
+                    })
+                    .when_some(match c { Confirm::RunFile(p) if crate::local_folders::can_reveal() => Some(p.clone()), _ => None }, |d, p| {
+                        d.child(Button::outline("confirm-reveal").label(crate::local_folders::show_in_files()).on_click(cx.listener(move |w, _, _, cx| {
+                            w.confirm = None;
+                            if crate::devtools::scripted() { eprintln!("devtools: reveal {}", p.display()) } else { cx.reveal_path(&p) }
                             cx.notify();
                         })))
                     })

@@ -104,7 +104,7 @@ pub fn metrics(size: f32, weight: FontWeight) -> (f32, f32, FontWeight, bool) {
 // ---- UI: hover popover, 按钮设置 panel, clicks
 
 use super::core::{EQUATION, Pos, Selection};
-use super::link::{is_link_input, normalize};
+use super::link::is_link_input;
 use super::overlays::{Probe, at};
 use super::view::{Editor, EditorEvent, Menu};
 use crate::model::{ButtonAction, InlineButton};
@@ -258,7 +258,7 @@ impl Editor {
             ButtonAction::OpenLink => {
                 let src = b.src.trim();
                 if is_link_input(src) {
-                    if !crate::editor::link::open(cx, &normalize(src)) { self.toast_kind(ToastKind::Info, crate::editor::link::not_opened(), cx); }
+                    if !crate::editor::link::follow(cx, src) { self.toast_kind(ToastKind::Info, crate::editor::link::not_opened(), cx); }
                 } else {
                     self.toast_kind(ToastKind::Error, crate::settings::tr("请输入有效的链接", "Enter a valid link"), cx);
                 }
@@ -412,14 +412,14 @@ impl Editor {
         let text = self.btn.text.read(cx).text.clone();
         let link = self.btn.url.read(cx).text.trim().to_string();
         p.text_err = text_error(&text);
-        p.link_err = p.preview.action == ButtonAction::OpenLink && !is_link_input(&link);
+        p.link_err = p.preview.action == ButtonAction::OpenLink && !is_link_input(&link) && crate::external_link::link_input(&link).is_none();
         p.drop = false;
         if p.text_err.is_some() || p.link_err {
             return cx.notify();
         }
         let mut b = p.preview.clone();
         b.text = text;
-        b.src = if b.action == ButtonAction::OpenLink { normalize(&link) } else { String::new() };
+        b.src = if b.action == ButtonAction::OpenLink { crate::editor::link::stored(&link) } else { String::new() };
         let at_ = p.at;
         let changed = b != p.orig;
         self.close_button_panel(window, cx);

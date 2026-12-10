@@ -1980,7 +1980,7 @@ fn inline(t: &RichText, files: &mut impl FnMut(&InlineKind) -> Option<String>) -
             strike: m.strike,
             underline: m.underline,
             code: m.code,
-            link: file_link.or(button).or_else(|| m.link.clone().filter(|url| crate::paste::link_ok(url) || crate::paste::relative_link(url) || url.starts_with("quiet-wiki:"))),
+            link: file_link.or(button).or_else(|| m.link.clone().filter(|url| crate::paste::link_ok(url) || crate::paste::relative_link(url) || url.starts_with("quiet-wiki:") || crate::paste::outside_link(url))),
             math: m.inline.as_ref().and_then(Inline::equation).is_some(),
         };
         match runs.last_mut() {
@@ -3708,6 +3708,21 @@ mod tests {
     /// Obsidian's `[[page]]`, `[[page|alias]]` and `[[page#heading]]` read as
     /// links showing the alias (or the page), and are written back as they
     /// were — in paragraphs, lists, quotes and table cells.
+    /// Links to a file or folder on this computer and to other apps (#581, #603) are read as links
+    /// and written back as they were; the schemes that run script stay words.
+    #[test]
+    fn local_and_app_links_round_trip() {
+        let src = "[报告](file:///Users/a/%E6%8A%A5%E5%91%8A%20v2.pdf) [夹](/Users/a/项目) [盘](file:///C:/a/b.docx) [聊](whatsapp://send?phone=1) [库](obsidian://open?vault=a&file=b) [电话](tel:+861380000)\n";
+        let doc = parse_file(src, "page", None);
+        let links: Vec<String> = doc.blocks[0].text.spans().filter_map(|(_, m)| m.link.clone()).collect();
+        assert_eq!(links, ["file:///Users/a/%E6%8A%A5%E5%91%8A%20v2.pdf", "/Users/a/项目", "file:///C:/a/b.docx", "whatsapp://send?phone=1", "obsidian://open?vault=a&file=b", "tel:+861380000"]);
+        assert_eq!(write_file(&doc, "", None), src);
+        let doc = parse_file("[x](javascript:alert(1)) [y](ms-msdt:/id)\n", "page", None);
+        assert!(doc.blocks[0].text.spans().all(|(_, m)| m.link.is_none()));
+        let xml = crate::docxml::serialize(&parse_file(src, "x", None));
+        assert!(xml.contains("whatsapp://send?phone=1") && xml.contains("file:///C:/a/b.docx"), "{xml}");
+    }
+
     #[test]
     fn wiki_links_read_as_links_and_write_back() {
         let src = "See [[Page]], [[Other Note|the alias]] and [[Deep/Path/Note#Some Heading]].\n\n- [[a#^block]] and `[[code]]`\n\n> [[Quoted]]\n\n| a | b |\n| --- | --- |\n| [[Page\\|alias]] | [[Plain]] |\n\n![[embed]] text\n";

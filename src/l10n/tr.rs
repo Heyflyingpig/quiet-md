@@ -2360,4 +2360,13 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("还没有评论", "Henüz yorum yok"),
     ("重新打开", "Yeniden aç"),
     ("链接已复制", "Bağlantı kopyalandı"),
+    ("运行「{}」？", "“{}” çalıştırılsın mı?"),
+    ("这是一个程序、脚本或安装包，打开它会在这台电脑上运行。只打开来源可信的文件。", "Bu bir program, betik veya yükleyici: açmak onu bu bilgisayarda çalıştırır. Yalnızca güvendiğiniz bir kaynaktan gelen dosyaları açın."),
+    ("运行", "Çalıştır"),
+    ("用其他应用打开链接？", "Bağlantı başka bir uygulamada açılsın mı?"),
+    ("这个链接会交给这台电脑上处理 {}: 链接的应用：{}", "Bağlantı, bu bilgisayarda {} bağlantılarını işleyen uygulamaya verilecek: {}"),
+    ("始终允许 {}: 链接", "{} bağlantılarına her zaman izin ver"),
+    ("没有能打开 {}: 链接的应用", "{} bağlantılarını açabilecek uygulama yok"),
+    ("本地文件…", "Yerel Dosya…"),
+    ("选择文件或文件夹", "Bir dosya veya klasör seçin"),
 ];
