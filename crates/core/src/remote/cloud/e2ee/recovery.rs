@@ -84,13 +84,17 @@ impl Default for PasswordParams { fn default() -> Self { PasswordParams::new() }
 /// The shortest password taken (§6.4; the interface also asks for zxcvbn ≥ 3).
 pub const MIN_PASSWORD: usize = 12;
 
-/// The password's recipient key: Argon2id(password) as the X-Wing seed.
-pub fn password_recipient(password: &str, p: &PasswordParams) -> Result<xwing::PrivateKey> {
+/// The password's recipient key ([`password_key`]'s).
+pub fn password_recipient(password: &str, p: &PasswordParams) -> Result<xwing::PrivateKey> { Ok(password_key(password, p)?.recipient()) }
+
+/// The key a recovery password stands for: Argon2id(password) as a held key's 32 bytes, so it is
+/// a recipient of the root keys and signs (only `AddDevice`, see the device log) like the escrow key.
+pub fn password_key(password: &str, p: &PasswordParams) -> Result<RecoveryKey> {
     if password.chars().count() < MIN_PASSWORD { return fail("the password is too short") }
     if p.m < 19 * 1024 || p.t < 2 || p.salt.len() < 16 { return fail("parameters weaker than allowed") }
     let params = argon2::Params::new(p.m, p.t, p.p, Some(32)).map_err(|e| Error(format!("Argon2 parameters: {e}")))?;
     let a = argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params);
     let mut seed = Zeroizing::new([0u8; 32]);
     a.hash_password_into(password.as_bytes(), &p.salt, &mut *seed).map_err(|e| Error(format!("Argon2: {e}")))?;
-    Ok(xwing::PrivateKey::from_seed(&seed))
+    Ok(RecoveryKey::from_bytes(*seed))
 }

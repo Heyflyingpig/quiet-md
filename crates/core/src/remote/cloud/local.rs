@@ -377,6 +377,23 @@ impl Home {
         Ok(rk.words(chinese).join(" "))
     }
 
+    /// Turns the recovery password (§6.4) on or changes it (`Some`), or off (`None`), from this device.
+    pub fn set_recovery_password(&self, api: &Api, password: Option<&str>) -> Result<()> {
+        let u = self.unlocked(api)?.ok_or_else(|| Error::Locked(LOCKED.into()))?;
+        let mut u = u.lock().unwrap();
+        u.set_password(api, password).map_err(|e| Error::Locked(e.0))?;
+        self.set_trusted(&u.trusted());
+        Ok(())
+    }
+
+    /// A device without the keys let in with the recovery password; its keys kept.
+    pub fn recover_with_password(&self, api: &Api, device: &Device, password: &str) -> Result<()> {
+        let u = super::e2ee::account::recover_with_password(api, password, DeviceKeys::generate(&device.id), &device.name).map_err(|e| Error::Locked(e.0))?;
+        self.keep_unlocked(u);
+        self.ensure_escrow(api);
+        Ok(())
+    }
+
     /// Puts a new escrow key in the system's sync when the log has none on (set up here, or turned
     /// off when a device was removed). The key goes on the log first: a copy in the escrow the log
     /// doesn't name is never trusted, and the one before stays until the log says it's off.

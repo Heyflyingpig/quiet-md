@@ -156,7 +156,7 @@ fn the_device_log_checks_every_link_and_signature() {
     let r = RecoveryKey::generate();
     let rs = r.signer();
     let rsign = hex(rs.verifying_key().as_bytes());
-    let recovery = Recipient { kind: "recovery".into(), sign: rsign.clone(), xwing: b64::enc(&r.recipient().public().to_bytes()) };
+    let recovery = Recipient { kind: "recovery".into(), sign: rsign.clone(), xwing: b64::enc(&r.recipient().public().to_bytes()), params: None };
     let mut log = vec![Record::sign(&body(0, "", &rs, Action::Genesis { recovery, check: "c".into() }), &rs)];
     let (a, add_a) = device("a");
     log.push(Record::sign(&body(1, &log[0].hash(), &rs, add_a), &rs));
@@ -206,7 +206,7 @@ fn the_device_log_checks_every_link_and_signature() {
 /// device's AddDevice.
 #[test]
 fn a_held_key_comes_onto_the_log_only_by_its_own_signature() {
-    let held = |k: &RecoveryKey, kind: &str| Recipient { kind: kind.into(), sign: hex(k.signer().verifying_key().as_bytes()), xwing: b64::enc(&k.recipient().public().to_bytes()) };
+    let held = |k: &RecoveryKey, kind: &str| Recipient { kind: kind.into(), sign: hex(k.signer().verifying_key().as_bytes()), xwing: b64::enc(&k.recipient().public().to_bytes()), params: None };
     let real = RecoveryKey::generate();
     // The service's own log: its genesis, then the real key named, signed only by the service's key.
     let mine = RecoveryKey::generate();
@@ -249,7 +249,7 @@ fn a_held_key_comes_onto_the_log_only_by_its_own_signature() {
     }
     // Turned off (no second signature needed): it signs nothing more and gets no new epoch.
     let mut off = log.clone();
-    off.push(Record::sign(&body(3, &log[2].hash(), &a, Action::Recipient { recipient: Recipient { kind: "escrow".into(), sign: String::new(), xwing: String::new() } }), &a));
+    off.push(Record::sign(&body(3, &log[2].hash(), &a, Action::Recipient { recipient: Recipient { kind: "escrow".into(), sign: String::new(), xwing: String::new(), params: None } }), &a));
     assert_eq!(verify(&off, None, None).unwrap().recipients().len(), 2);
     let (_, add_c) = device("c");
     off.push(Record::sign(&body(4, &off[3].hash(), &esc.signer(), add_c), &esc.signer()));

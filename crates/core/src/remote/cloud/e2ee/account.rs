@@ -112,7 +112,15 @@ fn recovery_recipient(rk: &RecoveryKey) -> Recipient { held_recipient("recovery"
 
 /// A key held off the devices (the recovery key, the escrow key) as the log names it.
 fn held_recipient(kind: &str, k: &RecoveryKey) -> Recipient {
-    Recipient { kind: kind.into(), sign: hex(k.signer().verifying_key().as_bytes()), xwing: b64::enc(&k.recipient().public().to_bytes()) }
+    Recipient { kind: kind.into(), sign: hex(k.signer().verifying_key().as_bytes()), xwing: b64::enc(&k.recipient().public().to_bytes()), params: None }
+}
+
+/// On a new device: the recovery password (§6.4) stands for a held key, its parameters read from the log.
+pub fn recover_with_password(svc: &dyn KeyService, password: &str, device: DeviceKeys, name: &str) -> Result<Unlocked> {
+    let members = verify(&records_of(svc)?, None, None)?;
+    let p = members.password.as_ref().filter(|p| !p.xwing.is_empty()).and_then(|p| p.params.clone()).ok_or_else(|| Error("this account has no recovery password".into()))?;
+    let k = super::recovery::password_key(password, &p)?;
+    recover(svc, &k, device, name).map_err(|e| if e.0.contains("isn't this account's") { Error("that isn't the recovery password".into()) } else { e })
 }
 
 /// The first time, on one device: the account's first root key, the recovery key that signs the
@@ -181,7 +189,7 @@ pub fn recover(svc: &dyn KeyService, rk: &RecoveryKey, device: DeviceKeys, name:
     let signer = rk.signer();
     let me = hex(signer.verifying_key().as_bytes());
     let named = |r: &Option<Recipient>| r.as_ref().is_some_and(|r| r.sign == me);
-    if !named(&members.recovery) && !named(&members.escrow) { return fail("that isn't this account's recovery key") }
+    if !named(&members.recovery) && !named(&members.escrow) && !named(&members.password) { return fail("that isn't this account's recovery key") }
     let arks = open_boxes(svc, &rk.recipient(), &members)?;
     if !arks.contains_key(&members.epoch) { return fail("the recovery key hasn't been given the newest key") }
     let mut u = Unlocked { device, members, records, arks };
@@ -255,13 +263,27 @@ impl Unlocked {
         Ok(k)
     }
 
-    fn bring_in(&mut self, kind: &str, k: &RecoveryKey, svc: &dyn KeyService) -> Result<()> {
-        let old = if kind == "recovery" { self.members.recovery.clone() } else { self.members.escrow.clone() };
+    /// Turns the recovery password on or changes it (`Some`, at least [`super::recovery::MIN_PASSWORD`]
+    /// characters; the interface asks for zxcvbn ≥ 3 too), or off (`None`). Its parameters go on the log.
+    pub fn set_password(&mut self, svc: &dyn KeyService, password: Option<&str>) -> Result<()> {
+        let Some(pw) = password else { return self.turn_off(svc, "password") };
+        let params = super::recovery::PasswordParams::new();
+        let k = super::recovery::password_key(pw, &params)?;
+        self.bring_in_with("password", &k, Some(params), svc)
+    }
+
+    /// Whether the recovery password is on.
+    pub fn has_password(&self) -> bool { self.members.password.as_ref().is_some_and(|p| !p.xwing.is_empty()) }
+
+    fn bring_in(&mut self, kind: &str, k: &RecoveryKey, svc: &dyn KeyService) -> Result<()> { self.bring_in_with(kind, k, None, svc) }
+
+    fn bring_in_with(&mut self, kind: &str, k: &RecoveryKey, params: Option<super::recovery::PasswordParams>, svc: &dyn KeyService) -> Result<()> {
+        let old = match kind { "recovery" => self.members.recovery.clone(), "escrow" => self.members.escrow.clone(), _ => self.members.password.clone() };
         let pk = k.recipient().public();
         let boxes: Vec<KeyBox> = self.arks.iter().map(|(e, a)| seal_box(&pk, *e, a)).collect();
         svc.put_key_boxes(&boxes, &[])?;
         let me = self.device.signer();
-        self.append_cosigned(svc, Action::Recipient { recipient: held_recipient(kind, k) }, &me, Some(&k.signer()))?;
+        self.append_cosigned(svc, Action::Recipient { recipient: Recipient { params, ..held_recipient(kind, k) } }, &me, Some(&k.signer()))?;
         if let Some(old) = old { self.drop_boxes(svc, &old.xwing)? }
         Ok(())
     }
@@ -271,10 +293,10 @@ impl Unlocked {
 
     /// Turns the escrow or recovery key off on the log (its boxes go too): it signs nothing and gets no new epoch.
     fn turn_off(&mut self, svc: &dyn KeyService, kind: &str) -> Result<()> {
-        let old = if kind == "recovery" { self.members.recovery.clone() } else { self.members.escrow.clone() };
+        let old = match kind { "recovery" => self.members.recovery.clone(), "escrow" => self.members.escrow.clone(), _ => self.members.password.clone() };
         let Some(old) = old.filter(|r| !r.xwing.is_empty()) else { return Ok(()) };
         let me = self.device.signer();
-        self.append(svc, Action::Recipient { recipient: Recipient { kind: kind.into(), sign: String::new(), xwing: String::new() } }, &me)?;
+        self.append(svc, Action::Recipient { recipient: Recipient { kind: kind.into(), sign: String::new(), xwing: String::new(), params: None } }, &me)?;
         self.drop_boxes(svc, &old.xwing)
     }
 

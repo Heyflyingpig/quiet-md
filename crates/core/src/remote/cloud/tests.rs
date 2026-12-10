@@ -1179,3 +1179,31 @@ fn digits_that_differ_share_nothing() {
     assert!(newcomer.join().unwrap().is_err());
     assert_eq!(a.members.devices.len(), 1, "no one added");
 }
+
+/// The recovery password (cloud-e2ee.md §6.4, off by default): turned on from a device, it lets a
+/// new one in with nothing else (its parameters read from the log, signed); a wrong one doesn't;
+/// the others see how it came in; turned off, it lets in nothing.
+#[test]
+fn a_recovery_password_lets_a_new_device_in() {
+    use e2ee::account::{DeviceKeys, recover_with_password, setup};
+    let cloud = Arc::new(FakeCloud::new());
+    let token = cloud.sign_in("pw@example.com");
+    let api = key_api(&cloud, &token);
+    let (mut a, _) = setup(&api, DeviceKeys::generate("dev-Mac"), "Mac").unwrap();
+    assert!(!a.has_password());
+    assert!(recover_with_password(&api, "a long enough password", DeviceKeys::generate("dev-X"), "X").is_err(), "none set");
+    assert!(a.set_password(&api, Some("short")).is_err());
+    a.set_password(&api, Some("correct horse battery staple")).unwrap();
+    assert!(a.has_password());
+    assert!(recover_with_password(&api, "correct horse battery stapler", DeviceKeys::generate("dev-X"), "X").is_err(), "a wrong password");
+    let b = recover_with_password(&api, "correct horse battery staple", DeviceKeys::generate("dev-PC"), "PC").unwrap();
+    assert_eq!(b.epoch(), a.epoch());
+    a.refresh(&api).unwrap();
+    assert_eq!(a.members.devices["dev-PC"].via, "password");
+    // Used again (unlike the escrow key, it isn't spent), then off.
+    assert!(recover_with_password(&api, "correct horse battery staple", DeviceKeys::generate("dev-Phone"), "Phone").is_ok());
+    a.refresh(&api).unwrap();
+    a.set_password(&api, None).unwrap();
+    assert!(!a.has_password());
+    assert!(recover_with_password(&api, "correct horse battery staple", DeviceKeys::generate("dev-Y"), "Y").is_err(), "off");
+}

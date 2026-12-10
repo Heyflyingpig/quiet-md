@@ -9,7 +9,9 @@
 //! service forged can't carry the real key, so recovering with it never trusts a forged
 //! beginning (cloud-sec-review 2026-12-10, finding 2). The escrow key, the copy in the system's
 //! end-to-end encrypted sync (iCloud Keychain, Block Store), is a recipient of the root keys and
-//! may sign only its own device's `AddDevice`; it is turned off whenever a device is removed.
+//! may sign only its own device's `AddDevice`; it is turned off whenever a device is removed. The
+//! recovery password (optional, §6.4) is the same kind of key, derived from the password, and may
+//! sign only `AddDevice` too.
 
 use super::{Error, Result, b64, fail, hex, xwing};
 use ed25519_dalek::{Signer, SigningKey, Verifier, VerifyingKey};
@@ -60,7 +62,7 @@ pub enum Action {
     Seen { library: String, commit: String, n: u64 },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Recipient {
     /// `recovery`, `escrow` or `password`.
     pub kind: String,
@@ -68,6 +70,10 @@ pub struct Recipient {
     pub sign: String,
     /// The X-Wing public key, base64; empty when turned off.
     pub xwing: String,
+    /// The password's Argon2id parameters and salt (signed with the entry: a new device reads them
+    /// with no key, and the service can't weaken them).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub params: Option<super::recovery::PasswordParams>,
 }
 
 impl Record {
@@ -133,8 +139,8 @@ pub struct Device {
     pub added: u64,
     /// The entry that revoked it.
     pub revoked: Option<u64>,
-    /// Who let it in: `device` (paired), `recovery` (the recovery code) or `escrow` (restored from
-    /// the system's sync): the other devices show the last two.
+    /// Who let it in: `device` (paired), `recovery` (the recovery code), `escrow` (restored from
+    /// the system's sync) or `password` (the recovery password): the other devices show the last three.
     pub via: &'static str,
 }
 
@@ -161,13 +167,14 @@ impl Members {
     /// for anything, the escrow key only for a device's `AddDevice`.
     fn may_sign(&self, signer: &str, action: &Action) -> bool {
         let on = |r: &Option<Recipient>| r.as_ref().is_some_and(|r| !r.sign.is_empty() && r.sign == signer);
-        self.devices.values().any(|d| d.revoked.is_none() && d.sign == signer) || on(&self.recovery) || (on(&self.escrow) && matches!(action, Action::AddDevice { .. }))
+        self.devices.values().any(|d| d.revoked.is_none() && d.sign == signer) || on(&self.recovery)
+            || ((on(&self.escrow) || on(&self.password)) && matches!(action, Action::AddDevice { .. }))
     }
 
     /// What kind of key `signer` is: `recovery`, `escrow`, or a device's (`device`).
     fn via(&self, signer: &str) -> &'static str {
         let is = |r: &Option<Recipient>| r.as_ref().is_some_and(|r| !r.sign.is_empty() && r.sign == signer);
-        if is(&self.recovery) { "recovery" } else if is(&self.escrow) { "escrow" } else { "device" }
+        if is(&self.recovery) { "recovery" } else if is(&self.escrow) { "escrow" } else if is(&self.password) { "password" } else { "device" }
     }
 
     /// The device a signing key belongs to, if it was on the log and not yet revoked by entry `seq`.
@@ -235,7 +242,8 @@ pub fn verify(records: &[Record], genesis_signer: Option<&str>, trusted: Option<
                     Action::Recipient { recipient } => {
                         // A key coming in signs for itself; turning one off (all empty) needs no second signature.
                         let off = recipient.sign.is_empty() && recipient.xwing.is_empty();
-                        if recipient.kind != "password" && !off {
+                        // A password from before it could sign (no signing key) needs none.
+                        if !off && !(recipient.kind == "password" && recipient.sign.is_empty()) {
                             let cosig = r.cosig.as_deref().ok_or_else(|| Error(format!("entry {i} brings in a {} key without its signature", recipient.kind)))?;
                             check_sig(&recipient.sign, &cosigned(&r.body), cosig).map_err(|_| Error(format!("entry {i}'s {} key didn't sign it", recipient.kind)))?;
                         }
