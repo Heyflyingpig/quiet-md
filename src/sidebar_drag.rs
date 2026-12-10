@@ -1024,7 +1024,7 @@ impl Workspace {
         if let Some(id) = click { self.folder_drag.active = None; self.sidebar_click(&id, window, cx); }
     }
 
-    pub(crate) fn render_folder_drag_overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(crate) fn render_folder_drag_overlay(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if let Some(pin) = self.render_pin_drag_overlay(cx) { return Some(pin); }
         let d = self.folder_drag.active.as_ref().filter(|d| d.started)?;
         let ws = cx.entity();
@@ -1043,7 +1043,7 @@ impl Workspace {
                 if let Some(id) = click { w.folder_drag.active = None; w.sidebar_click(&id, window, cx); }
                 else { w.let_go_folder_drag(window, cx); }
             }))
-            .children(self.render_doc_drop(false));
+            .children(self.render_doc_drop(false, window));
         if d.started && let Some(e) = self.entries.iter().find(|e| e.id == d.id) {
             // Lifted: a touch wider and higher than the row, with a shadow that grows in.
             let [x, y, width] = d.ghost.p;
@@ -1056,7 +1056,7 @@ impl Workspace {
                     .bg(Theme::sidebar_drop_slot()).text_size(px(11.)).text_color(Theme::sidebar_text()).font_weight(FontWeight::MEDIUM)
                     .opacity(d.lift.unit()).child(inside.to_string()))));
         }
-        Some(deferred(layer.children(self.render_doc_drop(true))).with_priority(5).into_any_element())
+        Some(deferred(layer.children(self.render_doc_drop(true, window))).with_priority(5).into_any_element())
     }
 }
 

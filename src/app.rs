@@ -2662,7 +2662,7 @@ impl Render for Workspace {
         let phone_held = self.render_phone_held(window, cx);
         let resize = (self.sidebar_open && !drawer).then(|| self.render_resize_handle(window, cx));
         let resize_overlay = self.render_resize_overlay(cx);
-        let folder_drag_overlay = self.render_folder_drag_overlay(cx);
+        let folder_drag_overlay = self.render_folder_drag_overlay(window, cx);
         let card_drag_overlay = self.render_card_drag_overlay(window, cx);
         let file_drop = self.render_file_drop(window, cx);
         let create_menu = self.render_create_menu(window, cx);

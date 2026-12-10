@@ -1409,6 +1409,21 @@ fn run(cmd: &str, rest: &str, window: &mut Window, cx: &mut App) {
                 Err(e) => eprintln!("devtools: capture failed: {e}"),
             }
         }
+        // `winshot name`: the window alone as the system composes it, its own corners see-through
+        // (alpha kept) and no shadow: what is drawn into a corner against where the corner cuts.
+        #[cfg(target_os = "macos")]
+        "winshot" => {
+            let name = rest.trim().to_string();
+            let dir = std::env::var("FDL_SHOTS").unwrap_or_else(|_| "/tmp".into());
+            let path = format!("{dir}/{name}.png");
+            match grab(window).and_then(|(w, h, mut px)| {
+                for p in px.as_chunks_mut::<4>().0 { p.swap(0, 2); }
+                image::save_buffer(&path, &px, w as u32, h as u32, image::ColorType::Rgba8).map_err(Into::into)
+            }) {
+                Ok(()) => eprintln!("devtools: saved {path}"),
+                Err(e) => eprintln!("devtools: capture failed: {e}"),
+            }
+        }
         // iOS: what a tap on the status bar does (the simulator cannot be tapped there from a script).
         "shake" => { crate::phone::SHAKEN.store(true, std::sync::atomic::Ordering::Relaxed); window.refresh(); }
         "statustap" => { crate::phone::TO_TOP.store(true, std::sync::atomic::Ordering::Relaxed); window.refresh(); }

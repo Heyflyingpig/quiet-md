@@ -65,7 +65,7 @@ pub trait Pointer: gpui::Styled + Sized {
 impl<T: gpui::Styled> Pointer for T {}
 
 use crate::theme::{dark, rgbaf};
-use gpui::{BoxShadow, Hsla, point, px, rgb};
+use gpui::{BoxShadow, Bounds, Corners, Hsla, Pixels, Window, point, px, rgb};
 
 /// The neutral ramp (Tailwind's neutral, which shadcn's Neutral theme is built from).
 pub mod neutral {
@@ -205,6 +205,61 @@ pub mod chip {
     /// The grey option: `secondary` under `muted-foreground`.
     /// In the light its text a step darker than `muted-foreground` (#737373 read 4.35:1 on `secondary`).
     pub fn neutral() -> (Hsla, Hsla) { (super::color::secondary(), if dark() { super::color::muted_foreground() } else { hex(0x6b6b6b) }) }
+}
+
+/// How round the window's own corners are, in points: what a highlight drawn up to the window's
+/// edge takes at a corner it shares with the window (`window_corners`), its outer edge on the
+/// system's and its line, inside, as wide there as along the sides (a smaller radius has the
+/// system's corner cut it thin and crooked: group report, 2026-12-10). 0 where the window has
+/// none: full screen; on Windows also maximized.
+/// - macOS: what AppKit rounds this window by, read from the window itself (`-[NSWindow
+///   _cornerRadius]`, there from macOS 11 to 27): 16 on macOS 27.2 for Quiet's window, with or
+///   without a toolbar (read and measured from a `winshot`, 2026-12-10). Where AppKit doesn't
+///   answer: 16 from macOS 26 (the same reading on 27; 26's titled windows without a toolbar),
+///   10 before (macOS 11–15's titled windows, the long-standing value; not read here).
+/// - Windows: 8 on Windows 11 (build 22000 on), DWM's `DWMWCP_ROUND`, the default for a window
+///   with a frame (Microsoft Learn, "Apply rounded corners in desktop apps for Windows 11"; 4 is
+///   `DWMWCP_ROUNDSMALL`, which Quiet doesn't ask for); 0 on Windows 10, whose windows are square.
+/// - Linux: 0, Quiet draws its own frame square (`WindowDecorations::Client`).
+pub fn window_radius(window: &Window) -> f32 {
+    if window.is_fullscreen() { return 0. }
+    #[cfg(target_os = "macos")]
+    {
+        use objc::{msg_send, sel, sel_impl, runtime::{Object, Sel, BOOL, YES}};
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        let read = || -> Option<f32> {
+            let RawWindowHandle::AppKit(h) = HasWindowHandle::window_handle(window).ok()?.as_raw() else { return None };
+            unsafe {
+                let win: *mut Object = msg_send![h.ns_view.as_ptr() as *mut Object, window];
+                if win.is_null() { return None }
+                let sel = Sel::register("_cornerRadius");
+                let can: BOOL = msg_send![win, respondsToSelector: sel];
+                if can != YES { return None }
+                let r: f64 = msg_send![win, _cornerRadius];
+                (r.is_finite() && (0. ..=64.).contains(&r)).then_some(r as f32)
+            }
+        };
+        // macOS 26 on: the system's glass is there (`NSGlassEffectView`, new in 26)
+        return read().unwrap_or_else(|| if crate::native_header::supported() { 16. } else { 10. });
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if window.is_maximized() { return 0. }
+        static WIN11: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        return if *WIN11.get_or_init(|| crate::theme::windows_build().is_some_and(|b| b >= 22000)) { 8. } else { 0. };
+    }
+    #[allow(unreachable_code)]
+    0.
+}
+
+/// Corner radii for a box `b` (window coordinates) that runs up to the window's edges: a corner it
+/// shares with the window's takes `window_radius`, concentric with the window's own; the rest `r`.
+pub fn window_corners(b: Bounds<Pixels>, r: f32, window: &Window) -> Corners<Pixels> {
+    let (wr, v) = (window_radius(window), window.viewport_size());
+    let near = |a: Pixels, e: Pixels| (a - e).abs() <= px(0.5);
+    let (l, t, rt, bt) = (near(b.left(), px(0.)), near(b.top(), px(0.)), near(b.right(), v.width), near(b.bottom(), v.height));
+    let pick = |x: bool, y: bool| px(if x && y && wr > 0. { wr } else { r });
+    Corners { top_left: pick(l, t), top_right: pick(rt, t), bottom_right: pick(rt, bt), bottom_left: pick(l, bt) }
 }
 
 /// A menu's width: one of three, as shadcn sets each DropdownMenuContent by hand (`w-56`, `w-64`,

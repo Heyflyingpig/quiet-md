@@ -29,7 +29,7 @@ pub fn glass() -> bool {
 }
 
 #[cfg(target_os = "windows")]
-fn windows_build() -> Option<u32> {
+pub(crate) fn windows_build() -> Option<u32> {
     let key = windows_registry::LOCAL_MACHINE.open(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion").ok()?;
     key.get_string("CurrentBuildNumber").ok()?.trim().parse().ok()
 }

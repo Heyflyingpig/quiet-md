@@ -1089,13 +1089,13 @@ impl Workspace {
     /// half of the pane a split gives it, the whole pane for a tab, a bar where it joins a strip.
     /// `bar`: the strip's bar (drawn over the carried row, which would hide it), else a pane's shade
     /// (under it).
-    pub(crate) fn render_doc_drop(&self, bar: bool) -> Option<AnyElement> {
+    pub(crate) fn render_doc_drop(&self, bar: bool, window: &Window) -> Option<AnyElement> {
         let d = self.tabs.doc_drop.filter(|d| matches!(d.at, DocAt::Strip(_)) == bar)?;
         let b = d.shade;
         let el = div().absolute().left(b.left()).top(b.top()).w(b.size.width).h(b.size.height);
         Some(match d.at {
             DocAt::Strip(_) => el.rounded(px(1.)).bg(drop_bar()),
-            DocAt::Zone(_) => drop_shade(el),
+            DocAt::Zone(_) => drop_shade(el, crate::design::window_corners(b, 6., window)),
         }.into_any_element())
     }
 
@@ -1309,7 +1309,7 @@ impl Workspace {
         self.tabs.pane_w.set(w);
         self.settle_default(cx);
         let main = self.render_main(window, cx);
-        let el = self.pane_shell(p, main, strip, tl, cx);
+        let el = self.pane_shell(p, main, strip, tl, window, cx);
         self.swap_anchors(pi);
         self.swap_tab(&mut st);
         self.tabs.panes[pi].tabs[ai].state = Some(st);
@@ -1317,11 +1317,11 @@ impl Workspace {
     }
 
     /// The page in front, in its pane among the others (or under the strip, with one pane).
-    pub(crate) fn end_panes(&mut self, main: AnyElement, behind: Vec<(u64, AnyElement)>, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn end_panes(&mut self, main: AnyElement, behind: Vec<(u64, AnyElement)>, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let (strip, split) = (self.tabs.strip(), self.tabs.split());
         if !strip && !split { return main }
         let tl = self.tabs.top_left();
-        let front = self.pane_shell(self.tabs.focus, main, strip, tl, cx);
+        let front = self.pane_shell(self.tabs.focus, main, strip, tl, window, cx);
         if !split { return front }
         let mut els: std::collections::HashMap<u64, AnyElement> = behind.into_iter().collect();
         els.insert(self.tabs.focus, front);
@@ -1365,11 +1365,21 @@ impl Workspace {
     }
 
     /// Pane `p`: its strip, its page, and where a dragged tab would land on it.
-    fn pane_shell(&self, p: u64, main: AnyElement, strip: bool, tl: u64, cx: &mut Context<Self>) -> AnyElement {
+    fn pane_shell(&self, p: u64, main: AnyElement, strip: bool, tl: u64, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let focused = p == self.tabs.focus;
         let drop = self.tabs.drop.filter(|(q, _)| *q == p).map(|(_, z)| z);
+        // its corners from where it lands in the window (the body as last laid out)
+        let body_b = self.tabs.places.borrow().bodies.get(&p).copied();
         let shade = drop.map(|z| {
-            let d = drop_shade(div().absolute());
+            let half = |b: Bounds<Pixels>| match z {
+                Zone::Left => Bounds::new(b.origin, size(b.size.width * 0.5, b.size.height)),
+                Zone::Right => Bounds::new(point(b.left() + b.size.width * 0.5, b.top()), size(b.size.width * 0.5, b.size.height)),
+                Zone::Top => Bounds::new(b.origin, size(b.size.width, b.size.height * 0.5)),
+                Zone::Bottom => Bounds::new(point(b.left(), b.top() + b.size.height * 0.5), size(b.size.width, b.size.height * 0.5)),
+                Zone::Center => b,
+            };
+            let corners = body_b.map_or(Corners::all(px(6.)), |b| crate::design::window_corners(half(b), 6., window));
+            let d = drop_shade(div().absolute(), corners);
             match z {
                 Zone::Left => d.top_0().bottom_0().left_0().w(relative(0.5)),
                 Zone::Right => d.top_0().bottom_0().right_0().w(relative(0.5)),
@@ -1427,7 +1437,18 @@ impl Workspace {
 
 /// Where a dragged page or tab would open: the sidebar's drop grey (the slot a row lands in), its
 /// wash with an edge of the same grey, not the accent (group report, 2026-12-10).
-fn drop_shade(d: Div) -> Div { d.bg(Theme::sidebar_drop_slot()).border_1().border_color(Theme::sidebar_drop_slot()).rounded(px(6.)) }
+/// A corner it shares with the window takes the window's own radius (`design::window_corners`): the
+/// wash fills to the window's edge, cut by it as the page is, and its edge line runs `EDGE_IN` inside
+/// at that radius less `EDGE_IN`, parallel to the window's edge and never cut by it (macOS's corner is
+/// a continuous curve whose tail runs up to 0.4pt inside a circle of its radius: measured from a
+/// `winshot` on macOS 27, 2026-12-10), so the line is as wide in the corners as along the sides.
+fn drop_shade(d: Div, c: Corners<Pixels>) -> Div {
+    const EDGE_IN: f32 = 1.;
+    let less = |r: Pixels| (r - px(EDGE_IN)).max(px(0.));
+    d.bg(Theme::sidebar_drop_slot()).rounded_tl(c.top_left).rounded_tr(c.top_right).rounded_br(c.bottom_right).rounded_bl(c.bottom_left)
+        .child(div().absolute().inset(px(EDGE_IN)).border_1().border_color(Theme::sidebar_drop_slot())
+            .rounded_tl(less(c.top_left)).rounded_tr(less(c.top_right)).rounded_br(less(c.bottom_right)).rounded_bl(less(c.bottom_left)))
+}
 /// The bar where a dragged page or tab joins a strip, in the sidebar's grey.
 fn drop_bar() -> Hsla { crate::design::color::muted_foreground() }
 
