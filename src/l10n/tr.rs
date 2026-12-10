@@ -2249,4 +2249,8 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("列表与块", "Listeler ve bloklar"),
     ("媒体", "Medya"),
     ("表格与画板", "Tablolar ve panolar"),
+    ("输入评论", "Yorum ekle"),
+    ("编辑回复", "Yanıtı düzenle"),
+    ("评论的原文已删除", "Yorum yapılan metin silindi"),
+    ("评论仍保留，在文件夹「…」菜单的「查看评论」里。", "Yorum duruyor; klasörün … menüsündeki Yorumlar'da."),
 ];

@@ -2656,7 +2656,7 @@ impl Editor {
         self.changed(window, cx);
     }
 
-    fn on_undo(&mut self, _: &k::Undo, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn on_undo(&mut self, _: &k::Undo, window: &mut Window, cx: &mut Context<Self>) {
         // a comment just deleted comes back first (comments are outside the page's history)
         if self.undo_comment_delete(window, cx) {
             return;

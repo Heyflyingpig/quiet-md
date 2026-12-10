@@ -2237,4 +2237,8 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("列表与块", "Danh sách và khối"),
     ("媒体", "Phương tiện"),
     ("表格与画板", "Bảng và bảng vẽ"),
+    ("输入评论", "Thêm bình luận"),
+    ("编辑回复", "Sửa trả lời"),
+    ("评论的原文已删除", "Đoạn văn được bình luận đã bị xóa"),
+    ("评论仍保留，在文件夹「…」菜单的「查看评论」里。", "Bình luận vẫn được giữ, trong mục Bình luận của menu … của thư mục."),
 ];

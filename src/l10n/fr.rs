@@ -2250,4 +2250,8 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("列表与块", "Listes et blocs"),
     ("媒体", "Médias"),
     ("表格与画板", "Tableaux et tableaux blancs"),
+    ("输入评论", "Ajouter un commentaire"),
+    ("编辑回复", "Modifier la réponse"),
+    ("评论的原文已删除", "Le texte commenté a été supprimé"),
+    ("评论仍保留，在文件夹「…」菜单的「查看评论」里。", "Le commentaire est conservé, sous Commentaires dans le menu … du dossier."),
 ];
