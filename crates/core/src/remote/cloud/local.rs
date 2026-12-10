@@ -310,9 +310,11 @@ impl Home {
     fn entry_for(&self, account: &str) -> Option<keyring_core::Entry> { if self.keychain { keyring_core::Entry::new(KEYCHAIN_SERVICE, account).ok() } else { None } }
     #[cfg(not(any(target_family = "wasm", target_os = "ios", target_os = "android")))]
     fn entry_for(&self, account: &str) -> Option<keyring::Entry> { if self.keychain { keyring::Entry::new(KEYCHAIN_SERVICE, account).ok() } else { None } }
-    /// The browser keeps the session in an HttpOnly cookie: no token here at all.
+    /// The browser keeps the session in an HttpOnly cookie: no token here at all; only this
+    /// device's end-to-end keys (`<host>/<user id>/e2ee`), in the worker's memory once it has set
+    /// [`set_web_keychain`] (see [`WebKeychain`]).
     #[cfg(target_family = "wasm")]
-    fn entry_for(&self, _account: &str) -> Option<NoKeychain> { None }
+    fn entry_for(&self, account: &str) -> Option<WebKeychain> { (account.ends_with("/e2ee") && WEB_KEEP.with(|k| k.borrow().is_some())).then(|| WebKeychain(account.into())) }
 
     /// The session token, if signed in.
     pub fn token(&self) -> Option<String> {
@@ -556,15 +558,38 @@ type KeychainEntry = keyring_core::Entry;
 #[cfg(not(any(target_family = "wasm", target_os = "ios", target_os = "android")))]
 type KeychainEntry = keyring::Entry;
 #[cfg(target_family = "wasm")]
-type KeychainEntry = NoKeychain;
+type KeychainEntry = WebKeychain;
 
+/// The browser's stand-in for the Keychain, for this device's end-to-end keys only: held in the
+/// sync worker's memory, filled from IndexedDB before the first sync ([`web_keychain_seed`], the
+/// worker having opened them with a key WebCrypto won't export), each change handed back to be
+/// sealed and kept there, a removal to be dropped ([`set_web_keychain`]). Never in the folders or OPFS.
 #[cfg(target_family = "wasm")]
-struct NoKeychain;
+pub struct WebKeychain(String);
 #[cfg(target_family = "wasm")]
-impl NoKeychain {
-    fn get_password(&self) -> std::result::Result<String, ()> { Err(()) }
-    fn set_password(&self, _: &str) -> std::result::Result<(), ()> { Err(()) }
-    fn delete_credential(&self) -> std::result::Result<(), ()> { Err(()) }
+thread_local! {
+    static WEB_KEYS: std::cell::RefCell<BTreeMap<String, zeroize::Zeroizing<String>>> = const { std::cell::RefCell::new(BTreeMap::new()) };
+    static WEB_KEEP: std::cell::RefCell<Option<Box<dyn Fn(&str, Option<&str>)>>> = const { std::cell::RefCell::new(None) };
+}
+/// What IndexedDB kept for `account`, before anything reads it.
+#[cfg(target_family = "wasm")]
+pub fn web_keychain_seed(account: &str, value: &str) { WEB_KEYS.with(|k| k.borrow_mut().insert(account.into(), zeroize::Zeroizing::new(value.into()))); }
+/// Called with each change (`None`: removed, as on signing out), to keep it.
+#[cfg(target_family = "wasm")]
+pub fn set_web_keychain(keep: Box<dyn Fn(&str, Option<&str>)>) { WEB_KEEP.with(|k| *k.borrow_mut() = Some(keep)); }
+#[cfg(target_family = "wasm")]
+impl WebKeychain {
+    fn get_password(&self) -> std::result::Result<String, ()> { WEB_KEYS.with(|k| k.borrow().get(&self.0).map(|v| v.to_string())).ok_or(()) }
+    fn set_password(&self, v: &str) -> std::result::Result<(), ()> {
+        WEB_KEYS.with(|k| k.borrow_mut().insert(self.0.clone(), zeroize::Zeroizing::new(v.into())));
+        WEB_KEEP.with(|k| if let Some(f) = &*k.borrow() { f(&self.0, Some(v)) });
+        Ok(())
+    }
+    fn delete_credential(&self) -> std::result::Result<(), ()> {
+        WEB_KEYS.with(|k| k.borrow_mut().remove(&self.0));
+        WEB_KEEP.with(|k| if let Some(f) = &*k.borrow() { f(&self.0, None) });
+        Ok(())
+    }
 }
 
 // ------------------------------------------------------------ the account

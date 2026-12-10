@@ -76,7 +76,6 @@ impl DeviceKeys {
 }
 
 /// A newcomer's keys as it tells the holder, over the pairing channel.
-#[cfg(not(target_family = "wasm"))]
 #[derive(Clone, Serialize, Deserialize)]
 struct Joining { id: String, sign: String, xwing: String, name: String }
 
@@ -397,36 +396,50 @@ pub enum Hold { Qr, Code }
 /// What the newcomer has: the scanned URI, or the typed words.
 pub enum Join { Qr(String), Code(String) }
 
-#[cfg(not(target_family = "wasm"))]
 const WAIT_MS: u64 = 10 * 60_000;
 
+/// One side's view of a pairing mailbox, kept between reads (and between steps, `Asking`).
+struct Inbox { id: String, after: u64, mine: &'static str, seen: std::collections::BTreeSet<String> }
+
+impl Inbox {
+    fn new(id: &str, mine: &'static str) -> Self { Inbox { id: id.into(), after: 0, mine, seen: Default::default() } }
+    fn post(&self, svc: &dyn KeyService, tag: &str, data: &[u8]) -> Result<()> { svc.pair_post(&self.id, &format!("{}{tag}:{}", self.mine, b64::enc(data))) }
+    fn refuse(&self, svc: &dyn KeyService) { let _ = svc.pair_post(&self.id, &format!("{}no:", self.mine)); }
+
+    /// Reads once: the other device's message `tag` if it came. The same message twice means a third
+    /// party is writing into the mailbox (the service binds it to two sessions, keys.ts): the pairing stops.
+    fn take(&mut self, svc: &dyn KeyService, tag: &str) -> Result<Option<Vec<u8>>> {
+        let theirs = if self.mine == "h:" { "n:" } else { "h:" };
+        for (n, body) in svc.pair_read(&self.id, self.after)? {
+            self.after = n;
+            let Some(rest) = body.strip_prefix(theirs) else { continue };
+            if rest.starts_with("no:") { return fail("the other device stopped the pairing (the digits didn't match, or it was cancelled)") }
+            let Some((t, data)) = rest.split_once(':') else { continue };
+            if !self.seen.insert(t.to_string()) { self.refuse(svc); return fail("a second answer in one pairing: someone else is in it") }
+            if t == tag { return b64::dec(data).map(Some) }
+        }
+        Ok(None)
+    }
+}
+
 #[cfg(not(target_family = "wasm"))]
-struct Mailbox<'a> { svc: &'a dyn KeyService, id: String, after: u64, mine: &'static str, seen: std::collections::BTreeSet<String> }
+struct Mailbox<'a> { svc: &'a dyn KeyService, ib: Inbox }
 
 #[cfg(not(target_family = "wasm"))]
 impl<'a> Mailbox<'a> {
-    fn new(svc: &'a dyn KeyService, id: &str, mine: &'static str) -> Self { Mailbox { svc, id: id.into(), after: 0, mine, seen: Default::default() } }
+    fn new(svc: &'a dyn KeyService, id: &str, mine: &'static str) -> Self { Mailbox { svc, ib: Inbox::new(id, mine) } }
 }
 
 #[cfg(not(target_family = "wasm"))]
 impl Mailbox<'_> {
-    fn post(&self, tag: &str, data: &[u8]) -> Result<()> { self.svc.pair_post(&self.id, &format!("{}{tag}:{}", self.mine, b64::enc(data))) }
-    fn refuse(&self) { let _ = self.svc.pair_post(&self.id, &format!("{}no:", self.mine)); }
+    fn post(&self, tag: &str, data: &[u8]) -> Result<()> { self.ib.post(self.svc, tag, data) }
+    fn refuse(&self) { self.ib.refuse(self.svc) }
 
-    /// Waits for the other device's message `tag`. The same message twice means a third party is
-    /// writing into the mailbox (the service binds it to two sessions, keys.ts): the pairing stops.
+    /// Waits for the other device's message `tag` ([`Inbox::take`] until it comes).
     fn wait(&mut self, tag: &str, ui: &dyn PairUi) -> Result<Vec<u8>> {
-        let theirs = if self.mine == "h:" { "n:" } else { "h:" };
         let start = now_ms();
         loop {
-            for (n, body) in self.svc.pair_read(&self.id, self.after)? {
-                self.after = n;
-                let Some(rest) = body.strip_prefix(theirs) else { continue };
-                if rest.starts_with("no:") { return fail("the other device stopped the pairing (the digits didn't match, or it was cancelled)") }
-                let Some((t, data)) = rest.split_once(':') else { continue };
-                if !self.seen.insert(t.to_string()) { self.refuse(); return fail("a second answer in one pairing: someone else is in it") }
-                if t == tag { return b64::dec(data) }
-            }
+            if let Some(data) = self.ib.take(self.svc, tag)? { return Ok(data) }
             if ui.cancelled() { self.refuse(); return fail("pairing cancelled") }
             if now_ms() - start > WAIT_MS { return fail("the pairing ran out of time") }
             std::thread::sleep(std::time::Duration::from_millis(400));
@@ -520,19 +533,113 @@ pub fn allow(svc: &dyn KeyService, u: &mut Unlocked, id: &str, ui: &dyn PairUi) 
 
 #[cfg(not(target_family = "wasm"))]
 /// On the new device: asks the account's devices to let it in (they show 允许 and four digits) and
-/// waits until one does.
+/// waits until one does ([`Asking`], step after step).
 pub fn request(svc: &dyn KeyService, device: DeviceKeys, name: &str, ui: &dyn PairUi) -> Result<Unlocked> {
-    let id = svc.pair_open()?;
-    let mut mb = Mailbox::new(svc, &id, "n:");
-    let out = (|| {
-        let (req, commit) = super::pair::Request::new(&id);
-        mb.post("commit", &commit)?;
-        let (mine, base) = req.reveal(&mb.wait("key", ui)?)?;
-        mb.post("reveal", &mine)?;
-        welcome_out(svc, device, name, &mut mb, base, ui)
+    let mut a = Asking::start(svc, device, name)?;
+    let out = (|| loop {
+        match a.step(svc)? {
+            Asked::Done(u) => return Ok(u),
+            Asked::Digits(d) => { let yes = ui.confirm(&d); a.confirm(svc, yes)?; continue }
+            Asked::Waiting => {}
+        }
+        if ui.cancelled() { a.refuse(svc); return fail("pairing cancelled") }
+        std::thread::sleep(std::time::Duration::from_millis(400));
     })();
-    let _ = svc.pair_close(&id);
+    let _ = svc.pair_close(&a.ib.id);
     out
+}
+
+/// The new device's side of 允许 one step at a time, for where nothing may block (the browser):
+/// [`Asking::start`] opens the request, [`Asking::step`] reads the mailbox once and goes as far as
+/// it can, [`Asking::confirm`] answers the digits. The same messages and checks as [`request`],
+/// which loops on it: its keys go to the other device only after a yes, a `no:` or the same message
+/// twice ends it, and it runs out after `WAIT_MS`.
+pub struct Asking { ib: Inbox, start: u64, device: Option<DeviceKeys>, name: String, stage: Stage }
+
+enum Stage { Key(super::pair::Request), Reply(super::pair::Newcomer), Digits(super::pair::Channel), Welcome(super::pair::Channel), Over }
+
+/// Where a request stands after a step.
+pub enum Asked {
+    /// Waiting for a device with the keys (to tap 允许, then to answer).
+    Waiting,
+    /// The four digits to show beside the other device's; answer with [`Asking::confirm`].
+    Digits(String),
+    /// Let in: keep it (`Home::keep_unlocked`).
+    Done(Unlocked),
+}
+
+impl Asking {
+    pub fn start(svc: &dyn KeyService, device: DeviceKeys, name: &str) -> Result<Asking> {
+        let id = svc.pair_open()?;
+        let (req, commit) = super::pair::Request::new(&id);
+        let a = Asking { ib: Inbox::new(&id, "n:"), start: now_ms(), device: Some(device), name: name.into(), stage: Stage::Key(req) };
+        if let Err(e) = a.ib.post(svc, "commit", &commit) { let _ = svc.pair_close(&id); return Err(e) }
+        Ok(a)
+    }
+
+    /// The pairing's id: what the devices with the keys list (`pending`), and the QR code carries.
+    pub fn id(&self) -> &str { &self.ib.id }
+
+    /// Tells the other device it's off (the digits didn't match, the person gave up) and closes the mailbox.
+    pub fn refuse(&mut self, svc: &dyn KeyService) {
+        self.ib.refuse(svc);
+        let _ = svc.pair_close(&self.ib.id);
+        self.stage = Stage::Over;
+    }
+
+    /// Reads what came since the last step and goes on as far as it can. An error ends the pairing.
+    pub fn step(&mut self, svc: &dyn KeyService) -> Result<Asked> {
+        // Whatever failed (the other side's no, a reveal or reply that doesn't check, the time), the
+        // other side is told and the mailbox goes: it doesn't wait out `WAIT_MS`. Twice is harmless.
+        let out = self.advance(svc);
+        if out.is_err() { self.refuse(svc) }
+        out
+    }
+
+    fn advance(&mut self, svc: &dyn KeyService) -> Result<Asked> {
+        loop {
+            let got = match &self.stage {
+                Stage::Digits(_) if now_ms().saturating_sub(self.start) > WAIT_MS => return fail("the pairing ran out of time"),
+                Stage::Digits(ch) => return Ok(Asked::Digits(ch.digits())),
+                Stage::Over => return fail("this pairing is over"),
+                Stage::Key(_) => self.ib.take(svc, "key")?,
+                Stage::Reply(_) => self.ib.take(svc, "reply")?,
+                Stage::Welcome(_) => self.ib.take(svc, "welcome")?,
+            };
+            let Some(data) = got else {
+                if now_ms().saturating_sub(self.start) > WAIT_MS { return fail("the pairing ran out of time") }
+                return Ok(Asked::Waiting)
+            };
+            self.stage = match std::mem::replace(&mut self.stage, Stage::Over) {
+                Stage::Key(req) => {
+                    let (mine, base) = req.reveal(&data)?;
+                    self.ib.post(svc, "reveal", &mine)?;
+                    let (kem, nc) = base.newcomer();
+                    self.ib.post(svc, "kem", &kem)?;
+                    Stage::Reply(nc)
+                }
+                Stage::Reply(nc) => Stage::Digits(nc.finish(&data)?),
+                Stage::Welcome(ch) => {
+                    let w = super::pair::Welcome::decode(&ch.open(&data)?)?;
+                    let _ = svc.pair_close(&self.ib.id);
+                    return welcomed(svc, self.device.take().expect("kept until welcomed"), w).map(Asked::Done)
+                }
+                Stage::Digits(_) | Stage::Over => unreachable!(),
+            };
+        }
+    }
+
+    /// The person's answer to the digits: on yes this device's keys go to the other, which then sends the account's.
+    pub fn confirm(&mut self, svc: &dyn KeyService, yes: bool) -> Result<()> {
+        if !matches!(self.stage, Stage::Digits(_)) { return fail("no digits to answer") }
+        if !yes { self.refuse(svc); return fail("the digits didn't match: nothing was shared") }
+        let Stage::Digits(ch) = std::mem::replace(&mut self.stage, Stage::Over) else { unreachable!() };
+        let device = self.device.as_ref().expect("kept until welcomed");
+        let j = Joining { id: device.id.clone(), sign: device.sign_hex(), xwing: b64::enc(&device.public().to_bytes()), name: self.name.clone() };
+        if let Err(e) = self.ib.post(svc, "device", &ch.seal(&serde_json::to_vec(&j).expect("encodes"))) { let _ = svc.pair_close(&self.ib.id); return Err(e) }
+        self.stage = Stage::Welcome(ch);
+        Ok(())
+    }
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -566,7 +673,7 @@ pub fn join(svc: &dyn KeyService, device: DeviceKeys, name: &str, how: Join, ui:
 #[cfg(not(target_family = "wasm"))]
 /// The newcomer's side once both have the base key: the ML-KEM step, the digits, the keys taken and checked.
 fn welcome_out(svc: &dyn KeyService, device: DeviceKeys, name: &str, mb: &mut Mailbox, base: super::pair::Base, ui: &dyn PairUi) -> Result<Unlocked> {
-    let id = mb.id.clone();
+    let id = mb.ib.id.clone();
     let (kem, nc) = base.newcomer();
     mb.post("kem", &kem)?;
     let ch = nc.finish(&mb.wait("reply", ui)?)?;
@@ -575,6 +682,12 @@ fn welcome_out(svc: &dyn KeyService, device: DeviceKeys, name: &str, mb: &mut Ma
     mb.post("device", &ch.seal(&serde_json::to_vec(&j).expect("encodes")))?;
     let w = super::pair::Welcome::decode(&ch.open(&mb.wait("welcome", ui)?)?)?;
     let _ = svc.pair_close(&id);
+    welcomed(svc, device, w)
+}
+
+/// The newcomer with the holder's welcome: the log checked from the genesis signer up to the entry
+/// that added it (not the service's word), and every root key against the log.
+fn welcomed(svc: &dyn KeyService, device: DeviceKeys, w: super::pair::Welcome) -> Result<Unlocked> {
     // The log as the holder saw it, up to the entry that added this device: not the service's word.
     let records = records_of(svc)?;
     let members = verify(&records, Some(&w.genesis_signer), Some(&(w.log_seq, w.log_hash.clone())))?;

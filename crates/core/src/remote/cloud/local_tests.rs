@@ -1416,6 +1416,128 @@ fn keys_come_with_nothing_asked() {
     assert_eq!(c.files()["计划.md"], "只给自己看-91ac");
 }
 
+/// The browser's 允许 (`Asking`): stepped, never blocking, the same messages and checks as
+/// `request`. Allowed, both screens show the same digits and the keys open the folder; the other
+/// device's `no:` ends it here; a reveal changed on the way doesn't match the commitment, and the
+/// holder shares nothing.
+#[test]
+fn a_request_asked_step_by_step() {
+    use crate::remote::cloud::e2ee::account::{self as acc, Asked, Asking, KeyService, PairUi};
+    use crate::remote::cloud::api::{BoxAt, KeyBox, LibraryKey};
+    use crate::remote::cloud::e2ee::Result as R;
+    set_escrow(Box::new(MapEscrow(Default::default())));
+    let cloud = Arc::new(FakeCloud::new());
+    cloud.set_e2ee("default");
+    let at = |name: &str| {
+        let pc = Pc { home: Home::at(&temp(&format!("{name}-home")), &format!("https://step-{name}.fake.test")), cloud: cloud.clone(), root: temp(name), name: name.into(), id: format!("id-{name}") };
+        sign_in(&pc.home, cloud.clone(), "fake:s@example.com", "macos").unwrap();
+        pc
+    };
+    let (a, w) = (at("StepMac"), at("StepWeb"));
+    let dev = |p: &Pc| Device { id: p.id.clone(), name: p.name.clone() };
+    assert_eq!(a.home.ensure_keys(&a.api(), &dev(&a)).unwrap(), Keys::Ready);
+    assert_eq!(w.home.ensure_keys(&w.api(), &dev(&w)).unwrap(), Keys::NeedsDevice);
+    a.write("计划.md", "网页也能看-3f2e");
+    let lib = a.on(None).library;
+    assert!(synced(&a.state()), "{:?}", a.state());
+    struct Say(std::sync::Mutex<Option<String>>);
+    impl PairUi for Say {
+        fn show(&self, _: &str) {}
+        fn confirm(&self, digits: &str) -> bool { *self.0.lock().unwrap() = Some(digits.into()); true }
+    }
+    let request = || loop { if let Some(id) = a.home.join_requests(&a.api()).into_iter().next() { break id } std::thread::sleep(std::time::Duration::from_millis(20)) };
+    let holder = |id: String| {
+        let (api, home) = (a.api(), Home::at(&a.home.data, &a.home.base));
+        std::thread::spawn(move || {
+            let ui = Say(Default::default());
+            let u = home.unlocked(&api).unwrap().unwrap();
+            let r = acc::allow(&api, &mut u.lock().unwrap(), &id, &ui);
+            (r.map_err(|e| e.0), ui.0.lock().unwrap().clone())
+        })
+    };
+    let run = |svc: &dyn KeyService, ask: &mut Asking| -> std::result::Result<(acc::Unlocked, String), String> {
+        let mut shown = String::new();
+        loop {
+            match ask.step(svc).map_err(|e| e.0)? {
+                Asked::Digits(d) => { shown = d; ask.confirm(svc, true).map_err(|e| e.0)? }
+                Asked::Waiting => std::thread::sleep(std::time::Duration::from_millis(20)),
+                Asked::Done(u) => return Ok((u, shown)),
+            }
+        }
+    };
+
+    // The other device says no: the next step ends it, and the keys stay where they were.
+    let mut ask = Asking::start(&w.api(), acc::DeviceKeys::generate(&w.id), &w.name).unwrap();
+    assert_eq!(request(), ask.id());
+    a.api().pair_post(ask.id(), "h:no:").unwrap();
+    let err = run(&w.api(), &mut ask).err().unwrap();
+    assert!(err.contains("stopped"), "{err}");
+    assert!(ask.step(&w.api()).is_err(), "over once refused");
+
+    // A reveal changed on the way (the service in the middle): the holder sees it isn't the key
+    // committed to and stops before any digits; this side's request ends too.
+    /// The service in the middle: changes this side's reveal on the way out (`true`), or cuts the holder's key short on the way in.
+    struct Tamper(Api, bool);
+    impl KeyService for Tamper {
+        fn key_log(&self, after: u64) -> R<Vec<(u64, String)>> { self.0.key_log(after) }
+        fn append_key(&self, seq: u64, body: &str) -> R<()> { self.0.append_key(seq, body) }
+        fn key_boxes(&self) -> R<Vec<KeyBox>> { self.0.key_boxes() }
+        fn put_key_boxes(&self, put: &[KeyBox], remove: &[BoxAt]) -> R<()> { self.0.put_key_boxes(put, remove) }
+        fn library_keys(&self, library: &str) -> R<Vec<LibraryKey>> { self.0.library_keys(library) }
+        fn put_library_keys(&self, library: &str, keys: &[LibraryKey]) -> R<()> { self.0.put_library_keys(library, keys) }
+        fn pair_open(&self) -> R<String> { self.0.pair_open() }
+        fn pair_list(&self) -> R<Vec<String>> { self.0.pair_list() }
+        fn pair_post(&self, id: &str, body: &str) -> R<()> {
+            let Some(r) = body.strip_prefix("n:reveal:").filter(|_| self.1) else { return self.0.pair_post(id, body) };
+            let mut n = crate::remote::cloud::e2ee::b64::dec(r).unwrap();
+            n[0] ^= 1;
+            self.0.pair_post(id, &format!("n:reveal:{}", crate::remote::cloud::e2ee::b64::enc(&n)))
+        }
+        fn pair_read(&self, id: &str, after: u64) -> R<Vec<(u64, String)>> {
+            let b64 = crate::remote::cloud::e2ee::b64::enc;
+            Ok(self.0.pair_read(id, after)?.into_iter().map(|(n, b)| match b.strip_prefix("h:key:").filter(|_| !self.1) {
+                Some(k) => (n, format!("h:key:{}", b64(&crate::remote::cloud::e2ee::b64::dec(k).unwrap()[..16]))),
+                None => (n, b),
+            }).collect())
+        }
+        fn pair_close(&self, id: &str) -> R<()> { self.0.pair_close(id) }
+        fn encrypted_libraries(&self) -> R<Vec<String>> { self.0.encrypted_libraries() }
+    }
+    let t = Tamper(w.api(), true);
+    let mut ask = Asking::start(&t, acc::DeviceKeys::generate(&w.id), &w.name).unwrap();
+    let h = holder(request());
+    let err = run(&t, &mut ask).err().unwrap();
+    let (held, digits) = h.join().unwrap();
+    assert!(held.as_ref().is_err_and(|e| e.contains("committed to")), "{held:?}");
+    assert_eq!(digits, None, "no digits shown on the holder");
+    assert!(err.contains("no such pairing") || err.contains("stopped"), "{err}");
+    assert!(!a.home.unlocked(&a.api()).unwrap().unwrap().lock().unwrap().members.devices.contains_key(&w.id), "not on the list");
+
+    // The holder's key cut short on the way: the reveal fails here, and the holder hears it at once
+    // (a no), not after the pairing's ten minutes.
+    let t = Tamper(w.api(), false);
+    let mut ask = Asking::start(&t, acc::DeviceKeys::generate(&w.id), &w.name).unwrap();
+    let h = holder(request());
+    let begun = std::time::Instant::now();
+    assert!(run(&t, &mut ask).is_err());
+    let (held, digits) = h.join().unwrap();
+    assert!(held.as_ref().is_err_and(|e| e.contains("stopped") || e.contains("no such pairing")), "{held:?}");
+    assert!(begun.elapsed() < std::time::Duration::from_secs(30), "the holder heard at once");
+    assert_eq!(digits, None);
+
+    // Allowed: the same digits on both, and the keys open the folder.
+    let mut ask = Asking::start(&w.api(), acc::DeviceKeys::generate(&w.id), &w.name).unwrap();
+    let h = holder(request());
+    let (u, shown) = run(&w.api(), &mut ask).unwrap();
+    let (added, theirs) = h.join().unwrap();
+    assert_eq!(added.unwrap(), w.id);
+    assert_eq!(Some(shown), theirs, "both screens showed the same digits");
+    w.home.keep_unlocked(u);
+    w.on(Some(&format!("+{lib}")));
+    assert!(synced(&w.state()), "{:?}", w.state());
+    assert_eq!(w.files()["计划.md"], "网页也能看-3f2e");
+}
+
 /// Under `default`, a plaintext folder is due to be encrypted once this device has the keys; not before, and not after.
 #[test]
 fn a_plaintext_folder_is_due_for_encryption_under_default() {
@@ -1488,13 +1610,16 @@ fn an_encrypted_library_passed_off_as_plaintext_stays_encrypted() {
 fn keys_without_their_anchor_dont_unlock() {
     let cloud = Arc::new(FakeCloud::new());
     cloud.set_e2ee("default");
-    let a = Pc::new(&cloud, "Mac");
+    // A service address of its own: the escrow (one for every test, once one sets it) holds no copy from another test's account.
+    const AT: &str = "https://anchor.fake.test";
+    let a = Pc { home: Home::at(&temp("Anchor-home"), AT), cloud: cloud.clone(), root: temp("Anchor"), name: "Mac".into(), id: "id-Anchor".into() };
+    sign_in(&a.home, cloud.clone(), "fake:a@example.com", "macos").unwrap();
     let dev = Device { id: a.id.clone(), name: a.name.clone() };
     assert_eq!(a.home.ensure_keys(&a.api(), &dev).unwrap(), Keys::Ready);
     let dk = a.home.device_keys().unwrap();
     // The anchor gone, the keys still there.
     a.home.keep(&KeptKeys { device: dk.encode().to_string(), trusted: None }).unwrap();
-    let a = Pc { home: Home::at(&a.home.data, BASE), ..a };
+    let a = Pc { home: Home::at(&a.home.data, AT), ..a };
     assert!(matches!(a.home.unlocked(&a.api()), Err(Error::Locked(m)) if m == LOST));
     // Let in again (restored from the escrow, where a test before put one, or waiting for 允许), never set up anew or unlocked with the old keys.
     let k = a.home.ensure_keys(&a.api(), &dev).unwrap();

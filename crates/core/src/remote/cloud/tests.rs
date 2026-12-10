@@ -536,7 +536,7 @@ fn status_and_records_round_trip() {
         adding: None,
         space: None,
         e2ee: E2ee { on: true, waiting: false, encrypted: vec!["lib1".into()], devices: vec![E2eeDevice { id: "d1".into(), name: "Mac".into(), here: true }], joins: vec!["p1".into()],
-            pairing: Some(Pairing::Allowing { digits: Some("4729".into()) }), recovery: true, remind: false },
+            pairing: Some(Pairing::Allowing { digits: Some("4729".into()) }), recovery: true, remind: false, request: Some("p2".into()), needs_app: false },
     };
     let j = serde_json::to_string(&s).unwrap();
     assert_eq!(serde_json::from_str::<CloudStatus>(&j).unwrap().e2ee, s.e2ee);

@@ -2192,4 +2192,9 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("这个二维码已经失效，请在另一台设备上重新打开。", "Este código ya no es válido. Vuelve a abrirlo en el otro dispositivo."),
     ("扫码功能正在下载，请稍后再试。", "El escáner se está descargando. Vuelve a intentarlo en un momento."),
     ("没能打开扫码，可以用系统相机扫另一台设备上的二维码。", "No se pudo abrir el escáner. Escanea el código de tu otro dispositivo con la cámara del sistema."),
+    ("让这个浏览器加入", "Dejar entrar a este navegador"),
+    ("打开同步的文件夹之前，要在一台已经登录的设备上允许这个浏览器：在那台设备上打开 设置 › 同步，点「允许」。", "Antes de abrir tus carpetas sincronizadas, permite este navegador en un dispositivo que ya tenga la sesión iniciada: abre allí Ajustes › Sincronización y elige Permitir."),
+    ("也可以用已登录 Quiet 的手机扫这个码。", "También puedes escanear este código con un teléfono que tenga la sesión iniciada en Quiet."),
+    ("先在电脑或手机上打开 Quiet", "Abre primero Quiet en un ordenador o teléfono"),
+    ("这个账号的文件夹是端到端加密的。在电脑或手机上登录 Quiet 之后，就能在那里允许这个浏览器。", "Las carpetas de esta cuenta tienen cifrado de extremo a extremo. Cuando inicies sesión en Quiet en un ordenador o teléfono, podrás permitir este navegador desde allí."),
 ];

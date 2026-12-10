@@ -392,13 +392,23 @@ libraries.meta, libraries.plaintext_purged_at
 
 ### 9.3 网页客户端
 
-- wasm 里跑的是同一份 Rust 加密代码。不用 WebCrypto 做主算法：它没有 XChaCha20 和 Argon2，只用它生成不可导出的包裹密钥，在 IndexedDB 里保管 ARK。
+- wasm 里跑的是同一份 Rust 加密代码。不用 WebCrypto 做主算法：它没有 XChaCha20 和 Argon2，只用它生成不可导出的包裹密钥，在 IndexedDB 里保管本机的设备密钥。
 - 每个浏览器算一台设备，要单独解锁：用手机扫网页上的二维码，或在已登录的设备上点「允许」（§6.3），不要求输入词。恢复码只作为兜底。设置 › 云同步 › 设备里可以撤销它。
+- 实现（2026-12-10，领域 13）：
+  - 同步 worker 登录后先看账号的设备名单：名单为空时网页不设立（代码由服务器下发，不做账号的第一台持钥设备），只提示「先在电脑或手机上打开 Quiet」，每 15 秒再看。否则调 `Home::ensure_keys`，返回 `NeedsDevice` 时用 `account::Asking` 发起「允许」请求。
+  - `Asking` 是 `request` 的分步版：每 2 秒 `step` 读一次信箱（`Inbox::take`，和阻塞版共用同一份检查：对方 `no:`、同一条消息出现两次都结束），不阻塞；阻塞版 `request` 就是在它上面循环。确认数字之后才发本机的设备信息，超时 `WAIT_MS`。
+  - 4 位数在网页上直接确认，只是显示出来，比对和放行都在有密钥的那台设备上。请求失败或超时就重新发起。
+  - 设置 › 同步 首页顶部（`ui::e2ee::alerts`，和桌面同一套）显示「让这个浏览器加入」和一句说明，下面是二维码；对方回应后再显示 4 位数。状态是 `E2ee.request`（本机请求的配对 id）和 `E2ee.needs_app`。
+  - 二维码内容是 `quietmd://allow?p=<配对 id>`。手机扫到后先确认这个 id 在本账号的 `account::pending` 里，再对它走 `allow`，界面显示「允许这个浏览器接入？」，照样比对 4 位数。不改协议。
+  - 没解锁时，加密库不打开、不显示（名字是密封的），记在 `web/waiting.json`；解锁后打开并同步。名字用 `Unlocked::open_name` 解开，worker 缓存。
+- 设备密钥的保管：
+  - wasm 的「钥匙串」是 worker 内存里的表（`local::WebKeychain`），只放 `<host>/<user id>/e2ee` 这一项（JSON `{device, trusted}`），从不进文件夹和 OPFS。
+  - 启动时 worker 从 IndexedDB `quiet-keys` 读出密文，用不可导出的 AES-GCM 包裹密钥解开（账号条目名作附加数据），再灌进这张表。每次改动经 `quietKeep` 重新加密后写回。
 - 根本限制：网页的代码是服务器下发的，被入侵的服务器可以下发偷密钥的代码。缓解措施：
   - 严格的 CSP（已有：`script-src 'self' 'wasm-unsafe-eval'`，没有内联脚本）；
   - 公开每次构建的哈希；
-  - 「在这个浏览器里解锁」需要用户明确操作，界面写明「网页版的安全性取决于网站本身，桌面和手机应用更安全」。
-- 退出登录时清掉 IndexedDB 里的密钥（和清 OPFS 一起）。
+  - 放行要用户在另一台设备上明确点「允许」并比对数字。按 §15，网页上不弹警告框。
+- 退出登录时清掉 IndexedDB 里的密钥（和清 OPFS 一起）：worker 的 `forget` 删一次，页面结束 worker 后再删一次。
 
 ### 9.4 分享
 

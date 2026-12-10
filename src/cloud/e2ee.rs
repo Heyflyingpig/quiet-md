@@ -166,6 +166,7 @@ impl State {
             pairing: self.pairing.clone(),
             recovery: l.recovery,
             remind: l.recovery && !l.escrowed && !l.reminded && l.devices.len() == 1,
+            ..Default::default()
         }
     }
 

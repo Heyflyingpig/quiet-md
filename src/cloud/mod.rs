@@ -434,6 +434,13 @@ fn fake_status(state: &str) -> CloudStatus {
             if state == "e2ee" { s.e2ee.devices.truncate(1); s.e2ee.remind = true }
             s
         }
+        // the web client: waiting with its own request (a code for a phone), or for the account's first device
+        "e2ee-browser" | "e2ee-first" => {
+            let mut s = fake_status("synced");
+            s.e2ee = fdl_core::remote::cloud::status::E2ee { on: true, waiting: true, encrypted: vec!["lib-k1".into()], needs_app: state == "e2ee-first",
+                request: (state == "e2ee-browser").then(|| "p_3k9x2m7q".into()), pairing: (state == "e2ee-browser").then_some(Pairing::Asking { digits: None }), ..Default::default() };
+            s
+        }
         "e2ee-waiting" | "e2ee-asking" => {
             let mut s = fake_status("synced");
             s.e2ee = fdl_core::remote::cloud::status::E2ee { on: true, waiting: true, encrypted: vec!["lib-k1".into()], pairing: Some(Pairing::Asking { digits: (state == "e2ee-asking").then(|| "4729".into()) }), ..Default::default() };

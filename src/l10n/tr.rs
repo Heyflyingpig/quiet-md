@@ -2195,4 +2195,9 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("这个二维码已经失效，请在另一台设备上重新打开。", "Bu kod artık geçerli değil. Diğer cihazda yeniden açın."),
     ("扫码功能正在下载，请稍后再试。", "Tarayıcı hâlâ indiriliyor. Birazdan yeniden deneyin."),
     ("没能打开扫码，可以用系统相机扫另一台设备上的二维码。", "Tarayıcı açılamadı. Diğer cihazınızdaki kodu sistem kamerasıyla tarayın."),
+    ("让这个浏览器加入", "Bu tarayıcıyı ekle"),
+    ("打开同步的文件夹之前，要在一台已经登录的设备上允许这个浏览器：在那台设备上打开 设置 › 同步，点「允许」。", "Eşitlenen klasörlerinizi açabilmesi için bu tarayıcıya oturumu açık bir cihazdan izin verin: orada Ayarlar › Eşitleme’yi açıp İzin ver’i seçin."),
+    ("也可以用已登录 Quiet 的手机扫这个码。", "Bu kodu Quiet’te oturum açmış bir telefonla da tarayabilirsiniz."),
+    ("先在电脑或手机上打开 Quiet", "Önce Quiet’i bir bilgisayarda veya telefonda açın"),
+    ("这个账号的文件夹是端到端加密的。在电脑或手机上登录 Quiet 之后，就能在那里允许这个浏览器。", "Bu hesabın klasörleri uçtan uca şifrelidir. Bir bilgisayarda veya telefonda Quiet’te oturum açtığınızda bu tarayıcıya oradan izin verebilirsiniz."),
 ];

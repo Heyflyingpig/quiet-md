@@ -63,6 +63,8 @@ struct Page {
     loading: bool,
     /// A first download under way (`fetching` seen); `loading`: shown with the layer.
     waiting_fetch: bool,
+    /// This browser and the account's encrypted folders (the worker's `Unlock`; None: not known yet).
+    unlock: Option<Unlock>,
     /// The session ended with files here that hadn't reached the cloud: the page asks what to do with them.
     stale: Option<Vec<String>>,
     /// Settings › Sync's account pieces, asked of the service by the page itself (`refresh_account`):
@@ -325,6 +327,8 @@ fn handle(msg: &JsValue) {
             let mut p = p.borrow_mut();
             if let (Some(id), Some(s)) = (get(msg, "id").as_string(), json::<SyncState>(&get(msg, "state"))) { p.states.insert(id, s); p.status_changed = true; }
         }),
+        // Let in to the account's encrypted folders, or waiting for 允许 (off, or not known: None).
+        "e2ee" => PAGE.with(|p| { let mut p = p.borrow_mut(); let u = json::<Unlock>(&get(msg, "unlock")); if p.unlock != u { p.unlock = u; p.status_changed = true; } }),
         "fetched" => PAGE.with(|p| { let mut p = p.borrow_mut(); if let Some(id) = get(msg, "id").as_string() { p.fetching.remove(&id); } p.status_changed = true; }),
         "res" => {
             let id = get(msg, "id").as_f64().unwrap_or(-1.0) as u64;
@@ -602,11 +606,12 @@ fn rebuild(cx: &mut App) {
             let state = if open { p.states.get(key).cloned().unwrap_or(SyncState::Syncing { phase: Phase::Checking, done: 0, total: 0, bytes: None }) } else { SyncState::Off };
             FolderSync { key: key.clone(), name: name.clone(), library: open.then(|| key.clone()), state, conflicts: n }
         }).collect();
-        let elsewhere = p.libraries.iter().filter(|l| !p.opened.iter().any(|o| o.id == l.id)).cloned().collect();
+        // An encrypted folder this browser can't open yet has no name to show: the unlock card says why.
+        let elsewhere = p.libraries.iter().filter(|l| !p.opened.iter().any(|o| o.id == l.id) && !(l.encrypted() && l.name.is_empty())).cloned().collect();
         save_shell(tops.iter().map(|(_, name, _, _)| name.clone()).collect(), p.user.as_ref());
         let signed_in = p.user.is_some();
         CloudStatus { account, usage: p.usage, folders, elsewhere, devices: if signed_in { p.devices.clone() } else { vec![] }, sign_ins: if signed_in { p.sign_ins.clone() } else { vec![] },
-            deleted: if signed_in { p.deleted.clone() } else { vec![] }, export: if signed_in { p.export.clone() } else { None }, space: if signed_in { p.space.clone() } else { None }, pending: std::mem::take(&mut pending), ..Default::default() }
+            deleted: if signed_in { p.deleted.clone() } else { vec![] }, export: if signed_in { p.export.clone() } else { None }, space: if signed_in { p.space.clone() } else { None }, pending: std::mem::take(&mut pending), e2ee: if signed_in { e2ee_status(p.unlock.as_ref(), &p.libraries) } else { E2ee::default() }, ..Default::default() }
     });
     let files = status.pending.iter().flat_map(|(k, l)| { let root = tops.iter().find(|t| &t.0 == k).map(|t| t.2.clone()); l.iter().filter_map(move |p| root.as_ref().map(|r| r.join(&p.path))) }).collect();
     cx.update_global::<Cloud, _>(|c, _| c.conflicted = files);
@@ -644,8 +649,21 @@ pub fn sign_out(everywhere: bool, _: &mut App) {
 async fn forget_here() {
     if SIGNING_OUT.with(|s| s.replace(true)) { return }
     BRIDGE.with(|b| if let Some(b) = b.borrow_mut().take() { b.worker.terminate() });
-    futures::join!(clear_copies(), end_session());
+    futures::join!(clear_copies(), clear_keys(), end_session());
     go("/");
+}
+
+/// This browser's end-to-end keys (IndexedDB `quiet-keys`, web/sync-worker.js) go with its copies. A
+/// stopped worker may still hold the database open a moment: deleting waits for it to let go.
+async fn clear_keys() {
+    let Some(idb) = web_sys::window().and_then(|w| Reflect::get(&w, &"indexedDB".into()).ok()).filter(|v| !v.is_undefined()) else { return };
+    let Ok(req) = js_call(&idb, "deleteDatabase", &["quiet-keys".into()]) else { return };
+    let (tx, rx) = oneshot::channel::<()>();
+    let tx = std::rc::Rc::new(RefCell::new(Some(tx)));
+    let done = { let tx = tx.clone(); Closure::<dyn FnMut()>::new(move || { if let Some(t) = tx.borrow_mut().take() { let _ = t.send(()); } }) };
+    for ev in ["onsuccess", "onerror"] { let _ = Reflect::set(&req, &ev.into(), done.as_ref()); }
+    let _ = futures::future::select(rx, Box::pin(sleep(5000))).await;
+    drop(done);
 }
 
 /// This browser's copies (OPFS `quiet/`) go, all but its device id (`fdl_core::store::device`): signed
@@ -1104,7 +1122,30 @@ pub fn version_at(key: &str, commit: &str, path: &str, cx: &mut App) -> Task<any
 }
 
 
-/// End-to-end encryption isn't on the web client yet (cloud-e2ee.md, 网页端): nothing to do.
-pub fn e2ee(_act: super::E2eeAct, _cx: &mut App) {}
+/// What the worker says of this browser and the account's keys (`quiet_web_sync::core::Unlock`).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+enum Unlock { Off, NeedsApp, Ready, Asking { pairing: String, digits: Option<String> } }
+
+/// 设置 › 同步's end-to-end encryption, from the worker's word (cloud-e2ee.md §9.3): let in, waiting for
+/// 允许 on a device with the keys (its request, for a phone to scan; the digits once it answered),
+/// or waiting for the account's first device. The browser answers the digits by itself: they're
+/// compared, and 允许 tapped, on the device with the keys.
+fn e2ee_status(u: Option<&Unlock>, libraries: &[Library]) -> E2ee {
+    use fdl_core::remote::cloud::status::Pairing;
+    let encrypted = libraries.iter().filter(|l| l.encrypted()).map(|l| l.id.clone()).collect();
+    match u {
+        None | Some(Unlock::Off) => E2ee::default(),
+        Some(Unlock::Ready) => E2ee { on: true, encrypted, ..Default::default() },
+        Some(Unlock::NeedsApp) => E2ee { on: true, waiting: true, needs_app: true, encrypted, ..Default::default() },
+        Some(Unlock::Asking { pairing, digits }) => E2ee { on: true, waiting: true, encrypted, request: Some(pairing.clone()), pairing: Some(Pairing::Asking { digits: digits.clone() }), ..Default::default() },
+    }
+}
+
+/// The browser asks by itself, and asks again when a request ends: nothing for the page to do but
+/// look again now (再试一次).
+pub fn e2ee(act: super::E2eeAct, _cx: &mut App) {
+    if matches!(act, super::E2eeAct::Retry) { post("keys", |_| {}); }
+}
 pub fn new_recovery_words(_chinese: bool, _cx: &mut App) -> Task<Result<String, String>> { Task::ready(Err(String::new())) }
 pub fn failed(_m: String, _cx: &mut App) {}

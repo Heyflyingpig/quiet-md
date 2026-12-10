@@ -14,7 +14,8 @@
 use fdl_core::merge_file::{self, FileMerge, Kind};
 use fdl_core::remote::cloud::api::{self, FileVersion, Library, Usage, User};
 use fdl_core::remote::cloud::conflict;
-use fdl_core::remote::cloud::local::{self, Api, Device, Done, Home, Link, Run};
+use fdl_core::remote::cloud::e2ee::account::{Asked, Asking, DeviceKeys};
+use fdl_core::remote::cloud::local::{self, Api, Device, Done, Home, Keys, Link, Run};
 use fdl_core::remote::cloud::status::{Phase, SyncState};
 use fdl_core::remote::cloud::{QuietCloud, now};
 use fdl_core::remote::engine::{Dir, Folder, Local, Outcome};
@@ -84,6 +85,27 @@ pub struct Worker {
     /// Names given here the service hasn't taken yet (offline): asked again, and not undone by
     /// the account's list still saying the old one ([`Worker::follow_names`]).
     naming: HashMap<String, String>,
+    /// This browser asking a device with the keys to let it in (允许), and the digits it showed.
+    asking: Option<(Asking, Option<String>)>,
+    /// Encrypted libraries' names, opened (by id, with the sealed name they came from).
+    names: RefCell<HashMap<String, (String, String)>>,
+}
+
+/// Where this browser stands on end-to-end encryption, for the page (cloud-e2ee.md §6.3: every
+/// browser is let in by a device that has the keys, or by a phone scanning the page's code).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum Unlock {
+    /// The service doesn't encrypt.
+    Off,
+    /// The account has no device with keys yet: a browser isn't the first to hold them (its code
+    /// comes from the server), so the person opens Quiet on a computer or phone first.
+    NeedsApp,
+    /// This browser has the keys.
+    Ready,
+    /// Waiting for 允许 on a device with the keys (`pairing`: the request, for the code to scan);
+    /// `digits` once the other device answered, to compare with its screen.
+    Asking { pairing: String, digits: Option<String> },
 }
 
 fn other(e: impl std::fmt::Display) -> Error { Error::Local(e.to_string()) }
@@ -97,7 +119,7 @@ impl Worker {
         let opened = vfs::read(home.dir().join("web").join("opened.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         let user = home.load().user;
         Ok(Worker { home, root: root.into(), http, device: Device { id, name: device_name.into() }, user, opened, gens: HashMap::new(), next_ver: 1, replaced: HashMap::new(),
-            states: HashMap::new(), failures: HashMap::new(), from_page: HashSet::new(), resend: HashSet::new(), done: HashSet::new(), moves: vec![], naming: HashMap::new() })
+            states: HashMap::new(), failures: HashMap::new(), from_page: HashSet::new(), resend: HashSet::new(), done: HashSet::new(), moves: vec![], naming: HashMap::new(), asking: None, names: RefCell::new(HashMap::new()) })
     }
 
     /// The account's calls with the browser's session (a cookie, no token here).
@@ -118,11 +140,102 @@ impl Worker {
         let u = me.user.clone();
         self.home.update(|c| { c.user = Some(u); c.expired = false })?;
         self.user = Some(me.user.clone());
-        Ok((me.user, me.usage, api.libraries()?))
+        let libs = api.libraries()?;
+        Ok((me.user, me.usage, self.named(libs)))
     }
 
     /// The account's space and libraries, again.
-    pub fn account(&self) -> Result<(Usage, Vec<Library>)> { let api = self.api(); Ok((api.me()?.usage, api.libraries()?)) }
+    pub fn account(&self) -> Result<(Usage, Vec<Library>)> { let api = self.api(); Ok((api.me()?.usage, self.named(api.libraries()?))) }
+
+    /// The libraries with an encrypted one's name opened (the service has it sealed, `meta`); left
+    /// empty while this browser has no keys (such a library isn't opened until it does).
+    pub fn named(&self, mut libs: Vec<Library>) -> Vec<Library> {
+        for l in libs.iter_mut().filter(|l| l.encrypted()) { if let Some(n) = self.name_of(l) { l.name = n } }
+        libs
+    }
+
+    /// A library's name: an encrypted one's opened with its key, once (`None`: no keys here yet).
+    fn name_of(&self, lib: &Library) -> Option<String> {
+        if !lib.encrypted() { return Some(lib.name.clone()) }
+        let meta = lib.meta.clone()?;
+        if let Some((m, n)) = self.names.borrow().get(&lib.id) && *m == meta { return Some(n.clone()) }
+        let api = self.api();
+        let u = self.home.unlocked(&api).ok()??;
+        let v = self.home.vault(&api, &lib.id).ok()?;
+        let n = u.lock().unwrap().open_name(&v, &meta).ok()?;
+        self.names.borrow_mut().insert(lib.id.clone(), (meta, n.clone()));
+        Some(n)
+    }
+
+    /// Makes sure this browser has the account's keys (`Home::ensure_keys`: what is kept here); else
+    /// asks a device with them to let it in. An account with none yet isn't set up from a browser.
+    pub fn keys(&mut self) -> Result<Unlock> {
+        if let Some((a, d)) = &self.asking { return Ok(Unlock::Asking { pairing: a.id().to_string(), digits: d.clone() }) }
+        let api = self.api();
+        // Never set up here: with no device on the account's list, the apps go first.
+        if self.home.device_keys().is_none() && self.home.e2ee_mode(&api) != "off"
+            && fdl_core::remote::cloud::e2ee::account::KeyService::key_log(&api, 0).map_err(|e| Error::Locked(e.0))?.is_empty() { return Ok(Unlock::NeedsApp) }
+        match self.home.ensure_keys(&api, &self.device)? {
+            Keys::Off => Ok(Unlock::Off),
+            Keys::Ready => Ok(Unlock::Ready),
+            Keys::NeedsDevice => {
+                let a = Asking::start(&self.api(), DeviceKeys::generate(&self.device.id), &self.device.name).map_err(|e| Error::Locked(e.0))?;
+                let pairing = a.id().to_string();
+                self.asking = Some((a, None));
+                Ok(Unlock::Asking { pairing, digits: None })
+            }
+        }
+    }
+
+    /// One look at the request (the script, every few seconds while it's open). The digits are
+    /// answered here at once: the device with the keys is where they are compared, and 允许 there
+    /// is what lets this browser in. A request that failed (stopped there, run out) goes: `keys` asks again.
+    pub fn ask_step(&mut self) -> Result<Unlock> {
+        let api = self.api();
+        let Some((a, digits)) = self.asking.as_mut() else { return self.keys() };
+        let r: fdl_core::remote::cloud::e2ee::Result<Option<fdl_core::remote::cloud::e2ee::account::Unlocked>> = (|| loop {
+            match a.step(&api)? {
+                Asked::Waiting => return Ok(None),
+                Asked::Digits(d) => { *digits = Some(d); a.confirm(&api, true)? }
+                Asked::Done(u) => return Ok(Some(u)),
+            }
+        })();
+        match r {
+            Ok(None) => Ok(Unlock::Asking { pairing: a.id().to_string(), digits: digits.clone() }),
+            Ok(Some(u)) => {
+                self.asking = None;
+                self.home.keep_unlocked(u);
+                Ok(Unlock::Ready)
+            }
+            Err(e) => { self.asking = None; Err(Error::Locked(e.0)) }
+        }
+    }
+
+    /// The page left (signing out) or gave up: the request goes.
+    pub fn stop_asking(&mut self) { if let Some((mut a, _)) = self.asking.take() { a.refuse(&self.api()) } }
+
+    /// Encrypted libraries asked to open before this browser was let in: opened once it is.
+    pub fn waiting(&self) -> Vec<String> { vfs::read(self.home.dir().join("web").join("waiting.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default() }
+    fn save_waiting(&self, ids: &[String]) -> Result<()> {
+        let p = self.home.dir().join("web").join("waiting.json");
+        if ids.is_empty() { let _ = vfs::remove_file(&p); return Ok(()) }
+        if let Some(d) = p.parent() { vfs::create_dir_all(d).map_err(other)? }
+        vfs::write(&p, serde_json::to_vec(ids).expect("encodes")).map_err(other)
+    }
+    /// Let in: those waiting are opened now, with the account's list (`libraries`, named). The ones opened.
+    pub fn open_waiting(&mut self, libraries: &[Library]) -> Vec<Opened> {
+        let mut out = vec![];
+        let mut left = vec![];
+        for id in self.waiting() {
+            match libraries.iter().find(|l| l.id == id).map(|l| self.open(&l.clone())) {
+                Some(Ok(o)) => out.push(o),
+                Some(Err(Error::Locked(_))) => left.push(id),
+                _ => {}
+            }
+        }
+        let _ = self.save_waiting(&left);
+        out
+    }
 
     fn save_opened(&self) -> Result<()> {
         let p = self.home.dir().join("web").join("opened.json");
@@ -133,13 +246,19 @@ impl Worker {
     /// Opens `lib` here: a top-level folder of its name (`Notes (2)` beside another `Notes`), linked to it.
     pub fn open(&mut self, lib: &Library) -> Result<Opened> {
         if let Some(o) = self.opened.iter().find(|o| o.id == lib.id) { return Ok(o.clone()) }
-        let base = sanitize(&lib.name);
+        // Encrypted, and this browser not let in yet: opened once it is (`waiting`).
+        let Some(name) = self.name_of(lib) else {
+            let mut w = self.waiting();
+            if !w.contains(&lib.id) { w.push(lib.id.clone()); let _ = self.save_waiting(&w); }
+            return Err(Error::Locked("this browser isn't let in to the account's encrypted folders yet".into()))
+        };
+        let base = sanitize(&name);
         let path = (1..).map(|n| self.root.join(if n == 1 { base.clone() } else { format!("{base} ({n})") }))
             .find(|p| !p.fs_exists() && !self.opened.iter().any(|o| &o.path == p)).expect("a free name");
         vfs::create_dir_all(&path).map_err(other)?;
         let link = Link { key: lib.id.clone(), path: path.clone(), library: lib.id.clone(), merge: true, paused: false };
         self.home.update(|c| { c.folders.retain(|l| l.key != lib.id); c.folders.push(link) })?;
-        let o = Opened { id: lib.id.clone(), name: lib.name.clone(), path };
+        let o = Opened { id: lib.id.clone(), name, path };
         self.opened.push(o.clone());
         self.save_opened()?;
         Ok(o)
@@ -197,9 +316,10 @@ impl Worker {
         for lib in libraries {
             if told.contains(&lib.id) || self.naming.contains_key(&lib.id) { continue }
             let Some(o) = self.opened.iter().find(|o| o.id == lib.id) else { continue };
-            if o.name == lib.name { continue }
+            let Some(name) = self.name_of(lib) else { continue };
+            if o.name == name { continue }
             // A name that can't be had here (taken by a folder of this browser's): left as it is.
-            if let Ok((a, b)) = self.rename(&lib.id, None, &lib.name) && a != b { out.push((lib.id.clone(), a, b)) }
+            if let Ok((a, b)) = self.rename(&lib.id, None, &name) && a != b { out.push((lib.id.clone(), a, b)) }
         }
         out
     }
@@ -230,6 +350,11 @@ impl Worker {
     pub fn forget_all(&mut self) -> Result<()> {
         for id in self.opened.iter().map(|o| o.id.clone()).collect::<Vec<_>>() { self.close(&id)? }
         self.home.forget_token();
+        self.stop_asking();
+        // This browser's end-to-end keys go with the account (the script clears what IndexedDB kept).
+        self.home.forget_device_keys();
+        self.names.borrow_mut().clear();
+        let _ = self.save_waiting(&[]);
         let _ = self.home.update(|c| { c.user = None; c.folders.clear(); c.former.clear() });
         let _ = vfs::remove_dir_all(self.home.dir().join("objects"));
         self.user = None;

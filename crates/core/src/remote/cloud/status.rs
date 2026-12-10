@@ -77,6 +77,14 @@ pub struct E2ee {
     /// 导出恢复码 is suggested, once (until it is exported or waved away).
     #[serde(default)]
     pub remind: bool,
+    /// This device's own request to be let in, while it waits (a pairing id): a phone with the keys
+    /// scans `quietmd://allow?p=<id>` to answer it (the web client shows the code).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<String>,
+    /// The account has no device with the keys yet, and this one won't be the first (the web
+    /// client: its code comes from the server): Quiet on a computer or phone goes first.
+    #[serde(default)]
+    pub needs_app: bool,
 }
 
 impl E2ee {

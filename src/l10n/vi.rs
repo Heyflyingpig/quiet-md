@@ -2183,4 +2183,9 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("这个二维码已经失效，请在另一台设备上重新打开。", "Mã này không còn hợp lệ. Hãy mở lại trên thiết bị kia."),
     ("扫码功能正在下载，请稍后再试。", "Trình quét vẫn đang tải xuống. Hãy thử lại sau giây lát."),
     ("没能打开扫码，可以用系统相机扫另一台设备上的二维码。", "Không mở được trình quét. Hãy quét mã trên thiết bị kia bằng camera hệ thống."),
+    ("让这个浏览器加入", "Thêm trình duyệt này"),
+    ("打开同步的文件夹之前，要在一台已经登录的设备上允许这个浏览器：在那台设备上打开 设置 › 同步，点「允许」。", "Trước khi mở được các thư mục đồng bộ, hãy cho phép trình duyệt này trên một thiết bị đã đăng nhập: mở Cài đặt › Đồng bộ trên đó và chọn Cho phép."),
+    ("也可以用已登录 Quiet 的手机扫这个码。", "Bạn cũng có thể quét mã này bằng điện thoại đã đăng nhập Quiet."),
+    ("先在电脑或手机上打开 Quiet", "Trước tiên hãy mở Quiet trên máy tính hoặc điện thoại"),
+    ("这个账号的文件夹是端到端加密的。在电脑或手机上登录 Quiet 之后，就能在那里允许这个浏览器。", "Các thư mục của tài khoản này được mã hóa đầu cuối. Sau khi đăng nhập Quiet trên máy tính hoặc điện thoại, bạn có thể cho phép trình duyệt này từ đó."),
 ];

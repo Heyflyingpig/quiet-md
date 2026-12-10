@@ -26,7 +26,9 @@ fn recover_link(on: &OnAct) -> AnyElement {
         .relative().children(crate::devtools::anchor_probe("sync-e2ee-recover")).into_any_element()
 }
 
-fn join_title() -> &'static str { if crate::cloud::sync_first() { tr("让这台设备加入", "Let this device in") } else { tr("让这台电脑加入", "Let this computer in") } }
+fn join_title() -> &'static str {
+    if crate::cloud::web_client() { tr("让这个浏览器加入", "Let this browser in") } else if crate::cloud::sync_first() { tr("让这台设备加入", "Let this device in") } else { tr("让这台电脑加入", "Let this computer in") }
+}
 
 /// The four digits both screens show, large enough to compare at a glance.
 fn digits(d: &str) -> AnyElement {
@@ -52,6 +54,20 @@ pub fn alerts(e: &E2ee, on: &OnAct) -> Vec<AnyElement> {
             .title(join_title()).action(digits(d)).action(recover_link(on)).into_any_element()),
         (Some(Pairing::Stopped(why)), true) => out.push(Notice::new(why.clone()).title(join_title())
             .action(sm("sync-e2ee-retry", tr("再试一次", "Try Again")).on_click(act(on, E2eeAct::Retry))).action(recover_link(on)).into_any_element()),
+        // the account's first device is an app, never a browser (cloud-e2ee.md §9.3)
+        (_, true) if e.needs_app => out.push(Notice::new(tr("这个账号的文件夹是端到端加密的。在电脑或手机上登录 Quiet 之后，就能在那里允许这个浏览器。", "This account’s folders are end-to-end encrypted. Once you sign in to Quiet on a computer or phone, you can allow this browser from there."))
+            .title(tr("先在电脑或手机上打开 Quiet", "Open Quiet on a computer or phone first")).into_any_element()),
+        // the browser (the one that says which request is its own): 允许 on a signed-in device, or a phone scans it
+        (_, true) if e.request.is_some() => {
+            out.push(Notice::new(tr("打开同步的文件夹之前，要在一台已经登录的设备上允许这个浏览器：在那台设备上打开 设置 › 同步，点「允许」。", "Before it can open your synced folders, allow this browser on a device that’s already signed in: open Settings › Sync there and choose Allow."))
+                .title(join_title()).into_any_element());
+            if let Some(id) = &e.request {
+                out.push(Card::new("sync-e2ee-request").w_full().items_center().py(px(24.)).child(div().flex().flex_col().items_center().gap(px(12.))
+                    .child(qr(&format!("quietmd://allow?p={id}")))
+                    .child(div().text_size(px(geo().text)).line_height(px(geo().text * 1.5)).text_color(color::muted_foreground()).child(tr("也可以用已登录 Quiet 的手机扫这个码。", "Or scan this code with a phone that’s signed in to Quiet."))))
+                    .into_any_element());
+            }
+        }
         (_, true) => out.push(Notice::new(if crate::cloud::sync_first() { tr("打开同步的文件夹之前，要在一台已经登录的设备上允许这台设备：在那台设备上打开 设置 › 同步，点「允许」。", "Before it can open your synced folders, allow this device on one that’s already signed in: open Settings › Sync there and choose Allow.") }
                 else { tr("打开同步的文件夹之前，要在一台已经登录的设备上允许这台电脑：在那台设备上打开 设置 › 同步，点「允许」。", "Before it can open your synced folders, allow this computer on a device that’s already signed in: open Settings › Sync there and choose Allow.") })
             .title(join_title()).action(recover_link(on)).when(MOBILE, |n| n.action(sm("sync-e2ee-scan", tr("扫码加入", "Scan to Join")).on_click(send(on, Act::ScanPair)))).into_any_element()),
