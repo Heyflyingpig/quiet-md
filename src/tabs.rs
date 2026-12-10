@@ -891,7 +891,7 @@ impl Workspace {
                 .on_mouse_up(MouseButton::Middle, cx.listener(move |w, _, window, cx| w.close_tab(id, window, cx)))
                 .on_mouse_down(MouseButton::Right, cx.listener(move |w, ev: &MouseDownEvent, _, cx| { w.tabs.menu = Some((id, ev.position)); cx.notify(); }))
                 .on_drag(dragged, |d, _, _, cx| { DRAGGING.with(|g| g.set(Some(d.tab))); cx.new(|_| d.clone()) })
-                .drag_over::<DraggedTab>(|s, _, _, _| s.border_l_2().border_color(Theme::primary()))
+                .drag_over::<DraggedTab>(|s, _, _, _| s.border_l_2().border_color(drop_bar()))
                 .on_drop(cx.listener(move |w, d: &DraggedTab, window, cx| { cx.stop_propagation(); w.tabs.drop = None; w.move_tab(d.tab, pane, Some(id), window, cx) }))
                 .into_any_element()
         }).collect::<Vec<_>>();
@@ -1094,8 +1094,8 @@ impl Workspace {
         let b = d.shade;
         let el = div().absolute().left(b.left()).top(b.top()).w(b.size.width).h(b.size.height);
         Some(match d.at {
-            DocAt::Strip(_) => el.rounded(px(1.)).bg(Theme::primary()),
-            DocAt::Zone(_) => el.bg(Theme::block_selected()).border_2().border_color(Theme::primary()).rounded(px(6.)),
+            DocAt::Strip(_) => el.rounded(px(1.)).bg(drop_bar()),
+            DocAt::Zone(_) => drop_shade(el),
         }.into_any_element())
     }
 
@@ -1369,7 +1369,7 @@ impl Workspace {
         let focused = p == self.tabs.focus;
         let drop = self.tabs.drop.filter(|(q, _)| *q == p).map(|(_, z)| z);
         let shade = drop.map(|z| {
-            let d = div().absolute().bg(Theme::block_selected()).border_2().border_color(Theme::primary()).rounded(px(6.));
+            let d = drop_shade(div().absolute());
             match z {
                 Zone::Left => d.top_0().bottom_0().left_0().w(relative(0.5)),
                 Zone::Right => d.top_0().bottom_0().right_0().w(relative(0.5)),
@@ -1424,6 +1424,12 @@ impl Workspace {
     }
 }
 
+
+/// Where a dragged page or tab would open: the sidebar's drop grey (the slot a row lands in), its
+/// wash with an edge of the same grey, not the accent (group report, 2026-12-10).
+fn drop_shade(d: Div) -> Div { d.bg(Theme::sidebar_drop_slot()).border_1().border_color(Theme::sidebar_drop_slot()).rounded(px(6.)) }
+/// The bar where a dragged page or tab joins a strip, in the sidebar's grey.
+fn drop_bar() -> Hsla { crate::design::color::muted_foreground() }
 
 /// `tip_label` only when `on`.
 trait TipWhen: Sized { fn tip_label_when(self, on: bool, label: String) -> Self; }
