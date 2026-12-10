@@ -142,5 +142,5 @@
 
 | 日期 | 变化 | 影响 |
 |---|---|---|
-| — | Obsidian Bases（`.base`，YAML 定义的数据库视图） | 不显示；`![[x.base]]` 原文保留。和数据表的关系待评估；#498「Import Obsidian bases」 |
+| — | Obsidian Bases（`.base`，YAML 定义的数据库视图） | 还不显示；`![[x.base]]` 原文保留。读取已在 core（`table::obsidian_base`，#498）：`.base` 映射成它所选文件夹的文件夹表（`file.inFolder` / `file.folder ==`，没写就是 `.base` 所在文件夹）。`table` / `cards` 视图都映射成表格视图，`order` 是列顺序（其余列隐藏），`sort` 映射成排序，`groupBy` 映射成分组，`and`/`or` 里的 `==` `!=` `>` `>=` `<` `<=`、`.contains()`、`.isEmpty()`、`file.hasTag()` 映射成筛选；公式、`limit`、其他视图类型和映射不了的条件跳过并列出，不猜。侧栏显示和打开（UI 入口）和数据表领域一起做 |
 | — | JSON Canvas（`.canvas`，开放格式） | 不显示。可评估映射到画板（Excalidraw）只读预览或导入 |

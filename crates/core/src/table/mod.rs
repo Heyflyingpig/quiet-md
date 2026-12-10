@@ -14,6 +14,7 @@ pub mod formula;
 #[cfg(test)]
 mod fuzz_tests;
 pub mod model;
+pub mod obsidian_base;
 pub mod ops;
 pub mod order;
 pub mod query;
