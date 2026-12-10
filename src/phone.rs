@@ -573,6 +573,9 @@ impl Workspace {
             rows.push(MenuSeparator::new().into_any_element());
             rows.push(item("ph-copy", "copy", crate::settings::text("创建副本")).on_click(done(|w, id, window, cx| w.duplicate_doc(id, window, cx), &doc)).into_any_element());
         }
+        if self.can_save_as_template(&e.id) {
+            rows.push(item("ph-template", "template", crate::settings::tr("存为模板", "Save as Template")).on_click(done(|w, id, _, cx| w.save_as_template(id, cx), &e.id)).into_any_element());
+        }
         rows.push(item("ph-move", "folder-input", crate::settings::text("移动到")).on_click(done(|w, id, window, cx| w.open_move(vec![id.to_string()], window, cx), &e.id)).into_any_element());
         rows.push(item("ph-rename", "pen-line", crate::settings::text("重命名")).on_click(done(|w, id, window, cx| w.start_rename(id, window, cx), &e.id)).into_any_element());
         rows.push(MenuSeparator::new().into_any_element());

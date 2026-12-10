@@ -77,6 +77,56 @@ impl Session {
         Ok(v)
     }
 
+    /// `quiet templates [--in FOLDER]`: the templates of a top-level folder (the one FOLDER is in,
+    /// else every one's), each by its path, name and kind.
+    pub(crate) fn templates(&mut self, a: &Value) -> R<Value> {
+        let tops: Vec<String> = match self.locate(arg(a, "folder"))? { Some((k, _)) => vec![k], None => self.tops.folders.iter().filter(|r| r.store.is_some()).map(|r| r.key.clone()).collect() };
+        let mut out = vec![];
+        for k in tops {
+            let ids = self.lib(&k)?.templates();
+            for id in ids {
+                let Some(e) = self.entry_by_id(&id).cloned() else { continue };
+                let name = e.meta.folder.clone().unwrap_or_else(|| e.title.clone());
+                out.push(json!({ "path": self.label(&e), "name": name, "kind": kind_of(&e), "folder": self.top_name(&k) }));
+            }
+        }
+        Ok(json!({ "templates": out }))
+    }
+
+    /// The template `spec` names: by its name in the templates folder of `top`, else as any
+    /// document or folder is named.
+    fn template_at(&mut self, spec: &str, top: &str) -> R<Item> {
+        let ids = self.lib(top)?.templates();
+        let want = spec.trim().trim_end_matches('/');
+        let named: Vec<String> = ids.into_iter().filter(|id| self.entry_by_id(id).is_some_and(|e| {
+            let name = e.meta.folder.clone().unwrap_or_else(|| e.title.clone());
+            name.eq_ignore_ascii_case(want) || name.to_lowercase() == want.to_lowercase()
+        })).collect();
+        match named.as_slice() {
+            [id] => { let e = self.entry_by_id(id).cloned().ok_or_else(|| fail("not_found", "template"))?; Ok(self.item_of(&e)) }
+            [] => self.item_at(spec, None).map_err(|e| if e.code == "not_found" { fail("not_found", format!("no template {want:?}")).hint("`quiet templates` lists them; `quiet template save ITEM` makes one") } else { e }),
+            _ => Err(fail("ambiguous", format!("{} templates are called {want:?}", named.len())).hint("pass the template's path")),
+        }
+    }
+
+    /// `quiet new [TITLE] --template NAME [--in FOLDER]`: 从模板新建.
+    pub(crate) fn template_new(&mut self, a: &Value) -> R<Value> {
+        let (top, folder) = self.landing(arg(a, "folder"))?;
+        let it = self.template_at(need(a, "template")?, &top)?;
+        if it.top != top { return Err(fail("bad_args", "a template is copied within its own top-level folder").hint("save it as a template there first: `quiet template save ITEM`")); }
+        let rel = folder.as_deref().and_then(|f| self.entry_by_id(f)).map(|e| e.meta.rel.trim_end_matches('/').to_string());
+        let title = arg(a, "title").map(str::trim).filter(|t| !t.is_empty()).map(str::to_string);
+        self.pending.push(Pending::FromTemplate { id: it.id.clone(), top: top.clone(), folder: rel.clone(), title: title.clone() });
+        Ok(json!({ "template": it.path, "to": self.full_path(&top, rel.as_deref().unwrap_or("")), "title": title, "kind": it.kind }))
+    }
+
+    /// `quiet template save ITEM`: 存为模板.
+    pub(crate) fn template_save(&mut self, a: &Value) -> R<Value> {
+        let it = self.item(a)?;
+        self.pending.push(Pending::SaveTemplate { id: it.id.clone() });
+        Ok(json!({ "path": it.path, "kind": it.kind, "template": true }))
+    }
+
     /// `mv ITEM FOLDER` into another folder (any top-level folder: the files go
     /// over, links follow), and/or among its siblings: `before`/`after` one,
     /// `to: start|end`, as a drag in the sidebar or a folder page's 手动排序 does.

@@ -91,6 +91,10 @@ pub(crate) enum Pending {
     Props { id: String, width: Option<fdl_core::store::PageWidth>, reading: Option<bool>, refs: Option<bool>, outline: Option<bool>, info: Option<fdl_core::store::InfoRow> },
     /// 转换为 Markdown (`markdown`) / 转换为 Quiet 文档.
     Convert { id: String, markdown: bool },
+    /// 从模板新建: template `id` copied into `folder` of `top`, placeholders filled; renamed `title` if given.
+    FromTemplate { id: String, top: String, folder: Option<String>, title: Option<String> },
+    /// 存为模板: a copy of `id` in its top-level folder's templates folder.
+    SaveTemplate { id: String },
 }
 
 /// What a `Pending::Version` does to a document's 版本历史.
@@ -531,6 +535,9 @@ impl Session {
             "create" => self.create(a),
             "mkdir" => self.mkdir(a),
             "rename" | "mv" | "trash" | "pin" | "unpin" | "duplicate" => self.entry_op(op, a),
+            "templates" => self.templates(a),
+            "template_new" => self.template_new(a),
+            "template_save" => self.template_save(a),
             "links" => self.links(a),
             "path" => self.disk_path(a),
             "table" => self.table(a),
@@ -1204,6 +1211,23 @@ impl Session {
                     self.refresh();
                     report.push(json!({ "path": path, "action": if on { "pinned" } else { "unpinned" } }));
                 }
+                Pending::FromTemplate { id, top, folder, title } => {
+                    let from = self.entry_by_id(&id).map(|e| self.label(e)).unwrap_or_default();
+                    let parent = self.folder_in(&top, folder.as_deref().unwrap_or(""))?;
+                    let zh = std::env::var("LANG").is_ok_and(|l| l.starts_with("zh"));
+                    let lib = self.lib(&top)?;
+                    let made = lib.from_template(&id, parent.as_deref(), fdl_core::time::now(), zh).map_err(|e| fail("io", format!("{e:#}")))?;
+                    if let Some(t) = &title { lib.rename(&made, t)?; }
+                    self.refresh();
+                    report.push(json!({ "path": self.entry_by_id(&made).map(|e| self.label(e)).unwrap_or_default(), "action": "made from template", "source": from }));
+                }
+                Pending::SaveTemplate { id } => {
+                    let from = self.entry_by_id(&id).map(|e| self.label(e)).unwrap_or_default();
+                    let name = if std::env::var("LANG").is_ok_and(|l| l.starts_with("zh")) { "模板" } else { "Templates" };
+                    let made = self.lib_of(&id)?.save_as_template(&id, name).map_err(|e| fail("io", format!("{e:#}")))?;
+                    self.refresh();
+                    report.push(json!({ "path": self.entry_by_id(&made).map(|e| self.label(e)).unwrap_or_default(), "action": "saved as template", "source": from }));
+                }
                 Pending::Duplicate { id, title } => {
                     let from = self.entry_by_id(&id).map(|e| self.label(e)).unwrap_or_default();
                     let made = self.lib_of(&id)?.duplicate(&id, &title).map_err(|e| fail("io", format!("{e:#}")))?;
@@ -1331,6 +1355,8 @@ impl Session {
             Pending::Untrash { title, .. } => json!({ "path": title, "action": "would restore from trash" }),
             Pending::Pin { id, on } => json!({ "path": rel(id), "action": if *on { "would pin" } else { "would unpin" } }),
             Pending::Duplicate { id, title } => json!({ "path": rel(id), "action": "would duplicate", "to": title }),
+            Pending::FromTemplate { id, top, folder, title } => json!({ "path": rel(id), "action": "would make from template", "to": self.full_path(top, folder.as_deref().unwrap_or("")), "title": title }),
+            Pending::SaveTemplate { id } => json!({ "path": rel(id), "action": "would save as template" }),
             Pending::Import { top, path, folder } => json!({ "path": path.display().to_string(), "action": "would import", "to": self.full_path(top, folder.as_deref().unwrap_or("")) }),
             Pending::ImportGuides { top, chinese } => json!({ "path": self.full_path(top, fdl_core::guides::folder_name(*chinese)), "action": "would import the guide" }),
             Pending::RestoreTable { id, version } => json!({ "path": rel(id), "action": "would restore version", "to": version }),

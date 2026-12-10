@@ -116,6 +116,7 @@ mod profile_ui;
 mod settings;
 mod table;
 mod tabs;
+mod templates;
 mod l10n;
 mod themes;
 mod fonts;

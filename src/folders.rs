@@ -8,16 +8,21 @@ use gpui::{prelude::FluentBuilder, *};
 #[derive(Clone, Copy)]
 enum Make { Doc, Markdown, Table, Board, Folder }
 
-/// The 新建 menu's keyboard and its 导入 submenu (`render_create_menu`), afresh each time it opens.
+/// The 新建 menu's submenus: 从模板新建, 导入.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sub { Template, Import }
+
+/// The 新建 menu's keyboard and its submenus (`render_create_menu`), afresh each time it opens.
 #[derive(Default)]
 pub(crate) struct CreateNav {
-    /// 导入's submenu is open.
-    sub: bool,
-    /// The keyboard's row in the menu (the last is 导入), and in the submenu.
+    /// The submenu open.
+    sub: Option<Sub>,
+    /// The keyboard's row in the menu (the last two are 从模板新建 and 导入), and in the submenu.
     sel: Option<usize>,
     sub_sel: Option<usize>,
-    /// Where the 导入 row and the submenu were last painted.
+    /// Where the 从模板新建 and 导入 rows and the submenu were last painted.
     row: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
+    template_row: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
     sub_bounds: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
     /// The menu has the keys while it is open (Radix focuses `DropdownMenuContent`), then hands them back.
     focus: Option<FocusHandle>,
@@ -203,20 +208,25 @@ impl Workspace {
         let o = tab_row as usize;
         let (sel, sub, n) = (nav.sel, nav.sub, Self::create_list().len());
         let made = self.create_rows(parent.clone(), cx);
-        // hovering 导入 opens its submenu, any other row shuts it (on the way to it, after the grace)
-        let hover_sub = |open: bool| crate::design::sub_hover(cx.listener(move |w: &mut Workspace, hovered: &bool, _, cx| {
+        // hovering 从模板新建 or 导入 opens its submenu, any other row shuts it (on the way to it, after the grace)
+        let hover_sub = |open: Option<Sub>| crate::design::sub_hover(cx.listener(move |w: &mut Workspace, hovered: &bool, _, cx| {
             if *hovered && w.create_nav.sub != open { w.create_nav.sub = open; w.create_nav.sub_sel = None; cx.notify(); }
         }));
-        let (row_at, sub_at) = (nav.row.clone(), nav.sub_bounds.clone());
-        if !sub { sub_at.set(None); }
+        let (row_at, tpl_at, sub_at) = (nav.row.clone(), nav.template_row.clone(), nav.sub_bounds.clone());
+        if sub.is_none() { sub_at.set(None); }
+        let template = MenuItem::new("create-template")
+            .leading(div().flex_none().w(px(18.)).flex().justify_center().child(icon("template", 16., crate::design::color::foreground()))).label(tr("从模板新建", "From Template")).submenu(true).open(sub == Some(Sub::Template)).selected(sel == Some(n + o))
+            .child(canvas(move |b, _, _| tpl_at.set(Some(b)), |_, _, _, _| {}).absolute().inset_0())
+            .on_hover(hover_sub(Some(Sub::Template)))
+            .on_click(cx.listener(|w, _, _, cx| { w.create_nav.sub = Some(Sub::Template); cx.notify(); }));
         // The kinds to make, then one 导入 row whose submenu holds the ways to bring things in, into
         // the same place: the same rows each time it opens, whichever "+" opened it.
         let import = MenuItem::new("create-import")
             // the glyph in an 18pt slot, so its label lines up with the kinds' 18pt marks above
-            .leading(div().flex_none().w(px(18.)).flex().justify_center().child(icon("import", 16., crate::design::color::foreground()))).label(tr("导入", "Import")).submenu(true).open(sub).selected(sel == Some(n + o))
+            .leading(div().flex_none().w(px(18.)).flex().justify_center().child(icon("import", 16., crate::design::color::foreground()))).label(tr("导入", "Import")).submenu(true).open(sub == Some(Sub::Import)).selected(sel == Some(n + o + 1))
             .child(canvas(move |b, _, _| row_at.set(Some(b)), |_, _, _, _| {}).absolute().inset_0())
-            .on_hover(hover_sub(true))
-            .on_click(cx.listener(|w, _, _, cx| { w.create_nav.sub = true; cx.notify(); }));
+            .on_hover(hover_sub(Some(Sub::Import)))
+            .on_click(cx.listener(|w, _, _, cx| { w.create_nav.sub = Some(Sub::Import); cx.notify(); }));
         let focus = nav.focus.clone();
         let menu = Popover::new("create-items").menu().fit(crate::design::room(pos, corner)).w(px(menu_w::SM))
             .when_some(focus, |d, f| d.track_focus(&f))
@@ -228,20 +238,22 @@ impl Workspace {
             .when(tab_row, |m| m.child(MenuItem::new("create-new-tab")
                 .leading(div().flex_none().w(px(18.)).flex().justify_center().child(icon("plus", 16., crate::design::color::foreground())))
                 .label(tr("新标签页", "New Tab")).shortcut(crate::shortcuts::hint("tabs::NewTab", "⌘ + T")).selected(sel == Some(0))
-                .on_hover(hover_sub(false))
+                .on_hover(hover_sub(None))
                 .on_click(cx.listener(|w, _, window, cx| { w.create_menu = None; w.new_tab(None, true, window, cx); cx.notify(); })))
                 .child(crate::design::MenuSeparator::new()))
-            .children(made.into_iter().enumerate().map(|(i, r)| r.selected(sel == Some(i + o)).on_hover(hover_sub(false))))
-            .child(crate::design::MenuSeparator::new()).child(import);
+            .children(made.into_iter().enumerate().map(|(i, r)| r.selected(sel == Some(i + o)).on_hover(hover_sub(None))))
+            .child(crate::design::MenuSeparator::new()).child(template).child(import);
         let mut out = div().child(deferred(anchored().anchor(corner).position(pos).snap_to_window_with_margin(px(8.)).child(menu)).with_priority(3));
-        // `DropdownMenuSubContent`: beside the menu, its first row level with 导入; on the left where the right has no room
-        if let (true, Some(row)) = (sub, nav.row.get()) {
+        // `DropdownMenuSubContent`: beside the menu, its first row level with its row; on the left where the right has no room
+        let row = match sub { Some(Sub::Template) => nav.template_row.get(), Some(Sub::Import) => nav.row.get(), None => None };
+        if let (Some(which), Some(row)) = (sub, row) {
             let record = nav.sub_bounds.clone();
             let sub_sel = nav.sub_sel;
-            let rows = self.import_items(parent, cx).into_iter().enumerate().map(|(i, r)| r.selected(sub_sel == Some(i)));
+            let items = if which == Sub::Template { self.template_items(parent, cx) } else { self.import_items(parent, cx) };
+            let rows = items.into_iter().enumerate().map(|(i, r)| r.selected(sub_sel == Some(i)));
             let menu = Bounds::new(point(row.left() - px(crate::design::menu::PAD), row.top() - px(crate::design::menu::PAD)), size(px(menu_w::SM), px(0.)));
             out = out.child(deferred(crate::design::beside(menu, 4., false).child(
-                Popover::new("create-import-menu").menu().submenu().w(px(menu_w::MD))
+                Popover::new(if which == Sub::Template { "create-template-menu" } else { "create-import-menu" }).menu().submenu().w(px(menu_w::MD))
                     .child(canvas(move |b, _, _| record.set(Some(b)), |_, _, _, _| {}).absolute().inset_0())
                     .children(rows)
             )).with_priority(3));
@@ -253,7 +265,7 @@ impl Workspace {
     pub(crate) fn set_create_menu(&mut self, menu: Option<(Option<String>, Point<Pixels>, SharedString)>, window: &mut Window, cx: &mut Context<Self>) {
         self.create_menu = menu;
         let nav = &mut self.create_nav;
-        (nav.sub, nav.sel, nav.sub_sel) = (false, None, None);
+        (nav.sub, nav.sel, nav.sub_sel) = (None, None, None);
         if self.create_menu.is_some() {
             let f = nav.focus.get_or_insert_with(|| cx.focus_handle()).clone();
             if !f.is_focused(window) { nav.back = window.focused(cx); }
@@ -275,29 +287,33 @@ impl Workspace {
         true
     }
 
-    /// The 新建 menu's keys (Radix's DropdownMenu): ↑ ↓ Home End move, ↩ or Space picks, → opens 导入's
-    /// submenu, ← and Esc shut it, then Esc (or Tab) the menu.
+    /// The 新建 menu's keys (Radix's DropdownMenu): ↑ ↓ Home End move, ↩ or Space picks, → opens
+    /// 从模板新建's or 导入's submenu, ← and Esc shut it, then Esc (or Tab) the menu.
     fn create_menu_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some((parent, _, _)) = self.create_menu.clone() else { return false };
         let o = self.create_tab_row() as usize;
-        let (n, m) = (Self::create_list().len() + o, crate::transfer::import_list().len());
+        let n = Self::create_list().len() + o;
+        let m = match self.create_nav.sub { Some(Sub::Template) => self.template_count(parent.as_deref()), _ => crate::transfer::import_list().len() };
         let step = |at: Option<usize>, len: usize| match key {
             "down" => Some(at.map_or(0, |i| (i + 1).min(len - 1))),
             "up" => Some(at.map_or(len - 1, |i| i.saturating_sub(1))),
             "home" => Some(0),
             _ => Some(len - 1),
         };
+        // the rows with a submenu: n (从模板新建), n + 1 (导入)
+        let opens = |i: Option<usize>| match i { Some(i) if i == n => Some(Sub::Template), Some(i) if i == n + 1 => Some(Sub::Import), _ => None };
         let nav = &mut self.create_nav;
         match key {
-            "up" | "down" | "home" | "end" => if nav.sub { nav.sub_sel = step(nav.sub_sel, m) } else { nav.sel = step(nav.sel, n + 1) },
-            "right" if !nav.sub && nav.sel == Some(n) => (nav.sub, nav.sub_sel) = (true, Some(0)),
-            "left" | "escape" if nav.sub => (nav.sub, nav.sub_sel, nav.sel) = (false, None, Some(n)),
+            "up" | "down" | "home" | "end" => if nav.sub.is_some() { nav.sub_sel = step(nav.sub_sel, m) } else { nav.sel = step(nav.sel, n + 2) },
+            "right" if nav.sub.is_none() && opens(nav.sel).is_some() => (nav.sub, nav.sub_sel) = (opens(nav.sel), Some(0)),
+            "left" | "escape" if nav.sub.is_some() => { let back = if nav.sub == Some(Sub::Template) { n } else { n + 1 }; (nav.sub, nav.sub_sel, nav.sel) = (None, None, Some(back)) }
             "escape" | "tab" => self.create_menu = None,
             "enter" | "space" => match (nav.sub, nav.sub_sel, nav.sel) {
-                (true, Some(i), _) => { let pick = crate::transfer::import_list()[i].4; self.run_import(pick, parent, window, cx); }
-                (false, _, Some(i)) if i == n => (nav.sub, nav.sub_sel) = (true, Some(0)),
-                (false, _, Some(i)) if i < o => { self.create_menu = None; self.new_tab(None, true, window, cx); }
-                (false, _, Some(i)) => { let make = Self::create_list()[i - o].3; self.make(make, parent, window, cx); }
+                (Some(Sub::Import), Some(i), _) => { let pick = crate::transfer::import_list()[i].4; self.run_import(pick, parent, window, cx); }
+                (Some(Sub::Template), Some(i), _) => self.pick_template(i, parent, window, cx),
+                (None, _, sel) if opens(sel).is_some() => (nav.sub, nav.sub_sel) = (opens(sel), Some(0)),
+                (None, _, Some(i)) if i < o => { self.create_menu = None; self.new_tab(None, true, window, cx); }
+                (None, _, Some(i)) => { let make = Self::create_list()[i - o].3; self.make(make, parent, window, cx); }
                 _ => {}
             },
             "left" | "right" => {}
@@ -441,6 +457,7 @@ impl Workspace {
 
     pub(crate) fn folder_row_menu(&self, m: crate::app::RowMenu, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let (doc, folder, rename, dup, mv, del, win, cm) = (m.id.clone(), m.id.clone(), m.id.clone(), m.id.clone(), m.id.clone(), m.id.clone(), m.id.clone(), m.id.clone());
+        let tpl = m.id.clone();
         let row = |id: &'static str, glyph: &'static str, label: &'static str| crate::design::MenuItem::new(id).icon(glyph).label(label);
         let pos = m.pos;
         // The row's "…" only manages the folder (新建 is the "+" beside it); a
@@ -469,6 +486,8 @@ impl Workspace {
             .child(row("fr-rename", "pen-line", tr("重命名", "Rename")).on_click(cx.listener(move |w, _, window, cx| w.start_rename(&rename, window, cx))))
             // the folder with everything in it, in the background, as a document's 创建副本 is
             .child(row("fr-copy", "copy", tr("创建副本", "Duplicate")).on_click(cx.listener(move |w, _, window, cx| w.duplicate_doc(&dup, window, cx))))
+            // a folder as a template: a project's pages made at once (从模板新建)
+            .when(self.can_save_as_template(&tpl), |d| d.child(row("fr-template", "template", tr("存为模板", "Save as Template")).on_click(cx.listener(move |w, _, _, cx| w.save_as_template(&tpl, cx)))))
             .child(row("fr-move", "folder-input", tr("移动到", "Move to")).on_click(cx.listener(move |w, _, window, cx| w.open_move(vec![mv.clone()], window, cx))))
             // 文件夹级排序: how this folder sorts what is in it
             .child(self.folder_sort_row("fr-sort", crate::settings::text("排序"), m.sub, sub.clone(), cx))

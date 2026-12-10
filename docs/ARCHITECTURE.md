@@ -132,6 +132,7 @@ This approach copies the entire document at each history step. A historical benc
 | `spacing.rs` | Where a space goes between 汉字 and Latin letters or digits (盘古之白), for typing with the preference on and Edit › 整理本文空格 |
 | `palette.rs` | RGBA text, background and callout palettes independent of GPUI. `theme.rs` converts them to GPUI colors. |
 | `time.rs` | Date conversion, local timezone and current time |
+| `template.rs` | 模板: the templates folder's names in each language (`is_folder_name`) and the placeholders a copy fills (`{{date}}`, `{{time}}`, `{{weekday}}`, `{{title}}`, `{{date:FMT}}`, 日期/时间/星期/标题), keeping a placeholder's style; `Store::from_template` / `templates` / `save_as_template` copy with them |
 | `editor/core.rs` | Editing engine |
 | `editor/table_ops.rs` | Table operations and cell selection (`CellSel`) |
 | `editor/vim.rs` | Vim 编辑模式's state machine: modes, motions, operators, text objects, counts, register, `.` repeat and Flash targets, editing only through `Core` |
@@ -169,6 +170,7 @@ Whiteboard and history modules in core:
 | `sidebar.rs` / `tree.rs` | Sidebar and document tree, including child pages (a folder's own document, see FORMAT.md and core's `subdocs.rs`) and Move to |
 | `folder_page.rs` (with `folder_header.rs`, `thumb_style.rs`, `thumb_text.rs`) / `folder_card.rs` / `trash.rs` | A folder's page (header, cards or list, thumbnails), its folder cards and dragging into them, and the trash |
 | `masonry/` | A folder page's 瀑布流: the folder's pictures (listed off the main thread, `scan.rs`) and pages in columns by each card's shape (`layout.rs`), only the cards near the view built, each riding a spring to its place; subfolders as tiles or chips above; the picture viewer that grows out of a card and back (`viewer.rs`). Each folder's view and settings are this computer's (`folder-views.json` in the settings folder) |
+| `templates.rs` | 新建 › 从模板新建 (the 新建 menu's submenu, the templates of the parent's top-level folder) and 存为模板 in the More and row menus |
 | `search.rs` | Search dialog and advanced search |
 | `docmenu.rs` / `docinfo.rs` / `modes.rs` | More menu, document information, edit/read mode switch and shortcut panel |
 | `theme.rs` | `craft` scale, semantic `Theme::*` colors, named display colors, type scale and note panel dimensions |

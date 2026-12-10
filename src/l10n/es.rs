@@ -2377,4 +2377,12 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("没有能打开 {}: 链接的应用", "Ninguna app puede abrir los enlaces {}"),
     ("本地文件…", "Archivo local…"),
     ("选择文件或文件夹", "Elige un archivo o una carpeta"),
+    ("模板", "Plantillas"),
+    ("从模板新建", "Desde plantilla"),
+    ("打开模板文件夹", "Abrir carpeta de plantillas"),
+    ("把文档存为模板，或放进这个文件夹，就能从这里新建。", "Guarda una página como plantilla, o pon una en esta carpeta, para crear páginas desde aquí."),
+    ("从模板新建失败：{}", "No se pudo crear desde la plantilla: {}"),
+    ("存为模板", "Guardar como plantilla"),
+    ("已存为模板，在「新建 › 从模板新建」里使用", "Guardado como plantilla: encuéntrala en Nuevo › Desde plantilla"),
+    ("存为模板失败：{}", "No se pudo guardar como plantilla: {}"),
 ];

@@ -57,6 +57,7 @@ pub mod spell;
 pub mod store;
 pub mod sync_base;
 pub mod table;
+pub mod template;
 pub mod time;
 pub mod versions;
 pub mod vfs;

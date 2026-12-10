@@ -31,7 +31,7 @@ thread_local! {
 /// 窗口保持在最前 switches: the user's order, 2026-11-25; 打字机模式 and 专注模式, a document's only, after 阅读模式),
 /// then what is done to it.
 #[derive(Clone, Copy, PartialEq)]
-enum Item { Width, Read, Typewriter, Focus, Refs, OnTop, Find, IndentAll, Move, Pin, Child, Window, Copy, Download, CopyMd, CopyPath, CopyRel, Print, Info, History, Comments, Delete, Shortcuts, Rule }
+enum Item { Width, Read, Typewriter, Focus, Refs, OnTop, Find, IndentAll, Move, Pin, Child, Window, Copy, Template, Download, CopyMd, CopyPath, CopyRel, Print, Info, History, Comments, Delete, Shortcuts, Rule }
 
 /// The page open: a document, one with a 画板 opened in its place, a 画板 file, a 数据库 file.
 #[derive(Clone, Copy, PartialEq)]
@@ -45,13 +45,13 @@ fn items(page: Page, child: bool) -> Vec<Item> {
     let top_rule: &[Item] = if crate::on_top::SUPPORTED { &[OnTop, Rule] } else { &[] };
     let list: Vec<&[Item]> = match page {
         // 在新窗口中打开 where the sidebar row's menu has it: after 新建子文档, before 创建副本
-        Page::Doc => vec![&[Width, Read, Typewriter, Focus, Refs], top, &[Rule, Find, IndentAll, Rule, Move, Pin, Rule], child, &[Window, Copy, Download, CopyMd, CopyPath, CopyRel, Rule], print, &[Info, History, Comments, Rule, Delete, Rule, Shortcuts]],
+        Page::Doc => vec![&[Width, Read, Typewriter, Focus, Refs], top, &[Rule, Find, IndentAll, Rule, Move, Pin, Rule], child, &[Window, Copy, Template, Download, CopyMd, CopyPath, CopyRel, Rule], print, &[Info, History, Comments, Rule, Delete, Rule, Shortcuts]],
         // a board isn't the page: no page width, no find in its text, its own shortcut help (`?`)
-        Page::Board => vec![&[Read, Refs], top, &[Rule, Move, Pin, Rule], child, &[Window, Copy, Download, CopyMd, CopyPath, CopyRel, Rule], print, &[Info, History, Rule, Delete]],
+        Page::Board => vec![&[Read, Refs], top, &[Rule, Move, Pin, Rule], child, &[Window, Copy, Template, Download, CopyMd, CopyPath, CopyRel, Rule], print, &[Info, History, Rule, Delete]],
         // a board file: no Markdown, no reading mode or references either
-        Page::BoardFile => vec![top_rule, &[Move, Pin, Rule, Window, Copy, Download, CopyPath, CopyRel, Rule], print, &[Info, History, Rule, Delete]],
+        Page::BoardFile => vec![top_rule, &[Move, Pin, Rule, Window, Copy, Template, Download, CopyPath, CopyRel, Rule], print, &[Info, History, Rule, Delete]],
         // a 数据库 file: the file's own things; finding, exporting and copying are the table's (its bar)
-        Page::Table => vec![top_rule, &[Move, Pin, Rule, Window, Copy, CopyPath, CopyRel, Rule, History, Rule, Delete]],
+        Page::Table => vec![top_rule, &[Move, Pin, Rule, Window, Copy, Template, CopyPath, CopyRel, Rule, History, Rule, Delete]],
     };
     // the web and a phone have one window: no 在新窗口中打开; nor a path another program can open (copy_path; a phone's are inside the app)
     list.concat().into_iter().filter(|i| !(cfg!(any(target_family = "wasm", mobile)) && matches!(i, Window | CopyPath | CopyRel))).collect()
@@ -85,7 +85,7 @@ pub(crate) fn on_ws(cx: &Context<Workspace>, f: impl Fn(&mut Workspace, &mut Con
 }
 
 impl Workspace {
-    fn close_doc_menu(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn close_doc_menu(&mut self, cx: &mut Context<Self>) {
         self.doc_menu = false;
         self.doc_sub = None;
         cx.notify();
@@ -321,6 +321,7 @@ impl Workspace {
             }));
         for item in &list {
             let (pin_id, mv_id, del_id, dup_id, print_id, child_id, window_id) = (pin_id.clone(), mv_id.clone(), del_id.clone(), dup_id.clone(), print_id.clone(), child_id.clone(), window_id.clone());
+            let tpl_id = dup_id.clone();
             menu = menu.child(match item {
                 Item::Rule => divider().into_any_element(),
                 Item::Width => menu_item("dm-width", "page-width", crate::settings::text("页宽设置"), true, sub == Some(DocSub::Width))
@@ -381,6 +382,10 @@ impl Workspace {
                 Item::Copy => menu_item("dm-copy", "copy", crate::settings::text("创建副本"), false, false)
                     .on_hover(hover_sub(None))
                     .on_click(cx.listener(move |w, _, window, cx| w.duplicate_doc(&dup_id, window, cx))).into_any_element(),
+                // 存为模板 (#603): a copy in the top-level folder's templates folder, for 新建 › 从模板新建
+                Item::Template => menu_item("dm-template", "template", crate::settings::tr("存为模板", "Save as Template"), false, false)
+                    .on_hover(hover_sub(None))
+                    .on_click(cx.listener(move |w, _, _, cx| w.save_as_template(&tpl_id, cx))).into_any_element(),
                 Item::Download => menu_item("dm-download", "export", crate::settings::text("下载为"), true, sub == Some(DocSub::Download))
                     .child(record_row("dm-download"))
                     .opens(open_sub(DocSub::Download))
@@ -537,6 +542,9 @@ impl Workspace {
         }
         make.push(row("ds-copy", "copy", t("创建副本").into(), false)
             .on_click(cx.listener(move |w, _, window, cx| w.duplicate_doc(&dup_id, window, cx))).into_any_element());
+        let tpl_id = id.to_string();
+        make.push(row("ds-template", "template", crate::settings::tr("存为模板", "Save as Template").into(), false)
+            .on_click(cx.listener(move |w, _, _, cx| w.save_as_template(&tpl_id, cx))).into_any_element());
         if !board_file {
             make.push(row("ds-copy-md", "doc-md", t("复制为 Markdown").into(), false)
                 .on_click(cx.listener(|w, _, _, cx| {

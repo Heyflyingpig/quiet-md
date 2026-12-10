@@ -2381,4 +2381,12 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("没有能打开 {}: 链接的应用", "Aucune app ne peut ouvrir les liens {}"),
     ("本地文件…", "Fichier local…"),
     ("选择文件或文件夹", "Choisir un fichier ou un dossier"),
+    ("模板", "Modèles"),
+    ("从模板新建", "À partir d’un modèle"),
+    ("打开模板文件夹", "Ouvrir le dossier des modèles"),
+    ("把文档存为模板，或放进这个文件夹，就能从这里新建。", "Enregistrez une page comme modèle, ou placez-en une dans ce dossier, pour créer des pages à partir d’ici."),
+    ("从模板新建失败：{}", "Impossible de créer à partir du modèle : {}"),
+    ("存为模板", "Enregistrer comme modèle"),
+    ("已存为模板，在「新建 › 从模板新建」里使用", "Enregistré comme modèle : retrouvez-le dans Nouveau › À partir d’un modèle"),
+    ("存为模板失败：{}", "Impossible d’enregistrer comme modèle : {}"),
 ];

@@ -27,7 +27,7 @@ const NAMES: &[&str] = &["ls", "find", "outline", "read", "blocks", "links", "pa
     "sync", "sync login", "sync logout", "sync devices", "sync status", "sync check", "sync on", "sync off", "sync now", "sync list-remote", "sync clone", "sync history", "sync restore", "sync export", "sync space",
     "folders rename", "folders order", "trash purge", "trash empty", "settings", "assets", "assets clean", "history save", "history label", "history delete", "history copy",
     "info", "props", "convert", "export", "replace-text", "tidy-spacing", "table duplicate", "table move", "board set", "board duplicate", "board front", "board back",
-    "board forward", "board backward", "board group", "board ungroup", "board align", "board distribute", "board flip", "board lock", "board unlock", "batch"];
+    "board forward", "board backward", "board group", "board ungroup", "board align", "board distribute", "board flip", "board lock", "board unlock", "batch", "templates", "template save"];
 
 const NOTICE: &str = "quiet counts how often its commands run (which ones and how many, under a random id; never your notes or arguments) and sends those counts once a day to telemetry.quiet.md. Turn it off with `quiet telemetry off` or in Quiet's Settings › General › Anonymous usage statistics; `quiet telemetry status` shows what is sent.";
 

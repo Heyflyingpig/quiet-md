@@ -12,6 +12,7 @@ those). Placeholders in the .xml ones:
   {{reminder-day:YYYY-MM-DD}}       whole-day reminder, notified 09:00 that day
   {{countdown:YYYY-MM-DD HH:MM}}    countdown block to that moment (blue)
   {{button:Action|url|text|color}}  inline button (OpenLink / DuplicatePage)
+  {{literal:date}}                  the text {{date}}, as a template's placeholder is written
 A 数据表's 笔记 cell may hold {{doc:key}} too: it becomes the guide's path,
 relative to the table's folder, as a 笔记 cell holds it.
 Assets under guides/assets are copied to <out>/.assets/guides.
@@ -144,7 +145,9 @@ def fill(x):
     x = re.sub(r"\{\{reminder-day:([0-9-]+)\}\}", rem_day, x)
     x = re.sub(r"\{\{countdown:([0-9-]+ [0-9:]+)\}\}", countdown, x)
     x = re.sub(r"\{\{button:([^}]+)\}\}", button, x)
+    x = re.sub(r"\{\{literal:([^}]+)\}\}", lambda m: "\0" + m.group(1) + "\1", x)
     assert "{{" not in x, re.search(r"\{\{[^}]*\}\}", x).group(0)
+    x = x.replace("\0", "{{").replace("\1", "}}")
     # A cover is a file in the library (the app copies a gallery pick into
     # assets): bring the app's gallery image along.
     def cover(m):

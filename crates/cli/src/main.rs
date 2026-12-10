@@ -143,7 +143,7 @@ fn cells(a: &Args) -> R<Option<Value>> {
     Ok(Some(Value::Object(o)))
 }
 
-const WRITES: &[&str] = &["insert", "replace", "remove", "move", "set", "create", "mkdir", "rename", "mv", "trash", "pin", "unpin", "duplicate", "restore", "untrash", "import", "table_add", "table_update", "table_delete",
+const WRITES: &[&str] = &["insert", "replace", "remove", "move", "set", "create", "mkdir", "rename", "mv", "trash", "pin", "unpin", "duplicate", "template_new", "template_save", "restore", "untrash", "import", "table_add", "table_update", "table_delete",
     "table_field_add", "table_field_change", "table_field_delete", "table_view_add", "table_view_set", "table_view_rename", "table_view_delete", "table_new", "table_rename", "table_remove", "table_import", "board_add", "board_remove", "guide_import",
     "trash_purge", "settings", "props", "convert", "replace_text", "tidy_spacing", "table_duplicate", "table_move", "table_field_duplicate", "board_act", "board_set", "version_save", "version_label", "version_delete", "version_copy", "assets_clean",
     "comment_add", "comment_reply", "comment_edit", "comment_react", "comment_solve", "comment_reopen", "comment_delete"];
@@ -239,7 +239,7 @@ fn to_calls(cmd: &str, a: &mut Args, input: &mut Input) -> R<(Vec<(String, Value
     let mut v = json!({});
     // `table add …`, `board rm …`: the subcommand is part of the command.
     let sub = match (cmd, a.pos.first().map(String::as_str)) {
-        ("table", Some(s @ ("add" | "update" | "delete" | "rm" | "duplicate" | "copy" | "move" | "field" | "view" | "new" | "rename" | "remove" | "import"))) | ("board", Some(s @ ("add" | "rm" | "remove" | "set" | "duplicate" | "front" | "back" | "forward" | "backward" | "group" | "ungroup" | "align" | "distribute" | "flip" | "lock" | "unlock"))) => { let s = s.to_string(); a.pos.remove(0); Some(s) }
+        ("table", Some(s @ ("add" | "update" | "delete" | "rm" | "duplicate" | "copy" | "move" | "field" | "view" | "new" | "rename" | "remove" | "import"))) | ("board", Some(s @ ("add" | "rm" | "remove" | "set" | "duplicate" | "front" | "back" | "forward" | "backward" | "group" | "ungroup" | "align" | "distribute" | "flip" | "lock" | "unlock"))) | ("template", Some(s @ "save")) => { let s = s.to_string(); a.pos.remove(0); Some(s) }
         _ => None,
     };
     if cmd == "table" && let Some(s @ ("field" | "view" | "new" | "rename" | "remove" | "import")) = sub.as_deref() {
@@ -450,6 +450,13 @@ fn to_calls(cmd: &str, a: &mut Args, input: &mut Input) -> R<(Vec<(String, Value
             "board_add"
         }
         ("board", Some(_)) => { with_doc(&mut v, false)?; if a.pos.len() < 2 { return Err(fail("usage", "board rm needs element ids")); } v["ids"] = json!(a.pos[1..]); "board_remove" }
+        ("new", _) if a.get("template").is_some() => {
+            v["template"] = json!(a.get("template")); put(&mut v, "title", a.pos.first().cloned()); put(&mut v, "folder", a.get("in"));
+            "template_new"
+        }
+        ("templates", _) => { put(&mut v, "folder", a.get("in")); "templates" }
+        ("template", Some("save")) => { with_doc(&mut v, false)?; "template_save" }
+        ("template", _) => return Err(fail("usage", "template save ITEM; `quiet templates` lists them, `quiet new --template NAME` makes a page from one")),
         ("new", _) => {
             v["title"] = json!(a.nth(0, "a title")?); put(&mut v, "folder", a.get("in")); put(&mut v, "md", input.value(a, "md")?); put(&mut v, "kind", a.get("kind"));
             put(&mut v, "csv", input.value(a, "csv")?); put(&mut v, "fields", a.get("fields").map(|f| f.split(',').map(str::trim).collect::<Vec<_>>()));

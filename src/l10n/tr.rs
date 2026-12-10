@@ -2380,4 +2380,12 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("没有能打开 {}: 链接的应用", "{} bağlantılarını açabilecek uygulama yok"),
     ("本地文件…", "Yerel Dosya…"),
     ("选择文件或文件夹", "Bir dosya veya klasör seçin"),
+    ("模板", "Şablonlar"),
+    ("从模板新建", "Şablondan"),
+    ("打开模板文件夹", "Şablon klasörünü aç"),
+    ("把文档存为模板，或放进这个文件夹，就能从这里新建。", "Buradan sayfa oluşturmak için bir sayfayı şablon olarak kaydedin ya da bu klasöre koyun."),
+    ("从模板新建失败：{}", "Şablondan oluşturulamadı: {}"),
+    ("存为模板", "Şablon olarak kaydet"),
+    ("已存为模板，在「新建 › 从模板新建」里使用", "Şablon olarak kaydedildi: Yeni › Şablondan altında bulabilirsiniz"),
+    ("存为模板失败：{}", "Şablon olarak kaydedilemedi: {}"),
 ];

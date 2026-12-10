@@ -70,16 +70,69 @@ impl Store {
         let m = self.index.get(id).ok_or_else(|| anyhow::anyhow!("文档或文件夹不存在"))?;
         let parent = if m.local() { None } else if let Some(f) = self.folder_of_note(id) { self.index.get(&f).and_then(|f| f.parent.clone()) } else { m.parent.clone() };
         let mut copies = vec![];
-        let new = self.copy_into(id, Some(title), parent.as_deref(), &mut copies)?;
+        let new = self.copy_into(id, Some(title), parent.as_deref(), &mut copies, None)?;
         // The copies are made: a link left pointing at the original is a warning, not a failure.
         if copies.len() > 1 && let Err(e) = self.relink_copies(&copies) { self.warnings.push(format!("未能更新副本中的链接：{e}")); }
         Ok(new)
     }
 
+    /// 从模板新建: a copy of template `id` (a page of any kind, or a folder with everything in it)
+    /// in `parent`, its placeholders filled at `now` (`template::fill_doc`, names by
+    /// `template::fill_name`); what the pages copied mention of each other is their copies, as
+    /// in a folder's 创建副本. `zh`: weekdays in Chinese. Returns the copy's id.
+    pub fn from_template(&mut self, id: &str, parent: Option<&str>, now: u64, zh: bool) -> Result<String> {
+        if !self.index.contains_key(id) { anyhow::bail!("模板不存在"); }
+        let mut copies = vec![];
+        let new = self.copy_into(id, None, parent, &mut copies, Some((now, zh)))?;
+        if copies.len() > 1 && let Err(e) = self.relink_copies(&copies) { self.warnings.push(format!("未能更新副本中的链接：{e}")); }
+        Ok(new)
+    }
+
+    /// The library's templates folder (`template::is_folder_name`, at its top level; the oldest
+    /// if there are more), made as `make` when there is none and `make` is given.
+    pub fn templates_folder(&mut self, make: Option<&str>) -> Result<Option<String>> {
+        let found = self.index.iter().filter(|(_, m)| !m.local() && m.parent.is_none() && m.folder.as_deref().is_some_and(crate::template::is_folder_name))
+            .min_by_key(|(k, m)| (m.created, k.as_str())).map(|(k, _)| k.clone());
+        match (found, make) {
+            (Some(f), _) => Ok(Some(f)),
+            (None, Some(name)) => self.create_folder(name, None).map(Some),
+            (None, None) => Ok(None),
+        }
+    }
+
+    /// The templates in the library's templates folder, in its order: pages of any kind and folders.
+    pub fn templates(&mut self) -> Vec<String> {
+        let Ok(Some(t)) = self.templates_folder(None) else { return vec![] };
+        let note = self.note_of(&t);
+        let mut v: Vec<String> = self.index.iter().filter(|(k, m)| m.parent.as_deref() == Some(t.as_str()) && note.as_deref() != Some(k.as_str())).map(|(k, _)| k.clone()).collect();
+        // by hand where they were ordered by hand, else by name, as a list to pick from reads
+        let name = |k: &str| { let m = &self.index[k]; m.folder.clone().unwrap_or_else(|| stem_of(base_name(&m.rel)).to_string()) };
+        let hand = |k: &str| { let m = &self.index[k]; if m.order > 0 { m.order } else { u64::MAX } };
+        v.sort_by(|a, b| hand(a).cmp(&hand(b)).then_with(|| crate::natural::cmp(&name(a), &name(b))).then_with(|| a.cmp(b)));
+        v
+    }
+
+    /// 存为模板: a copy of `id` (a page of any kind, or a folder with what is in it), under its own
+    /// name, in the templates folder, made as `folder_name` if the library has none. Returns the copy.
+    pub fn save_as_template(&mut self, id: &str, folder_name: &str) -> Result<String> {
+        let t = self.templates_folder(Some(folder_name))?.ok_or_else(|| anyhow::anyhow!("没有模板文件夹"))?;
+        if id == t { anyhow::bail!("模板文件夹不能存为模板"); }
+        let mut copies = vec![];
+        let new = self.copy_into(id, None, Some(&t), &mut copies, None)?;
+        if copies.len() > 1 && let Err(e) = self.relink_copies(&copies) { self.warnings.push(format!("未能更新副本中的链接：{e}")); }
+        Ok(new)
+    }
+
     /// `duplicate` into folder `parent`; `title`: None keeps the page's own.
-    /// `copies`: each (original, copy) made, the folders too.
-    fn copy_into(&mut self, id: &str, title: Option<&str>, parent: Option<&str>, copies: &mut Vec<(String, String)>) -> Result<String> {
+    /// `copies`: each (original, copy) made, the folders too. `template`: a template's copy at
+    /// (now, zh): its names and pages have their placeholders filled.
+    fn copy_into(&mut self, id: &str, title: Option<&str>, parent: Option<&str>, copies: &mut Vec<(String, String)>, template: Option<(u64, bool)>) -> Result<String> {
         let m = self.index.get(id).cloned().ok_or_else(|| anyhow::anyhow!("文档或文件夹不存在"))?;
+        // a template's folder or 数据库 is named as its name fills; a page as its title does
+        let filled = template.filter(|_| title.is_none() && (m.folder.is_some() || m.kind == DocKind::Table)).map(|(now, zh)| {
+            crate::template::fill_name(m.folder.as_deref().unwrap_or_else(|| stem_of(base_name(&m.rel))), now, zh)
+        });
+        let title = title.or(filled.as_deref());
         if let Some(name) = &m.folder {
             let title = title.unwrap_or(name);
             let (note, new) = (self.note_of(id), self.create_folder(title, parent)?);
@@ -87,7 +140,7 @@ impl Store {
             // In the sidebar's order, each the new folder's last child.
             let mut kids: Vec<String> = self.index.iter().filter(|(_, k)| k.parent.as_deref() == Some(id)).map(|(k, _)| k.clone()).collect();
             kids.sort_by(|a, b| (self.index[a].place(), a).cmp(&(self.index[b].place(), b)));
-            for k in kids { self.copy_into(&k, (note.as_deref() == Some(&k)).then_some(title), Some(&new), copies)?; }
+            for k in kids { self.copy_into(&k, (note.as_deref() == Some(&k)).then_some(title), Some(&new), copies, template)?; }
             return Ok(new);
         }
         if m.kind == DocKind::Table && crate::table::sqlite::available() {
@@ -98,6 +151,7 @@ impl Store {
         }
         let mut doc = self.load(id)?;
         if let Some(t) = title { doc.title = crate::model::RichText::plain(t); }
+        if let Some((now, zh)) = template && m.kind != DocKind::Board { crate::template::fill_doc(&mut doc, now, zh); }
         let new = if m.kind == DocKind::Board {
             let board = doc.blocks.iter().find_map(|b| match &b.kind { crate::model::BlockKind::Board(bd) => Some(bd.clone()), _ => None }).unwrap_or_default();
             self.create_board_in(&doc.title.text, &board, parent)?

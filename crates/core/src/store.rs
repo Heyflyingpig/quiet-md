@@ -11064,6 +11064,54 @@ mod tests {
         assert!(s.abs("资料 副本/子夹/乙.xml").fs_is_file() && s.abs("资料 副本/书单.sqlite").fs_is_file());
     }
 
+    /// 从模板新建 (#603): a page's copy fills its placeholders, title first, in the place asked
+    /// for, the template untouched; a folder template copies everything in it, its own name and
+    /// its pages' titles filled too, Markdown staying Markdown.
+    #[test]
+    fn a_template_is_copied_with_its_placeholders_filled() {
+        let lib = Lib::new("templates");
+        let mut s = lib.open();
+        let now = (crate::time::local_to_unix(2026, 12, 11, 9, 30)) as u64;
+        let t = s.create_folder("模板", None).unwrap();
+        let mut d = doc("周报 {{date}}");
+        d.blocks.push(crate::model::Block::text("{{title}} · {{weekday}}"));
+        let weekly = s.create_from_in(&d, Some(&t)).unwrap();
+        let work = s.create_folder("工作", None).unwrap();
+        let made = s.from_template(&weekly, Some(&work), now, true).unwrap();
+        let got = s.load(&made).unwrap();
+        assert_eq!(got.title.text, "周报 2026-12-11");
+        assert_eq!(got.blocks.last().unwrap().text.text, "周报 2026-12-11 · 星期五");
+        assert_eq!(s.index[&made].parent.as_deref(), Some(work.as_str()));
+        assert_eq!(s.load(&weekly).unwrap().title.text, "周报 {{date}}", "the template stays as it was");
+        // a project: a folder of pages
+        let project = s.create_folder("项目 {{date:YYYY-MM}}", Some(&t)).unwrap();
+        s.create_markdown_in(&doc("{{date}} 开工"), "", Some(&project)).unwrap();
+        let p = s.from_template(&project, Some(&work), now, false).unwrap();
+        assert_eq!(s.index[&p].folder.as_deref(), Some("项目 2026-12"));
+        let list = s.list();
+        let page = list.iter().find(|e| e.meta.parent.as_deref() == Some(p.as_str())).unwrap();
+        assert!(page.meta.markdown && page.title == "2026-12-11 开工", "{:?}", page.title);
+        // the templates folder is found by name, what is in it listed; 存为模板 copies into it
+        assert_eq!(s.templates_folder(None).unwrap().as_deref(), Some(t.as_str()));
+        assert_eq!(s.templates(), vec![weekly.clone(), project.clone()], "by name: 周报 before 项目");
+        let saved = s.save_as_template(&made, "Templates").unwrap();
+        assert_eq!(s.index[&saved].parent.as_deref(), Some(t.as_str()));
+        assert_eq!(s.templates().len(), 3);
+    }
+
+    /// 存为模板 in a library without a templates folder makes one, named as asked.
+    #[test]
+    fn saving_a_template_makes_the_folder() {
+        let lib = Lib::new("templates-make");
+        let mut s = lib.open();
+        let a = s.create_from(&doc("会议纪要")).unwrap();
+        assert!(s.templates().is_empty() && s.templates_folder(None).unwrap().is_none());
+        let saved = s.save_as_template(&a, "Templates").unwrap();
+        let t = s.templates_folder(None).unwrap().unwrap();
+        assert_eq!((s.index[&t].folder.as_deref(), s.index[&saved].parent.as_deref()), (Some("Templates"), Some(t.as_str())));
+        assert_eq!(s.load(&saved).unwrap().title.text, "会议纪要");
+    }
+
     /// A folder's copy links within itself (BATCH_FOLDERS.md「后续」): a mention, a plain link to
     /// a file and a 数据表's 笔记 cell that point at a page copied with it point at the copy, in
     /// a folder inside it too; what points outside the folder points where it did. One undo.

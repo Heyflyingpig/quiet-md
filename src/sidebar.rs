@@ -968,6 +968,7 @@ impl Workspace {
             }))
         };
         let (dup, mv, path, pin, dl, ren, del) = (doc.clone(), m.id.clone(), doc.clone(), doc.clone(), doc.clone(), m.id.clone(), m.id.clone());
+        let tpl = doc.clone();
         let pdf = doc.clone();
         let new_window = doc.clone();
         let sub_doc = m.id.clone();
@@ -1006,6 +1007,11 @@ impl Workspace {
                     .on_hover(set_sub(false))
                     .on_click(cx.listener(move |w, _, window, cx| w.duplicate_doc(&dup, window, cx))),
             )
+            .when(self.can_save_as_template(&tpl), |d| d.child(
+                item("rm-template", "template", crate::settings::tr("存为模板", "Save as Template"))
+                    .on_hover(set_sub(false))
+                    .on_click(cx.listener(move |w, _, _, cx| w.save_as_template(&tpl, cx))),
+            ))
             .child(
                 item("rm-move", "folder-input", crate::settings::text("移动到"))
                     .on_hover(set_sub(false))

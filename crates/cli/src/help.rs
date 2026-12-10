@@ -16,6 +16,8 @@ pub const HELP: &str = "quiet — read, search, edit and script a Quiet library
   quiet check                            broken links, unreadable files, unused assets
 
   quiet new TITLE [--in FOLDER | --child-of DOC] [--md TEXT|-] [--kind doc|md|board|table] [--open]
+  quiet new [TITLE] --template NAME [--in FOLDER]   从模板新建 ({{date}} {{title}}… filled)
+  quiet templates [--in FOLDER]          the templates; `quiet template save ITEM` makes one
   quiet mkdir NAME [--in FOLDER]
   quiet insert DOC [--after|--before|--into|--end-of REF | --start | --end] --md TEXT|-
   quiet replace DOC#REF [--section] --md TEXT|-
@@ -157,7 +159,23 @@ or from CSV text whose first row names them (types guessed from the values).
 
   quiet new 会议纪要 --in 会议 --md '# 议题\\n- [ ] 预算'
   quiet new 书单 --kind table --fields 书名,作者,状态
-  quiet new 架构图 --kind board"),
+  quiet new 架构图 --kind board
+
+quiet new [TITLE] --template NAME [--in FOLDER]: 从模板新建, a copy of template
+NAME (`quiet templates`) with {{date}} {{time}} {{weekday}} {{title}}
+({{date:YYYY/MM/DD}}, {{time:HH:mm}}; 日期 时间 星期 标题 too) filled in; a
+folder template comes with everything in it. TITLE renames the copy.
+
+  quiet new --template 周报 --in 工作"),
+    (&["templates"], "quiet templates [--in FOLDER]
+
+The templates of FOLDER's top-level folder (else of each): what is in its
+模板 / Templates folder at the top, documents, Markdown, boards, 数据库 or whole
+folders. `quiet new --template NAME` makes a page from one."),
+    (&["template"], "quiet template save ITEM
+
+存为模板: a copy of ITEM (a document or a folder) in its top-level folder's
+模板 folder (made if missing; Templates in English), for 新建 › 从模板新建."),
     (&["mkdir"], "quiet mkdir NAME [--in FOLDER]"),
     (&["insert", "add"], "quiet insert DOC [--after|--before|--into|--end-of REF | --start | --end] --md TEXT|-
 

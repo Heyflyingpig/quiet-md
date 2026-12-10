@@ -2368,4 +2368,12 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("没有能打开 {}: 链接的应用", "Không có ứng dụng nào mở được liên kết {}"),
     ("本地文件…", "Tệp cục bộ…"),
     ("选择文件或文件夹", "Chọn tệp hoặc thư mục"),
+    ("模板", "Mẫu"),
+    ("从模板新建", "Từ mẫu"),
+    ("打开模板文件夹", "Mở thư mục mẫu"),
+    ("把文档存为模板，或放进这个文件夹，就能从这里新建。", "Lưu một trang làm mẫu, hoặc đặt nó vào thư mục này, để tạo trang từ đây."),
+    ("从模板新建失败：{}", "Không tạo được từ mẫu: {}"),
+    ("存为模板", "Lưu làm mẫu"),
+    ("已存为模板，在「新建 › 从模板新建」里使用", "Đã lưu làm mẫu: dùng trong Mới › Từ mẫu"),
+    ("存为模板失败：{}", "Không lưu được làm mẫu: {}"),
 ];
