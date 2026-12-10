@@ -334,6 +334,10 @@ pub struct Settings {
     pub window_origin: Option<[f32; 2]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window_display: Option<String>,
+    /// The main window was maximized when it closed (Windows, Linux): it opens
+    /// so again, `window_size` / `window_origin` being where it restores to.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub window_maximized: bool,
     /// 阅读位置: the list offset each document was left at, so switching back
     /// returns to the same place. Kept out of `index.json`: it is window
     /// state, not document metadata.
@@ -796,6 +800,8 @@ struct Local {
     window_origin: Option<[f32; 2]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     window_display: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    window_maximized: bool,
 }
 
 /// The default library's folder, in the user's Documents (`Store::default_in`).
@@ -4870,6 +4876,7 @@ impl Store {
         let local = self.read_local();
         s.window_origin = local.window_origin;
         s.window_display = local.window_display;
+        s.window_maximized = local.window_maximized;
         s.window_size = local.window_size;
         s.quick_note_size = local.quick_note_size;
         s.document_window_size = local.document_window_size;
@@ -4889,6 +4896,7 @@ impl Store {
         let mut local = self.read_local();
         local.window_origin = s.window_origin;
         local.window_display.clone_from(&s.window_display);
+        local.window_maximized = s.window_maximized;
         (local.window_size, local.quick_note_size, local.document_window_size) = (s.window_size, s.quick_note_size, s.document_window_size);
         self.save_local(&local)?;
         if self.v5 {
@@ -4906,7 +4914,7 @@ impl Store {
             if was.local_history != s.local_history || was.history_limit != s.history_limit { crate::objects::enable(&self.top_dir, self.objects_setup()); }
             return Ok(())
         }
-        let shared = Settings { window_origin: None, window_display: None, window_size: None, quick_note_size: None, document_window_size: None, ..s.clone() };
+        let shared = Settings { window_origin: None, window_display: None, window_maximized: false, window_size: None, quick_note_size: None, document_window_size: None, ..s.clone() };
         crate::vfs::create_dir_all(self.internal())?;
         write_atomic(&self.internal().join("settings.json"), &serde_json::to_vec_pretty(&shared)?)
     }

@@ -184,11 +184,12 @@ pub(crate) fn main_window_options(scripted: bool, at: Option<Bounds<Pixels>>, cx
     // Scripted dev runs must not steal keyboard focus from whatever the
     // user is typing into.
     let (display_id, mut bounds) = match at { Some(at) => (None, at), None => quick_note::main_window_bounds(cx) };
+    let maximized = at.is_none() && quick_note::main_window_maximized(cx);
     // A half-point origin (an odd leftover height) makes AppKit grow the
     // window by a point when it aligns the frame to pixels.
     bounds.origin = bounds.origin.map(|v| v.round());
     WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_bounds: Some(if maximized { WindowBounds::Maximized(bounds) } else { WindowBounds::Windowed(bounds) }),
         // The frame is measured from that display's own top-left corner, so the
         // window has to be opened on it: anywhere else that number means
         // somewhere on another screen (#253).

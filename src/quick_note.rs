@@ -229,16 +229,23 @@ pub fn register(cx: &mut App) -> bool {
 
 /// Window sizes seen this session (quick note and main), saved on quit.
 #[derive(Clone, Debug, Default, PartialEq)]
-struct Sizes { quick: Option<[f32; 2]>, document: Option<[f32; 2]>, main: Option<[f32; 2]>, main_pos: Option<([f32; 2], Option<String>)> }
+struct Sizes { quick: Option<[f32; 2]>, document: Option<[f32; 2]>, main: Option<[f32; 2]>, main_pos: Option<([f32; 2], Option<String>)>, main_maximized: Option<bool> }
 impl Global for Sizes {}
 pub fn remember(window: &Window, frame: Frame, cx: &mut App) {
-    if let WindowBounds::Windowed(bounds) = window.window_bounds() {
-        // The display's UUID: a `DisplayId` is only meaningful inside one
-        // run, so it cannot be the thing we write down.
-        let display = if frame == Frame::Main { window.display(cx).and_then(|d| d.uuid().ok()).map(|u| u.to_string()) } else { None };
-        let sizes = cx.try_global::<Sizes>().cloned().unwrap_or_default();
-        cx.set_global(remembered(sizes, frame, bounds, display));
-    }
+    // Windows and Linux reopen a window that was maximized maximized, the frame it restores to
+    // written down as a windowed one's (a full screen one is left as it was before).
+    let (bounds, maximized) = match window.window_bounds() {
+        WindowBounds::Windowed(b) => (b, false),
+        WindowBounds::Maximized(b) if cfg!(not(target_os = "macos")) => (b, true),
+        _ => return,
+    };
+    // The display's UUID: a `DisplayId` is only meaningful inside one
+    // run, so it cannot be the thing we write down.
+    let display = if frame == Frame::Main { window.display(cx).and_then(|d| d.uuid().ok()).map(|u| u.to_string()) } else { None };
+    let sizes = cx.try_global::<Sizes>().cloned().unwrap_or_default();
+    let mut sizes = remembered(sizes, frame, bounds, display);
+    if frame == Frame::Main { sizes.main_maximized = Some(maximized) }
+    cx.set_global(sizes);
 }
 /// `sizes` with a window's new frame written down as its `frame` says.
 fn remembered(mut sizes: Sizes, frame: Frame, bounds: gpui::Bounds<Pixels>, display: Option<String>) -> Sizes {
@@ -259,6 +266,7 @@ pub fn persist(cx: &mut App) {
     if sizes.document.is_some() { settings.document_window_size = sizes.document }
     if sizes.main.is_some() { settings.window_size = sizes.main }
     if let Some((o, d)) = sizes.main_pos { settings.window_origin = Some(o); settings.window_display = d; }
+    if let Some(m) = sizes.main_maximized { settings.window_maximized = m }
     if let Err(e) = store.save_settings(&settings) { eprintln!("无法保存窗口尺寸：{e}"); }
 }
 
@@ -287,6 +295,11 @@ pub fn main_window_bounds(cx: &App) -> (Option<DisplayId>, gpui::Bounds<Pixels>)
     bounds.origin.x = clamp(bounds.origin.x, usable.origin.x, usable.right() - bounds.size.width);
     bounds.origin.y = clamp(bounds.origin.y, usable.origin.y, usable.bottom() - bounds.size.height);
     (Some(display.id()), bounds)
+}
+
+/// Whether the main window closed maximized (Windows, Linux), so it opens so again.
+pub fn main_window_maximized(cx: &App) -> bool {
+    cfg!(not(target_os = "macos")) && cx.try_global::<crate::shared_store::SharedStore>().is_some_and(|s| s.settings().window_maximized)
 }
 
 /// The main window's size: last used, or 1280 × 800 (also before there is a library, or when
@@ -381,7 +394,7 @@ mod tests {
     #[test]
     fn only_its_own_kind_of_window_writes_a_size_down() {
         let at = |x: f32, w: f32| gpui::Bounds { origin: point(px(x), px(40.)), size: size(px(w), px(700.)) };
-        let start = Sizes { quick: Some([640., 800.]), document: None, main: Some(MAIN), main_pos: Some(([10., 20.], Some("d".into()))) };
+        let start = Sizes { quick: Some([640., 800.]), document: None, main: Some(MAIN), main_pos: Some(([10., 20.], Some("d".into()))), main_maximized: None };
         // a document's window resized or moved: its own size, neither the quick note's nor the main window's frame (#572)
         assert_eq!(remembered(start.clone(), Frame::Document, at(300., 900.), None), Sizes { document: Some([900., 700.]), ..start.clone() });
         let quick = remembered(start.clone(), Frame::Quick, at(300., 900.), None);
@@ -392,7 +405,7 @@ mod tests {
 
     #[test]
     fn a_size_no_window_can_have_is_neither_kept_nor_used() {
-        let start = Sizes { quick: Some([640., 800.]), document: None, main: Some(MAIN), main_pos: Some(([10., 20.], None)) };
+        let start = Sizes { quick: Some([640., 800.]), document: None, main: Some(MAIN), main_pos: Some(([10., 20.], None)), main_maximized: None };
         // a frame from a window not placed yet, or minimized, leaves the last good one
         for w in [0., 1., 160., f32::NAN, f32::INFINITY] {
             let b = gpui::Bounds { origin: point(px(-32000.), px(-32000.)), size: size(px(w), px(w)) };
