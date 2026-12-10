@@ -603,7 +603,6 @@ impl Home {
     /// After a change to the device list (paired, removed, rotated): what to remember.
     pub fn note_trusted(&self, u: &Unlocked) { self.set_trusted(&u.trusted()) }
 
-    /// What a sync of encrypted `library` needs: its keys, read again once if this device's are behind (rotated since).
     /// The encrypted libraries' names opened (the service keeps them sealed, `meta`), each found in
     /// `known` first (library id → the sealed name and what it opened to) and put there; one this
     /// device has no keys for keeps an empty name: shown locked, never downloaded under a made-up one.
@@ -621,6 +620,7 @@ impl Home {
         }
     }
 
+    /// What a sync of encrypted `library` needs: its keys, read again once if this device's are behind (rotated since).
     pub fn vault(&self, api: &Api, library: &str) -> Result<Arc<super::e2ee::vault::Vault>> {
         let u = self.unlocked(api)?.ok_or_else(|| Error::Locked(LOCKED.into()))?;
         let mut u = u.lock().unwrap();
