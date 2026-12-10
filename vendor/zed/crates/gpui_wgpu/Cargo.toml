@@ -29,23 +29,7 @@ cosmic-text = "0.19.0"
 unicode-script = "0.5"
 etagere = "0.2"
 itertools = "0.14.0"
-image = { version = "0.25.1", default-features = false, features = [
-    "bmp",
-    "dds",
-    "exr",
-    "ff",
-    "gif",
-    "hdr",
-    "ico",
-    "jpeg",
-    "png",
-    "pnm",
-    "qoi",
-    "rayon",
-    "tga",
-    "tiff",
-    "webp",
-], optional = true }
+image = { version = "0.25.1", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "pnm", "rayon", "tiff", "webp"], optional = true }
 log = { version = "0.4", default-features = false, features = ["std"] }
 parking_lot = "0.12.1"
 profiling = "1"

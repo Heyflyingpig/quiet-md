@@ -19,7 +19,7 @@
   "env": {
     "dev": {
       "name": "quiet-api-dev",
-      "vars": { "ENVIRONMENT": "dev", "EMAIL_FROM": "no-reply@quiet.md", "DEV_AUTH": "1", "SIGNUP": "open", "APPLE_CLIENT_IDS": "com.s1dashu.quietmd,com.s1dashu.quietmd.web", "GOOGLE_DESKTOP_CLIENT_ID": "314653000605-sa5f21o0eo34oc9js7s5qv3qeotsgqf3.apps.googleusercontent.com", "GOOGLE_CLIENT_IDS": "314653000605-98hl6bdas5pa6t4ad6molvkcujpq9set.apps.googleusercontent.com,314653000605-sa5f21o0eo34oc9js7s5qv3qeotsgqf3.apps.googleusercontent.com,314653000605-4ijodbfel0tjmga3ah1j404aakcdbnff.apps.googleusercontent.com", "PUBLIC_API": "http://localhost:8787", "PUBLIC_WEB": "http://localhost:8788" },
+      "vars": { "ENVIRONMENT": "dev", "E2EE": "opt-in", "EMAIL_FROM": "no-reply@quiet.md", "DEV_AUTH": "1", "SIGNUP": "open", "APPLE_CLIENT_IDS": "com.s1dashu.quietmd,com.s1dashu.quietmd.web", "GOOGLE_DESKTOP_CLIENT_ID": "314653000605-sa5f21o0eo34oc9js7s5qv3qeotsgqf3.apps.googleusercontent.com", "GOOGLE_CLIENT_IDS": "314653000605-98hl6bdas5pa6t4ad6molvkcujpq9set.apps.googleusercontent.com,314653000605-sa5f21o0eo34oc9js7s5qv3qeotsgqf3.apps.googleusercontent.com,314653000605-4ijodbfel0tjmga3ah1j404aakcdbnff.apps.googleusercontent.com", "PUBLIC_API": "http://localhost:8787", "PUBLIC_WEB": "http://localhost:8788" },
       "triggers": { "crons": ["23 * * * *"] },
       "d1_databases": [{ "binding": "DB", "database_name": "quiet-accounts", "database_id": "00000000-0000-0000-0000-000000000000", "migrations_dir": "../migrations" }],
       "r2_buckets": [{ "binding": "OBJECTS", "bucket_name": "quiet-objects-dev" }],
@@ -29,7 +29,7 @@
     "staging": {
       "name": "quiet-api-staging",
       "routes": [{ "pattern": "staging.api.quiet.md", "custom_domain": true }],
-      "vars": { "ENVIRONMENT": "staging", "EMAIL_FROM": "no-reply@quiet.md", "APPLE_CLIENT_IDS": "com.s1dashu.quietmd,com.s1dashu.quietmd.web", "GOOGLE_DESKTOP_CLIENT_ID": "314653000605-sa5f21o0eo34oc9js7s5qv3qeotsgqf3.apps.googleusercontent.com", "GOOGLE_CLIENT_IDS": "314653000605-98hl6bdas5pa6t4ad6molvkcujpq9set.apps.googleusercontent.com,314653000605-sa5f21o0eo34oc9js7s5qv3qeotsgqf3.apps.googleusercontent.com,314653000605-4ijodbfel0tjmga3ah1j404aakcdbnff.apps.googleusercontent.com", "PUBLIC_API": "https://staging.api.quiet.md", "PUBLIC_WEB": "https://staging.app.quiet.md" },
+      "vars": { "ENVIRONMENT": "staging", "E2EE": "opt-in", "EMAIL_FROM": "no-reply@quiet.md", "APPLE_CLIENT_IDS": "com.s1dashu.quietmd,com.s1dashu.quietmd.web", "GOOGLE_DESKTOP_CLIENT_ID": "314653000605-sa5f21o0eo34oc9js7s5qv3qeotsgqf3.apps.googleusercontent.com", "GOOGLE_CLIENT_IDS": "314653000605-98hl6bdas5pa6t4ad6molvkcujpq9set.apps.googleusercontent.com,314653000605-sa5f21o0eo34oc9js7s5qv3qeotsgqf3.apps.googleusercontent.com,314653000605-4ijodbfel0tjmga3ah1j404aakcdbnff.apps.googleusercontent.com", "PUBLIC_API": "https://staging.api.quiet.md", "PUBLIC_WEB": "https://staging.app.quiet.md" },
       // No Cron in staging: Workers Free allows five per account and prod's purge needs one, so staging
       // doesn't run due work (purges, exports, retention) on its own. On Workers Paid give it back "23 * * * *".
       "triggers": { "crons": [] },

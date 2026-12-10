@@ -25,7 +25,6 @@ use super::{Cloud, Keep};
 use fdl_core::remote::cloud::api::{self, DeletedLibrary, Export, FileVersion, Library, Session, Usage, User};
 use fdl_core::remote::cloud::conflict::{self, Conflict, Pick};
 use fdl_core::remote::cloud::status::*;
-use fdl_core::remote::engine::{Dir, Folder};
 use fdl_core::vfs::{self, PathExt};
 use futures::channel::{mpsc, oneshot};
 use gpui::{App, BorrowAppContext as _, Task};
@@ -44,6 +43,8 @@ pub struct Opened { pub id: String, pub name: String, pub path: PathBuf }
 #[derive(Default)]
 struct Page {
     user: Option<User>,
+    /// 云端空间, once asked for (docs/design/cloud-space.md).
+    space: Option<SpaceView>,
     usage: Option<Usage>,
     libraries: Vec<Library>,
     opened: Vec<Opened>,
@@ -66,6 +67,8 @@ struct Page {
     loading: bool,
     /// A first download under way (`fetching` seen); `loading`: shown with the layer.
     waiting_fetch: bool,
+    /// This browser and the account's encrypted folders (the worker's `Unlock`; None: not known yet).
+    unlock: Option<Unlock>,
     /// The session ended with files here that hadn't reached the cloud: the page asks what to do with them.
     stale: Option<Vec<String>>,
     /// Settings › Sync's account pieces, asked of the service by the page itself (`refresh_account`):
@@ -339,6 +342,8 @@ fn handle(msg: &JsValue) {
             let mut p = p.borrow_mut();
             if let (Some(id), Some(s)) = (get(msg, "id").as_string(), json::<SyncState>(&get(msg, "state"))) { p.states.insert(id, s); p.status_changed = true; }
         }),
+        // Let in to the account's encrypted folders, or waiting for 允许 (off, or not known: None).
+        "e2ee" => PAGE.with(|p| { let mut p = p.borrow_mut(); let u = json::<Unlock>(&get(msg, "unlock")); if p.unlock != u { p.unlock = u; p.status_changed = true; } }),
         "fetched" => PAGE.with(|p| { let mut p = p.borrow_mut(); if let Some(id) = get(msg, "id").as_string() { p.fetching.remove(&id); } p.status_changed = true; }),
         "res" => {
             let id = get(msg, "id").as_f64().unwrap_or(-1.0) as u64;
@@ -604,6 +609,7 @@ fn notice_closed(cx: &mut App) {
 fn rebuild(cx: &mut App) {
     let tops = cx.global::<crate::shared_store::SharedStore>().shown_tops();
     let data = fdl_core::store::local_data_dir();
+    let mut pending = std::collections::BTreeMap::new();
     let status = PAGE.with(|p| {
         let p = p.borrow();
         // A server of one's own has no account to show (its one user is `Quiet`): the server, by its address.
@@ -612,17 +618,23 @@ fn rebuild(cx: &mut App) {
             None => u.clone(),
         });
         let account = match &user { Some(u) => AccountState::SignedIn { email: u.email.clone(), name: u.name.clone(), picture: u.picture.clone() }, None => AccountState::SignedOut };
-        let folders = tops.iter().map(|(key, name, _, _)| {
+        let folders = tops.iter().map(|(key, name, root, _)| {
             let open = p.opened.iter().any(|o| &o.id == key);
+            let list = if open { conflict::pending(&data, key, root) } else { vec![] };
+            let n = list.len();
+            if n > 0 { pending.insert(key.clone(), list); }
             let state = if open { p.states.get(key).cloned().unwrap_or(SyncState::Syncing { phase: Phase::Checking, done: 0, total: 0, bytes: None }) } else { SyncState::Off };
-            FolderSync { key: key.clone(), name: name.clone(), library: open.then(|| key.clone()), state, conflicts: if open { conflict::count(&data, key) } else { 0 } }
+            FolderSync { key: key.clone(), name: name.clone(), library: open.then(|| key.clone()), state, conflicts: n }
         }).collect();
-        let elsewhere = p.libraries.iter().filter(|l| !p.opened.iter().any(|o| o.id == l.id)).cloned().collect();
+        // An encrypted folder this browser can't open yet has no name to show: the unlock card says why.
+        let elsewhere = p.libraries.iter().filter(|l| !p.opened.iter().any(|o| o.id == l.id) && !(l.encrypted() && l.name.is_empty())).cloned().collect();
         save_shell(tops.iter().map(|(_, name, _, _)| name.clone()).collect(), user.as_ref());
         let signed_in = p.user.is_some();
         CloudStatus { account, usage: p.usage, folders, elsewhere, devices: if signed_in { p.devices.clone() } else { vec![] }, sign_ins: if signed_in && p.server.is_none() { p.sign_ins.clone() } else { vec![] },
-            deleted: if signed_in { p.deleted.clone() } else { vec![] }, export: if signed_in { p.export.clone() } else { None }, server: p.server.clone(), setup: p.setup.clone(), ..Default::default() }
+            deleted: if signed_in { p.deleted.clone() } else { vec![] }, export: if signed_in { p.export.clone() } else { None }, space: if signed_in { p.space.clone() } else { None }, pending: std::mem::take(&mut pending), e2ee: if signed_in { e2ee_status(p.unlock.as_ref(), &p.libraries) } else { E2ee::default() }, server: p.server.clone(), setup: p.setup.clone(), ..Default::default() }
     });
+    let files = status.pending.iter().flat_map(|(k, l)| { let root = tops.iter().find(|t| &t.0 == k).map(|t| t.2.clone()); l.iter().filter_map(move |p| root.as_ref().map(|r| r.join(&p.path))) }).collect();
+    cx.update_global::<Cloud, _>(|c, _| c.conflicted = files);
     if cx.global::<Cloud>().status != status { cx.update_global::<Cloud, _>(|c, _| c.status = status); }
 }
 
@@ -662,8 +674,21 @@ pub fn sign_out(everywhere: bool, _: &mut App) {
 async fn forget_here() {
     if SIGNING_OUT.with(|s| s.replace(true)) { return }
     BRIDGE.with(|b| if let Some(b) = b.borrow_mut().take() { b.worker.terminate() });
-    futures::join!(clear_copies(), end_session());
+    futures::join!(clear_copies(), clear_keys(), end_session());
     go("/");
+}
+
+/// This browser's end-to-end keys (IndexedDB `quiet-keys`, web/sync-worker.js) go with its copies. A
+/// stopped worker may still hold the database open a moment: deleting waits for it to let go.
+async fn clear_keys() {
+    let Some(idb) = web_sys::window().and_then(|w| Reflect::get(&w, &"indexedDB".into()).ok()).filter(|v| !v.is_undefined()) else { return };
+    let Ok(req) = js_call(&idb, "deleteDatabase", &["quiet-keys".into()]) else { return };
+    let (tx, rx) = oneshot::channel::<()>();
+    let tx = std::rc::Rc::new(RefCell::new(Some(tx)));
+    let done = { let tx = tx.clone(); Closure::<dyn FnMut()>::new(move || { if let Some(t) = tx.borrow_mut().take() { let _ = t.send(()); } }) };
+    for ev in ["onsuccess", "onerror"] { let _ = Reflect::set(&req, &ev.into(), done.as_ref()); }
+    let _ = futures::future::select(rx, Box::pin(sleep(5000))).await;
+    drop(done);
 }
 
 /// This browser's copies (OPFS `quiet/`) go, all but its device id (`fdl_core::store::device`): signed
@@ -810,10 +835,86 @@ fn account_tick() {
 }
 
 /// Brings back a folder removed from the cloud in the last 30 days; the worker lists it again.
-/// 管理空间 is the desktop's (Settings › Sync); the web client shows the space, not its parts.
-pub fn load_space(_: &mut App) {}
-pub fn clear_history(_: &str, _: &mut App) {}
-pub fn purge_library(_: &str, _: &mut App) {}
+/// 云端空间 as the desktop has it (docs/design/cloud-space.md): asked from the page; this browser has no files
+/// of its own to look in, so no pictures, 用在 or unused assets.
+pub fn load_space(_: &mut App) {
+    PAGE.with(|p| { let mut p = p.borrow_mut(); if p.space.is_none() { p.space = Some(SpaceView::default()); p.status_changed = true; } });
+    wasm_bindgen_futures::spawn_local(async { if let Some(s) = call("GET", "/v1/me/space", None).await.ok().and_then(|v| serde_json::from_value::<api::Space>(v).ok()) { took_space(s) } });
+}
+/// The space as the service says, the open list kept (and asked again: what it lists may have gone).
+fn took_space(s: api::Space) {
+    let again = PAGE.with(|p| {
+        let mut p = p.borrow_mut();
+        p.usage = Some(s.usage);
+        let was = p.space.take().unwrap_or_default();
+        let open = was.open.filter(|o| s.libraries.iter().any(|l| l.id == o.library));
+        let again = open.as_ref().filter(|o| !o.unsupported && s.libraries.iter().any(|l| l.id == o.library && l.types.known)).map(|o| (o.library.clone(), o.list, o.kind, o.sort, o.all));
+        p.space = Some(SpaceView { space: Some(s), busy: None, open, unused: Default::default() });
+        p.status_changed = true;
+        again
+    });
+    if let Some((lib, list, kind, sort, all)) = again { list_space(lib, list, kind, sort, all) }
+}
+/// Something let go of: the space now, and again as the collection frees it.
+fn space_act(library: &str, method: &'static str, path: String, body: Option<serde_json::Value>) {
+    PAGE.with(|p| { let mut p = p.borrow_mut(); p.space.get_or_insert_default().busy = Some(library.to_string()); p.status_changed = true; });
+    wasm_bindgen_futures::spawn_local(async move {
+        match call(method, &path, body).await {
+            Ok(v) => if let Ok(s) = serde_json::from_value::<api::Space>(v) { took_space(s) } else if let Some(s) = call("GET", "/v1/me/space", None).await.ok().and_then(|v| serde_json::from_value::<api::Space>(v).ok()) { took_space(s) },
+            Err(e) => { warn(&e); if let Some(s) = call("GET", "/v1/me/space", None).await.ok().and_then(|v| serde_json::from_value::<api::Space>(v).ok()) { took_space(s) } }
+        }
+        for wait in [4_000, 15_000, 45_000] {
+            sleep(wait).await;
+            if let Some(s) = call("GET", "/v1/me/space", None).await.ok().and_then(|v| serde_json::from_value::<api::Space>(v).ok()) { took_space(s) }
+        }
+    });
+}
+fn warn(e: &str) { crate::logging::write(&format!("cloud: {e}")) }
+pub fn clear_history(library: &str, _: &mut App) { space_act(library, "POST", format!("/v1/libraries/{library}/history/clear"), None) }
+pub fn clear_space(library: &str, what: api::ClearHistory, _: &mut App) {
+    let body = (!what.all()).then(|| serde_json::to_value(&what).unwrap_or_default());
+    space_act(library, "POST", format!("/v1/libraries/{library}/history/clear"), body)
+}
+pub fn purge_library(library: &str, _: &mut App) {
+    PAGE.with(|p| p.borrow_mut().deleted.retain(|d| d.library.id != library));
+    space_act(library, "POST", format!("/v1/libraries/{library}/purge"), None)
+}
+pub fn remove_library(library: &str, _: &mut App) {
+    PAGE.with(|p| p.borrow_mut().libraries.retain(|l| l.id != library));
+    space_act(library, "DELETE", format!("/v1/libraries/{library}"), None);
+    refresh_account();
+}
+pub fn space_list(library: &str, list: api::SpaceList, kind: Option<api::SpaceType>, sort: api::SpaceSort, all: bool, _: &mut App) { list_space(library.to_string(), list, kind, sort, all) }
+fn list_space(library: String, list: api::SpaceList, kind: Option<api::SpaceType>, sort: api::SpaceSort, all: bool) {
+    let offset = PAGE.with(|p| {
+        let mut p = p.borrow_mut();
+        let v = p.space.get_or_insert_default();
+        let same = v.open.as_ref().is_some_and(|o| o.library == library && o.list == list && o.kind == kind && o.sort == sort);
+        let offset = if same && all && v.open.as_ref().is_some_and(|o| o.all) { v.open.as_ref().map_or(0, |o| o.items.len() as u64) } else { 0 };
+        let keep = if same && offset > 0 { v.open.take() } else { None };
+        v.open = Some(SpaceOpen { library: library.clone(), list, kind, sort, all, loading: true, ..keep.unwrap_or_default() });
+        p.status_changed = true;
+        offset
+    });
+    let limit = if all { 50 } else { 8 };
+    let path = format!("/v1/libraries/{library}/space/files?view={}&type={}&sort={}&offset={offset}&limit={limit}", list.key(), kind.map_or("all", |k| k.key()), sort.key());
+    wasm_bindgen_futures::spawn_local(async move {
+        let got = call("GET", &path, None).await.and_then(|v| serde_json::from_value::<api::SpaceFiles>(v).map_err(|e| e.to_string()));
+        PAGE.with(|p| {
+            let mut p = p.borrow_mut();
+            let Some(o) = p.space.as_mut().and_then(|v| v.open.as_mut()).filter(|o| o.library == library && o.list == list && o.kind == kind && o.sort == sort) else { return };
+            o.loading = false;
+            match got {
+                Ok(page) => { if offset == 0 { o.items.clear() } o.items.extend(page.items); o.total = page.total; }
+                Err(e) => { if e.starts_with("no route") { o.unsupported = true } warn(&e) }
+            }
+            p.status_changed = true;
+        });
+    });
+}
+pub fn close_space_list(_: &mut App) { PAGE.with(|p| { let mut p = p.borrow_mut(); if let Some(v) = p.space.as_mut() { v.open = None } p.status_changed = true; }) }
+pub fn note_unused(_: &str, _: &str, _: Vec<(String, u64)>, _: &mut App) {}
+pub fn restore_file(_: &str, _: &str, _: &mut App) -> Task<anyhow::Result<()>> { Task::ready(Err(anyhow::anyhow!("restoring a file needs the folder on this device"))) }
 
 pub fn restore(library: &str, _: &mut App) {
     PAGE.with(|p| { let mut p = p.borrow_mut(); p.deleted.retain(|d| d.library.id != library); p.status_changed = true; });
@@ -897,6 +998,8 @@ fn sign_out_now() {
 }
 
 /// Off: the library closes in this browser (it stays in the cloud and on other computers).
+/// The web has no folders of its own to send up again.
+pub fn separate(_: &str, _: &mut App) {}
 pub fn set_folder(key: &str, on: bool, _join: Option<String>, _: &mut App) { if !on { post("close", |o| set(o, "id", &key.into())) } }
 pub fn sync_now(key: Option<&str>, _: &mut App) { post("now", |o| set(o, "id", &key.map(JsValue::from).unwrap_or(JsValue::NULL))) }
 pub fn pause(_: &str, _: bool, _: &mut App) {}
@@ -989,6 +1092,9 @@ fn follow_renames(cx: &mut App) {
         for h in cx.windows().into_iter().filter_map(|w| w.downcast::<crate::app::Workspace>()) { let _ = h.update(cx, |w, _, cx| w.top_renamed(&key, cx)); }
     }
 }
+/// The web client's worker pushes on its own clock.
+pub fn saved(_: &Path, _: &mut App) {}
+pub fn watched(_: &Path, _: &mut App) -> bool { false }
 pub fn focused(_: &mut App) { post("focus", |_| {}); refresh_account() }
 
 pub fn conflicts(key: &str, path: &str) -> Vec<(PathBuf, Conflict)> { conflict::load(&fdl_core::store::local_data_dir(), key, path) }
@@ -998,13 +1104,10 @@ pub fn resolve(record: &Path, keep: Keep, cx: &mut App) -> anyhow::Result<()> {
     let key = record.parent().and_then(|p| p.parent()).and_then(|p| p.parent()).and_then(|p| p.file_name()).and_then(|n| n.to_str()).map(str::to_string)
         .ok_or_else(|| anyhow::anyhow!("not a conflict record: {}", record.display()))?;
     let root = cx.global::<crate::shared_store::SharedStore>().top_path(&key).ok_or_else(|| anyhow::anyhow!("folder {key} isn't open"))?;
-    let c: Conflict = serde_json::from_slice(&vfs::read(record)?)?;
     let pick = match keep { Keep::Mine => Pick::Mine, Keep::Theirs => Pick::Theirs, Keep::Both => Pick::Both };
     flush_windows(cx);
-    let folder = Dir(root);
-    let current = folder.read(&c.path).unwrap_or_default();
-    if let Some(bytes) = conflict::apply(&current, &c, pick) { folder.write(&c.path, &bytes)?; }
-    conflict::resolve(record)?;
+    // the file gone (deleted or moved away), Theirs and Both bring theirs back
+    conflict::settle(&root, record, pick)?;
     send_edits();
     sync_now(Some(&key), cx);
     PAGE.with(|p| p.borrow_mut().status_changed = true);
@@ -1064,7 +1167,7 @@ pub fn version_at(key: &str, commit: &str, path: &str, cx: &mut App) -> Task<any
 
 fn set_setup(s: Option<Setup>) { PAGE.with(|p| { let mut p = p.borrow_mut(); p.setup = s; p.status_changed = true; }) }
 
-fn failed(message: impl Into<String>) { set_setup(Some(Setup::Failed { message: message.into() })) }
+fn own_failed(message: impl Into<String>) { set_setup(Some(Setup::Failed { message: message.into() })) }
 
 /// 自己的服务器 picked: its link is asked for.
 pub fn use_own(_cx: &mut App) { if !own() { set_setup(Some(Setup::Choose)) } }
@@ -1077,10 +1180,10 @@ pub fn use_server(_base: Option<&str>, _cx: &mut App) { set_setup(None) }
 pub fn connect(text: &str, _cx: &mut App) {
     use fdl_core::remote::cloud::local::Connection;
     let Some(c) = Connection::parse(text) else {
-        return failed(crate::settings::tr("这不是连接链接。请粘贴完整的链接（https://…/pair#…），或者地址和密钥。", "That isn’t a connection link. Paste the whole link (https://…/pair#…), or the address and the key."));
+        return own_failed(crate::settings::tr("这不是连接链接。请粘贴完整的链接（https://…/pair#…），或者地址和密钥。", "That isn’t a connection link. Paste the whole link (https://…/pair#…), or the address and the key."));
     };
     if PAGE.with(|p| p.borrow().user.is_some()) {
-        return failed(crate::settings::tr("先退出 Quiet 账号，再连接自己的服务器。", "Sign out of your Quiet account first, then connect to your own server."));
+        return own_failed(crate::settings::tr("先退出 Quiet 账号，再连接自己的服务器。", "Sign out of your Quiet account first, then connect to your own server."));
     }
     set_setup(Some(Setup::Connecting));
     let host = super::ui::own::host(&c.base);
@@ -1088,8 +1191,8 @@ pub fn connect(text: &str, _cx: &mut App) {
     wasm_bindgen_futures::spawn_local(async move {
         match rx.await {
             Ok(Ok(_)) => { send_edits(); go("/?settings=sync") }
-            Ok(Err(e)) => failed(connect_error(&e, &host)),
-            Err(_) => failed("the sync worker stopped"),
+            Ok(Err(e)) => own_failed(connect_error(&e, &host)),
+            Err(_) => own_failed("the sync worker stopped"),
         }
     });
 }
@@ -1140,3 +1243,31 @@ pub fn dismiss_setup(_cx: &mut App) { set_setup(None) }
 
 /// Deploying is the app's (Cloudflare's API takes no calls from a web page).
 pub fn await_token(_cx: &mut App) {}
+/// What the worker says of this browser and the account's keys (`quiet_web_sync::core::Unlock`).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+enum Unlock { Off, NeedsApp, Ready, Asking { pairing: String, digits: Option<String> } }
+
+/// 设置 › 同步's end-to-end encryption, from the worker's word (cloud-e2ee.md §9.3): let in, waiting for
+/// 允许 on a device with the keys (its request, for a phone to scan; the digits once it answered),
+/// or waiting for the account's first device. The browser answers the digits by itself: they're
+/// compared, and 允许 tapped, on the device with the keys.
+fn e2ee_status(u: Option<&Unlock>, libraries: &[Library]) -> E2ee {
+    use fdl_core::remote::cloud::status::Pairing;
+    let encrypted = libraries.iter().filter(|l| l.encrypted()).map(|l| l.id.clone()).collect();
+    match u {
+        None | Some(Unlock::Off) => E2ee::default(),
+        Some(Unlock::Ready) => E2ee { on: true, encrypted, ..Default::default() },
+        Some(Unlock::NeedsApp) => E2ee { on: true, waiting: true, needs_app: true, encrypted, ..Default::default() },
+        Some(Unlock::Asking { pairing, digits }) => E2ee { on: true, waiting: true, encrypted, request: Some(pairing.clone()), pairing: Some(Pairing::Asking { digits: digits.clone() }), ..Default::default() },
+    }
+}
+
+/// The browser asks by itself, and asks again when a request ends: nothing for the page to do but
+/// look again now (再试一次).
+pub fn e2ee(act: super::E2eeAct, _cx: &mut App) {
+    if matches!(act, super::E2eeAct::Retry) { post("keys", |_| {}); }
+}
+pub fn new_recovery_words(_chinese: bool, _cx: &mut App) -> Task<Result<String, String>> { Task::ready(Err(String::new())) }
+pub fn failed(_m: String, _cx: &mut App) {}
+pub fn set_recovery_password(_password: Option<String>, _cx: &mut App) -> Task<Result<(), String>> { Task::ready(Err(String::new())) }

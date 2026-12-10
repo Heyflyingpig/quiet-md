@@ -3,7 +3,7 @@
 // changed between two commits with the small new contents inline.
 import { SELF } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
-import { P, decodeFramed, encodeFramed, type Changes, type Head, type Push, type SignedIn } from "../shared/api";
+import { P, decodeFramed, encodeFramed, type Changes, type Fed, type Head, type Push, type SignedIn } from "../shared/api";
 import { encodeChunks, encodeCommit, encodeTree, objectSha, type Item, type Kind } from "../shared/objects";
 import { E, accountStub, call, commit, enc, eventually, inDO, move, newLibrary, put, signIn, userOf } from "./helpers";
 
@@ -145,6 +145,65 @@ describe("push in one request", () => {
     expect(p.got[1]).toEqual({ type: "head", commit: c1.sha, seq: 1 });
     expect(m.got.length).toBe(1);
     m.ws.close(); p.ws.close();
+  });
+
+  it("sends the changes and small contents with the head to a device that takes them", async () => {
+    const mac = await device("push-fed@example.com", "mac"), pc = await device("push-fed@example.com", "pc"), web = await device("push-fed@example.com", "web");
+    const lib = await newLibrary(mac);
+    const open = async (t: string, caps: string) => {
+      const r = await SELF.fetch(`https://api.test/v1/libraries/${lib}/live${caps}`, { headers: { Upgrade: "websocket", Authorization: `Bearer ${t}`, [P.headers.protocol]: "1" } });
+      const ws = r.webSocket!;
+      const got: (string | ArrayBuffer)[] = [];
+      ws.addEventListener("message", (e) => { got.push(e.data as string | ArrayBuffer); });
+      ws.accept();
+      return { ws, got };
+    };
+    const [p, w] = [await open(pc, "?caps=changes"), await open(web, "")];
+    await eventually(async () => p.got.length + w.got.length, (n) => n === 2);
+    const c1 = await made({ "a.md": "one", "b.md": "two" }, null);
+    expect((await push(mac, lib, { expect: null, commit: c1.sha }, c1.objs)).status).toBe(200);
+    await eventually(async () => p.got.length + w.got.length, (n) => n === 4);
+    expect(JSON.parse(w.got[1] as string)).toEqual({ type: "head", commit: c1.sha, seq: 1 });
+    const bin = p.got[1];
+    expect(typeof bin).not.toBe("string");
+    const [f, objs] = decodeFramed<Fed>(new Uint8Array(await (bin as unknown as Blob).arrayBuffer()));
+    expect(f).toMatchObject({ from: null, to: c1.sha, head: { commit: c1.sha, seq: 1 } });
+    expect(f.changes!.map((c) => c.path).sort()).toEqual(["a.md", "b.md"]);
+    const kinds = objs.map(([, k]) => k);
+    expect(kinds.filter((k) => k === "commit").length).toBe(1);
+    expect(kinds.filter((k) => k === "blob").length).toBe(2);
+    expect(objs.find(([s]) => s === c1.sha)).toBeTruthy();
+    p.ws.close(); w.ws.close();
+  });
+});
+
+describe("who else is on the feed", () => {
+  it("tells a feed that asks how many other devices are there, as they come and go", async () => {
+    const mac = await device("peers@example.com", "mac"), pc = await device("peers@example.com", "pc");
+    const lib = await newLibrary(mac);
+    const open = async (t: string, caps: string) => {
+      const r = await SELF.fetch(`https://api.test/v1/libraries/${lib}/live${caps}`, { headers: { Upgrade: "websocket", Authorization: `Bearer ${t}`, [P.headers.protocol]: "1" } });
+      const ws = r.webSocket!;
+      const peers: number[] = [];
+      ws.addEventListener("message", (e) => { const m = JSON.parse(e.data as string); if (m.type === "peers") peers.push(m.devices); });
+      ws.accept();
+      return { ws, peers };
+    };
+    const m = await open(mac, "?caps=changes,peers");
+    await eventually(async () => m.peers.length, (n) => n === 1);
+    expect(m.peers).toEqual([0]);
+    // The same device twice is still one; an old feed (no caps) is told nothing.
+    const m2 = await open(mac, "");
+    await eventually(async () => m.peers.length, (n) => n === 2);
+    expect(m.peers[1]).toBe(0);
+    expect(m2.peers).toEqual([]);
+    const p = await open(pc, "?caps=peers");
+    await eventually(async () => p.peers.length + m.peers.length, (n) => n === 4);
+    expect([m.peers[2], p.peers[0]]).toEqual([1, 1]);
+    p.ws.close();
+    await eventually(async () => m.peers.length, (n) => n >= 4);
+    expect(m.peers.at(-1)).toBe(0);
+    m.ws.close(); m2.ws.close();
   });
 });
 

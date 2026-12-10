@@ -76,6 +76,9 @@ quiet pin|unpin ITEM…        the sidebar's 置顶 list
 quiet info ITEM              where, created/modified, words, characters, size, versions
 quiet props DOC [--icon EMOJI|none] [--cover FILE|none] [--width standard|wide|full]
               [--reading on|off] [--refs on|off] [--outline on|off] [--info-row off|created,modified]
+              [--set K=V] [--type K=text|list|number|checkbox|date|datetime] [--add K=ITEM]
+              [--remove K=ITEM] [--rename OLD=NEW] [--unset K] [--yaml TEXT]
+                             属性 (front matter): each flag repeats; only changed lines are rewritten
 quiet convert DOC --to md|doc [--force]      error confirm lists what would be lost
 quiet export DOC --to FILE.md [--all] [--force]   --all: pictures and files in FILE.assets/; a board: FILE.svg
 
@@ -107,9 +110,6 @@ quiet board align DOC left|right|top|bottom|center|middle ID… | board distribu
 
 quiet history DOC [VERSION]  versions kept (1 = newest), or what changed since one
 quiet restore DOC VERSION    put DOC back as it was (undoable: the current text is kept first)
-quiet log [DOC]              the folder's Git history: each agent round, its author, its files
-quiet revert COMMIT          undo one round (later changes to the same files are kept)
-quiet git on|off|status      record changes in Git; `always on`: every folder agents edit
 quiet history save DOC [--label NAME] | history label DOC VERSION [NAME] | history delete DOC VERSION… | history copy DOC VERSION [TITLE]
 quiet trash                  what is in the trash
 quiet trash purge NAME… --force | quiet trash empty --force   delete for good
@@ -438,7 +438,7 @@ board.addToBoard(steps.flatMap((h, i) => [
 - Look before you edit: `outline` for structure, `read DOC#REF --section` for a part.
 - Long documents: `outline` first, then read only the sections you need.
 - Use `--dry-run` on a large change and read the diff before writing it.
-- Made a mistake? With Git history on, `quiet revert <commit>` (the commit your write printed) undoes your round; else `quiet history DOC` and `quiet restore DOC 1` undo your last save.
+- Made a mistake? `quiet history DOC` and `quiet restore DOC 1` undo your last save.
 - Consecutive list items read as one list. To add a separate list after
   another (at the end of a document, say), start it with a heading or a line of text.
 - In a script, print a small result (counts, paths, refs), not whole documents.

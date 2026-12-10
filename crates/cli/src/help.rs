@@ -40,11 +40,14 @@ pub const HELP: &str = "quiet — read, search, edit and script a Quiet library
   quiet table add|update|delete|import …  rows;  table field|view|new|rename|remove … its shape
   quiet board DOC[#REF]                  a 画板's elements; board add|rm|set|align|group|… 
   quiet history DOC [VERSION]            saved versions, or what changed since one
-  quiet log [DOC]                        the folder's Git history: who changed what, when
-  quiet revert COMMIT                    undo one recorded change (an agent's round)
-  quiet git on|off|always on|off|status  record changes in Git (to see and undo them)
   quiet history save|label|delete|copy DOC …   版本历史's buttons
   quiet restore DOC VERSION              put a document back as it was
+  quiet restore PATH --at TIME [--exact] a synced file or folder as it was then (removed files too)
+  quiet log [PATH] [--by WHO] [--since T] a synced folder's changes: who (which agent), which device, what
+  quiet show CHANGE [PATH]               one change, block by block
+  quiet diff [PATH] [FROM [TO]]          what differs, block by block, from a change or time to another or to now
+  quiet blame DOC                        who last changed each block, from which device, when
+  quiet revert CHANGE | --batch ID       undo a change, or an agent's whole round, as a new change
   quiet trash [purge NAME…|empty] | quiet untrash NAME…   the trash
   quiet import PATH… [--in FOLDER]       files, a folder of notes, 思源笔记
   quiet settings [--trash-days N] [--history-limit N]   a top-level folder's settings
@@ -52,7 +55,7 @@ pub const HELP: &str = "quiet — read, search, edit and script a Quiet library
 
   quiet folders [add PATH | remove NAME | rename NAME NEW | order NAME…]   the sidebar's top-level folders
   quiet open DOC[#REF] | --folder F | --trash   show it in Quiet, at that block
-  quiet sync login [--email]|logout|status|check|devices|on F|off F|now [F]|list-remote|clone LIB DEST|history DOC|restore DOC V|export DEST
+  quiet sync login [--email]|logout|status|check|devices|on F|off F|now [F]|mirror [URL]|list-remote|clone LIB DEST|history DOC|restore DOC V|export DEST
   quiet sync deploy|connect LINK|server [official|ADDR]|pair|rotate-key|upgrade-server
                                          Quiet's cloud sync (`quiet help sync`)
 
@@ -357,35 +360,69 @@ replaced). With VERSION (its name, or 1 for the newest, 2 …): what changed
 from it to now. The rest are 版本历史's buttons: save (保存当前版本, named
 or not), label (重命名; no NAME clears it), delete, copy (另存为副本: a new
 document from that version, \"<title>（<name or time>）\" by default)."),
-    (&["log"], "quiet log [DOC] [--limit N]
-
-The folder's Git history, newest first: each command or script an agent ran
-is one commit, its author the agent (Claude Code, Codex …, 命令行 when the CLI
-runs on its own); the user's own editing in Quiet is \"你\". A folder that is
-already a Git repository shows its own commits too. With DOC: only those that
-changed it. Needs a history: see `quiet help git`."),
-    (&["revert"], "quiet revert COMMIT [--take PATH]… [--dry-run]
-
-Undo one commit from `quiet log` (Quiet's 撤回这次改动): each file it changed
-goes back to how it was before it. A file changed again since is left as it is
-and listed, nothing merged: name it with --take to put it back all the same.
-The undo is a commit of its own, so it can be undone."),
-    (&["git"], "quiet git [status]
-quiet git on|off [--in FOLDER]
-quiet git always on|off
-
-Whether a folder records its changes in Git, so agents' edits can be seen and
-undone (`quiet log`, `quiet revert`). on: make the folder a history (in the
-folder as .git, or on this computer for a folder iCloud, Dropbox, OneDrive or
-Quiet's sync keeps); off: never record it nor ask again. always on: every
-folder an agent edits gets one without asking (Quiet's 总是初始化). A folder
-that is already a Git repository is recorded on refs/quiet/history/… only:
-its branches, index and working tree are left alone. Pictures and files over
-20 MB stay out."),
     (&["restore"], "quiet restore DOC VERSION
+quiet restore PATH --at TIME [--exact] [--all] [--dry-run]
 
 DOC put back as it was at VERSION. What it has now is kept as a version
-first, so a restore can itself be undone."),
+first, so a restore can itself be undone.
+--at: a file or folder of a synced folder (FOLDER/path, or a path on disk;
+FOLDER alone for all of it) as the cloud's history had it at TIME (see
+`quiet help log`), files removed since put back too; files made since stay
+unless --exact. The restoring goes up as a new change, so it can be undone
+the same way. Quiet's own files (.quiet/) stay as they are unless --all.
+
+  quiet restore Notes/周报 --at yesterday
+  quiet restore Notes --at \"2026-12-08 15:00\" --dry-run"),
+    (&["log"], "quiet log [PATH] [--in FOLDER] [--by WHO] [--since TIME] [--limit N] [--all] [--json]
+
+A synced folder's changes, newest first, from the cloud's history: each with
+its id, time, who made it (the agent, from the CLI or MCP; your own edits
+just name the device) and from which device, and the files it touched. PATH
+(FOLDER/path, a path on disk, or FOLDER) keeps the changes that touched it,
+a file removed since included; without it, --in FOLDER or the only synced
+folder. --by keeps those whose writer or device has WHO in it. Quiet's own
+files (.quiet/) are left out unless --all.
+TIME: 2h, 3d, 1w (ago), yesterday, 15:00 (today), 2026-12-08 15:00.
+A CHANGE (show, diff, restore --at): an id or its start, @0 the newest, @1
+the one before …, or a TIME (the last change by then).
+
+  quiet log Notes/周报 --by claude
+  quiet show @0"),
+    (&["show"], "quiet show CHANGE [PATH] [--in FOLDER] [--all] [--json]
+
+What one change (see `quiet help log`) did: for each file, a page's blocks
+added (+), removed (-) and changed (~, before → after); other text by line;
+anything else by size. PATH keeps one file or folder."),
+    (&["blame"], "quiet blame DOC [--limit N] [--json]
+
+Each block of a synced page (DocxXML or Markdown) with the change it last
+changed in: its id, when, who (the agent, or the device for your own edits).
+Blocks changed on disk and not synced yet say so. It looks back over the
+newest N versions (60); a block the same in all of them names the oldest.
+
+  quiet blame Notes/周报"),
+    (&["revert"], "quiet revert CHANGE [PATH] [--take PATH]… [--dry-run] [--json]
+quiet revert --batch ID [PATH] [--take PATH]… [--dry-run]
+
+Undo a change (see `quiet help log`), or with --batch every change one
+round of an agent made (a CLI, MCP or script process is one round, or what
+QUIET_BATCH named; `quiet log --json` shows each change's batches), as a new
+change, which can itself be undone. PATH keeps one file or folder. A file
+changed since is merged block by block where it is a DocxXML page (the
+round's blocks undone, later edits kept); where that can't be done it is
+left as it is and listed, unless --take names it (then the later changes to
+it are undone too; they stay in the history).
+
+  quiet revert --batch 3f9a1c2b7d0e --dry-run
+  quiet revert @0"),
+    (&["diff"], "quiet diff [PATH] [FROM [TO]] [--in FOLDER] [--all] [--json]
+
+What differs in a synced folder or one of its files, from FROM (a change or
+time, see `quiet help log`; the last change without it) to TO (another; the
+files as they are now without it), as `quiet show` shows it.
+
+  quiet diff Notes/周报 yesterday
+  quiet diff Notes @3 @0"),
     (&["trash"], "quiet trash [--in FOLDER]
 quiet trash purge NAME… --force  |  quiet trash empty --force
 
@@ -426,12 +463,24 @@ kept and rev; for a folder how many documents and folders it holds."),
     (&["props"], "quiet props DOC [--icon EMOJI|none] [--cover FILE|none] [--cover-x N] [--cover-y N]
       [--width standard|wide|full] [--reading on|off] [--refs on|off] [--outline on|off]
       [--info-row off|created,modified]
+      [--set KEY=VALUE]… [--type KEY=text|list|number|checkbox|date|datetime]…
+      [--add KEY=ITEM]… [--remove KEY=ITEM]… [--rename OLD=NEW]… [--unset KEY]…
+      [--yaml TEXT]
 
 A document's own settings, shown, or set: 文档图标, 封面 (a picture copied
 in; -1…1 places it), 页宽, 阅读模式, 显示引用列表, the pinned 目录, the
 文档信息 row under the title. Icon and cover are a Quiet document's.
 
-  quiet props 周报 --icon 📝 --width wide"),
+属性 (a Markdown file's front matter, a Quiet document's <properties>), as
+the panel under the title edits them: --set gives a value (in the type the
+property has; a new one's from what it looks like: 5, 2026-12-05, true…;
+tags and aliases take items split at commas); --type changes a type,
+keeping what fits; --add and --remove change a list's items; --rename and
+--unset; --yaml replaces them all with that YAML. Each flag repeats; only
+the lines of what changed are rewritten in the file.
+
+  quiet props 周报 --icon 📝 --width wide
+  quiet props 三体 --set 状态=在读 --add tags=科幻,小说 --type 评分=number"),
     (&["convert"], "quiet convert DOC --to md|doc [--force]
 
 转换为 Markdown / 转换为 Quiet 文档: the file changes format (its text before is
@@ -440,11 +489,19 @@ icon and cover…; front matter the other way) is listed in error confirm;
 --force goes ahead."),
     (&["export"], "quiet export DOC --to FILE.md [--all] [--force]
 quiet export BOARD --to FILE.svg|FILE.excalidraw
+quiet export --git DEST [--in FOLDER]
 
 下载为 → Markdown: 仅文本, or with --all 所有内容 (pictures, files and each
 画板's SVG and .excalidraw in FILE.assets/ beside it). A 画板 exports as SVG or
 Excalidraw. An existing file needs --force. PDF and printing need the app; a
-数据库 exports with `quiet table DOC --as csv`."),
+数据库 exports with `quiet table DOC --as csv`.
+
+--git: the folder and its whole history as a Git repository in DEST (new or
+empty; several folders: one each in DEST/<name>), one commit per version, by
+who wrote it, from which device, at its time: the cloud's history, so the
+folder must sync (`quiet sync on`). Versions whose
+contents are gone (older history thinned) are left out. Run again on the same
+DEST: what is new is added, and files you changed there are left as they are."),
     (&["batch"], "quiet batch [JSON|-]
 
 A JSON list of operations, [{\"op\": NAME, \"args\": {…}}, …] (the names
@@ -507,9 +564,14 @@ Quiet shows the change within a few seconds. --dry-run checks, writes nothing.
     (&["sync"], "quiet sync login [--device | --email [ADDRESS] [--code CODE]] | logout [--everywhere] | status [--json] | check [--json]
 quiet sync devices [--json] | devices sign-out ID
 quiet sync on FOLDER [--join LIBRARY] | off FOLDER | now [FOLDER] [--merge]
+quiet sync conflicts [FOLDER] [--json] | resolve DOC --keep mine|theirs|both
 quiet sync list-remote | clone LIBRARY DEST | history DOC | restore DOC VERSION | export DEST
 quiet sync deploy [--wrangler | --token-stdin] [--name N] [--domain HOST] [--storage auto|do|r2] [--region R] [--quota-gb N]
 quiet sync connect LINK | connect ADDR KEY | connect - | server [official|ADDR] | pair | rotate-key | upgrade-server [--name N] [--wrangler | --token-stdin]
+quiet sync space [LIBRARY [--history | --duplicates] [--type T] [--sort S] [--limit N] [--offset N]] [--json]
+quiet sync space clear LIBRARY [--older-than 30d | --deleted | --internal | --path P…] | remove LIBRARY | purge LIBRARY
+quiet sync mirror [URL --in FOLDER [--branch B] [--token -]] [--now] [--off] [--force]
+quiet sync e2ee [status] | setup [--chinese] | recover [--words W] | recovery-code [--chinese] | pair [--qr] | join [CODE] | allow [ID] [--wait S] | request | remove DEVICE | encrypt FOLDER
 
 Quiet's cloud sync. This computer's CLI and app are one device: one sign-in
 (kept in the system keychain), one set of synced folders. `login` opens the
@@ -523,11 +585,50 @@ lists where the account is signed in; `devices sign-out ID` signs one out
 it to a library already in the cloud instead of making one. `off` stops; the
 files stay. `now` syncs one folder, or every synced one (one that can't says
 why on its line, the rest still sync); when both the folder and the
-cloud already had files, --merge puts them together. `list-remote` lists the
+cloud already had files, --merge puts them together. `conflicts` lists the
+documents both this device and another changed in the same place, still to
+decide (Quiet kept this device's; the app shows a bar on each); `resolve`
+decides one: --keep mine leaves it, theirs takes the other device's, both
+keeps the two. A file deleted or moved away since: theirs brings their
+version back, mine lets it go. `list-remote` lists the
 cloud's libraries, `clone` downloads one into a new or empty DEST and adds it
 to Quiet's folders. `history` lists a document's cloud versions (DOC as
 FOLDER/path or a path on disk), `restore` puts one back (its number or
 commit) as a new edit. `export` downloads every library into DEST.
+`space` shows the account's cloud space, each library's share by type, its
+version history and what clearing would free; `space LIBRARY` lists its
+largest files (--history: what older versions hold, --duplicates: files with
+the same contents, stored once; --type pictures|attachments|documents|tables,
+--sort size|name|time|versions). `space clear` clears a library's version
+history: all of it, or only older than a time, deleted files', Quiet's own
+(--internal) or some files' (--path, repeatable). `space remove` deletes a
+library no folder here syncs with from the cloud (30 days to bring it back);
+`space purge` deletes a removed one for good.
+`mirror URL --in FOLDER` copies the folder's whole history, one Git commit per
+version, to a Git repository (GitHub, Gitea, any https address) and keeps it
+there: `sync now` pushes what is new, at most every 10 seconds. One way only:
+nothing comes back from it. The folder must sync (its cloud history is what
+goes). The token (one that can write
+the repository) comes from QUIET_MIRROR_TOKEN or stdin with --token - and is
+kept in the system keychain; files over 100 MB stay out on GitHub. Without
+URL it lists the mirrors; --now pushes them now; --off stops (the repository
+stays); --force overwrites a branch something else pushed to, or starts over
+when the folder's history changed (a folder synced with another library).
+`e2ee` is end-to-end encryption: contents, names and history encrypted on
+the devices, the service holding only what it can't read. `setup` makes the
+account's keys on the first device and prints the 24-word recovery key, once
+(--chinese: Chinese words); `pair` on a device with the keys shows a code,
+`join CODE` on the new one takes it (both show four digits to compare;
+--qr: a quietmd://pair link for a phone to scan); `request` on a new device
+asks to be let in and `allow` on one with the keys lets it in, as the app's
+允许 does (the oldest asking, or ID; --wait S waits that long for one);
+`recover` gets the keys back on this device with the words; `recovery-code`
+makes a new recovery key and prints it once (the one before stops working; no
+device keeps one); `remove DEVICE` takes a device off the list (what is
+written from then on it can't read);
+`encrypt FOLDER` encrypts a synced folder's cloud copy with its whole history
+(resumable), after which the service keeps none of it readable. With
+QUIET_E2EE=1, folders turned on from then are encrypted from the start.
 `check` says which proxy sync goes through and whether Quiet's server and
 Google's sign-in can be reached. The proxy is HTTPS_PROXY or ALL_PROXY when
 set, else the system's (Windows's and macOS's proxy settings, an automatic
@@ -554,6 +655,7 @@ folders. `devices` lists and signs out devices of your server too.
   quiet sync deploy --token-stdin < token.txt
   npx wrangler login && quiet sync deploy --wrangler
   quiet sync on Notes
+  QUIET_MIRROR_TOKEN=github_pat_… quiet sync mirror https://github.com/me/notes --in Notes
   quiet sync history Notes/周报.xml && quiet sync restore Notes/周报.xml 2"),
     (&["open"], "quiet open DOC[#REF] [--dry-run] | quiet open --folder FOLDER | quiet open --trash
 

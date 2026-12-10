@@ -96,7 +96,8 @@ fn siblings_mut<'a>(doc: &'a mut Document, parent: &[usize]) -> Option<&'a mut V
 fn blocks_of(xml: &str) -> Vec<Block> { if xml.is_empty() { vec![] } else { crate::docxml::parse(xml).map(|d| d.blocks).unwrap_or_default() } }
 
 /// The file `current` with `pick` applied to every region of `c`; None
-/// when nothing changes (Mine, or the regions were edited away since).
+/// when nothing changes (Mine). A region whose blocks were edited since and
+/// aren't found takes theirs where ours was, Theirs as Both.
 /// A whole-file conflict with Theirs takes their file; with Both, their
 /// blocks go after ours. Regions whose blocks were changed since are left.
 pub fn apply(current: &[u8], c: &Conflict, pick: Pick) -> Option<Vec<u8>> {
@@ -119,8 +120,9 @@ pub fn apply(current: &[u8], c: &Conflict, pick: Pick) -> Option<Vec<u8>> {
             let at = if list.get(r.start..r.start + r.len).is_some_and(|bs| key(bs) == r.ours) { Some(r.start) }
                 else if r.len == 0 { Some(r.start.min(list.len())) }
                 else { (0..=list.len().saturating_sub(r.len)).filter(|&i| key(&list[i..i + r.len]) == r.ours).min_by_key(|&i| i.abs_diff(r.start)) };
-            let Some(at) = at else { continue };
             let theirs = blocks_of(&r.theirs);
+            // ours edited since and not found: theirs goes where ours was, for either pick (the bar said so)
+            let Some(at) = at else { if theirs.is_empty() { continue } let at = r.start.min(list.len()); list.splice(at..at, theirs); changed = true; continue };
             match pick {
                 Pick::Theirs => { list.splice(at..at + r.len, theirs); }
                 _ => { let end = at + r.len; list.splice(end..end, theirs); }
@@ -181,11 +183,15 @@ fn own_ids(app_data: &Path) -> Vec<String> {
 /// - a file that now comes together on its own (`engine::merges_itself`: the library's marker,
 ///   which a web or desktop copy opened mid-download gave an id of its own);
 /// - this device against itself (a push whose answer was lost, pulled back as another's by
-///   builds before `engine::State::sending`), or this device's own metadata, which only it writes.
+///   builds before `engine::State::sending`), or this device's own metadata, which only it writes;
+/// - another app on this computer (its name: a preview beside the installed app), whose edits and
+///   this one's are one person's one after the other, the later's kept (`engine::Options::other`;
+///   records made before 0.2.6 said otherwise). The file has this one's.
 fn moot(c: &Conflict, own: &[String]) -> bool {
     let own_meta = |id: &String| c.path.strip_prefix(".quiet/meta/").and_then(|r| r.strip_prefix(id.as_str())).is_some_and(|r| r.starts_with('/') || r == ".json")
         || c.path.strip_prefix(".quiet/comments/").and_then(|r| r.strip_prefix(id.as_str())).is_some_and(|r| r.starts_with('/'));
     crate::remote::engine::merges_itself(&c.path) || own.contains(&c.theirs_device_id) || own.iter().any(own_meta)
+        || (!c.outside && !c.theirs_device.is_empty() && c.theirs_device == crate::store::device().label())
 }
 
 fn read_dir_records(d: &Path, own: &[String]) -> Vec<(PathBuf, Conflict)> {
@@ -227,6 +233,65 @@ pub fn resolve(file: &Path) -> Result<()> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(Error::Local(format!("{}: {e}", file.display()))),
     }
+}
+
+// ------------------------------------------------------------ the list
+
+/// One record as 设置 › 同步 › 待确认的改动 and `quiet sync conflicts` list it: the file it is about
+/// now (followed when it moved), who changed it, and whether the file is still there.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pending {
+    pub record: PathBuf,
+    pub path: String,
+    pub device: String,
+    pub time: u64,
+    /// How many places it names (a pick settles them all); 1 for a whole file.
+    pub places: usize,
+    pub reverse: bool,
+    pub outside: bool,
+    /// The file is no longer at `path` and wasn't found elsewhere in the folder (deleted, or moved
+    /// to a name of its own): only their version can come back, or the record go.
+    pub gone: bool,
+}
+
+/// Every record of a top-level folder at `root`, oldest first, each on its file as it is now. A
+/// record whose file is gone follows it when the folder has exactly one file of the same name
+/// elsewhere (moved outside Quiet, which would have [`rename`]d it); otherwise it says `gone`.
+pub fn pending(app_data: &Path, root_key: &str, root: &Path) -> Vec<Pending> {
+    use crate::remote::engine::{Dir, Folder};
+    let folder = Dir(root.to_path_buf());
+    let mut files: Option<Vec<String>> = None;
+    all(app_data, root_key).into_iter().map(|(mut record, c)| {
+        let mut path = c.path.clone();
+        let mut gone = !folder.exists(&path);
+        if gone {
+            let name = path.rsplit('/').next().unwrap_or(&path).to_string();
+            let files = files.get_or_insert_with(|| folder.list().map(|l| l.into_iter().map(|f| f.path).collect()).unwrap_or_default());
+            let same: Vec<&String> = files.iter().filter(|f| !f.starts_with(".quiet/") && f.rsplit('/').next() == Some(name.as_str())).collect();
+            if let [to] = same[..] {
+                let moved = Conflict { path: to.clone(), ..c.clone() };
+                if let Ok(p) = save(app_data, root_key, &moved) { let _ = resolve(&record); record = p; path = to.clone(); gone = false; }
+            }
+        }
+        Pending { record, path, device: c.theirs_device.clone(), time: c.time, places: c.regions.len().max(1), reverse: c.reverse, outside: c.outside, gone }
+    }).collect()
+}
+
+/// A pick made away from the page (the list's buttons, `quiet sync resolve`): applied to the file
+/// in `root`, then the record goes. With the file gone, Theirs and Both bring their version back
+/// and Mine lets the record go.
+pub fn settle(root: &Path, record: &Path, pick: Pick) -> Result<()> {
+    use crate::remote::engine::{Dir, Folder};
+    let bytes = crate::vfs::read(record).map_err(|e| Error::Local(format!("{}: {e}", record.display())))?;
+    let c: Conflict = serde_json::from_slice(&bytes).map_err(|e| Error::Local(format!("{}: {e}", record.display())))?;
+    let folder = Dir(root.to_path_buf());
+    if !folder.exists(&c.path) {
+        if pick != Pick::Mine { folder.write(&c.path, &c.theirs)? }
+    } else {
+        let current = folder.read(&c.path)?;
+        if let Some(b) = apply(&current, &c, pick) { folder.write(&c.path, &b)? }
+    }
+    resolve(record)
 }
 
 mod b64 {

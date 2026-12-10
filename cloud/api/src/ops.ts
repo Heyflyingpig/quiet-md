@@ -3,7 +3,7 @@
 // user id of its own cookie session. Every query is scoped by that user id.
 
 import { revoke } from "./apple";
-import { P, type Amount, type AppleSignIn, type DeletedLibrary, type LibrarySpace, type Space, type Export, type LinkSignIn, type Library as LibraryBody, type Me, type Revoked, type Session, type EmailSent, type SignInMethod, type SignedIn, type Status } from "../../shared/api";
+import { P, type AppleSignIn, type DeletedLibrary, type LibrarySpace, type Space, type SpaceFiles, type ClearHistory, type Export, type LinkSignIn, type Library as LibraryBody, type Me, type Revoked, type Session, type EmailSent, type SignInMethod, type SignedIn, type Status } from "../../shared/api";
 import { link, signInAppleWith, signInEmailWith, signInWith, signInsOf, unlink } from "./auth";
 import * as email from "./email";
 import type { Env } from "./env";
@@ -18,7 +18,10 @@ export const UNDELETE_DAYS = 30;
 const EXPORTS_PER_DAY = 5;
 
 export function library(r: any): LibraryBody {
-  return { id: r.id, name: r.name, format: r.format, head: r.head ?? null, created: r.created_at, updated: r.updated_at, bytes: r.bytes ?? 0, files: r.files ?? 0 };
+  const out: LibraryBody = { id: r.id, name: r.name, format: r.format, head: r.head ?? null, created: r.created_at, updated: r.updated_at, bytes: r.bytes ?? 0, files: r.files ?? 0 };
+  // Only for an encrypted library: a plaintext one reads as before.
+  if (r.enc && r.enc !== "none") Object.assign(out, { enc: r.enc, meta: r.meta ?? null, plaintext_purged: r.plaintext_purged_at ?? null });
+  return out;
 }
 
 const account = (env: Env, user: string) => env.ACCOUNT.get(env.ACCOUNT.idFromName(user));
@@ -63,61 +66,59 @@ export async function undeleteLibrary(env: Env, user: string, id: string): Promi
  */
 // ---- 管理空间 (Settings › Sync): where the space goes, and letting go of it
 
-/** A folder's latest version of each path (the history index), `sha` null for one removed. */
-const LAST = "WITH last AS (SELECT path, sha, size, MAX(seq) AS seq FROM file_versions WHERE library_id = ?1 GROUP BY path)";
-/** What only older versions hold: each kept version (by id) not among the current files. */
-const OLD = `${LAST}, cur AS (SELECT sha FROM last WHERE sha IS NOT NULL),
-  old AS (SELECT DISTINCT path, sha, size FROM file_versions WHERE library_id = ?1 AND sha IS NOT NULL AND sha NOT IN (SELECT sha FROM cur))`;
-/** Pictures and PDFs count as attachments wherever a folder keeps them (an Obsidian vault's `attachments/` as much as `.assets/`), as clients sync them (`shown::ATTACHMENTS`). */
-const KIND = `CASE WHEN path LIKE '.quiet/trash/%' THEN 'trash' WHEN path LIKE '.quiet/%' THEN 'other'
-  WHEN path LIKE '.assets/%' OR path LIKE '%/.assets/%' OR ${["png", "jpg", "jpeg", "gif", "webp", "bmp", "pdf"].map((e) => `lower(path) LIKE '%.${e}'`).join(" OR ")} THEN 'attachments' ELSE 'documents' END`;
-/** The largest files and kept versions a folder lists. */
-const LARGEST = 20;
-
-async function librarySpace(env: Env, l: { id: string; name: string; deleted_at: number | null }): Promise<LibrarySpace> {
-  const db = env.DB;
-  const [kinds, largest, hist, histTotal] = await db.batch([
-    db.prepare(`${LAST} SELECT ${KIND} AS kind, COUNT(*) AS files, COALESCE(SUM(size), 0) AS bytes FROM last WHERE sha IS NOT NULL GROUP BY kind`).bind(l.id),
-    db.prepare(`${LAST} SELECT path, size FROM last WHERE sha IS NOT NULL ORDER BY size DESC LIMIT ${LARGEST}`).bind(l.id),
-    db.prepare(`${OLD} SELECT old.path AS path, COUNT(*) AS versions, SUM(old.size) AS bytes, COALESCE((SELECT last.sha IS NULL FROM last WHERE last.path = old.path), 1) AS deleted
-      FROM old GROUP BY old.path ORDER BY bytes DESC LIMIT ${LARGEST}`).bind(l.id),
-    db.prepare(`${OLD} SELECT COALESCE(SUM(size), 0) AS bytes, (SELECT COUNT(DISTINCT path) FROM old) AS files FROM (SELECT sha, MAX(size) AS size FROM old GROUP BY sha)`).bind(l.id),
-  ]);
-  const zero = (): Amount => ({ bytes: 0, files: 0 });
-  const k = { documents: zero(), attachments: zero(), trash: zero(), other: zero() };
-  for (const r of kinds.results as any[]) k[r.kind as keyof typeof k] = { bytes: r.bytes, files: r.files };
-  const current = Object.values(k).reduce((a, b) => ({ bytes: a.bytes + b.bytes, files: a.files + b.files }), zero());
-  const h = (histTotal.results as any[])[0] ?? { bytes: 0, files: 0 };
-  return {
-    id: l.id, name: l.name, deleted: l.deleted_at ?? null, current, kinds: k,
-    history: { bytes: h.bytes ?? 0, files: h.files ?? 0 },
-    largest: (largest.results as any[]).map((r) => ({ path: r.path, size: r.size })),
-    largest_history: (hist.results as any[]).map((r) => ({ path: r.path, bytes: r.bytes, versions: r.versions, deleted: !!r.deleted })),
-  };
+/** A folder's figures: its history index is in its Durable Object (versions.ts). */
+async function librarySpace(env: Env, user: string, l: { id: string; name: string; deleted_at: number | null }): Promise<LibrarySpace> {
+  const f = await env.LIBRARY.get(env.LIBRARY.idFromName(l.id)).space(l.id, user, l.deleted_at !== null);
+  return { id: l.id, name: l.name, deleted: l.deleted_at ?? null, ...f };
 }
 
 export async function space(env: Env, user: string): Promise<Space> {
   const rows = (await env.DB.prepare("SELECT id, name, deleted_at FROM libraries WHERE user_id = ? AND (deleted_at IS NULL OR deleted_at > ?) ORDER BY created_at")
     .bind(user, now() - UNDELETE_DAYS * DAY).all<{ id: string; name: string; deleted_at: number | null }>()).results;
   const all: LibrarySpace[] = [];
-  for (const l of rows) all.push(await librarySpace(env, l));
+  for (const l of rows) all.push(await librarySpace(env, user, l));
   return { usage: await account(env, user).usage(), libraries: all.filter((l) => l.deleted === null), deleted: all.filter((l) => l.deleted !== null) };
 }
 
 /**
- * 清除历史版本 for a folder: only its current files stay, and the space the rest held is
- * freed within minutes (a collection that removes what was let go of at once).
+ * 云端空间's list of one folder (`GET /v1/libraries/:id/space/files`): its current files, what its history holds by file,
+ * or its duplicates; of one type, sorted, a page at a time (versions.files).
  */
-export async function clearHistory(env: Env, user: string, id: string): Promise<Space> {
-  const lib = await env.LIBRARY.get(env.LIBRARY.idFromName(id)).clearHistory(user);
-  if (lib.head) {
-    // The index keeps each path's latest version, if the file is still there.
-    await env.DB.batch([
-      env.DB.prepare("DELETE FROM file_versions AS f WHERE library_id = ?1 AND EXISTS (SELECT 1 FROM file_versions g WHERE g.library_id = ?1 AND g.path = f.path AND g.seq > f.seq)").bind(id),
-      env.DB.prepare("DELETE FROM file_versions WHERE library_id = ? AND sha IS NULL").bind(id),
-      env.DB.prepare("INSERT INTO audit (user_id, kind, detail, time) VALUES (?, 'clear_history', ?, ?)").bind(user, id, now()),
-    ]);
+export async function spaceFiles(env: Env, user: string, id: string, q: URLSearchParams): Promise<SpaceFiles> {
+  const pick = (k: string) => q.get(k);
+  return env.LIBRARY.get(env.LIBRARY.idFromName(id)).files(id, user, { view: pick("view"), type: pick("type"), sort: pick("sort"), offset: pick("offset"), limit: pick("limit") });
+}
+
+/** At most this many files' history cleared at once by name. */
+const CLEAR_PATHS = 1000;
+
+/**
+ * 清除历史版本 for a folder (docs/design/cloud-space.md §2): all of it (only its current files stay), the history older
+ * than `before`, or by file — `paths`, every file no longer there (`deleted`), `.quiet/`'s own (`internal`). What
+ * the rest held is freed within minutes (a collection that removes what was let go of at once).
+ */
+export async function clearHistory(env: Env, user: string, id: string, b: ClearHistory = {}): Promise<Space> {
+  const db = env.DB;
+  const audit = (detail: string) => db.prepare("INSERT INTO audit (user_id, kind, detail, time) VALUES (?, 'clear_history', ?, ?)").bind(user, detail, now());
+  // Anything not understood is refused rather than read as "all of it".
+  if (typeof b !== "object" || b === null || (b.paths !== undefined && !Array.isArray(b.paths)) || (b.deleted !== undefined && typeof b.deleted !== "boolean") || (b.internal !== undefined && typeof b.internal !== "boolean")) fail("bad_request", "paths, deleted, internal or before");
+  const byFile = Array.isArray(b.paths) || b.deleted === true || b.internal === true;
+  if (byFile && b.before !== undefined) fail("bad_request", "before, or by file: not both");
+  if (byFile) {
+    const paths = Array.isArray(b.paths) ? b.paths : [];
+    if (paths.length > CLEAR_PATHS || !paths.every((p) => typeof p === "string" && p.length > 0 && p.length <= 4096)) fail("bad_request", `paths: up to ${CLEAR_PATHS}`);
+    // The index rows that were only older versions go; the collection passes over the versions they named in older commits.
+    const forget = await env.LIBRARY.get(env.LIBRARY.idFromName(id)).clearFiles(id, user, { paths, deleted: b.deleted === true, internal: b.internal === true });
+    const acct = account(env, user);
+    for (let i = 0; i < forget.length; i += 5000) await acct.forget(id, forget.slice(i, i + 5000));
+    await audit(`${id} files`).run();
+    await acct.scheduleGc(user, 0, true, true);
+    return space(env, user);
   }
+  if (b.before !== undefined && !(typeof b.before === "number" && Number.isFinite(b.before))) fail("bad_request", "before");
+  // The Durable Object also drops the index rows the commits it removed alone had.
+  const lib = await env.LIBRARY.get(env.LIBRARY.idFromName(id)).clearHistory(id, user, b.before);
+  if (lib.head && lib.removed.length) await audit(b.before === undefined ? id : `${id} before ${b.before}`).run();
   await account(env, user).scheduleGc(user, 0, true, true);
   return space(env, user);
 }
@@ -246,8 +247,18 @@ export function exportDay(t: number, day: string | null, zone: string | null): s
   return new Date(t).toISOString().slice(0, 10);
 }
 
+/**
+ * End-to-end encryption here (cloud-e2ee.md §11): E2EE as set; unset, off on Quiet's service and
+ * `opt-in` on a self-hosted one (cloud-self-host.md §4.4): the person's devices choose, folder by folder.
+ */
+export function e2eeMode(env: Env): "off" | "opt-in" | "default" {
+  if (env.E2EE === "opt-in" || env.E2EE === "default" || env.E2EE === "off") return env.E2EE;
+  return env.MODE === "selfhost" ? "opt-in" : "off";
+}
+
 export function status(env: Env): Status {
-  return { ok: true, protocol: P.protocol, min_protocol: 1, min_app: env.MIN_APP ?? null, message: null };
+  const e2ee = e2eeMode(env);
+  return { ok: true, protocol: P.protocol, min_protocol: 1, min_app: env.MIN_APP ?? null, message: null, e2ee };
 }
 
 /**

@@ -32,7 +32,7 @@ jobs:
     # GitHub appends the matrix values: "quick (Linux clippy, …)"; a skipped run shows just "quick".
     name: quick
     if: github.event_name == 'push'
-    runs-on: ubuntu-22.04
+    runs-on: ${{ matrix.os || 'ubuntu-22.04' }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -50,11 +50,17 @@ jobs:
           # The Android app (packaging/android): the cfg(target_os = "android") code and vendor/gpui_android.
           - name: Android clippy
             target: aarch64-linux-android
+          # The iOS app (packaging/ios): the cfg(target_os = "ios") code, for the simulator. The C dependencies
+          # need Xcode's iOS SDK, so this one runs on macOS; it only lints, no app is built.
+          - name: iOS clippy
+            target: aarch64-apple-ios-sim
+            os: macos-15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install dependencies
         run: |
+          if [ "${{ matrix.target }}" = aarch64-apple-ios-sim ]; then rustup target add aarch64-apple-ios-sim; exit; fi
           sudo apt-get update
           if [ "${{ matrix.target }}" = wasm32-unknown-unknown ]; then :
           elif [ "${{ matrix.target }}" = aarch64-linux-android ]; then sudo apt-get install -y zsh
@@ -68,13 +74,16 @@ jobs:
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      # Debug profile: only type-checks and lints, so it is much faster than check.py's release clippy.
+      # Debug profile: only type-checks and lints, so it is much faster than check.py --full's release clippy.
       - name: Clippy
         env:
           # mingw on 22.04 targets an old Windows by default; sqlite needs Vista+ APIs (GetTickCount64).
           CFLAGS_x86_64_pc_windows_gnu: -D_WIN32_WINNT=0x0A00
         run: |
           if [ "${{ matrix.target }}" = wasm32-unknown-unknown ]; then cargo clippy --locked --target wasm32-unknown-unknown --bin quiet_md; exit; fi
+          if [ "${{ matrix.target }}" = aarch64-apple-ios-sim ]; then
+            IPHONEOS_DEPLOYMENT_TARGET=17.0 cargo clippy --locked --target aarch64-apple-ios-sim -p quiet_md -p fdl_core -- -D warnings; exit
+          fi
           if [ "${{ matrix.target }}" = aarch64-linux-android ]; then
             zsh -c 'export ANDROID_NDK_HOME=$ANDROID_NDK_LATEST_HOME; source packaging/android/env.sh; cargo clippy --locked --target aarch64-linux-android -p quiet_md -p fdl_core -- -D warnings'; exit
           fi
@@ -139,7 +148,7 @@ jobs:
         if: steps.filter.outputs.skip != 'true'
         run: |
           rustup component add clippy
-          rustup target add x86_64-apple-darwin
+          rustup target add x86_64-apple-darwin aarch64-apple-ios-sim
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: steps.filter.outputs.skip != 'true'
@@ -154,7 +163,12 @@ jobs:
 
       - name: Tests, bundled guides and clippy
         if: steps.filter.outputs.skip != 'true'
-        run: scripts/check.sh
+        run: scripts/check.sh --full
+
+      # The iOS app's code (packaging/ios), for the simulator: lint only, no app (the quick job does the same on pushes).
+      - name: Clippy (iOS simulator)
+        if: steps.filter.outputs.skip != 'true'
+        run: IPHONEOS_DEPLOYMENT_TARGET=17.0 cargo clippy --locked --target aarch64-apple-ios-sim -p quiet_md -p fdl_core -- -D warnings
 
       # Three devices syncing through a bad network, many more seeds than check.sh's four
       # (docs/testing/cloud-sync-matrix.md).
@@ -264,7 +278,7 @@ jobs:
           Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
           & cargo build --release --locked
           if ($LASTEXITCODE -ne 0) { throw 'Windows build failed' }
-          & python scripts/check.py
+          & python scripts/check.py --full
           if ($LASTEXITCODE -ne 0) { throw 'Windows checks failed' }
           & scripts/package-windows.ps1 -Iscc "${env:ProgramFiles(x86)}/Inno Setup 6/ISCC.exe"
           if ($LASTEXITCODE -ne 0) { throw 'Windows packaging failed' }
@@ -349,7 +363,7 @@ jobs:
 
       - name: Tests, bundled guides and clippy
         if: steps.filter.outputs.skip != 'true'
-        run: python3 scripts/check.py
+        run: python3 scripts/check.py --full
 
       # The website's demo and the web client (web/README.md) build the app and the sync worker for wasm32; type-check it so it can't break unnoticed.
       - name: Web (wasm32) check

@@ -1,5 +1,5 @@
 //! Toasts (Sonner as shadcn ships it; Radix Toast's parts): a mark by tone, a title, an optional
-//! description under it in `muted-foreground`, an optional action (「撤销」) and close button. Each
+//! description under it in `muted-foreground`, an optional action (「撤销」), cancel (「稍后」) and close button. Each
 //! window keeps its own stack, the newest in front: three show, the ones behind peeking out under
 //! the front one until the pointer comes onto the stack, which spreads them out and stops every
 //! clock. A toast shows 4s (6s with an action, to leave time to reach it) and fades over its last
@@ -35,6 +35,8 @@ const NARROW: f32 = 9.;
 const LINES: usize = 3;
 const LIFE: f32 = 4.;
 const LIFE_ACTION: f32 = 6.;
+/// `lasting`: until a button closes it (Sonner's `duration: Infinity`), an hour in effect.
+const LIFE_LASTING: f32 = 3600.;
 const FADE: f32 = 0.3;
 /// A phone's: below the window's header, clear of the path in it (a toast over the breadcrumbs hid
 /// where a move went), above the keyboard.
@@ -47,34 +49,47 @@ type Run = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// What a toast says and offers.
 #[derive(Clone, IntoElement)]
-pub struct Toast { tone: ToastTone, title: SharedString, description: Option<SharedString>, action: Option<(SharedString, Run)>, close: bool }
+pub struct Toast { tone: ToastTone, title: SharedString, description: Option<SharedString>, action: Option<(SharedString, Run)>, cancel: Option<(SharedString, Run)>, close: bool, lasting: bool }
 
 impl Toast {
-    pub fn new(tone: ToastTone, title: impl Into<SharedString>) -> Self { Toast { tone, title: title.into(), description: None, action: None, close: false } }
+    pub fn new(tone: ToastTone, title: impl Into<SharedString>) -> Self { Toast { tone, title: title.into(), description: None, action: None, cancel: None, close: false, lasting: false } }
     /// A second line in `muted-foreground`: what the title leaves out.
     pub fn description(mut self, s: impl Into<SharedString>) -> Self { self.description = Some(s.into()); self }
     /// A button on the right (Sonner's `action`); clicking it also closes the toast.
     pub fn action(mut self, label: impl Into<SharedString>, run: impl Fn(&mut Window, &mut App) + 'static) -> Self { self.action = Some((label.into(), Rc::new(run))); self }
+    /// A quieter button before the action (Sonner's `cancel`: 「稍后」); clicking it also closes the toast.
+    pub fn cancel(mut self, label: impl Into<SharedString>, run: impl Fn(&mut Window, &mut App) + 'static) -> Self { self.cancel = Some((label.into(), Rc::new(run))); self }
+    /// Stays until one of its buttons closes it (Sonner's `duration: Infinity`): something to act on
+    /// that the person may be away from (a downloaded update).
+    pub fn lasting(mut self) -> Self { self.lasting = true; self }
     /// A ✕ on the top-left corner (Sonner's `closeButton`).
     pub fn close_button(mut self) -> Self { self.close = true; self }
     fn same(&self, o: &Toast) -> bool { self.tone == o.tone && self.title == o.title && self.description == o.description && self.action.as_ref().map(|a| &a.0) == o.action.as_ref().map(|a| &a.0) }
-    fn life(&self) -> f32 { if self.action.is_some() { LIFE_ACTION } else { LIFE } }
+    /// A phone's are shorter (3 s, 4 s with an action) and go on a tap (#644: an undo bar stayed over the page).
+    fn life(&self) -> f32 { if self.lasting { LIFE_LASTING } else if self.action.is_some() { LIFE_ACTION - if super::touch() { 2. } else { 0. } } else { LIFE - if super::touch() { 1. } else { 0. } } }
 
     /// The card. `close` closes it (the ✕, and after the action); `id` keeps its buttons apart.
     fn card(&self, id: u64, close: Option<Run>, window: &Window) -> Stateful<Div> {
         let g = geo();
         let mark = match self.tone { ToastTone::Success => "circle-check", ToastTone::Error => "octagon-x", ToastTone::Info => "info" };
         // the text's column: the card less its padding, the mark and the action's button
-        let action_w = self.action.as_ref().map_or(0., |(name, _)| line_w(&crate::settings::label(name), g.text_xs, window) + 16. + 6.);
+        let button_w = |b: &Option<(SharedString, Run)>| b.as_ref().map_or(0., |(name, _)| line_w(&crate::settings::label(name), g.text_xs, window) + 16. + 6.);
+        let action_w = button_w(&self.action) + button_w(&self.cancel);
         let width = WIDTH - 2. * g.toast_px - 16. - 6. - action_w;
         let text = |s: &SharedString| div().min_w_0().child(clamped(&crate::settings::label(s), width, window));
         div().id(("toast", id as usize)).relative().w(px(WIDTH)).flex().items_center().gap(px(6.)).px(px(g.toast_px)).py(px(g.toast_py)).rounded(px(g.toast_r))
             .bg(color::popover()).shadow(shadow::toast())
             .font_family(crate::theme::ui_family()).text_size(px(13.)).line_height(px(super::text::SM_LINE)).text_color(color::foreground())
+            .when(super::touch(), |d| { let close = close.clone(); d.on_click(move |_, window, cx| if let Some(c) = &close { c(window, cx) }) })
             .child(icon(mark, 16., color::foreground()).flex_none())
             .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
                 .child(text(&self.title))
                 .when_some(self.description.as_ref(), |d, s| d.child(text(s).text_color(color::muted_foreground()))))
+            .when_some(self.cancel.clone(), |d, (name, run)| {
+                let close = close.clone();
+                d.child(Button::secondary(("toast-cancel", id as usize)).sized(ButtonSize::Xs).label(crate::settings::label(&name))
+                    .on_click(move |_, window, cx| { cx.stop_propagation(); run(window, cx); if let Some(c) = &close { c(window, cx) } }))
+            })
             .when_some(self.action.clone(), |d, (name, run)| {
                 let close = close.clone();
                 d.child(Button::primary(("toast-action", id as usize)).sized(ButtonSize::Xs).label(crate::settings::label(&name))
@@ -228,7 +243,10 @@ fn close(window: &mut Window, id: u64, cx: &mut App) {
 }
 
 /// The pointer came onto the stack or left it: spread it out and stop every clock, or go on.
+/// Not on a touch screen: a finger that tapped the stack leaves no pointer to come off it, and the
+/// clocks stopped for good (#644).
 fn hover(window: AnyWindowHandle, on: bool, cx: &mut App) {
+    if super::touch() { return }
     let Some(s) = cx.default_global::<Toaster>().stacks.get_mut(&window.window_id()) else { return };
     s.over = on;
     for l in s.live.iter_mut().filter(|l| !l.clock.closing) { if on { l.clock.stop() } else { l.clock.go() } }

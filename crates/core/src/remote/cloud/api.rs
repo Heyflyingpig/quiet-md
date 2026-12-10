@@ -7,7 +7,7 @@ use super::super::{Error, Sha};
 use serde::{Deserialize, Serialize};
 
 /// `Quiet-Protocol` sent with every request.
-pub const PROTOCOL: u32 = 1;
+pub const PROTOCOL: u32 = 2;
 /// The folder format a commit may carry (`store::FORMAT`).
 pub const FORMAT: u32 = 6;
 /// The largest request or response body for one object.
@@ -241,7 +241,7 @@ pub struct Limits {
 }
 
 /// A library: one top-level folder in the cloud.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Library {
     pub id: String,
     pub name: String,
@@ -252,15 +252,85 @@ pub struct Library {
     pub updated: u64,
     pub bytes: u64,
     pub files: u64,
+    /// `x1`: end-to-end encrypted (cloud-e2ee.md); then `name` is empty and `meta` holds it, sealed. Absent: `none`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enc: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meta: Option<String>,
+    /// An encrypted library made from a plaintext one: when the service let go of the plaintext (§8).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plaintext_purged: Option<u64>,
 }
 
+impl Library {
+    pub fn encrypted(&self) -> bool { self.enc.as_deref() == Some(ENC_E2EE) }
+}
+
+/// An end-to-end encrypted library's `enc`.
+pub const ENC_E2EE: &str = "x1";
+
 /// `POST /v1/libraries`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewLibrary {
+    pub name: String,
+    pub format: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enc: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meta: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keys: Vec<LibraryKey>,
+}
+
+// ---- End-to-end encryption's keys (cloud-e2ee.md §6, §7; cloud/shared/api.ts) ----
+
+/// One record of the account's device list, as the device wrote it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct NewLibrary { pub name: String, pub format: u32 }
+pub struct KeyRecord { pub seq: u64, pub body: String }
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyLog { pub records: Vec<KeyRecord> }
+/// The account root key sealed to one recipient (its key fingerprint), per epoch.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyBox { pub epoch: u32, pub recipient: String, #[serde(rename = "box")] pub sealed: String }
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyBoxes { pub boxes: Vec<KeyBox> }
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoxAt { pub epoch: u32, pub recipient: String }
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PutKeyBoxes { pub boxes: Vec<KeyBox>, #[serde(default, skip_serializing_if = "Vec::is_empty")] pub remove: Vec<BoxAt> }
+/// A library's key per epoch, wrapped under the root key.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LibraryKey { pub epoch: u32, #[serde(rename = "box")] pub sealed: String }
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LibraryKeys { pub keys: Vec<LibraryKey> }
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairBox { pub id: String, pub expires: u64 }
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairBoxes { pub pairings: Vec<PairBox> }
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairMessage { pub n: u64, pub body: String }
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairMessages { pub messages: Vec<PairMessage> }
+/// `POST /v1/libraries/:id/encrypt`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EncryptLibrary {
+    pub expect: Option<Sha>,
+    pub commits: Vec<Sha>,
+    /// When each original came in (ms), for the copies: thinning treats the history as it did.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub times: Vec<u64>,
+    pub meta: String,
+    pub keys: Vec<LibraryKey>,
+}
 
 /// `PATCH /v1/libraries/:id`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RenameLibrary { pub name: String }
+pub struct RenameLibrary {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meta: Option<String>,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Libraries { pub libraries: Vec<Library> }
@@ -301,6 +371,94 @@ pub struct LibrarySpace {
     pub largest: Vec<Sized>,
     #[serde(default)]
     pub largest_history: Vec<Kept>,
+    /// Current files as people sort them (docs/design/cloud-space.md); a service before 2026-12-09 leaves them out.
+    #[serde(default)]
+    pub types: Types,
+    /// What only the history of files no longer there holds.
+    #[serde(default)]
+    pub history_deleted: Amount,
+    /// What only the history of `.quiet/`'s own files holds (索引和设置).
+    #[serde(default)]
+    pub history_internal: Amount,
+    /// About what clearing the history older than 7, 30, 90 days frees.
+    #[serde(default)]
+    pub history_age: Ages,
+    /// Current files sharing contents: groups, files, and the bytes of the copies past the first (the cloud keeps one).
+    #[serde(default)]
+    pub duplicates: Duplicates,
+}
+
+/// Current files by type: documents (boards too), pictures, other attachments, 数据表, `.quiet/`'s own, the 回收站.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Types {
+    /// Whether the service sent them (2026-12-09 on): an older one leaves `types` out, and with it the lists,
+    /// the duplicates and clearing by time or file (`unsupported`); the page keeps to what it had then.
+    #[serde(default = "sent")] pub known: bool,
+    #[serde(default)] pub documents: Amount, #[serde(default)] pub pictures: Amount, #[serde(default)] pub files: Amount,
+    #[serde(default)] pub tables: Amount, #[serde(default)] pub internal: Amount, #[serde(default)] pub trash: Amount,
+}
+
+fn sent() -> bool { true }
+
+/// A route the service doesn't have yet (one before 2026-12-09, a self-hosted one not updated, an app ahead of
+/// its service): what asked it isn't offered, not said as an error.
+pub fn unsupported(e: &Error) -> bool { matches!(e, Error::NotFound(m) if m.starts_with("no route")) }
+
+/// Bytes freed by clearing the history older than 7, 30 and 90 days.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ages { #[serde(default)] pub d7: u64, #[serde(default)] pub d30: u64, #[serde(default)] pub d90: u64 }
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Duplicates { #[serde(default)] pub groups: u64, #[serde(default)] pub files: u64, #[serde(default)] pub bytes: u64 }
+
+/// What `GET /v1/libraries/:id/space/files` lists.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpaceList { #[default] Files, History, Duplicates }
+/// The type a list keeps to (None: all).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpaceType { Documents, Pictures, Files, Tables }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpaceSort { #[default] Size, Name, Time, Versions }
+
+impl SpaceList { pub fn key(self) -> &'static str { match self { Self::Files => "files", Self::History => "history", Self::Duplicates => "duplicates" } } }
+impl SpaceType { pub fn key(self) -> &'static str { match self { Self::Documents => "documents", Self::Pictures => "pictures", Self::Files => "files", Self::Tables => "tables" } } }
+impl SpaceSort { pub fn key(self) -> &'static str { match self { Self::Size => "size", Self::Name => "name", Self::Time => "time", Self::Versions => "versions" } } }
+
+/// A row of a folder's list: its current size (history: the latest version's), when it last changed, the older
+/// versions kept and what only they hold, whether it is gone, how many current files share its contents, and
+/// (duplicates) the group it is in.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpaceFile {
+    pub path: String,
+    #[serde(default)] pub size: u64,
+    #[serde(default)] pub sha: Option<String>,
+    #[serde(default)] pub time: u64,
+    #[serde(default)] pub versions: u64,
+    #[serde(default)] pub history_bytes: u64,
+    #[serde(default)] pub deleted: bool,
+    #[serde(default)] pub copies: u64,
+    #[serde(default)] pub group: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpaceFiles { pub total: u64, pub items: Vec<SpaceFile> }
+
+/// `POST /v1/libraries/:id/history/clear`: nothing clears all of it; `before` (ms) the history older than that;
+/// `paths` those files' older versions, `deleted` every file no longer there, `internal` `.quiet/`'s own.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClearHistory {
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub before: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")] pub paths: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub deleted: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub internal: bool,
+}
+
+impl ClearHistory {
+    /// Everything (an empty body), as older services understand it too.
+    pub fn all(&self) -> bool { self.before.is_none() && self.paths.is_empty() && !self.deleted && !self.internal }
 }
 
 /// Current files by kind: documents, what asset folders hold, Quiet's 回收站 (`.quiet/trash/`), the rest of `.quiet/`.
@@ -375,6 +533,15 @@ pub struct ChangesFrom {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Changes { pub head: Head, pub to: Option<Sha>, pub changes: Option<Vec<ChangedFile>> }
 
+/// The live feed opened with `?caps=changes` sends another device's head move
+/// as a binary message: `/changes`' answer from the head's parent `from` to it,
+/// so the pull it sets off needs no request (the plain [`Live::Head`] when it
+/// would be past about 1 MB).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Fed { pub from: Option<Sha>, #[serde(flatten)] pub changes: Changes }
+pub const CAPS_CHANGES: &str = "changes";
+pub const CAPS_PEERS: &str = "peers";
+
 /// A file that differs: its blob id before and after (None: not there), the new side's size and chunk list.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChangedFile {
@@ -443,6 +610,9 @@ pub struct Status {
     pub mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server: Option<ServerInfo>,
+    /// End-to-end encryption on this service (cloud-e2ee.md §11): `off` (older services say nothing), `opt-in`, `default`.
+    #[serde(default)]
+    pub e2ee: Option<String>,
 }
 
 impl Status {
@@ -474,6 +644,8 @@ pub enum Live {
     Head { commit: Option<Sha>, seq: u64 },
     Ping,
     Pong,
+    /// How many other devices have the feed open (asked with [`CAPS_PEERS`]): when it opens and as they come and go.
+    Peers { devices: u32 },
 }
 
 // ------------------------------------------------------------ the batch download's framing

@@ -21,7 +21,14 @@ const rows = (stub: unknown, table: string) => inDO(stub, (_o, s) => {
   const has = s.storage.sql.exec("SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name = ?", table).one().n;
   return has ? s.storage.sql.exec(`SELECT COUNT(*) AS n FROM ${table}`).one().n as number : 0;
 });
+/** A query on a library's history index, in its Durable Object (versions.ts). */
+const fv = (lib: string, q: string, ...args: unknown[]) => inDO(libraryStub(lib), (o) => o.sql.exec(q, ...args).toArray()) as Promise<any[]>;
 const r2Keys = async (prefix: string) => (await E.OBJECTS.list({ prefix })).objects.map((o: R2Object) => o.key);
+/** Where a blob is kept: R2, or (a small one) the account's SQLite. */
+const held = async (user: string, sha: string) => [
+  ...await r2Keys(`u/${user}/o/${sha}`),
+  ...await inDO(accountStub(user), (a) => a.sql.exec("SELECT sha FROM objects WHERE sha = ? AND kind = 'blob' AND bytes IS NOT NULL", sha).toArray().map((r: { sha: string }) => `account:${r.sha}`)),
+];
 
 describe("restore", () => {
   it("writes a new commit with the old tree on top of the head", async () => {
@@ -75,7 +82,7 @@ describe("deleting libraries", () => {
     const lib = await newLibrary(a, "Gone");
     const c1 = await commit(a, { "only-here.md": "unique contents 7f3a" }, null);
     await move(a, lib, null, c1);
-    await eventually(async () => (await E.DB.prepare("SELECT COUNT(*) AS n FROM file_versions WHERE library_id = ?").bind(lib).first()).n, (n) => n === 1);
+    await eventually(async () => (await fv(lib, "SELECT COUNT(*) AS n FROM file_versions"))[0].n, (n) => n === 1);
     expect((await call(a, "DELETE", `/v1/libraries/${lib}`)).status).toBe(200);
     expect(((await (await call(a, "GET", "/v1/libraries")).json()) as any).libraries).toEqual([]);
     const del = (await (await call(a, "GET", "/v1/libraries?deleted=1")).json()) as any;
@@ -95,14 +102,14 @@ describe("deleting libraries", () => {
     await cron();
     await drain(user, noJob("drop"));
     expect(await E.DB.prepare("SELECT COUNT(*) AS n FROM libraries WHERE id = ?").bind(lib).first()).toMatchObject({ n: 0 });
-    expect(await E.DB.prepare("SELECT COUNT(*) AS n FROM file_versions WHERE library_id = ?").bind(lib).first()).toMatchObject({ n: 0 });
+    expect(await rows(libraryStub(lib), "file_versions")).toBe(0);
     expect(await rows(libraryStub(lib), "log")).toBe(0);
     // Its objects go with the collection it books, once past their grace.
     const blob = await objectSha("blob", enc.encode("unique contents 7f3a"));
-    expect(await r2Keys(`u/${user}/o/${blob}`)).toHaveLength(1);
+    expect(await held(user, blob)).toHaveLength(1);
     await inDO(accountStub(user), (o) => o.sql.exec("UPDATE objects SET created = created - ?", 8 * DAY));
     await drain(user, gcDone);
-    expect(await r2Keys(`u/${user}/o/${blob}`)).toHaveLength(0);
+    expect(await held(user, blob)).toHaveLength(0);
     expect(await accountStub(user).count("objects")).toBe(0);
   });
 });
@@ -137,20 +144,20 @@ describe("garbage collection", () => {
     await drain(user, gcDone);
     const log = (await (await call(t, "GET", `/v1/libraries/${lib}/log`)).json()) as any;
     expect(log.commits.map((c: any) => c.commit)).toEqual([c3, c2]);
-    expect(await E.DB.prepare("SELECT COUNT(*) AS n FROM file_versions WHERE library_id = ? AND seq = 1").bind(lib).first()).toMatchObject({ n: 0 });
+    expect((await fv(lib, "SELECT COUNT(*) AS n FROM file_versions WHERE seq = 1"))[0]).toMatchObject({ n: 0 });
     // c1's blob is unreachable but young: kept for now.
     const first = await objectSha("blob", enc.encode("first version"));
-    expect(await r2Keys(`u/${user}/o/${first}`)).toHaveLength(1);
+    expect(await held(user, first)).toHaveLength(1);
 
     // A week later: gone, with c1 itself; the stray upload too, unless a client was just told it's there.
     await inDO(accountStub(user), (o) => o.sql.exec("UPDATE objects SET created = created - ?", 8 * DAY));
     expect(await (await call(t, "POST", "/v1/objects/missing", { shas: [stray] })).json()).toEqual({ missing: [] });
     await accountStub(user).scheduleGc(user, 0, true);
     await drain(user, gcDone);
-    expect(await r2Keys(`u/${user}/o/${first}`)).toHaveLength(0);
+    expect(await held(user, first)).toHaveLength(0);
     expect(await (await call(t, "POST", "/v1/objects/missing", { shas: [first, c1, c2, c3, stray] })).json()).toEqual({ missing: [first, c1] });
     const second = await objectSha("blob", enc.encode("second version"));
-    expect(await r2Keys(`u/${user}/o/${second}`)).toHaveLength(1);
+    expect(await held(user, second)).toHaveLength(1);
     me = (await (await call(t, "GET", "/v1/me")).json()) as any;
     expect(me.usage.current + me.usage.history).toBe(await inDO(accountStub(user), (o) => o.used()));
     // Everything the head needs still downloads.
@@ -181,7 +188,7 @@ describe("managing space", () => {
     await move(t, lib, c1, c2);
     // Uploaded and never committed: history (nothing reaches it), not current files.
     await put(t, "blob", enc.encode("stray upload"));
-    await eventually(async () => (await E.DB.prepare("SELECT COUNT(*) AS n FROM file_versions WHERE library_id = ?").bind(lib).first()).n, (n) => n >= 8);
+    await eventually(async () => (await fv(lib, "SELECT COUNT(*) AS n FROM file_versions"))[0].n, (n) => n >= 8);
     await accountStub(user).scheduleGc(user, 0, true);
     await drain(user, gcDone);
 
@@ -208,14 +215,14 @@ describe("managing space", () => {
     // 清除历史版本: the log is the head alone, the index each file's latest, and what only history
     // held goes in the collection it books, without the week's wait (a few minutes old is enough).
     const removed = await objectSha("blob", enc.encode(pic));
-    expect(await r2Keys(`u/${user}/o/${removed}`)).toHaveLength(1);
+    expect(await held(user, removed)).toHaveLength(1);
     await inDO(accountStub(user), (o) => o.sql.exec("UPDATE objects SET created = created - ?", 11 * 60_000));
     const fresh = await put(t, "blob", enc.encode("just uploaded, on its way into a commit"));
     sp = (await (await call(t, "POST", `/v1/libraries/${lib}/history/clear`)).json()) as any;
     expect(sp.libraries[0].history).toEqual({ bytes: 0, files: 0 });
     expect(((await (await call(t, "GET", `/v1/libraries/${lib}/log`)).json()) as any).commits.map((c: any) => c.commit)).toEqual([c2]);
     await drain(user, gcDone);
-    expect(await r2Keys(`u/${user}/o/${removed}`)).toHaveLength(0);
+    expect(await held(user, removed)).toHaveLength(0);
     expect(await (await call(t, "POST", "/v1/objects/missing", { shas: [fresh, c1, c2] })).json()).toEqual({ missing: [c1] });
     const me = (await (await call(t, "GET", "/v1/me")).json()) as any;
     expect(me.usage.current + me.usage.history).toBe(await inDO(accountStub(user), (o) => o.used()));
@@ -235,12 +242,12 @@ describe("managing space", () => {
     const settled = (jobs: { name: string; due: number; state: any }[]) => jobs.some((j) => j.name === "gc" && j.state.phase === "start" && j.due > Date.now());
     await drain(user, settled);
     const q = await objectSha("blob", enc.encode(young));
-    expect(await r2Keys(`u/${user}/o/${q}`)).toHaveLength(1);
+    expect(await held(user, q)).toHaveLength(1);
     const again = ((await accountStub(user).jobs()) as { name: string; due: number }[]).find((j) => j.name === "gc")!;
     expect(again.due - Date.now()).toBeLessThan(15 * 60_000);
     await inDO(accountStub(user), (o) => { o.sql.exec("UPDATE objects SET created = created - ?", 12 * 60_000); o.sql.exec("UPDATE jobs SET due = ? WHERE name = 'gc'", Date.now()); o.set("release_due", Date.now() - 1); });
     await drain(user, gcDone);
-    expect(await r2Keys(`u/${user}/o/${q}`)).toHaveLength(0);
+    expect(await held(user, q)).toHaveLength(0);
   });
 
   it("lets go of a file deleted more than 30 days ago, though older versions still hold it", async () => {
@@ -255,7 +262,7 @@ describe("managing space", () => {
     await move(t, lib, c1, c2);
     const c3 = await commit(t, { "a.md": "doc", "copy.png": shared }, c2);
     await move(t, lib, c2, c3);
-    await eventually(async () => (await E.DB.prepare("SELECT COUNT(*) AS n FROM file_versions WHERE library_id = ?").bind(lib).first()).n, (n) => n >= 8);
+    await eventually(async () => (await fv(lib, "SELECT COUNT(*) AS n FROM file_versions"))[0].n, (n) => n >= 8);
     // c2, which deleted the first two, was 40 days ago (on the server's clock); c3 just now.
     await inDO(libraryStub(lib), (o) => o.sql.exec("UPDATE log SET at = ? - (3 - seq) * ? WHERE seq < 3", Date.now() - 39 * DAY, DAY));
     await inDO(accountStub(user), (o) => o.sql.exec("UPDATE objects SET created = created - ?", 8 * DAY));
@@ -263,12 +270,12 @@ describe("managing space", () => {
     await drain(user, gcDone);
 
     const sha = (x: string) => objectSha("blob", enc.encode(x));
-    expect(await r2Keys(`u/${user}/o/${await sha(big)}`)).toHaveLength(0);
+    expect(await held(user, await sha(big))).toHaveLength(0);
     // Deleted days ago, and reached under another name: both kept.
-    expect(await r2Keys(`u/${user}/o/${await sha(recent)}`)).toHaveLength(1);
-    expect(await r2Keys(`u/${user}/o/${await sha(shared)}`)).toHaveLength(1);
+    expect(await held(user, await sha(recent))).toHaveLength(1);
+    expect(await held(user, await sha(shared))).toHaveLength(1);
     // The index forgets the expired files, and nothing else.
-    const paths = (await E.DB.prepare("SELECT DISTINCT path FROM file_versions WHERE library_id = ? ORDER BY path").bind(lib).all()).results.map((r: any) => r.path);
+    const paths = (await fv(lib, "SELECT DISTINCT path FROM file_versions ORDER BY path")).map((r: any) => r.path);
     expect(paths).toEqual(["a.md", "copy.png", "recent.png"]);
     const me = (await (await call(t, "GET", "/v1/me")).json()) as any;
     expect(me.usage.current + me.usage.history).toBe(await inDO(accountStub(user), (o) => o.used()));
@@ -284,22 +291,128 @@ describe("managing space", () => {
     expect(names.some((n) => n.includes("recent"))).toBe(true);
   });
 
+  it("sorts a folder's files for people, lists them a page at a time, and finds duplicates", async () => {
+    const t = await signIn("space-list@example.com");
+    const user = await userOf(t);
+    const lib = await newLibrary(t, "Notes");
+    const pic = "p".repeat(5000), dup = "d".repeat(3000);
+    const c1 = await commit(t, { "a.md": "doc", "plan.xml": "<doc/>", "t.sqlite": "table", ".assets": { "p.png": pic, "1-map.png": dup, "f.zip": "zip" }, "board-map.png": dup, ".quiet": { "meta": { "x": { "1.json": "{\"v\":0}" } }, "format.json": "{}" } }, null);
+    await move(t, lib, null, c1);
+    const c2 = await commit(t, { "a.md": "doc, edited", "plan.xml": "<doc/>", "t.sqlite": "table 2", ".assets": { "1-map.png": dup, "f.zip": "zip" }, "board-map.png": dup, ".quiet": { "meta": { "x": { "1.json": "{\"a\":1}" } }, "format.json": "{}" } }, c1);
+    await move(t, lib, c1, c2);
+    await eventually(async () => (await fv(lib, "SELECT COUNT(*) AS n FROM file_versions"))[0].n, (n) => n >= 14);
+    await accountStub(user).scheduleGc(user, 0, true);
+    await drain(user, gcDone);
+
+    const l = ((await (await call(t, "GET", "/v1/me/space")).json()) as any).libraries[0];
+    expect(l.types.documents).toEqual({ bytes: "doc, edited".length + "<doc/>".length, files: 2 });
+    expect(l.types.pictures).toEqual({ bytes: dup.length * 2, files: 2 });
+    expect(l.types.tables).toEqual({ bytes: "table 2".length, files: 1 });
+    expect(l.types.files).toEqual({ bytes: 3, files: 1 });
+    expect(l.types.internal.files).toBe(2);
+    expect(l.history_deleted).toEqual({ bytes: pic.length, files: 1 });
+    expect(l.history_internal).toEqual({ bytes: 7, files: 1 });
+    expect(l.duplicates).toEqual({ groups: 1, files: 2, bytes: dup.length });
+    // Nothing is older than a week yet.
+    expect(l.history_age).toEqual({ d7: 0, d30: 0, d90: 0 });
+
+    const list = async (q: string) => (await (await call(t, "GET", `/v1/libraries/${lib}/space/files?${q}`)).json()) as any;
+    let f = await list("view=files&limit=2");
+    expect(f.total).toBe(6);
+    expect(f.items.map((i: any) => i.path)).toEqual([".assets/1-map.png", "board-map.png"]);
+    expect(f.items[0]).toMatchObject({ size: dup.length, copies: 2, deleted: false });
+    expect((await list("view=files&offset=5&limit=2")).items).toHaveLength(1);
+    f = await list("view=files&type=pictures&sort=name");
+    expect(f.items.map((i: any) => i.path)).toEqual([".assets/1-map.png", "board-map.png"]);
+    f = await list("view=history");
+    expect(f.items.map((i: any) => [i.path, i.deleted])).toEqual([[".assets/p.png", true], ["t.sqlite", false], ["a.md", false]]);
+    expect(f.items[0]).toMatchObject({ size: pic.length, history_bytes: pic.length, versions: 1 });
+    f = await list("view=duplicates");
+    expect(f.items.map((i: any) => i.path)).toEqual([".assets/1-map.png", "board-map.png"]);
+    expect(f.items[0].group).toBe(f.items[1].group);
+    // Someone else can't list it.
+    const other = await signIn("space-list-other@example.com");
+    expect((await call(other, "GET", `/v1/libraries/${lib}/space/files`)).status).toBe(404);
+
+    // By file: the deleted picture's history and a.md's old version go; t.sqlite's stays.
+    await inDO(accountStub(user), (o) => o.sql.exec("UPDATE objects SET created = created - ?", 11 * 60_000));
+    let sp = (await (await call(t, "POST", `/v1/libraries/${lib}/history/clear`, { deleted: true, paths: ["a.md"] })).json()) as any;
+    expect(sp.libraries[0].history_deleted).toEqual({ bytes: 0, files: 0 });
+    expect((await list("view=history")).items.map((i: any) => i.path)).toEqual(["t.sqlite"]);
+    await drain(user, gcDone);
+    const sha = (x: string) => objectSha("blob", enc.encode(x));
+    expect(await held(user, await sha(pic))).toHaveLength(0);
+    expect(await held(user, await sha("doc"))).toHaveLength(0);
+    expect(await held(user, await sha("table"))).toHaveLength(1);
+    expect(await held(user, await sha("doc, edited"))).toHaveLength(1);
+    // The commits stay: only those versions were passed over.
+    expect(((await (await call(t, "GET", `/v1/libraries/${lib}/log`)).json()) as any).commits).toHaveLength(2);
+    // .quiet's own history, as one.
+    sp = (await (await call(t, "POST", `/v1/libraries/${lib}/history/clear`, { internal: true })).json()) as any;
+    expect(sp.libraries[0].history_internal).toEqual({ bytes: 0, files: 0 });
+    await drain(user, gcDone);
+    expect(await held(user, await sha("{\"v\":0}"))).toHaveLength(0);
+    expect(await held(user, await sha("{}"))).toHaveLength(1);
+    expect((await call(t, "POST", `/v1/libraries/${lib}/history/clear`, { paths: "a.md" })).status).toBe(400);
+  });
+
+  it("clears only the history older than a time", async () => {
+    const t = await signIn("space-age@example.com");
+    const user = await userOf(t);
+    const lib = await newLibrary(t, "Notes");
+    const c1 = await commit(t, { "a.md": "v1", "gone.md": "old file", "keep.md": "same" }, null);
+    await move(t, lib, null, c1);
+    const c2 = await commit(t, { "a.md": "v2", "keep.md": "same" }, c1);
+    await move(t, lib, c1, c2);
+    const c3 = await commit(t, { "a.md": "v3", "keep.md": "same" }, c2);
+    await move(t, lib, c2, c3);
+    await eventually(async () => (await fv(lib, "SELECT COUNT(*) AS n FROM file_versions"))[0].n, (n) => n >= 6);
+    // c1 and c2 were 40 and 20 days ago.
+    await inDO(libraryStub(lib), (o) => { o.sql.exec("UPDATE log SET at = ? WHERE seq = 1", Date.now() - 40 * DAY); o.sql.exec("UPDATE log SET at = ? WHERE seq = 2", Date.now() - 20 * DAY); });
+    await fv(lib, "UPDATE file_versions SET time = ? WHERE seq = 1", Date.now() - 40 * DAY);
+    await fv(lib, "UPDATE file_versions SET time = ? WHERE seq = 2", Date.now() - 20 * DAY);
+    await accountStub(user).scheduleGc(user, 0, true);
+    await drain(user, gcDone);
+    const l = ((await (await call(t, "GET", "/v1/me/space")).json()) as any).libraries[0];
+    // Older than 30 days: c1 alone, whose a.md "v1" and gone.md go.
+    expect(l.history_age.d30).toBe("v1".length + "old file".length);
+    expect(l.history_age.d7).toBe("v1".length + "old file".length + "v2".length);
+    expect(l.history_age.d90).toBe(0);
+
+    await inDO(accountStub(user), (o) => o.sql.exec("UPDATE objects SET created = created - ?", 11 * 60_000));
+    await call(t, "POST", `/v1/libraries/${lib}/history/clear`, { before: Date.now() - 30 * DAY });
+    expect(((await (await call(t, "GET", `/v1/libraries/${lib}/log`)).json()) as any).commits.map((c: any) => c.commit)).toEqual([c3, c2]);
+    await drain(user, gcDone);
+    const sha = (x: string) => objectSha("blob", enc.encode(x));
+    expect(await held(user, await sha("v1"))).toHaveLength(0);
+    expect(await held(user, await sha("old file"))).toHaveLength(0);
+    expect(await held(user, await sha("v2"))).toHaveLength(1);
+    // keep.md's only row came with c1: it stays (c2 still has it), the rest of c1's go.
+    const left = (await fv(lib, "SELECT path, seq FROM file_versions ORDER BY path, seq")).map((r: any) => `${r.path}@${r.seq}`);
+    expect(left).toEqual(["a.md@2", "a.md@3", "keep.md@1"]);
+  });
+
   it("deletes a folder removed from the cloud for good, at once", async () => {
     const t = await signIn("purge-now@example.com");
     const user = await userOf(t);
     const lib = await newLibrary(t, "Old");
     await move(t, lib, null, await commit(t, { "big.bin": "b".repeat(4000) }, null));
-    await eventually(async () => (await E.DB.prepare("SELECT COUNT(*) AS n FROM file_versions WHERE library_id = ?").bind(lib).first()).n, (n) => n === 1);
+    await eventually(async () => (await fv(lib, "SELECT COUNT(*) AS n FROM file_versions"))[0].n, (n) => n === 1);
     expect((await call(t, "POST", `/v1/libraries/${lib}/purge`)).status).toBe(404);
     await call(t, "DELETE", `/v1/libraries/${lib}`);
     let sp = (await (await call(t, "GET", "/v1/me/space")).json()) as any;
     expect(sp.deleted.map((l: any) => [l.id, l.current.bytes])).toEqual([[lib, 4000]]);
     await inDO(accountStub(user), (o) => o.sql.exec("UPDATE objects SET created = created - ?", 11 * 60_000));
+    // Its Durable Object emptied before its row goes (the drop under way): the space page still answers, the folder at nothing.
+    await libraryStub(lib).purge(user);
+    const r = await call(t, "GET", "/v1/me/space");
+    expect(r.status).toBe(200);
+    expect(((await r.json()) as any).deleted.map((l: any) => [l.id, l.current.bytes])).toEqual([[lib, 0]]);
     expect((await call(t, "POST", `/v1/libraries/${lib}/purge`)).status).toBe(200);
     await drain(user, noJob("drop"));
     await drain(user, gcDone);
     expect(await E.DB.prepare("SELECT COUNT(*) AS n FROM libraries WHERE id = ?").bind(lib).first()).toMatchObject({ n: 0 });
-    expect(await r2Keys(`u/${user}/o/${await objectSha("blob", enc.encode("b".repeat(4000)))}`)).toHaveLength(0);
+    expect(await held(user, await objectSha("blob", enc.encode("b".repeat(4000))))).toHaveLength(0);
     sp = (await (await call(t, "GET", "/v1/me/space")).json()) as any;
     expect(sp.deleted).toEqual([]);
     expect(sp.usage.current + sp.usage.history).toBe(0);
@@ -474,10 +587,10 @@ describe("deleting the account", () => {
     for (const [sql, ...args] of [
       ["SELECT COUNT(*) AS n FROM users WHERE id = ?", user], ["SELECT COUNT(*) AS n FROM identities WHERE user_id = ?", user],
       ["SELECT COUNT(*) AS n FROM sessions WHERE user_id = ?", user], ["SELECT COUNT(*) AS n FROM libraries WHERE user_id = ?", user],
-      ["SELECT COUNT(*) AS n FROM file_versions WHERE library_id IN (?, ?)", lib, deleted], ["SELECT COUNT(*) AS n FROM exports WHERE user_id = ?", user],
+      ["SELECT COUNT(*) AS n FROM exports WHERE user_id = ?", user],
     ] as [string, ...string[]][]) expect(await E.DB.prepare(sql).bind(...args).first(), sql).toMatchObject({ n: 0 });
     expect((await E.DB.prepare("SELECT kind FROM audit WHERE user_id = ?").bind(user).all()).results).toEqual([{ kind: "account_deleted" }]);
-    for (const l of [lib, deleted]) expect(await rows(libraryStub(l), "log")).toBe(0);
+    for (const l of [lib, deleted]) for (const table of ["log", "file_versions"]) expect(await rows(libraryStub(l), table)).toBe(0);
     expect(await rows(accountStub(user), "objects")).toBe(0);
     expect(await rows(accountStub(user), "meta")).toBe(0);
     expect(await accountStub(user).jobs()).toEqual([]);
@@ -486,7 +599,7 @@ describe("deleting the account", () => {
     // The other account is untouched, the same contents included.
     expect(((await (await call(stay, "GET", `/v1/libraries/${keep}/head`)).json()) as any).commit).toBe(k1);
     expect((await call(stay, "GET", `/v1/objects/${await objectSha("blob", enc.encode("mine"))}`)).status).toBe(200);
-    expect(await r2Keys(`u/${other}/`)).not.toEqual([]);
+    expect(await inDO(accountStub(other), (a) => a.sql.exec("SELECT COUNT(*) AS n FROM objects WHERE kind = 'blob'").one().n)).toBeGreaterThan(0);
     // Once it's done, the same Google account starts afresh.
     const again = await signIn("leaving@example.com");
     expect(await userOf(again)).not.toBe(user);

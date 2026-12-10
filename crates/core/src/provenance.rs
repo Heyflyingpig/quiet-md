@@ -1,10 +1,8 @@
-//! Who is writing (docs/design/agent-safety-net.md §1): the app, the `quiet`
-//! CLI on its own or inside an agent (Claude Code, Codex …), an MCP client, a
-//! script, a sync, or a program we cannot name. Each process says once who it
-//! is (`set_actor`); writes in between `begin_batch` and the guard's drop are
-//! one batch, the unit the timeline groups and a rollback undoes. Nothing here
-//! is threaded through `Store`'s methods: the library asks `current()` when it
-//! writes, so every write path carries it without a new argument.
+//! Who is writing: the app, the `quiet` CLI on its own or inside an agent
+//! (Claude Code, Codex …), an MCP client, a script, a sync, or a program we
+//! cannot name. Each process says once who it is (`set_actor`). Nothing here is
+//! threaded through `Store`'s methods: the library asks `actor()` when it
+//! writes; `writers` notes who wrote each file.
 
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
@@ -28,7 +26,7 @@ pub enum ActorKind {
 }
 
 impl ActorKind {
-    /// Not a person in Quiet: what 只读 for agents (`Guard::AgentReadOnly`) holds back.
+    /// Not a person in Quiet.
     pub fn is_agent(self) -> bool { matches!(self, ActorKind::Cli | ActorKind::Mcp | ActorKind::Script | ActorKind::External) }
 }
 
@@ -57,11 +55,17 @@ impl Actor {
         Actor::new(kind, name)
     }
 
-    /// "Claude Code", or "命令行" / "MCP" / "脚本" … when there is no name (the
-    /// app translates the kind words; `label` is for logs and the CLI).
-    pub fn label(&self) -> String {
-        if !self.name.is_empty() { return self.name.clone() }
-        match self.kind { ActorKind::App => "Quiet", ActorKind::Cli => "quiet CLI", ActorKind::Mcp => "MCP", ActorKind::Script => "quiet run", ActorKind::Sync => "Sync", ActorKind::External => "another program" }.into()
+    /// Who wrote, as the bar of a merged change names them: the agent's name, 「命令行」
+    /// when the CLI runs on its own (the app words these in the interface's language).
+    pub fn writer_name(&self) -> String {
+        match self.kind {
+            ActorKind::App => "你".into(),
+            _ if !self.name.is_empty() => self.name.clone(),
+            ActorKind::Cli | ActorKind::Script => "命令行".into(),
+            ActorKind::Mcp => "MCP".into(),
+            ActorKind::Sync => "同步".into(),
+            ActorKind::External => "其他程序".into(),
+        }
     }
 }
 
@@ -83,67 +87,24 @@ pub fn agent_from_env(get: &dyn Fn(&str) -> Option<String>) -> Option<&'static s
     KNOWN.iter().find(|(k, _)| get(k).is_some()).map(|(_, n)| *n)
 }
 
-struct State { actor: Actor, batch: Option<String> }
-static STATE: Mutex<Option<State>> = Mutex::new(None);
+static ACTOR: Mutex<Option<Actor>> = Mutex::new(None);
 
 /// This process's actor from now on (the CLI and MCP say so at start; the app
 /// is `Actor::app()` without saying).
-pub fn set_actor(actor: Actor) {
-    let mut s = STATE.lock().unwrap();
-    let batch = s.as_ref().and_then(|s| s.batch.clone());
-    *s = Some(State { actor, batch });
-}
+pub fn set_actor(actor: Actor) { *ACTOR.lock().unwrap() = Some(actor); }
 
-/// Who writes now, and in which batch: the open batch, or a fresh one for this
-/// write alone.
-pub fn current() -> (Actor, String) {
-    let s = STATE.lock().unwrap();
-    let actor = s.as_ref().map(|s| s.actor.clone()).unwrap_or_else(Actor::app);
-    let batch = s.as_ref().and_then(|s| s.batch.clone()).unwrap_or_else(new_batch);
-    (actor, batch)
-}
+thread_local! { static HERE: std::cell::RefCell<Option<Actor>> = const { std::cell::RefCell::new(None) }; }
 
-pub fn actor() -> Actor { current().0 }
+/// Who writes now: this thread's (`as_actor`), else the process's.
+pub fn actor() -> Actor { HERE.with(|h| h.borrow().clone()).unwrap_or_else(|| ACTOR.lock().unwrap().clone().unwrap_or_else(Actor::app)) }
 
-/// The open batch's id, if one is open.
-pub fn batch() -> Option<String> { STATE.lock().unwrap().as_ref().and_then(|s| s.batch.clone()) }
-
-pub fn new_batch() -> String { uuid::Uuid::new_v4().to_string() }
-
-/// Writes until the returned guard drops are one batch (a CLI command, a
-/// script, a sync, an import). Nested calls join the outer batch.
-#[must_use]
-pub fn begin_batch() -> BatchGuard { begin_batch_as(None) }
-
-/// `begin_batch` with an id of the caller's (a rollback names the batch it is).
-#[must_use]
-pub fn begin_batch_as(id: Option<String>) -> BatchGuard {
-    let mut s = STATE.lock().unwrap();
-    let st = s.get_or_insert_with(|| State { actor: Actor::app(), batch: None });
-    if st.batch.is_some() { return BatchGuard { owner: false } }
-    st.batch = Some(id.unwrap_or_else(new_batch));
-    BatchGuard { owner: true }
-}
-
-pub struct BatchGuard { owner: bool }
-impl BatchGuard {
-    /// The batch's id while it is open.
-    pub fn id(&self) -> Option<String> { batch() }
-}
-impl Drop for BatchGuard {
-    fn drop(&mut self) {
-        if self.owner && let Some(s) = STATE.lock().unwrap().as_mut() { s.batch = None; }
-    }
-}
-
-/// Run `f` as `actor` (the app writing a rollback, a sync writing a download),
-/// then put the process's actor back.
-pub fn as_actor<T>(actor: Actor, f: impl FnOnce() -> T) -> T {
-    let before = STATE.lock().unwrap().as_ref().map(|s| s.actor.clone());
-    set_actor(actor);
-    let out = f();
-    match before { Some(a) => set_actor(a), None => *STATE.lock().unwrap() = None }
-    out
+/// Run `f` as `actor` on this thread (an MCP client's call, a test).
+pub fn as_actor<R>(actor: Actor, f: impl FnOnce() -> R) -> R {
+    let before = HERE.with(|h| h.replace(Some(actor)));
+    struct Back(Option<Option<Actor>>);
+    impl Drop for Back { fn drop(&mut self) { let b = self.0.take().flatten(); HERE.with(|h| *h.borrow_mut() = b) } }
+    let _back = Back(Some(before));
+    f()
 }
 
 #[cfg(test)]
@@ -158,31 +119,7 @@ mod tests {
         assert_eq!(agent_from_env(&env(&[("CURSOR_TRACE_ID", "x")])), Some("Cursor"));
         assert_eq!(agent_from_env(&env(&[("HOME", "/h")])), None);
         assert!(ActorKind::Cli.is_agent() && ActorKind::External.is_agent() && !ActorKind::App.is_agent() && !ActorKind::Sync.is_agent());
+        assert_eq!(Actor::new(ActorKind::Cli, "Codex").writer_name(), "Codex");
+        assert_eq!(Actor::new(ActorKind::Cli, "").writer_name(), "命令行");
     }
-
-    #[test]
-    fn a_batch_holds_until_its_guard_drops_and_nests_into_the_outer_one() {
-        let _g = TEST_LOCK.lock().unwrap();
-        assert!(batch().is_none());
-        let outer = begin_batch();
-        let id = outer.id().unwrap();
-        { let inner = begin_batch(); assert_eq!(inner.id().as_deref(), Some(id.as_str())); }
-        assert_eq!(current().1, id, "the inner guard leaves the outer batch open");
-        drop(outer);
-        assert!(batch().is_none());
-        let (a, b) = (current().1, current().1);
-        assert_ne!(a, b, "each write outside a batch is a batch of its own");
-    }
-
-    #[test]
-    fn as_actor_puts_the_actor_back() {
-        let _g = TEST_LOCK.lock().unwrap();
-        set_actor(Actor::new(ActorKind::Cli, "Codex"));
-        let inside = as_actor(Actor::new(ActorKind::Sync, "Mac"), actor);
-        assert_eq!(inside.kind, ActorKind::Sync);
-        assert_eq!(actor(), Actor::new(ActorKind::Cli, "Codex"));
-        *STATE.lock().unwrap() = None;
-    }
-
-    static TEST_LOCK: Mutex<()> = Mutex::new(());
 }

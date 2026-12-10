@@ -18,6 +18,9 @@ use crate::design::Pointer;
 
 const SLASH_W: f32 = crate::design::menu_w::MD;
 const SLASH_MAX_H: f32 = 351.;
+/// A column of the tiled insert menu: room for a five-character label and a `#####` hint, or an English
+/// label, inside the row's own margin.
+const TILE_W: f32 = 184.;
 pub(super) const MENU_W: f32 = crate::design::menu_w::MD;
 /// Table handle: 44.5 left of the grid, centred on the column-dot row 16.5 above it.
 const TABLE_HANDLE_DX: f32 = 44.5;
@@ -73,6 +76,9 @@ pub(super) fn at(rel: Point<Pixels>, corner: Anchor, el: impl IntoElement) -> An
 
 /// `at` for a submenu beside the menu spanning `menu` (content-column coordinates, its top the
 /// submenu's): on its right, or its left when the right has no room (`design::beside`).
+/// What the tiled insert menu goes by: the bounds it hangs off, or the block menu's 在下方添加 row.
+enum Tile { Hang(Bounds<Pixels>), Beside(Point<Pixels>) }
+
 pub(super) fn at_beside(menu: Bounds<Pixels>, gap: f32, el: impl IntoElement) -> AnyElement {
     div()
         .absolute()
@@ -179,6 +185,10 @@ fn color_title(t: &'static str) -> Div {
 /// An attachment's handle menu offers 下载 on the web, where the file is the browser's to save
 /// (on the desktop it is a file already; its toolbar has 下载 everywhere).
 fn menu_downloads(kind: &BlockKind) -> bool { cfg!(target_family = "wasm") && matches!(kind, BlockKind::File(_)) }
+/// 格式化 JSON / 压缩 JSON in a code block's handle menu: one set to JSON or to plain text.
+fn menu_json(kind: &BlockKind) -> bool {
+    matches!(kind, BlockKind::Code { lang, .. } if lang.is_empty() || lang.eq_ignore_ascii_case("json") || lang == fdl_core::lang::PLAIN)
+}
 
 /// 在下方添加 ›: hovering opens the insert panel next to the handle menu.
 fn add_below_row(open: bool, cx: &Context<Editor>) -> MenuItem {
@@ -362,13 +372,14 @@ impl Editor {
         let menu_el = match self.menu.clone() {
             Some(Menu::Ctx { pos, kind, sub }) => self.ctx_menu(pos, kind, sub, cx),
             Some(Menu::OrderedNumber { block, pos, edit, depth }) => self.ordered_number_menu(block, pos, edit, depth, cx),
-            Some(Menu::Block { block, sub }) => self.block_menu(block, sub, cx),
+            Some(Menu::Block { block, sub }) => self.block_menu(block, sub, window, cx),
             Some(Menu::Link { block, range, only_link }) => self.link_panel(block, range, only_link, window, cx),
             Some(Menu::Equation { block, offset }) => self.equation_editor(block, offset, window, cx),
             Some(Menu::Lang { block, selected }) => self.lang_menu(block, selected, cx),
             Some(Menu::Emoji { target, selected }) => self.emoji_picker(target, selected, window, cx),
             Some(Menu::CoverEdit) => self.cover_menu(cx),
             Some(Menu::Prop { key }) => self.prop_menu(&key, cx),
+            Some(Menu::PropDate { key, month }) => self.prop_date_menu(&key, month, cx),
             Some(Menu::Info) => self.info_menu(cx),
             Some(Menu::CoverPick { upload }) => self.cover_panel(upload, window, cx),
             Some(Menu::Button { block, offset }) => self.button_panel(block, offset, window, cx),
@@ -388,6 +399,8 @@ impl Editor {
         out.extend(self.file_toolbar(window, cx));
         out.extend(self.link_card(window, cx));
         out.extend(self.link_held(window, cx));
+        out.extend(self.comment_peek(cx));
+        out.extend(self.word_probes());
         out.extend(self.button_layers(window, cx));
         out.extend(self.reminder_layers(window, cx));
         out.extend(self.countdown_overlays(window, cx));
@@ -480,6 +493,8 @@ impl Editor {
         // `beside`: the handle menu's 在下方添加 row (its top-left in window
         // coordinates); the panel opens right next to the menu.
         let (anchor_top, anchor_bottom, selected, beside) = match (&self.slash, &self.menu) {
+            // from the keyboard bar's +: over the button (the menu goes over, `hang` below)
+            (Some(s), _) if let Some((foot, _)) = self.bar_hang(false, window) => (foot, foot, s.selected, None),
             (Some(s), _) => {
                 let (p, lh) = self.point_of(Pos::new(s.block, s.trigger))?;
                 (p, point(p.x, p.y + lh), s.selected, None)
@@ -489,20 +504,49 @@ impl Editor {
                 (point(r.right() + px(4.), r.top()), point(r.right() + px(4.), r.top()), *selected, None)
             }
             (None, Some(Menu::Block { block, sub: Some(BlockSub::Add(selected)) })) => {
-                let r = self.handle_rect(*block, false)?;
-                let p = point(r.left() + px(MENU_W), r.bottom() + px(4. + self.block_menu_add_y(*block)));
+                let o = self.block_menu_origin(*block, window)?;
+                let p = point(o.x + px(MENU_W), o.y + px(self.block_menu_add_y(*block)));
                 (p, p, *selected, Some(p))
             }
             _ => return None,
         };
+        // Tiled (编辑 › 插入菜单样式) when the pane has room for three columns, else the list. It hangs
+        // off what opened it (`design::hang`): the caret's line for "/", the "+" button, or beside
+        // the block menu for 在下方添加.
+        if crate::settings::insert_tiles() {
+            let avail = f32::from(self.pane_size().width) - 2. * crate::design::menu::EDGE;
+            let cols = ((avail / TILE_W).floor() as usize).min(menus::TILES.len());
+            self.slash_cols.set(if cols >= 3 { cols } else { 0 });
+            if self.slash_tiled() {
+                let trigger = match (&self.slash, &self.menu) {
+                    (None, Some(Menu::Add { block, .. })) => Tile::Hang(self.handle_rect(*block, true)?),
+                    _ if beside.is_some() => Tile::Beside(anchor_top),
+                    _ => Tile::Hang(Bounds::new(anchor_top, size(px(0.), anchor_bottom.y - anchor_top.y))),
+                };
+                return self.tile_menu(trigger, selected, window, cx, out);
+            }
+        } else {
+            self.slash_cols.set(0);
+        }
         let results = self.slash_results();
         let grid_basic = self.slash_grid();
+        // What the window shows: above a phone's keyboard and the bar on it (Android's window runs on
+        // under the keyboard, iOS's stops at it) and inside its bars. The menu goes under the line when that leaves it room, else
+        // over it, and is no taller than where it went (#624: the keyboard covered all but 基础).
+        let vh = f32::from(window.viewport_size().height);
+        let insets = window.insets();
+        let floor = self.key_bar_top(window).map_or(vh - f32::from(insets.ime.bottom).max(f32::from(insets.safe_area.bottom)), f32::from) - 8.;
+        let ceiling = f32::from(insets.safe_area.top) + 8.;
+        let below = floor - f32::from(anchor_bottom.y);
+        let hang = self.slash.is_some() && self.bar_hang(false, window).is_some();
+        let over = hang || below < 240. && f32::from(anchor_top.y) - ceiling > below;
+        let max_h = SLASH_MAX_H.min(if over { f32::from(anchor_top.y) - ceiling } else { below }).max(ROW_H * 2.);
         // the scrollbar's lane, while the menu scrolls, widens it: the rows keep their width
         let lane = self.slash_bar.room(PAD);
         let mut list = self.slash_bar.make_room(div()
             .id("slash-list")
             .w(px(SLASH_W))
-            .max_h(px(SLASH_MAX_H))
+            .max_h(px(max_h))
             .overflow_y_scroll()
             .track_scroll(&self.slash_scroll)
             .py(px(PAD))
@@ -611,8 +655,7 @@ impl Editor {
                 div().flex_none().h(px(ROW_H)).px(px(PAD + 8.)).flex().items_center().text_color(color::muted_foreground()).child(crate::settings::text("未能找到相关结果")),
             );
         }
-        let view_h = content_h.min(SLASH_MAX_H);
-        let vh = f32::from(window.viewport_size().height);
+        let view_h = content_h.min(max_h);
         // The shared scrollbar (shadcn's ScrollArea): shows while the pointer is over the menu or it scrolls.
         let thumb = self.slash_bar.render(&self.slash_scroll);
         // beside the handle menu's 在下方添加 it is that row's submenu
@@ -639,13 +682,77 @@ impl Editor {
         out.push(if let Some(p) = beside {
             // The panel's padding lines up with the row's top, inside the window; right next to the
             // block menu, or on its left when the right has no room.
-            let top = (f32::from(p.y) - PAD).min(vh - 8. - view_h).max(8.);
+            let top = (f32::from(p.y) - PAD).min(floor - view_h).max(ceiling);
             at_beside(Bounds::new(self.rel(point(p.x - px(MENU_W), px(top))), size(px(MENU_W), px(0.))), 0., el)
-        } else if vh - f32::from(anchor_bottom.y) < 240. {
+        } else if over {
             at(self.rel(anchor_top), Anchor::BottomLeft, el)
         } else {
             // The menu hangs right off the line box, no gap.
             at(self.rel(anchor_bottom), Anchor::TopLeft, el)
+        });
+        Some(())
+    }
+
+    /// The tiled insert menu (`settings::insert_tiles`): every item at once, a column per group or
+    /// two (`menus::tile_columns`), each item's Markdown or shortcut in grey at its right. It hangs
+    /// off the caret's line or the "+" as a button's menu does (`design::hang`), kept in the window;
+    /// for 在下方添加 it is that row's submenu, beside the block menu.
+    fn tile_menu(&self, trigger: Tile, selected: usize, window: &Window, cx: &mut Context<Self>, out: &mut Vec<AnyElement>) -> Option<()> {
+        let groups = self.tile_groups();
+        let items: Vec<Vec<usize>> = groups.iter().map(|(_, g)| g.clone()).collect();
+        let mut start = vec![0];
+        for g in &items { start.push(start.last().unwrap() + g.len()) }
+        let mut cols = div().flex().items_start();
+        let mut tallest: f32 = 0.;
+        let split = menus::tile_columns(&items, self.slash_cols.get());
+        // Wider than the room right of the caret, it moves in to keep the window's margin (the
+        // columns were counted from the pane, so it stays over the page).
+        let w = split.len() as f32 * TILE_W + 2.;
+        let right = f32::from(window.viewport_size().width) - crate::design::menu::EDGE;
+        for r in split {
+            let mut col = div().w(px(TILE_W)).py(px(PAD)).flex().flex_col();
+            let mut h = 2. * PAD;
+            for gi in r {
+                col = col.child(group_title(groups[gi].0));
+                h += LABEL_H + ROW_H * groups[gi].1.len() as f32;
+                for (k, i) in groups[gi].1.iter().enumerate() {
+                    let n = start[gi] + k;
+                    let it = &SLASH_ITEMS[*i];
+                    let kind = it.kind;
+                    col = col.child(
+                        MenuItem::new(("tile", n))
+                            .leading(icon(it.icon, 16., crate::feishu_theme::c(it.color)))
+                            .label(crate::settings::label(it.label))
+                            .when_some(menus::tile_hint(kind), |m, h| m.shortcut(h))
+                            .selected(n == selected)
+                            .on_mouse_move(crate::design::sub_move(cx.listener(move |e: &mut Editor, _: &MouseMoveEvent, _, cx| {
+                                if let Some(s) = e.list_selected_mut() && *s != n {
+                                    *s = n;
+                                    cx.notify();
+                                }
+                            })))
+                            .on_mouse_down(MouseButton::Left, cx.listener(move |e: &mut Editor, _: &MouseDownEvent, window, cx| {
+                                cx.stop_propagation();
+                                e.run_slash(kind, window, cx);
+                            })),
+                    );
+                }
+            }
+            tallest = tallest.max(h);
+            cols = cols.child(col);
+        }
+        let menu = Popover::new("slash-menu").on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        out.push(match trigger {
+            Tile::Hang(b) => {
+                let b = Bounds::new(point(b.left().min(px(right - w)), b.top()), b.size);
+                let (p, corner) = crate::design::hang(b, crate::design::Align::Start, Some(tallest));
+                at(self.rel(p), corner, menu.child(cols))
+            }
+            // the block menu's 在下方添加 row: its padding lined up with the row's top, as the list's
+            Tile::Beside(p) => {
+                let top = point(p.x - px(MENU_W), p.y - px(PAD));
+                at_beside(Bounds::new(self.rel(top), size(px(MENU_W), px(0.))), 0., menu.submenu().child(cols))
+            }
         });
         Some(())
     }
@@ -730,12 +837,23 @@ impl Editor {
 
     // ---- block menu
 
-    fn block_menu(&self, block: BlockId, sub: Option<BlockSub>, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// The block menu's top-left: under the block's handle, or (opened from the keyboard
+    /// bar) over the bar's ⠿, its foot 4pt above the bar, as high as it is tall.
+    fn block_menu_origin(&self, block: BlockId, window: &Window) -> Option<Point<Pixels>> {
+        if let Some((foot, room)) = self.bar_hang(true, window) {
+            let h = (self.block_menu_add_y(block) + ROW_H + PAD).min(room);
+            return Some(point(foot.x, foot.y - px(h)));
+        }
         let r = self.handle_rect(block, false)?;
+        Some(point(r.left(), r.bottom() + px(4.)))
+    }
+
+    fn block_menu(&self, block: BlockId, sub: Option<BlockSub>, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let origin = self.block_menu_origin(block, window)?;
         let b = self.core.block(block)?;
         let kind = b.kind.clone();
         if let BlockKind::Table(t) = &kind {
-            return self.table_block_menu(block, (t.header_rows > 0, t.header_col), sub, r, cx);
+            return self.table_block_menu(block, (t.header_rows > 0, t.header_col), sub, origin, cx);
         }
         let shape = menus::MenuShape::of(&kind);
         // 两端对齐只出现在有正文的段落上：标题、表格单元格与引用容器不提供。
@@ -799,6 +917,13 @@ impl Editor {
             .child(row("bm-cut", "scissors", crate::settings::text("剪切"), false, false).on_mouse_move(set_sub(None)).on_mouse_down(MouseButton::Left, act(BlockAct::Cut)))
             .child(row("bm-copy", "copy", crate::settings::text("复制"), false, false).on_mouse_move(set_sub(None)).on_mouse_down(MouseButton::Left, act(BlockAct::Copy)))
             .child(row("bm-comment", "comment", crate::settings::text("评论"), false, false).on_mouse_move(set_sub(None)).on_mouse_down(MouseButton::Left, act(BlockAct::Comment)))
+            .when(menu_json(&kind), |m| {
+                use fdl_core::editor::json::JsonFormat;
+                m.child(row("bm-json", "indent-increase", crate::settings::tr("格式化 JSON", "Format JSON"), false, false).on_mouse_move(set_sub(None)).on_mouse_down(MouseButton::Left, act(BlockAct::Json(JsonFormat::Pretty)))
+                        .tip_right(crate::settings::tr("格式化 JSON", "Format JSON"), Some(crate::shortcuts::hint("editor::FormatJson", "⌥ + Shift + M"))))
+                    .child(row("bm-json-min", "indent-decrease", crate::settings::tr("压缩 JSON", "Compact JSON"), false, false).on_mouse_move(set_sub(None)).on_mouse_down(MouseButton::Left, act(BlockAct::Json(JsonFormat::Compact)))
+                        .tip_right(crate::settings::tr("压缩 JSON", "Compact JSON"), Some(crate::shortcuts::hint("editor::CompactJson", "⌥ + Shift + N"))))
+            })
             .when(menu_downloads(&kind), |m| m.child(row("bm-download", "download", crate::settings::text("下载"), false, false).on_mouse_move(set_sub(None)).on_mouse_down(MouseButton::Left, act(BlockAct::Download))))
             .child(row("bm-del", "trash-2", crate::settings::text("删除"), false, false).on_mouse_move(set_sub(None)).on_mouse_down(MouseButton::Left, act(BlockAct::Delete)))
             .child(separator_h().on_mouse_move(set_sub(None)))
@@ -865,14 +990,16 @@ impl Editor {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(m)
             .children(sub_el);
-        Some(at(self.rel(point(r.left(), r.bottom() + px(4.))), Anchor::TopLeft, el))
+        Some(at(self.rel(origin), Anchor::TopLeft, el))
     }
 
     /// Top of the 在下方添加 row inside the handle menu (mirrors its layout).
     fn block_menu_add_y(&self, block: BlockId) -> f32 {
         let Some(b) = self.core.block(block) else { return 0. };
-        // 剪切 / 复制 / 删除 (and an attachment's 下载 on the web) sit between two separators.
-        let tail = SEP_H + ROW_H * if menu_downloads(&b.kind) { 4. } else { 3. } + SEP_H;
+        // 剪切 / 复制 / 评论 / 删除 (and an attachment's 下载 on the web, a JSON or plain code block's
+        // 格式化 JSON / 压缩 JSON) sit between two separators.
+        let rows = 4. + if menu_downloads(&b.kind) { 1. } else { 0. } + if menu_json(&b.kind) { 2. } else { 0. };
+        let tail = SEP_H + ROW_H * rows + SEP_H;
         if matches!(b.kind, BlockKind::Table(_)) {
             return PAD + ROW_H + tail + ROW_H * 3. + SEP_H;
         }
@@ -1446,7 +1573,7 @@ fn table_toolbar_widths(md: bool, whole: bool) -> Vec<f32> {
     let mut v = vec![w::BUTTON, w::SEPARATOR];
     if !md { v.extend([w::BUTTON, w::SEPARATOR]) }
     v.extend([w::DROPDOWN, w::SEPARATOR, w::DROPDOWN, w::SEPARATOR]);
-    v.extend([w::TOGGLE; 5]);
+    v.extend([w::TOGGLE; 6]);
     if !md { v.push(w::SPLIT) }
     if whole { v.extend([w::SEPARATOR, w::BUTTON]) }
     v
@@ -1474,7 +1601,7 @@ impl Editor {
                             .text_size(px(16.))
                             .text_color({
                                 let c = lt.as_ref().and_then(|c| theme::text_color(&c.0)).unwrap_or(Theme::text());
-                                if lb.is_some() { crate::theme::on_mark(c) } else { c }
+                                match lb.as_ref().and_then(|b| theme::bg_color(&b.0)) { Some(b) => crate::theme::on_mark(c, b), None => c }
                             })
                             .child("A"),
                     )
@@ -1664,6 +1791,21 @@ impl Editor {
             .child(mark_btn("ttb-i", "italic", crate::settings::text("斜体"), crate::shortcuts::hint("editor::Italic", "⌘ + I"), Some(crate::settings::text("*文本* 空格")), Mark::Italic, |m| m.italic))
             .child(mark_btn("ttb-u", "underline", crate::settings::text("下划线"), crate::shortcuts::hint("editor::Underline", "⌘ + U"), Some(crate::settings::text("~文本~ 空格")), Mark::Underline, |m| m.underline))
             .child(mark_btn("ttb-code", "code", crate::settings::text("代码"), crate::shortcuts::hint("editor::InlineCode", "⌘ + Control + C"), Some(crate::settings::text("`代码`")), Mark::Code, |m| m.code))
+            .child(
+                // 转为公式, as on the text toolbar: each selected cell's words (Feishu's)
+                Toggle::new("ttb-equation")
+                    .editor_icon("sigma")
+                    .tip_md(crate::settings::text("转为公式"), None, Some(crate::settings::text("$$文字$$")))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|e, _, window, cx| {
+                            cx.stop_propagation();
+                            e.menu = None;
+                            if e.core.cells_to_equations() > 0 { e.changed(window, cx) }
+                            else { e.toast_kind(crate::editor_ui::ToastKind::Info, crate::settings::text("单元格里没有能转为公式的文字"), cx) }
+                        }),
+                    ),
+            )
             .when(!md, |d| d.child(self.color_split("ttb-color", matches!(dropdown, Some(Menu::Color)), cx)));
         if whole {
             let label = if s.kind == CellSelKind::Cols { crate::settings::text("删除列") } else { crate::settings::text("删除行") };
@@ -1691,11 +1833,11 @@ impl Editor {
             );
         }
 
-        // merge, |, (palette, |,) T▾, |, ≡▾, |, five marks, (A▾)
+        // merge, |, (palette, |,) T▾, |, ≡▾, |, five marks, Σ, (A▾)
         let x_bg = at_x[2];
         let x_turn = if md { at_x[2] } else { at_x[4] };
         let x_align = if md { at_x[4] } else { at_x[6] };
-        let x_color = if md { 0. } else { f32::min(at_x[13], w - CALLOUT_PANEL_W).max(0.) };
+        let x_color = if md { 0. } else { f32::min(at_x[14], w - CALLOUT_PANEL_W).max(0.) };
         let drop_el: Option<AnyElement> = match dropdown {
             Some(Menu::TurnInto) => {
                 let mut list = Popover::new("ttb-turn-menu").menu().w(px(crate::design::menu_w::SM)).fit(f32::from(turn_height)).on_scroll(|_, _, cx| cx.stop_propagation());
@@ -1810,7 +1952,7 @@ impl Editor {
 
     /// The handle menu of a table: 缩进›, 剪切 / 复制 / 删除, the 标题行 /
     /// 标题列 switches, 均分列宽 and 在下方添加.
-    fn table_block_menu(&self, block: BlockId, (hrow, hcol): (bool, bool), sub: Option<BlockSub>, r: Bounds<Pixels>, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn table_block_menu(&self, block: BlockId, (hrow, hcol): (bool, bool), sub: Option<BlockSub>, origin: Point<Pixels>, cx: &mut Context<Self>) -> Option<AnyElement> {
         let act = |a: BlockAct| {
             cx.listener(move |e: &mut Editor, _: &MouseDownEvent, window, cx| {
                 cx.stop_propagation();
@@ -1869,6 +2011,6 @@ impl Editor {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(m)
             .children(sub_el);
-        Some(at(self.rel(point(r.left(), r.bottom() + px(4.))), Anchor::TopLeft, el))
+        Some(at(self.rel(origin), Anchor::TopLeft, el))
     }
 }

@@ -2,4 +2,7 @@
   <!-- The window behind the first frame: Quiet's light and dark window colours (Theme::window_bg). -->
   <color name="window">#FFFFFF</color>
   <color name="paper">#F4F1ED</color>
+  <!-- The Home Screen long press's icons (drawable/ic_shortcut_*): the disc and its glyph. -->
+  <color name="shortcut_bg">#FFFFFF</color>
+  <color name="shortcut_fg">#0A0A0A</color>
 </resources>

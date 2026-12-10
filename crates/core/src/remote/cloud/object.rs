@@ -65,17 +65,26 @@ pub struct Item {
     /// A chunked file: its [`Chunks`] object.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chunks: Option<Sha>,
+    /// An encrypted library (cloud-e2ee.md §3.3): a file's sealed blob (when not chunked; `sha`
+    /// stays the plaintext's blob id, what sync compares). Never in a plain tree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<Sha>,
+    /// An encrypted library: the epoch of what [`stored`](Self::stored) names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub e: Option<u32>,
 }
 
 impl Item {
-    pub fn file(name: &str, sha: Sha, size: u64, chunks: Option<Sha>) -> Item { Item { name: name.into(), kind: ItemKind::File, sha, size: Some(size), chunks } }
-    pub fn dir(name: &str, sha: Sha) -> Item { Item { name: name.into(), kind: ItemKind::Dir, sha, size: None, chunks: None } }
-    /// The object that holds this item's contents: the chunk list of a chunked file, else `sha`.
+    pub fn file(name: &str, sha: Sha, size: u64, chunks: Option<Sha>) -> Item { Item { name: name.into(), kind: ItemKind::File, sha, size: Some(size), chunks, id: None, e: None } }
+    pub fn dir(name: &str, sha: Sha) -> Item { Item { name: name.into(), kind: ItemKind::Dir, sha, size: None, chunks: None, id: None, e: None } }
+    /// The object that holds this item's contents: the chunk list of a chunked file, an encrypted
+    /// library's sealed blob, else `sha`.
     pub fn stored(&self) -> (&str, Kind) {
-        match (&self.chunks, self.kind) {
-            (Some(c), _) => (c, Kind::Chunks),
-            (None, ItemKind::File) => (&self.sha, Kind::Blob),
-            (None, ItemKind::Dir) => (&self.sha, Kind::Tree),
+        match (&self.chunks, &self.id, self.kind) {
+            (Some(c), _, _) => (c, Kind::Chunks),
+            (None, Some(i), ItemKind::File) => (i, Kind::Blob),
+            (None, _, ItemKind::File) => (&self.sha, Kind::Blob),
+            (None, _, ItemKind::Dir) => (&self.sha, Kind::Tree),
         }
     }
 }
@@ -94,7 +103,8 @@ pub fn decode_tree(bytes: &[u8]) -> Result<Vec<Item>> {
     let items: Vec<Item> = serde_json::from_slice(bytes).map_err(|e| Error::Other(format!("bad tree: {e}")))?;
     let mut last: Option<&str> = None;
     for it in &items {
-        let ok = valid_name(&it.name) && is_sha(&it.sha) && it.chunks.as_deref().is_none_or(is_sha)
+        let ok = valid_name(&it.name) && is_sha(&it.sha) && it.chunks.as_deref().is_none_or(is_sha) && it.id.as_deref().is_none_or(is_sha)
+            && (it.kind == ItemKind::File || it.id.is_none())
             && (it.kind == ItemKind::File) == it.size.is_some() && (it.kind == ItemKind::File || it.chunks.is_none())
             && last.is_none_or(|l| l.as_bytes() < it.name.as_bytes());
         if !ok { return Err(Error::Other(format!("bad tree item {:?}", it.name))) }
@@ -151,6 +161,74 @@ impl Chunks {
     }
 }
 
+/// How objects are stored: as themselves (a plain library, ids SHA-1 of the bytes), or sealed
+/// under the library's keys (an encrypted one, cloud-e2ee.md §3; ids keyed, bytes envelopes).
+#[derive(Clone, Default)]
+pub enum Codec {
+    #[default]
+    Plain,
+    Sealed(std::sync::Arc<crate::remote::cloud::e2ee::vault::Vault>),
+}
+
+/// What reading an end-to-end encrypted library without its keys says (the service says it too, refusing a
+/// plaintext commit there): the folder is then marked encrypted, unlocked and synced again ([`super::local`]).
+pub const ENCRYPTED: &str = "this folder is end-to-end encrypted";
+
+impl Codec {
+    pub fn sealed(&self) -> bool { matches!(self, Codec::Sealed(_)) }
+    /// The epoch new objects are sealed in.
+    pub fn epoch(&self) -> Option<u32> { match self { Codec::Plain => None, Codec::Sealed(v) => Some(v.current) } }
+
+    /// `plain` as stored, and its id; `refs` (the ids it names) are readable in a sealed one.
+    pub fn seal<'a>(&self, kind: Kind, plain: std::borrow::Cow<'a, [u8]>, refs: &[Sha]) -> (Sha, std::borrow::Cow<'a, [u8]>) {
+        match self {
+            Codec::Plain => (object_sha(kind, &plain), plain),
+            Codec::Sealed(v) => { let (id, env) = v.now().seal_object(kind, &plain, refs); (id, env.into()) }
+        }
+    }
+
+    /// Object `id` as stored → its contents, checked against the id.
+    pub fn open(&self, id: &str, kind: Kind, stored: Vec<u8>) -> Result<Vec<u8>> {
+        match self {
+            Codec::Plain if object_sha(kind, &stored) == id => Ok(stored),
+            Codec::Plain if stored.starts_with(crate::remote::cloud::e2ee::keys::MAGIC) => Err(Error::Other(ENCRYPTED.into())),
+            Codec::Plain => Err(Error::Other(format!("object {id} came back different"))),
+            Codec::Sealed(v) => {
+                let o = v.open(id, &stored).map_err(|e| Error::Other(format!("object {id}: {e}")))?;
+                if o.kind != kind { return Err(Error::Other(format!("object {id} is a {}, not a {}", o.kind.name(), kind.name()))) }
+                Ok(o.plain.to_vec())
+            }
+        }
+    }
+
+    /// Files past this are chunked: 32 MB plain, 1 MiB sealed (§3.3).
+    pub fn chunk_threshold(&self) -> u64 { if self.sealed() { crate::remote::cloud::e2ee::keys::CHUNK as u64 } else { CHUNK_THRESHOLD } }
+    pub fn chunk_size(&self) -> u64 { if self.sealed() { crate::remote::cloud::e2ee::keys::CHUNK as u64 } else { CHUNK_SIZE } }
+}
+
+/// [`file_objects`], sealed by `codec`: the item keeps the plaintext's blob id in `sha` and names
+/// the sealed blob (`id`) or chunk list (`chunks`) with its epoch.
+pub fn file_objects_in<'a>(codec: &Codec, name: &str, bytes: &'a [u8]) -> (Item, Vec<(Sha, Kind, std::borrow::Cow<'a, [u8]>)>) {
+    if !codec.sealed() { return file_objects(name, bytes) }
+    let sha = blob_sha(bytes);
+    let e = codec.epoch();
+    if (bytes.len() as u64) <= codec.chunk_threshold() {
+        let (id, env) = codec.seal(Kind::Blob, bytes.into(), &[]);
+        let item = Item { id: Some(id.clone()), e, ..Item::file(name, sha, bytes.len() as u64, None) };
+        return (item, vec![(id, Kind::Blob, env)]);
+    }
+    let mut out = vec![];
+    let mut list = Chunks { size: bytes.len() as u64, sha: sha.clone(), chunks: vec![] };
+    for part in bytes.chunks(codec.chunk_size() as usize) {
+        let (id, env) = codec.seal(Kind::Blob, part.into(), &[]);
+        list.chunks.push(id.clone());
+        out.push((id, Kind::Blob, env));
+    }
+    let (ls, env) = codec.seal(Kind::Chunks, list.encode().into(), &list.chunks);
+    out.push((ls.clone(), Kind::Chunks, env));
+    (Item { e, ..Item::file(name, sha, bytes.len() as u64, Some(ls)) }, out)
+}
+
 /// A file's tree item and the objects that hold it: one blob, or past
 /// [`CHUNK_THRESHOLD`] its chunks (as blobs) and their list.
 pub fn file_objects<'a>(name: &str, bytes: &'a [u8]) -> (Item, Vec<(Sha, Kind, std::borrow::Cow<'a, [u8]>)>) {
@@ -180,14 +258,14 @@ pub type FetchTree<'a> = dyn Fn(&str) -> Result<Vec<Item>> + 'a;
 #[derive(Default)]
 pub struct Node { items: BTreeMap<String, Slot> }
 
-enum Slot { File(Item), Dir(Sha), Open(Node) }
+enum Slot { File(Item), Dir(Item), Open(Node) }
 
 impl Node {
     pub fn open(sha: Option<&str>, fetch: &FetchTree) -> Result<Node> {
         let mut n = Node::default();
         if let Some(s) = sha {
             for it in fetch(s)? {
-                let slot = match it.kind { ItemKind::File => Slot::File(it.clone()), ItemKind::Dir => Slot::Dir(it.sha.clone()) };
+                let slot = match it.kind { ItemKind::File => Slot::File(it.clone()), ItemKind::Dir => Slot::Dir(it.clone()) };
                 n.items.insert(it.name, slot);
             }
         }
@@ -206,7 +284,7 @@ impl Node {
             Some((head, rest)) => {
                 let mut sub = match self.items.remove(head) {
                     Some(Slot::Open(n)) => n,
-                    Some(Slot::Dir(s)) => Node::open(Some(&s), fetch)?,
+                    Some(Slot::Dir(d)) => Node::open(Some(&d.sha), fetch)?,
                     // Removing under a file, or under nothing: nothing to do.
                     Some(Slot::File(f)) if item.is_none() => { self.items.insert(head.into(), Slot::File(f)); return Ok(()) }
                     None if item.is_none() => return Ok(()),
@@ -221,15 +299,19 @@ impl Node {
 
     /// Encodes the opened trees bottom-up, adding each to `out` (id, bytes);
     /// the root's id. Directories that emptied are dropped, as in git.
-    pub fn write(&self, out: &mut Vec<(Sha, Vec<u8>)>) -> Sha {
+    pub fn write(&self, out: &mut Vec<(Sha, Vec<u8>)>) -> Sha { self.write_in(&Codec::Plain, out) }
+
+    /// [`write`](Self::write), each tree sealed by `codec` (stored as it gives them).
+    pub fn write_in(&self, codec: &Codec, out: &mut Vec<(Sha, Vec<u8>)>) -> Sha {
         let items: Vec<Item> = self.items.iter().map(|(name, slot)| match slot {
             Slot::File(it) => it.clone(),
-            Slot::Dir(s) => Item::dir(name, s.clone()),
-            Slot::Open(n) => Item::dir(name, n.write(out)),
+            Slot::Dir(d) => Item { name: name.clone(), ..d.clone() },
+            Slot::Open(n) => Item { e: codec.epoch(), ..Item::dir(name, n.write_in(codec, out)) },
         }).collect();
         let bytes = encode_tree(&items);
-        let sha = object_sha(Kind::Tree, &bytes);
-        out.push((sha.clone(), bytes));
+        let refs = items.iter().map(|i| i.stored().0.to_string()).collect::<Vec<_>>();
+        let (sha, stored) = codec.seal(Kind::Tree, bytes.into(), &refs);
+        out.push((sha.clone(), stored.into_owned()));
         sha
     }
 }

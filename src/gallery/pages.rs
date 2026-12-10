@@ -417,6 +417,7 @@ fn sample(which: usize) -> Toast {
         3 => Toast::new(ToastTone::Success, "已复制「周报」到「工作」").description("原文件夹保持原样"),
         4 => Toast::new(ToastTone::Success, "已删除「周报」").action("撤销", |_, _| {}),
         5 => Toast::new(ToastTone::Info, LONG),
+        7 => Toast::new(ToastTone::Info, "Quiet 0.2.7 已准备好，重启即可更新").action("立即重启", |_, _| {}).cancel("稍后", |_, _| {}).lasting(),
         _ => Toast::new(ToastTone::Info, "正在同步 3 个文件").description("点左上角的 × 可以先关掉").close_button(),
     }
 }
@@ -434,12 +435,13 @@ pub fn toasts(_g: &mut Gallery, _w: &mut Window, cx: &mut Cx) -> Div {
         .child(item("弹出到窗口顶部（悬停暂停并展开，Esc 关掉最前面一条）", div().flex().flex_wrap().gap(px(8.)).w(px(560.))
             .child(push("tp-ok", "成功", &[0], cx)).child(push("tp-err", "出错", &[1], cx)).child(push("tp-info", "提示", &[2], cx))
             .child(push("tp-desc", "带描述", &[3], cx)).child(push("tp-act", "带撤销（6 秒）", &[4], cx)).child(push("tp-long", "长文案", &[5], cx))
-            .child(push("tp-close", "带关闭按钮", &[6], cx)).child(push("tp-stack", "连出三条（堆叠）", &[0, 3, 4], cx))));
+            .child(push("tp-close", "带关闭按钮", &[6], cx)).child(push("tp-cancel", "带稍后（不自动消失）", &[7], cx)).child(push("tp-stack", "连出三条（堆叠）", &[0, 3, 4], cx))));
     let col = |v: &[usize]| v.iter().fold(div().flex().flex_col().gap(px(14.)), |d, &i| d.child(sample(i)));
     let still = row()
         .child(item("Toast · 成功 / 出错 / 提示", col(&[0, 1, 2])))
         .child(item("带描述 / 带操作 / 带关闭按钮", col(&[3, 4, 6])))
-        .child(item("长文案：换行，三行后加省略号", col(&[5])));
+        .child(item("长文案：换行，三行后加省略号", col(&[5])))
+        .child(item("操作 + 取消（更新已就绪）", col(&[7])));
     two(live, still)
 }
 
@@ -701,7 +703,7 @@ fn text_toolbar(id: &'static str, pressed: [bool; 6], open: Option<usize>, live:
     }
     // the A shows the last colours (content): the editor's default, the light-yellow highlight
     let hl = crate::editor_theme::bg_color("light-yellow").unwrap_or(color::muted());
-    let a = div().size(px(20.)).rounded(px(2.)).bg(hl).flex().items_center().justify_center().text_size(px(16.)).text_color(crate::theme::on_mark(color::foreground())).child("A");
+    let a = div().size(px(20.)).rounded(px(2.)).bg(hl).flex().items_center().justify_center().text_size(px(16.)).text_color(crate::theme::on_mark(color::foreground(), hl)).child("A");
     bar.child(ButtonGroup::new().child(Button::ghost((id, 20usize)).sized(ButtonSize::Sm).child(a)).child(Button::ghost((id, 21usize)).sized(ButtonSize::Sm).icon("chevron-down").has_popup().selected(open == Some(2))))
         .child(ButtonGroupSeparator::new())
         .child(Button::ghost((id, 22usize)).sized(ButtonSize::Sm).editor_icon("layout-grid").has_popup().selected(open == Some(3)))

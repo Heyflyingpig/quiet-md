@@ -5,11 +5,10 @@
 use super::Provider;
 use super::runtime::{self, Event, Runtime};
 use super::{Cloud, Keep};
-use fdl_core::remote::cloud::api::FileVersion;
+use fdl_core::remote::cloud::api::{self, FileVersion};
 use fdl_core::remote::cloud::conflict::{self, Conflict, Pick};
 use fdl_core::remote::cloud::local::{self, Home, Link};
 use fdl_core::remote::cloud::status::*;
-use fdl_core::remote::engine::{Dir, Folder};
 use fdl_core::remote::{Error, SyncRemote};
 use gpui::{App, AppContext as _, BorrowAppContext as _, Global, Task};
 use std::path::{Path, PathBuf};
@@ -53,6 +52,11 @@ pub fn init(cx: &mut App) {
                 if ticks.is_multiple_of(10) { adopt_downloads(cx); rebuild(cx); twins(cx) } else if changed { rebuild(cx) }
                 if super::sync_first() && (changed || ticks.is_multiple_of(10)) { join_all(cx) }
                 if let Some(rt) = the(cx) { rt.retry_account() }
+                // new devices asking to be let in (允许), every half minute while this one has the keys
+                if let Some(rt) = the(cx) && rt.e2ee.on() && rt.e2ee.last_joins.is_none_or(|t| t.elapsed() >= super::e2ee::JOINS_EVERY) && let Some(w) = rt.e2ee_with() {
+                    rt.e2ee.last_joins = Some(std::time::Instant::now());
+                    super::e2ee::look_for_joins(w);
+                }
                 if ticks.is_multiple_of(3000) && let Some(rt) = the(cx) { rt.refresh_account(true) }
                 // an export being packed: its state every 4 s
                 else if ticks.is_multiple_of(20) && let Some(rt) = the(cx) && rt.export.as_ref().is_some_and(|x| x.status == "running") { rt.refresh_account(true) }
@@ -74,7 +78,12 @@ fn apply(e: Event, cx: &mut App) {
             let first = matches!(rt.states.get(&key), Some(SyncState::Syncing { phase: Phase::FirstUpload | Phase::FirstDownload, .. }));
             rt.states.insert(key.clone(), s);
             if settled && first { rt.refresh_account(true) }
-            if settled { let n = rt.home.conflicts(&key); cx.global_mut::<Cloud>().conflicts.insert(key, n); }
+            let synced = matches!(rt.states.get(&key), Some(SyncState::Synced { .. }));
+            if settled { recount(&key, cx) }
+            #[cfg(not(any(target_os = "ios", target_os = "android")))]
+            if synced { crate::mirror_settings::synced(&key, cx) }
+            #[cfg(any(target_os = "ios", target_os = "android"))]
+            let _ = synced;
         }
         Event::Expired => {
             let _ = rt.home.update(|c| c.expired = true);
@@ -84,7 +93,12 @@ fn apply(e: Event, cx: &mut App) {
         Event::Space(s) => {
             rt.usage = Some(s.usage);
             rt.deleted.retain(|d| s.deleted.iter().any(|x| x.id == d.library.id));
-            rt.space = Some(SpaceView { space: Some(s), busy: None });
+            let was = rt.space.take().unwrap_or_default();
+            // The open list follows what was let go of (its rows, and whether it is still there).
+            let reopen = was.open.as_ref().filter(|o| !o.unsupported && s.libraries.iter().any(|l| l.id == o.library && l.types.known)).map(|o| (o.library.clone(), o.list, o.kind, o.sort, o.all));
+            let open = was.open.filter(|o| s.libraries.iter().any(|l| l.id == o.library));
+            rt.space = Some(SpaceView { space: Some(s), busy: None, open, unused: was.unused });
+            if let Some((lib, list, kind, sort, all)) = reopen { space_list(&lib, list, kind, sort, all, cx) }
         }
         Event::ExportLink(Ok(url)) => {
             if crate::devtools::scripted() { eprintln!("devtools: open {url}") } else { cx.open_url(&url) }
@@ -128,7 +142,17 @@ fn apply(e: Event, cx: &mut App) {
         Event::Linked(key, r) => {
             rt.linking.remove(&key);
             match r {
-                Ok(_) => { rt.reconcile(); rt.refresh_account(true) }
+                Ok(link) => {
+                    // nobody was asked which cloud folder (local::recognize): what was done, said once
+                    let name = link.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    let said = match rt.libraries.iter().find(|l| l.id == link.library) {
+                        Some(l) if link.merge => Some(crate::localized_format!("已接上云端的「{}」，两边的文件合到了一起", "Connected to “{}” in the cloud; the files on both sides are together now", l.name)),
+                        None if rt.libraries.iter().any(|l| l.name == name) => Some(crate::localized_format!("云端已有另一个「{}」，这个文件夹作为「{}」上传", "The cloud has another “{}”, so this folder goes up as “{}”", name, local::fresh_name(&name, &rt.libraries))),
+                        _ => None,
+                    };
+                    rt.reconcile(); rt.refresh_account(true);
+                    if let Some(m) = said { toast(cx, crate::design::ToastTone::Success, m) }
+                }
                 Err(e) => { let s = local::folder_state(&SyncState::Off, &Err(e)); rt.states.insert(key, s); }
             }
         }
@@ -142,11 +166,24 @@ fn apply(e: Event, cx: &mut App) {
             rt.setup = None;
             toast(cx, crate::design::ToastTone::Success, crate::localized_format!("已连接到 {}，现在可以打开文件夹的同步了。", "Connected to {}. You can turn sync on for your folders now.", local::host(&base).replace('_', ":")));
         }
+        Event::E2ee(n) => {
+            let with = rt.e2ee_with();
+            let after = rt.e2ee.took(n, with);
+            if after.refresh { rt.refresh_account(true) }
+            if after.sync { rt.sync_now(None) }
+            if let Some(m) = after.toast { toast(cx, crate::design::ToastTone::Success, m) }
+        }
     }
 }
 
-/// A toast in the first window.
-fn toast(cx: &mut App, tone: crate::design::ToastTone, m: String) {
+/// A toast in the first window; the same words again within a minute are not shown twice (a list asked again
+/// as the space refreshes, a retry).
+pub(super) fn toast(cx: &mut App, tone: crate::design::ToastTone, m: String) {
+    static LAST: std::sync::Mutex<Option<(String, std::time::Instant)>> = std::sync::Mutex::new(None);
+    if let Ok(mut last) = LAST.lock() {
+        if last.as_ref().is_some_and(|(t, at)| *t == m && at.elapsed() < std::time::Duration::from_secs(60)) { return }
+        *last = Some((m.clone(), std::time::Instant::now()));
+    }
     if let Some(w) = cx.windows().into_iter().find(|w| w.downcast::<crate::app::Workspace>().is_some()) {
         crate::design::toast::show(w, crate::design::Toast::new(tone, m), cx);
     }
@@ -190,6 +227,7 @@ fn join_all(cx: &mut App) {
 pub fn rebuild(cx: &mut App) {
     let tops = cx.global::<crate::shared_store::SharedStore>().shown_tops();
     let conflicts = cx.global::<Cloud>().conflicts.clone();
+    let (pair_seen, pairs) = cx.global::<Cloud>().pairs.clone();
     let Some(rt) = the(cx) else { return };
     let c = rt.home.load();
     let account = match &c.user {
@@ -201,6 +239,7 @@ pub fn rebuild(cx: &mut App) {
         Some(u) if rt.token.is_some() || (rt.device.is_none() && super::sync_first()) => AccountState::SignedIn { email: u.email.clone(), name: u.name.clone(), picture: u.picture.as_deref().map(|p| runtime::avatar_path(&rt.home, p)).filter(|p| p.exists()).map(|p| p.to_string_lossy().into_owned()) },
         _ => AccountState::SignedOut,
     };
+    crate::profile::set_account(match &account { AccountState::SignedIn { name, picture, .. } => Some((name.clone(), picture.clone())), _ => None });
     let signed_in = matches!(account, AccountState::SignedIn { .. } | AccountState::Expired { .. });
     let folders = tops.iter().map(|(key, name, path, _)| {
         let link = c.link(key);
@@ -217,17 +256,42 @@ pub fn rebuild(cx: &mut App) {
             Some(_) if rt.is_paused(key) => match rt.states.get(key) { Some(s @ SyncState::Paused { .. }) => s.clone(), _ => SyncState::Paused { done: 0, total: 0 } },
             Some(_) => rt.states.get(key).cloned().unwrap_or(SyncState::Syncing { phase: Phase::Checking, done: 0, total: 0, bytes: None }),
         };
-        FolderSync { key: key.clone(), name: name.clone(), library: link.map(|l| l.library.clone()).or(joining).or_else(|| linking.then(String::new)), state, conflicts: conflicts.get(key).copied().unwrap_or(0) }
+        FolderSync { key: key.clone(), name: name.clone(), library: link.map(|l| l.library.clone()).or(joining).or_else(|| linking.then(String::new)), state, conflicts: conflicts.get(key).map_or(0, Vec::len) }
     }).collect();
-    let elsewhere = if signed_in { rt.libraries.iter().filter(|l| !c.folders.iter().any(|x| x.library == l.id) && !rt.joining.iter().any(|(_, j)| *j == l.id)).cloned().collect() } else { vec![] };
+    let free: Vec<api::Library> = if signed_in { rt.libraries.iter().filter(|l| !c.folders.iter().any(|x| x.library == l.id) && !rt.joining.iter().any(|(_, j)| *j == l.id)).cloned().collect() } else { vec![] };
+    // the folders here not syncing, and the cloud's free ones they may be (one folder, shown once)
+    let unsynced: Vec<(String, PathBuf, String)> = tops.iter().filter(|(key, ..)| c.link(key).is_none() && !rt.linking.contains(key)).map(|(k, n, p, _)| (k.clone(), p.clone(), n.clone())).collect();
+    let seen = format!("{:?}{:?}", unsynced.iter().map(|u| &u.0).collect::<Vec<_>>(), free.iter().map(|l| (&l.id, &l.head)).collect::<Vec<_>>());
+    let paired: std::collections::BTreeMap<String, String> = pairs.into_iter().filter(|(k, l)| unsynced.iter().any(|u| &u.0 == k) && free.iter().any(|f| &f.id == l)).collect();
+    let elsewhere = free.iter().filter(|l| !paired.values().any(|p| *p == l.id)).cloned().collect();
+    let ask = (signed_in && seen != pair_seen && !unsynced.is_empty() && !free.is_empty() && !super::sync_first()).then(|| (rt.home.clone(), rt.http.clone(), rt.token.clone()));
     let sign_in_error = if signed_in { None } else { rt.sign_in_error.clone() };
     let devices = if signed_in { rt.sessions.clone() } else { vec![] };
     let (deleted, export) = if signed_in { (rt.deleted.clone(), rt.export.clone()) } else { (vec![], None) };
     let (sign_ins, adding) = if signed_in { (rt.sign_ins.clone(), rt.adding.as_ref().map(|(p, _)| p.clone())) } else { (vec![], None) };
     let server = rt.home.self_hosted().then(|| OwnServer { base: rt.home.base.clone(), info: rt.server.clone() });
     let space = if signed_in { rt.space.clone() } else { None };
-    let status = CloudStatus { account, usage: if signed_in { rt.usage } else { None }, folders, elsewhere, devices, sign_in_error, deleted, export, sign_ins, adding, server, setup: rt.setup.clone(), space };
+    let pending = conflicts.iter().filter(|(_, l)| !l.is_empty()).map(|(k, l)| (k.clone(), l.clone())).collect();
+    let e2ee = if signed_in { rt.e2ee.status(&rt.libraries, &c.encrypted) } else { Default::default() };
+    let status = CloudStatus { pending, account, usage: if signed_in { rt.usage } else { None }, folders, elsewhere, paired, devices, sign_in_error, deleted, export, sign_ins, adding, server, setup: rt.setup.clone(), space, e2ee };
     if cx.global::<Cloud>().status != status { cx.update_global::<Cloud, _>(|c, _| c.status = status); }
+    // which cloud folder each folder here is, looked at off the main thread when either side changed
+    if let Some((home, http, Some(token))) = ask {
+        cx.update_global::<Cloud, _>(|c, _| c.pairs.0 = seen.clone());
+        cx.spawn(async move |cx| {
+            let found = cx.background_spawn(async move {
+                let mut api = home.api(http, local::platform());
+                api.token = Some(token);
+                local::pair(&api, &unsynced, &free.iter().collect::<Vec<_>>())
+            }).await;
+            cx.update(|cx| {
+                // still what it was asked for
+                if cx.global::<Cloud>().pairs.0 != seen { return }
+                cx.update_global::<Cloud, _>(|c, _| c.pairs.1 = found.into_iter().collect());
+                rebuild(cx);
+            });
+        }).detach();
+    }
 }
 
 fn changed(cx: &mut App) { rebuild(cx) }
@@ -357,6 +421,7 @@ pub fn sign_out(everywhere: bool, cx: &mut App) {
     rt.sign_ins.clear();
     if let Some((_, c)) = rt.adding.take() { c.store(true, Ordering::SeqCst) }
     rt.sessions.clear(); rt.deleted.clear(); rt.export = None;
+    rt.e2ee.reset();
     let token = rt.token.take();
     let (home, http) = (rt.home.clone(), rt.http.clone());
     // The keychain and the service off the main thread; the config at once, so the status reads signed out.
@@ -376,6 +441,53 @@ pub fn sign_out(everywhere: bool, cx: &mut App) {
     }
     changed(cx)
 }
+
+/// End-to-end encryption's actions (`Cloud::e2ee`).
+pub fn e2ee(act: super::E2eeAct, cx: &mut App) {
+    use super::E2eeAct as A;
+    let Some(rt) = the(cx) else { return };
+    let Some(w) = rt.e2ee_with() else { return };
+    match act {
+        A::Allow(id) => rt.e2ee.start(super::e2ee::Start::Allow(id), w),
+        A::Answer(yes) => rt.e2ee.answer(yes),
+        A::Cancel => rt.e2ee.cancel(),
+        A::Retry => rt.e2ee.retry(w),
+        A::ShowQr => rt.e2ee.start(super::e2ee::Start::Show, w),
+        A::JoinQr(uri) => rt.e2ee.start(super::e2ee::Start::Join(uri), w),
+        A::Recover(words) => rt.e2ee.start(super::e2ee::Start::Recover(words), w),
+        A::RecoverPassword(pw) => rt.e2ee.start(super::e2ee::Start::Password(pw), w),
+        A::Remove(id) => super::e2ee::revoke(w, id),
+        A::Ignore(id) => rt.e2ee.ignore(id),
+        A::Dismiss => { let home = rt.home.clone(); rt.e2ee.dismiss(&home) }
+    }
+    changed(cx)
+}
+
+/// A new recovery code (导出恢复码), Chinese words when the interface is: made now, off the main thread (a few
+/// requests to the service), the one before stops working (no device keeps one, cloud-e2ee.md §6.2).
+pub fn new_recovery_words(chinese: bool, cx: &mut App) -> Task<Result<String, String>> {
+    let Some(rt) = the(cx) else { return Task::ready(Err(String::new())) };
+    let (home, http, token) = (rt.home.clone(), rt.http.clone(), rt.token.clone());
+    cx.background_spawn(async move {
+        let mut api = home.api(http, local::platform());
+        api.token = token;
+        home.new_recovery_words(&api, chinese).map_err(|e| { runtime::log(&format!("cloud: a new recovery code: {e}")); e.to_string() })
+    })
+}
+
+/// 恢复密码 on, changed or off (§6.4): Argon2id and the account's records off the main thread, then a fresh look.
+pub fn set_recovery_password(password: Option<String>, cx: &mut App) -> Task<Result<(), String>> {
+    let Some(w) = the(cx).and_then(|rt| rt.e2ee_with()) else { return Task::ready(Err(String::new())) };
+    cx.background_spawn(async move {
+        let api = w.api();
+        w.home.set_recovery_password(&api, password.as_deref()).map_err(|e| { runtime::log(&format!("cloud: the recovery password: {e}")); e.to_string() })?;
+        if let Some(l) = super::e2ee::look(&w.home, &api) { let _ = w.tx.send(runtime::Event::E2ee(super::e2ee::News::Look(l))); }
+        Ok(())
+    })
+}
+
+/// A toast in the first window (an error the page can't show itself).
+pub fn failed(m: String, cx: &mut App) { toast(cx, crate::design::ToastTone::Error, m) }
 
 /// Signs another device out (a session id from `GET /v1/sessions`); the list is asked for again after.
 pub fn revoke_session(id: &str, cx: &mut App) {
@@ -415,6 +527,28 @@ pub fn set_folder(key: &str, on: bool, join: Option<String>, cx: &mut App) {
     changed(cx)
 }
 
+/// 和云端那个分开: folder `key` stops syncing with its cloud folder and goes up as a new one (named apart when the
+/// cloud has its name), in one go off the main thread so the two steps can't cross.
+pub fn separate(key: &str, cx: &mut App) {
+    let path = top_path(key, cx);
+    let Some(rt) = the(cx) else { return };
+    let (Some(path), Some(token)) = (path, rt.token.clone()) else { return };
+    if rt.linking.contains(key) || rt.home.load().link(key).is_none() { return }
+    rt.stop(key);
+    rt.states.insert(key.into(), SyncState::Syncing { phase: Phase::FirstUpload, done: 0, total: 0, bytes: None });
+    rt.linking.insert(key.into());
+    let (home, http, tx, key) = (rt.home.clone(), rt.http.clone(), rt.events.clone(), key.to_string());
+    runtime::background("cloud-separate", move || {
+        let _ = local::turn_off(&home, &key);
+        let mut api = home.api(http, local::platform());
+        api.token = Some(token);
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "Quiet".into());
+        let r = local::turn_on(&home, &api, &key, &path, &name, Some(""));
+        let _ = tx.send(Event::Linked(key, r));
+    });
+    changed(cx)
+}
+
 pub fn sync_now(key: Option<&str>, cx: &mut App) { if let Some(rt) = the(cx) { rt.sync_now(key) } }
 /// Shown paused at once, where the progress was (the sync stops within a second, `Runtime::pause`).
 pub fn pause(key: &str, paused: bool, cx: &mut App) {
@@ -424,6 +558,8 @@ pub fn pause(key: &str, paused: bool, cx: &mut App) {
     }
     changed(cx)
 }
+pub fn saved(file: &Path, cx: &mut App) { if let Some(rt) = the(cx) { rt.saved(file) } }
+pub fn watched(file: &Path, cx: &mut App) -> bool { the(cx).is_some_and(|rt| rt.watched(file)) }
 pub fn focused(cx: &mut App) { if let Some(rt) = the(cx) { rt.pull_on_focus(); rt.refresh_account(false) } }
 
 /// Brings cloud folder `library` to this computer at `into` in one step: the folder is made and listed in
@@ -483,6 +619,122 @@ pub fn clear_history(library: &str, cx: &mut App) {
     rt.space.get_or_insert_default().busy = Some(id.clone());
     runtime::space_action(rt.home.clone(), rt.http.clone(), token, rt.events.clone(), "cloud-clear-history", move |api| api.clear_history(&id));
     changed(cx)
+}
+
+/// 清除历史版本 by time or by file (`what`); then the space again as the collection frees it.
+pub fn clear_space(library: &str, what: api::ClearHistory, cx: &mut App) {
+    let Some(rt) = the(cx) else { return };
+    let Some(token) = rt.token.clone() else { return };
+    let id = library.to_string();
+    rt.space.get_or_insert_default().busy = Some(id.clone());
+    runtime::space_action(rt.home.clone(), rt.http.clone(), token, rt.events.clone(), "cloud-clear-history", move |api| api.clear(&id, &what));
+    changed(cx)
+}
+
+/// How many rows a list shows before 查看全部, and asks at a time after.
+pub const FIRST_ROWS: u64 = 8;
+pub const PAGE_ROWS: u64 = 50;
+
+/// 云端空间's list of one folder: `list` of `kind`, in `sort` order; `all` once 查看全部 was asked (then
+/// another page of it each time, the same query asked again keeping what was there). For a folder on this
+/// device, the documents that use each listed file and which of them are here follow, read off the main thread.
+pub fn space_list(library: &str, list: api::SpaceList, kind: Option<api::SpaceType>, sort: api::SpaceSort, all: bool, cx: &mut App) {
+    let Some(rt) = the(cx) else { return };
+    let Some(token) = rt.token.clone() else { return };
+    let v = rt.space.get_or_insert_default();
+    let same = v.open.as_ref().is_some_and(|o| o.library == library && o.list == list && o.kind == kind && o.sort == sort);
+    // the same list asked again: another page of it when every row is wanted; else from the top
+    let offset = if same && all && v.open.as_ref().is_some_and(|o| o.all) { v.open.as_ref().map_or(0, |o| o.items.len() as u64) } else { 0 };
+    let limit = if all { PAGE_ROWS } else { FIRST_ROWS };
+    let root = rt.home.load().folders.iter().find(|l| l.library == library).map(|l| l.path.clone());
+    let keep = if same && offset > 0 { v.open.take() } else { None };
+    v.open = Some(SpaceOpen { library: library.into(), list, kind, sort, all, loading: true, root: root.as_ref().map(|p| p.display().to_string()), ..keep.unwrap_or_default() });
+    let (home, http, lib, which) = (rt.home.clone(), rt.http.clone(), library.to_string(), library.to_string());
+    changed(cx);
+    cx.spawn(async move |cx| {
+        let got = cx.background_spawn(async move {
+            let mut api = home.api(http, local::platform());
+            api.token = Some(token);
+            let page = api.space_files(&lib, list, kind, sort, offset, limit)?;
+            // which documents use them, and which are here: read where the folder is
+            let (users, here) = match &root {
+                Some(r) => {
+                    let paths: Vec<String> = page.items.iter().map(|i| i.path.clone()).collect();
+                    let here = paths.iter().filter(|p| r.join(p).is_file()).cloned().collect::<std::collections::BTreeSet<_>>();
+                    let users = if list == api::SpaceList::History { Default::default() } else { fdl_core::asset_users::asset_users(r, &paths) };
+                    (users, here)
+                }
+                None => Default::default(),
+            };
+            Ok::<_, Error>((page, users, here))
+        }).await;
+        cx.update(|cx| {
+            let Some(rt) = the(cx) else { return };
+            // answered for the list still open, not one closed or changed meanwhile
+            let Some(o) = rt.space.as_mut().and_then(|v| v.open.as_mut()).filter(|o| o.library == which && o.list == list && o.kind == kind && o.sort == sort) else { return };
+            match got {
+                Ok((page, users, here)) => {
+                    if offset == 0 { o.items.clear(); o.users.clear(); o.here.clear(); }
+                    o.items.extend(page.items);
+                    o.total = page.total;
+                    o.users.extend(users);
+                    o.here.extend(here);
+                    o.loading = false;
+                }
+                // a service without the lists: the folder says so, once, not as an error
+                Err(e) if api::unsupported(&e) => { o.loading = false; o.unsupported = true; crate::logging::write(&format!("cloud: space list: {e}")); }
+                Err(e) => { o.loading = false; crate::logging::write(&format!("cloud: space list: {e}")); toast(cx, crate::design::ToastTone::Error, super::ui::error_text(&e)); }
+            }
+            changed(cx);
+        });
+    }).detach();
+}
+
+/// The open list closed.
+pub fn close_space_list(cx: &mut App) {
+    let Some(rt) = the(cx) else { return };
+    if let Some(v) = rt.space.as_mut() { v.open = None }
+    changed(cx)
+}
+
+/// What this device found unused in folder `key` (its library `library`), for 快速释放.
+pub fn note_unused(library: &str, key: &str, files: Vec<(String, u64)>, cx: &mut App) {
+    let Some(rt) = the(cx) else { return };
+    let v = rt.space.get_or_insert_default();
+    if files.is_empty() { v.unused.remove(library); } else { v.unused.insert(library.into(), (key.into(), files)); }
+    changed(cx)
+}
+
+/// 从云端删除 a folder of the account that isn't on this device: restorable for 30 days.
+pub fn remove_library(library: &str, cx: &mut App) {
+    let Some(rt) = the(cx) else { return };
+    let Some(token) = rt.token.clone() else { return };
+    let id = library.to_string();
+    rt.libraries.retain(|l| l.id != id);
+    rt.space.get_or_insert_default().busy = Some(id.clone());
+    runtime::space_action(rt.home.clone(), rt.http.clone(), token, rt.events.clone(), "cloud-remove", move |api| { api.remove(&id)?; api.space() });
+    rt.refresh_account(true);
+    changed(cx)
+}
+
+/// A file deleted from a folder here, brought back from its last version in the cloud to where it was;
+/// it syncs up again. Never over a file that is there.
+pub fn restore_file(library: &str, path: &str, cx: &mut App) -> Task<anyhow::Result<()>> {
+    let key = the(cx).and_then(|rt| rt.home.load().folders.iter().find(|l| l.library == library).map(|l| (l.key.clone(), l.path.clone())));
+    let Some((key, root)) = key else { return Task::ready(Err(anyhow::anyhow!("this folder isn't on this device"))) };
+    let versions = history(&key, path, cx);
+    let (path, k) = (path.to_string(), key.clone());
+    cx.spawn(async move |cx| {
+        let v = versions.await?;
+        let last = v.into_iter().find(|v| v.sha.is_some()).ok_or_else(|| anyhow::anyhow!("no version of {path} is kept"))?;
+        let bytes = cx.update(|cx| version_at(&k, &last.commit, &path, cx)).await?;
+        let to = root.join(&path);
+        if to.exists() { anyhow::bail!("{path} is there already") }
+        if let Some(d) = to.parent() { std::fs::create_dir_all(d)? }
+        std::fs::write(&to, bytes)?;
+        cx.update(|cx| sync_now(Some(&k), cx));
+        Ok(())
+    })
 }
 
 /// 永久删除 a folder removed from the cloud, not waiting for its 30 days.
@@ -549,7 +801,8 @@ pub fn moved(key: &str, path: &Path, cx: &mut App) {
     // 「云端的其他文件夹」 lists it so.
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     if let Some(token) = rt.token.clone() && !name.is_empty() && rt.libraries.iter().find(|l| l.id == library).is_none_or(|l| l.name != name) {
-        runtime::account_action(rt.home.clone(), rt.http.clone(), token, rt.events.clone(), "cloud-rename", move |api| { api.rename(&library, &name)?; Ok(None) });
+        let home = rt.home.clone();
+        runtime::account_action(rt.home.clone(), rt.http.clone(), token, rt.events.clone(), "cloud-rename", move |api| { local::rename_library(&home, api, &library, &name)?; Ok(None) });
         rt.refresh_account(true);
     }
     changed(cx)
@@ -633,6 +886,17 @@ pub fn merge_first(key: &str, cx: &mut App) {
     changed(cx)
 }
 
+/// Folder `key`'s conflict records read again (`conflict::pending`, which follows files moved
+/// outside Quiet), and the files they are on for the sidebar.
+fn recount(key: &str, cx: &mut App) {
+    let list = top_path(key, cx).map(|root| conflict::pending(&Home::new().data, key, &root)).unwrap_or_default();
+    let c = cx.global_mut::<Cloud>();
+    if list.is_empty() { c.conflicts.remove(key); } else { c.conflicts.insert(key.into(), list); }
+    let tops = cx.global::<crate::shared_store::SharedStore>().shown_tops();
+    let files = cx.global::<Cloud>().conflicts.iter().flat_map(|(k, l)| { let root = tops.iter().find(|t| &t.0 == k).map(|t| t.2.clone()); l.iter().filter_map(move |p| root.as_ref().map(|r| r.join(&p.path))) }).collect();
+    cx.global_mut::<Cloud>().conflicted = files;
+}
+
 pub fn conflicts(key: &str, path: &str) -> Vec<(PathBuf, Conflict)> { conflict::load(&Home::new().data, key, path) }
 
 /// The top-level folder a record file belongs to: `<data>/roots/<key>/conflicts/<id>/<time>.json`.
@@ -641,16 +905,12 @@ fn record_key(record: &Path) -> Option<String> { record.parent()?.parent()?.pare
 pub fn resolve(record: &Path, keep: Keep, cx: &mut App) -> anyhow::Result<()> {
     let key = record_key(record).ok_or_else(|| anyhow::anyhow!("not a conflict record: {}", record.display()))?;
     let root = top_path(&key, cx).ok_or_else(|| anyhow::anyhow!("folder {key} isn't open"))?;
-    let c: Conflict = serde_json::from_slice(&std::fs::read(record)?)?;
     let pick = match keep { Keep::Mine => Pick::Mine, Keep::Theirs => Pick::Theirs, Keep::Both => Pick::Both };
     // The windows' edits first: the pick applies to what is on disk.
     flush_windows(cx);
-    let folder = Dir(root);
-    let current = folder.read(&c.path).unwrap_or_default();
-    if let Some(bytes) = conflict::apply(&current, &c, pick) { folder.write(&c.path, &bytes)?; }
-    conflict::resolve(record)?;
-    let n = Home::new().conflicts(&key);
-    cx.global_mut::<Cloud>().conflicts.insert(key.clone(), n);
+    // the file gone (deleted or moved away), Theirs and Both bring theirs back
+    conflict::settle(&root, record, pick)?;
+    recount(&key, cx);
     if let Some(rt) = the(cx) { rt.sync_now(Some(&key)) }
     changed(cx);
     Ok(())
@@ -670,6 +930,11 @@ pub fn history(key: &str, path: &str, cx: &mut App) -> Task<anyhow::Result<Vec<F
         let (ctx, lib) = r?;
         let mut api = ctx.home.api(ctx.http.clone(), local::platform());
         api.token = Some(ctx.token.clone());
+        // An encrypted folder's versions are worked out here: the service has no paths to ask about.
+        if ctx.home.is_encrypted(&lib) {
+            let src = fdl_core::remote::cloud::history::CloudHistory::new(&ctx.run(), api, &lib, None)?;
+            return fdl_core::history_ops::Past::versions(&src, &path).map_err(|e| anyhow::anyhow!("{e}"))
+        }
         api.history(&lib, &path).map_err(|e| anyhow::anyhow!("{e}"))
     })
 }
@@ -695,6 +960,50 @@ pub fn version_at(key: &str, commit: &str, path: &str, cx: &mut App) -> Task<any
     })
 }
 
+/// Folder `key`'s history (its cloud history while history-and-sync.md §5 isn't there), for the 版本历史 drawer.
+pub fn folder_history(key: &str, root: PathBuf, cx: &mut App) -> Task<anyhow::Result<fdl_core::history_ops::Hist>> {
+    let r = run_for(key, cx);
+    cx.background_spawn(async move {
+        let (ctx, lib) = r?;
+        let mut api = ctx.home.api(ctx.http.clone(), local::platform());
+        api.token = Some(ctx.token.clone());
+        let src = fdl_core::remote::cloud::history::CloudHistory::new(&ctx.run(), api, &lib, Some(root.clone()))?;
+        fdl_core::history_ops::Hist::open(Box::new(src), root)
+    })
+}
+
+/// Where the folders' Git mirrors are kept (history-and-sync.md §6.2), beside the cloud's state; None signed out.
+pub fn mirror_place(cx: &mut App) -> Option<fdl_core::mirror::Place> {
+    let rt = the(cx)?;
+    rt.ctx().map(|c| fdl_core::mirror::place_in(&c.home.dir(), c.home.keychain()))
+}
+
+/// The cloud commit folder `key` last synced to (its mirror pushes when this moves).
+pub fn synced_commit(key: &str, cx: &mut App) -> Option<String> {
+    let rt = the(cx)?;
+    fdl_core::remote::engine::State::load(&rt.home.state_dir(key)).ok()?.commit
+}
+
+/// Push folder `key`'s mirror now: its cloud history exported, what is new pushed (as `quiet sync mirror --now`).
+pub fn mirror_push(key: &str, root: PathBuf, force: bool, cx: &mut App) -> Task<anyhow::Result<fdl_core::mirror::Report>> {
+    let r = run_for(key, cx);
+    let key = key.to_string();
+    cx.background_spawn(async move {
+        let (ctx, lib) = r?;
+        let place = fdl_core::mirror::place_in(&ctx.home.dir(), ctx.home.keychain());
+        let m = place.get(&key).ok_or_else(|| anyhow::anyhow!("no mirror"))?;
+        let mut api = ctx.home.api(ctx.http.clone(), local::platform());
+        api.token = Some(ctx.token.clone());
+        let src = fdl_core::remote::cloud::history::CloudHistory::new(&ctx.run(), api, &lib, Some(root))?;
+        // iOS has no `http_for` (its HTTP is NSURLSession's): the app's own client reaches the repository too
+        #[cfg(target_os = "ios")]
+        let http = { let _ = &m; ctx.http.clone() };
+        #[cfg(not(target_os = "ios"))]
+        let http = local::http_for(&m.url, None);
+        place.run(&key, &src, &*http, force)
+    })
+}
+
 fn ctx_remote(ctx: &runtime::Ctx, lib: &str) -> fdl_core::remote::cloud::QuietCloud {
     let s = fdl_core::remote::cloud::Session { base: ctx.home.base.clone(), token: ctx.token.clone(), device_id: ctx.device.id.clone(), device_name: ctx.device.name.clone(), app: local::app_header(local::platform()) };
     fdl_core::remote::cloud::QuietCloud::new(ctx.http.clone(), s, lib).with_cache(ctx.home.objects(&ctx.user))
@@ -711,7 +1020,7 @@ pub fn sign_in_error(cx: &App) -> Option<String> { cx.try_global::<Rt>().and_the
 
 fn setup(s: Option<Setup>, cx: &mut App) { if let Some(rt) = the(cx) { rt.setup = s } changed(cx) }
 
-fn failed(m: impl Into<String>) -> Event { Event::Setup(Some(Setup::Failed { message: m.into() })) }
+fn setup_failed(m: impl Into<String>) -> Event { Event::Setup(Some(Setup::Failed { message: m.into() })) }
 
 /// Connects to a server of the person's own with its link (or address and key), pasted or from a
 /// `quietmd://…connect=` link: pairs off the main thread, then syncs with it from now on.
@@ -727,7 +1036,7 @@ pub fn connect(text: &str, cx: &mut App) {
     runtime::background("cloud-connect", move || {
         let home = Home::for_base(&c.base);
         let r = local::connect_in(&home, http, &c, local::platform()).and_then(|_| local::select(&home.data, Some(&c.base)));
-        let _ = tx.send(match r { Ok(()) => Event::Connected(c.base.clone()), Err(e) => failed(connect_error(&e)) });
+        let _ = tx.send(match r { Ok(()) => Event::Connected(c.base.clone()), Err(e) => setup_failed(connect_error(&e)) });
     });
     changed(cx)
 }
@@ -756,12 +1065,12 @@ pub fn deploy(token: &str, domain: Option<String>, cx: &mut App) {
         o.domain = domain.filter(|d| !d.trim().is_empty());
         let step_tx = tx.clone();
         let step = move |s: Step| { let i = Step::ALL.iter().position(|x| *x == s).unwrap_or(0); let _ = step_tx.send(Event::Setup(Some(Setup::Deploying { step: i, of: Step::ALL.len() }))); };
-        let d = match deploy::deploy(&*http, &token, &o, &step) { Ok(d) => d, Err(e) => { runtime::log(&format!("cloud: deploy: {e}")); let _ = tx.send(failed(e.to_string())); return } };
+        let d = match deploy::deploy(&*http, &token, &o, &step) { Ok(d) => d, Err(e) => { runtime::log(&format!("cloud: deploy: {e}")); let _ = tx.send(setup_failed(e.to_string())); return } };
         let home = Home::for_base(&d.connection.base);
         let r = local::connect_in(&home, proxy_http, &d.connection, local::platform()).and_then(|_| local::select(&home.data, Some(&d.connection.base)));
         if let Err(e) = home.set_cloudflare_token(&token) { runtime::log(&format!("cloud: keep the Cloudflare token: {e}")) }
         let _ = home.update(|c| c.worker = Some(d.name.clone()));
-        let _ = tx.send(match r { Ok(()) => Event::Connected(d.connection.base.clone()), Err(e) => failed(connect_error(&e)) });
+        let _ = tx.send(match r { Ok(()) => Event::Connected(d.connection.base.clone()), Err(e) => setup_failed(connect_error(&e)) });
     });
     changed(cx)
 }

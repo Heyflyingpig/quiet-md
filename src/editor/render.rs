@@ -765,23 +765,13 @@ impl R<'_> {
             }
         };
         let el = self.text_el(b.id, &b.text, spec, b.align, None);
-        // To-do rows get a faint 4px-rounded fill while hovered or holding the caret.
-        let todo = matches!(b.kind, BlockKind::Todo { .. });
-        let core = &self.ed.core;
-        let caret_here = self.focused && core.sel.is_collapsed() && core.sel.head.block == id && !core.in_block_mode();
+        // A to-do row has no fill of its own, hovered or holding the caret, as no other block does (#658).
         div()
             .child(
                 div()
                     .id(("row", id.0))
                     .flex()
                     .when(rtl, |d| d.flex_row_reverse())
-                    .when(todo, |d| {
-                        d.mx(px(-3.))
-                            .px(px(3.))
-                            .rounded(px(6.))
-                            .when(caret_here, |d| d.bg(Theme::block_bg_area()))
-                            .hover(|s| s.bg(Theme::block_bg_area()))
-                    })
                     .child(
                         div()
                             .flex_none()
@@ -1142,6 +1132,34 @@ impl R<'_> {
             }
         };
         let below = below || code_too;
+        // 放大查看 (#614): the viewer the images open in, to zoom and pan; in the
+        // diagram's top right on hover, as a picture's toolbar shows.
+        let g = SharedString::from(format!("code-{}", id.0));
+        let expand = shown.clone().map(|d| {
+            div()
+                .id(("diagram-expand", id.0))
+                .absolute()
+                .top(px(if below { 12. } else { top }))
+                .right(px(side))
+                .size(px(28.))
+                .rounded(px(6.))
+                .bg(Theme::bg_body())
+                .border_1()
+                .border_color(Theme::line_border())
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .opacity(0.)
+                .group_hover(g, |s| s.opacity(1.))
+                .hover(|s| s.bg(Theme::fill_hover()))
+                .tip_above(crate::settings::tr("放大查看", "View larger"), None)
+                .child(icon("maximize", 16., Theme::icon()))
+                .on_mouse_down(MouseButton::Left, cx.listener(move |e, _, window, cx| {
+                    cx.stop_propagation();
+                    e.open_diagram(id, d.clone(), window, cx);
+                }))
+        });
         let pic = shown.map(|d| {
             let k = (avail / d.size.0).min(1.);
             div().w(px(d.size.0 * k)).h(px(d.size.1 * k)).max_w_full().child(img(d.source()).size_full().object_fit(ObjectFit::Contain))
@@ -1149,6 +1167,7 @@ impl R<'_> {
         Some((
             div()
                 .id(("code-diagram", id.0))
+                .relative()
                 .when(below, |d| d.mt(px(-4.)).pt(px(12.)).border_t_1().border_color(Theme::line_divider()))
                 .when(!below, |d| d.pt(px(top)))
                 .pb(px(12.))
@@ -1158,6 +1177,7 @@ impl R<'_> {
                 .items_center()
                 .gap(px(8.))
                 .children(pic)
+                .children(expand)
                 .children(note.map(|n| {
                     div().w_full().font_family(theme::MONO_FONT).text_size(px(12.)).line_height(px(18.)).text_color(Theme::text_caption()).child(n)
                 }))
@@ -2551,23 +2571,13 @@ fn list_item_feishu(&self, b: &Block, siblings: &[Block], idx: usize, env: Env, 
             }
         };
         let el = self.text_el(b.id, &b.text, spec, b.align, None);
-        // To-do rows get a faint 4px-rounded fill while hovered or holding the caret.
-        let todo = matches!(b.kind, BlockKind::Todo { .. });
-        let core = &self.ed.core;
-        let caret_here = self.focused && core.sel.is_collapsed() && core.sel.head.block == id && !core.in_block_mode();
+        // A to-do row has no fill of its own, hovered or holding the caret, as no other block does (#658).
         div()
             .child(
                 div()
                     .id(("row", id.0))
                     .flex()
                     .when(rtl, |d| d.flex_row_reverse())
-                    .when(todo, |d| {
-                        d.mx(px(-2.))
-                            .px(px(2.))
-                            .rounded(px(4.))
-                            .when(caret_here, |d| d.bg(Theme::block_bg_area()))
-                            .hover(|s| s.bg(Theme::block_bg_area()))
-                    })
                     .child(
                         div()
                             .flex_none()

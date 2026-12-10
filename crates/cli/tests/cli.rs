@@ -387,7 +387,7 @@ fn path_prints_the_file_and_takes_it_back() {
 #[test]
 fn every_command_has_help() {
     let lib = library(&[]);
-    for c in ["ls", "find", "outline", "read", "blocks", "links", "path", "check", "new", "mkdir", "insert", "replace", "delete", "move", "set", "rename", "mv", "rm", "table", "board", "history", "restore", "trash", "untrash", "import", "run", "call", "mcp", "guide", "telemetry", "folders", "open", "duplicate", "pin", "replace-text", "tidy-spacing", "settings", "assets", "info", "props", "convert", "export", "batch", "log", "revert", "git"] {
+    for c in ["ls", "find", "outline", "read", "blocks", "links", "path", "check", "new", "mkdir", "insert", "replace", "delete", "move", "set", "rename", "mv", "rm", "table", "board", "history", "restore", "trash", "untrash", "import", "run", "call", "mcp", "guide", "telemetry", "folders", "open", "duplicate", "pin", "replace-text", "tidy-spacing", "settings", "assets", "info", "props", "convert", "export", "batch"] {
         let out = ok(&lib, &["help", c]);
         assert!(out.starts_with(&format!("quiet {c}")), "{c}: {out}");
     }
@@ -970,52 +970,29 @@ fn guide_import_makes_a_folder_of_its_own() {
     let _ = std::fs::remove_dir_all(&lib);
 }
 
+/// `quiet props` reads and writes 属性 as the panel under the title does:
+/// only the lines of what changed are rewritten in a Markdown file.
 #[test]
-fn an_agents_round_is_a_commit_it_can_revert() {
-    let lib = library(&[("Plan", PLAN)]);
-    // The library's own settings (QUIET_MD_HOME): never this computer's.
-    let run = |args: &[&str], env: &[(&str, &str)]| {
-        let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_quiet"));
-        c.env("QUIET_NO_TELEMETRY", "1").env("QUIET_MD_HOME", &lib).env_remove("CLAUDECODE").env_remove("CLAUDE_CODE_ENTRYPOINT").env_remove("QUIET_ACTOR").env_remove("CODEX_SANDBOX").env_remove("CODEX_HOME");
-        for (k, v) in env { c.env(k, v); }
-        let o = c.args(args).output().unwrap();
-        assert!(o.status.success(), "{args:?}: {}", String::from_utf8_lossy(&o.stderr));
-        String::from_utf8_lossy(&o.stdout).to_string()
-    };
-    let js = |args: &[&str]| -> serde_json::Value { serde_json::from_str(&run(&[args, &["--json"]].concat(), &[])).unwrap() };
-    // No history yet: written all the same, with a hint.
-    let first = run(&["insert", "Plan", "--end", "--md", "one"], &[]);
-    assert!(first.contains("not recorded"), "{first}");
-    assert!(!lib.join(".git").exists());
-    run(&["git", "on"], &[]);
-    assert!(lib.join(".git").is_dir());
-    let o = run(&["insert", "Plan", "--end", "--md", "Codex wrote this"], &[("CODEX_SANDBOX", "seatbelt")]);
-    assert!(o.contains("recorded in Git"), "{o}");
-    let log = js(&["log"]);
-    let top = &log.as_array().unwrap()[0];
-    assert_eq!(top["author"], "Codex");
-    assert_eq!(top["files"][0]["path"], "Plan.xml");
-    let commit = top["commit"].as_str().unwrap().to_string();
-    let dry = js(&["revert", &commit, "--dry-run"]);
-    assert_eq!(dry["would_revert"][0], "Plan.xml");
-    assert!(run(&["read", "Plan"], &[]).contains("Codex wrote this"));
-    let r = js(&["revert", &commit]);
-    assert_eq!(r["restored"][0], "Plan.xml");
-    let text = run(&["read", "Plan"], &[]);
-    assert!(!text.contains("Codex wrote this") && text.contains("one"), "{text}");
-    assert!(js(&["log", "--limit", "1"])[0]["reverts"].as_str().unwrap().starts_with(&commit));
-    // A new document is recorded too, and a file changed again since a commit is left for the user.
-    let made = run(&["new", "Ideas", "--md", "first idea"], &[("QUIET_ACTOR", "Gemini CLI")]);
-    assert!(made.contains("recorded in Git"), "{made}");
-    let log = js(&["log", "--limit", "1"]);
-    assert_eq!((log[0]["author"].as_str(), log[0]["files"][0]["path"].as_str()), (Some("Gemini CLI"), Some("Ideas.xml")));
-    let ideas = log[0]["commit"].as_str().unwrap().to_string();
-    run(&["insert", "Ideas", "--end", "--md", "mine"], &[]);
-    let r = js(&["revert", &ideas]);
-    assert_eq!(r["conflicts"][0], "Ideas.xml");
-    assert!(run(&["read", "Ideas"], &[]).contains("mine"));
-    // off: not recorded, and not asked again.
-    run(&["git", "off"], &[]);
-    let out = run(&["insert", "Plan", "--end", "--md", "two"], &[]);
-    assert!(!out.contains("recorded in Git") && !out.contains("not recorded"), "{out}");
+fn props_read_and_write_front_matter() {
+    let lib = library(&[("周报", "本周")]);
+    std::fs::write(lib.join("笔记.md"), "---\n# 读书\ntitle: 三体\n评分: \"5\"\n旧: x\ntags: 日记\n---\n\n正文\n").unwrap();
+    let v = json(&lib, &["props", "笔记"]);
+    let ps = v["properties"].as_array().unwrap();
+    assert_eq!(ps[0], serde_json::json!({ "name": "title", "type": "text", "value": "三体" }));
+    assert_eq!(ps[3], serde_json::json!({ "name": "tags", "type": "list", "value": ["日记"] }));
+    ok(&lib, &["props", "笔记", "--set", "状态=在读", "--set", "截止=2026-12-20", "--add", "tags=科幻,小说", "--type", "评分=number", "--unset", "旧", "--rename", "title=书名"]);
+    assert_eq!(std::fs::read_to_string(lib.join("笔记.md")).unwrap(),
+        "---\n# 读书\n书名: 三体\n评分: 5\ntags:\n  - 日记\n  - 科幻\n  - 小说\n状态: 在读\n截止: 2026-12-20\n---\n\n正文\n");
+    ok(&lib, &["props", "笔记", "--remove", "tags=日记", "--set", "评分=4.5"]);
+    let v = json(&lib, &["props", "笔记"]);
+    let get = |n: &str| v["properties"].as_array().unwrap().iter().find(|p| p["name"] == n).cloned().unwrap();
+    assert_eq!(get("tags")["value"], serde_json::json!(["科幻", "小说"]));
+    assert_eq!(get("评分"), serde_json::json!({ "name": "评分", "type": "number", "value": "4.5" }));
+    assert_eq!(get("截止")["type"], "date");
+    // a Quiet document holds them too; --yaml replaces them all, and nothing left leaves none
+    ok(&lib, &["props", "周报", "--set", "done=true"]);
+    assert_eq!(json(&lib, &["props", "周报"])["properties"][0], serde_json::json!({ "name": "done", "type": "checkbox", "value": true }));
+    ok(&lib, &["props", "笔记", "--yaml", ""]);
+    assert_eq!(std::fs::read_to_string(lib.join("笔记.md")).unwrap(), "正文\n");
+    assert!(!quiet(&lib, &["props", "笔记", "--unset", "无"]).status.success());
 }

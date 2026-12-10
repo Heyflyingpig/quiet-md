@@ -42,8 +42,8 @@ async function google(env: Env, token: string, nonce?: string): Promise<Identity
   if (secret && secret.length >= 32 && TEST_ENVIRONMENTS.has(env.ENVIRONMENT) && token.startsWith("test:")) {
     const [, given, email] = token.split(":");
     if (email && /^[^@\s]+@[^@\s]+$/.test(email) && (await sha256hex(given ?? "")) === (await sha256hex(secret)))
-      // `quota-<bytes>@…` gets that much space, for testing a full account.
-      return { subject: `test-${email}`, email, name: email.split("@")[0], picture: null, quota: Number(email.match(/^quota-(\d+)@/)?.[1] ?? NaN) || undefined };
+      // `quota-<bytes>@…` (or `quota-<bytes>+tag@…`, a new account each time) gets that much space, for testing a full account.
+      return { subject: `test-${email}`, email, name: email.split("@")[0], picture: null, quota: Number(email.match(/^quota-(\d+)(?:\+[^@]*)?@/)?.[1] ?? NaN) || undefined };
     return fail("unauthorized", "bad test sign-in");
   }
   const audience = env.GOOGLE_CLIENT_IDS.split(",").map((s) => s.trim()).filter(Boolean);

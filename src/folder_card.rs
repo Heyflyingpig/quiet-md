@@ -920,11 +920,11 @@ impl Workspace {
                 w.move_card_drag(p, cx);
                 if !w.let_go_card_on_pages(window, cx) { w.end_card_drag(cx); }
             }))
-            .children(self.render_doc_drop(false))
+            .children(self.render_doc_drop(false, window))
             .child(div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h))
                 .shadow(crate::design::shadow::toast()).rounded(px(10.))
                 .map(|d| match face { Some(f) => d.child(f), None => d.child(lines) }))
-            .children(self.render_doc_drop(true));
+            .children(self.render_doc_drop(true, window));
         Some(deferred(layer).with_priority(5).into_any_element())
     }
 }

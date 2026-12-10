@@ -63,14 +63,20 @@ impl Workspace {
 
     /// A `Dialog` laid out edge to edge: the title with a close button, the
     /// one selected nav item and soft tiles.
-    pub(crate) fn render_doc_info(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// A phone's (#637: it ran off the screen): the window's width less 16 a side, no nav column,
+    /// tiles a row each, as tall as it needs up to the window and scrolling past that.
+    pub(crate) fn render_doc_info(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let info = self.doc_info.clone()?;
+        let vp = window.viewport_size();
+        let narrow = crate::theme::compact(f32::from(vp.width));
+        let insets = window.insets();
+        let room_h = f32::from(vp.height - insets.safe_area.top - insets.safe_area.bottom) - 32.;
         let section = |title: &'static str| {
             div().text_size(px(13.)).line_height(px(20.)).font_weight(FontWeight::MEDIUM).text_color(crate::design::color::foreground()).child(title)
         };
         let tile = |label: &'static str, value: String, big: bool| {
             div()
-                .w(px(278.))
+                .map(|d| if narrow { d.w_full() } else { d.w(px(278.)) })
                 .h(px(if big { 44. } else { 40. }))
                 .pl(px(16.))
                 .flex()
@@ -96,8 +102,7 @@ impl Workspace {
         let ws = cx.entity().downgrade();
         let modal = crate::design::Dialog::new("doc-info")
             .keys(&self.dialog_focus, move |_, cx| { let _ = ws.update(cx, |w, cx| { w.doc_info = None; cx.notify(); }); }, None::<fn(&mut Window, &mut App)>)
-            .w(px(840.))
-            .h(px(562.))
+            .map(|d| if narrow { d.w(vp.width - px(32.)).max_h(px(room_h)) } else { d.w(px(840.)).h(px(562.)) })
             .p_0()
             .gap_0()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -119,16 +124,19 @@ impl Workspace {
                     .flex_1()
                     .min_h_0()
                     .flex()
-                    .child(
+                    .when(!narrow, |d| d.child(
                         div().flex_none().w(px(224.)).h_full().pt(px(12.)).px(px(12.)).border_r_1().border_color(crate::design::color::border()).child(
                             // The one nav item, selected.
                             crate::design::Button::ghost("doc-info-nav").sized(crate::design::ButtonSize::Sm).w_full().justify_start().icon("list").label(crate::settings::text("信息与数据")).selected(true),
                         ),
-                    )
+                    ))
                     .child(
                         div()
+                            .id("doc-info-body")
                             .flex_1()
-                            .p(px(24.))
+                            .min_w_0()
+                            .when(narrow, |d| d.overflow_y_scroll())
+                            .p(px(if narrow { 16. } else { 24. }))
                             .flex()
                             .flex_col()
                             .child(section(crate::settings::text("概览")))
@@ -144,7 +152,7 @@ impl Workspace {
                             ]))
                             // 存储位置: the file itself, edited where it is — what 打开 means, and what 导入 copied into.
                             .child(div().mt(px(24.)).child(section(crate::settings::tr("存储位置", "Location"))))
-                            .when_some(info.path.clone(), |d, path| d.child(div().mt(px(12.)).w(px(568.)).px(px(16.)).py(px(10.)).rounded(px(crate::design::R)).bg(crate::design::color::muted())
+                            .when_some(info.path.clone(), |d, path| d.child(div().mt(px(12.)).map(|d| if narrow { d.w_full() } else { d.w(px(568.)) }).px(px(16.)).py(px(10.)).rounded(px(crate::design::R)).bg(crate::design::color::muted())
                                 .flex().items_center().gap(px(12.))
                                 .child(div().flex_1().min_w_0().flex().flex_col()
                                     .child(div().text_size(px(13.)).line_height(px(20.)).text_color(crate::design::color::foreground()).overflow_hidden().whitespace_nowrap().text_ellipsis().child(crate::ui::tilde(&path)))

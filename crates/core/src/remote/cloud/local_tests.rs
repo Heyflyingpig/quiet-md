@@ -17,17 +17,26 @@ fn temp(what: &str) -> PathBuf {
 }
 
 /// One computer: its home, its folder, signed in to the fake service.
-struct Pc { home: Home, cloud: Arc<FakeCloud>, root: PathBuf, name: String }
+struct Pc { home: Home, cloud: Arc<FakeCloud>, root: PathBuf, name: String, id: String }
 
 impl Pc {
     fn new(cloud: &Arc<FakeCloud>, name: &str) -> Pc {
-        let pc = Pc { home: Home::at(&temp(&format!("{name}-home")), BASE), cloud: cloud.clone(), root: temp(name), name: name.into() };
+        Pc::with_id(cloud, name, &format!("id-{name}"))
+    }
+    /// Another app on the same computer (its name, a device id of its own: a preview beside the installed app).
+    fn with_id(cloud: &Arc<FakeCloud>, name: &str, id: &str) -> Pc {
+        let pc = Pc { home: Home::at(&temp(&format!("{name}-home")), BASE), cloud: cloud.clone(), root: temp(name), name: name.into(), id: id.into() };
         sign_in(&pc.home, cloud.clone(), "fake:a@example.com", "macos").unwrap();
         pc
     }
+    /// The file as last changed `secs` ago.
+    fn age(&self, p: &str, secs: u64) {
+        let f = std::fs::File::options().write(true).open(self.root.join(p)).unwrap();
+        f.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(secs)).unwrap();
+    }
     fn run(&self) -> Run<'_> {
         let c = self.home.load();
-        Run { home: &self.home, http: self.cloud.clone(), token: self.home.token().unwrap(), user: c.user.unwrap().id, device: Device { id: format!("id-{}", self.name), name: self.name.clone() }, stop: None, app: app_header("test") }
+        Run { home: &self.home, http: self.cloud.clone(), token: self.home.token().unwrap(), user: c.user.unwrap().id, device: Device { id: self.id.clone(), name: self.name.clone() }, stop: None, app: app_header("test") }
     }
     fn api(&self) -> Api { self.home.api(self.cloud.clone(), "macos") }
     fn link(&self) -> Link { self.home.load().link("k").cloned().unwrap() }
@@ -153,18 +162,22 @@ fn turning_sync_off_and_on_again_joins_the_same_library() {
     assert!(a.home.load().former.is_empty());
 }
 
+fn xml(ps: &[&str]) -> String { format!("<title>t</title>\n{}", ps.iter().map(|p| format!("<p>{p}</p>\n")).collect::<String>()) }
+
+/// Made apart, offline (B's edits waited ten minutes), each side changing three paragraphs: the
+/// person's to settle — a record for the bar, not a copy in the folder.
 #[test]
-fn both_changing_one_paragraph_leaves_a_record_not_a_copy() {
-    let xml = |ps: &[&str]| format!("<title>t</title>\n{}", ps.iter().map(|p| format!("<p>{p}</p>\n")).collect::<String>());
+fn both_changing_much_offline_leaves_a_record_not_a_copy() {
     let cloud = Arc::new(FakeCloud::new());
     let (a, b) = (Pc::new(&cloud, "Mac"), Pc::new(&cloud, "PC"));
-    a.write("周报.xml", &xml(&["one", "two"]));
+    a.write("周报.xml", &xml(&["one", "two", "three", "four"]));
     let lib = a.on(None).library;
     a.sync().unwrap();
     b.on(Some(&lib));
     b.sync().unwrap();
-    a.write("周报.xml", &xml(&["one", "two (Mac)"]));
-    b.write("周报.xml", &xml(&["one", "two (PC)"]));
+    a.write("周报.xml", &xml(&["one", "two (Mac)", "three (Mac)", "four (Mac)"]));
+    b.write("周报.xml", &xml(&["one", "two (PC)", "three (PC)", "four (PC)"]));
+    b.age("周报.xml", 600);
     a.sync().unwrap();
     let (_, out) = b.sync().unwrap();
     assert_eq!(out.conflicts.len(), 1);
@@ -190,8 +203,9 @@ fn both_changing_one_paragraph_leaves_a_record_not_a_copy() {
     assert!(a.files()["周报.xml"].contains("two (Mac)") && a.files()["周报.xml"].contains("two (PC)"));
     assert_eq!((a.home.conflicts("k"), b.home.conflicts("k")), (0, 0));
     // 知道了 (B keeps its own): A's paragraph stays lost, and A is still told.
-    a.write("周报.xml", &xml(&["one", "three (Mac)"]));
-    b.write("周报.xml", &xml(&["one", "three (PC)"]));
+    a.write("周报.xml", &xml(&["one", "2 (Mac)", "3 (Mac)", "4 (Mac)"]));
+    b.write("周报.xml", &xml(&["one", "2 (PC)", "3 (PC)", "4 (PC)"]));
+    b.age("周报.xml", 600);
     a.sync().unwrap();
     b.sync().unwrap();
     let (f, _) = conflict::load(&b.home.data, "k", "周报.xml").remove(0);
@@ -200,6 +214,79 @@ fn both_changing_one_paragraph_leaves_a_record_not_a_copy() {
     b.sync().unwrap();
     let recs = conflict::load(&a.home.data, "k", "周报.xml");
     assert!(recs.len() == 1 && recs[0].1.reverse, "{recs:?}");
+}
+
+/// The file's versions in the folder's history, as text.
+fn history(root: &Path, path: &str) -> Vec<String> {
+    let d = crate::store::device();
+    let o = crate::objects::Objects::at(root, &root.join(crate::store::INTERNAL), &d.id, &d.label());
+    o.versions_of(path).into_iter().filter_map(|v| o.blob(v.sha.as_deref()?, Some(path))).map(|b| String::from_utf8_lossy(&b).into_owned()).collect()
+}
+
+/// Both changed the same paragraph while online (B's edit a minute old): no one is asked, the later
+/// write's paragraph is everywhere, and the one it replaced is in the history to take back. A small
+/// clash made offline goes the same way.
+#[test]
+fn a_clash_made_online_goes_to_the_later_write() {
+    let cloud = Arc::new(FakeCloud::new());
+    let (a, b) = (Pc::new(&cloud, "Mac"), Pc::new(&cloud, "PC"));
+    a.write("周报.xml", &xml(&["one", "two"]));
+    let lib = a.on(None).library;
+    a.sync().unwrap();
+    b.on(Some(&lib));
+    b.sync().unwrap();
+    crate::objects::enable(&b.root, Some(crate::objects::Setup { limit: 50, pages: Default::default() }));
+    // B wrote first, A's push came later: A's.
+    b.write("周报.xml", &xml(&["one", "two (PC)"]));
+    b.age("周报.xml", 60);
+    a.write("周报.xml", &xml(&["one", "two (Mac)"]));
+    a.sync().unwrap();
+    let (_, out) = b.sync().unwrap();
+    assert!(out.conflicts.is_empty() && b.home.conflicts("k") == 0, "{out:?}");
+    assert!(b.files()["周报.xml"].contains("two (Mac)") && !b.files()["周报.xml"].contains("two (PC)"));
+    assert!(history(&b.root, "周报.xml").iter().any(|t| t.contains("two (PC)")), "B's own paragraph is a version");
+    a.sync().unwrap();
+    assert_eq!((a.files(), a.home.conflicts("k")), (b.files(), 0));
+    // B writes after A's push, on the version before it: B's, and A isn't told it lost.
+    a.write("周报.xml", &xml(&["one", "two (Mac 2)"]));
+    a.sync().unwrap();
+    b.write("周报.xml", &xml(&["one", "two (PC 2)"]));
+    let (_, out) = b.sync().unwrap();
+    assert!(out.conflicts.is_empty() && b.home.conflicts("k") == 0);
+    assert!(history(&b.root, "周报.xml").iter().any(|t| t.contains("two (Mac 2)")), "A's paragraph that lost is a version here");
+    a.sync().unwrap();
+    assert_eq!((a.files(), a.home.conflicts("k")), (b.files(), 0));
+    assert!(a.files()["周报.xml"].contains("two (PC 2)"));
+    // Offline ten minutes, one paragraph each: still the later write's.
+    a.write("周报.xml", &xml(&["one", "two (Mac 3)"]));
+    b.write("周报.xml", &xml(&["one", "two (PC 3)"]));
+    b.age("周报.xml", 600);
+    a.sync().unwrap();
+    let (_, out) = b.sync().unwrap();
+    assert!(out.conflicts.is_empty() && b.home.conflicts("k") == 0);
+    assert!(b.files()["周报.xml"].contains("two (Mac 3)"));
+}
+
+/// Two apps on one computer (the installed one and a preview: the same name, ids of their own) are
+/// one person's edits one after the other: never a record, even apart for long and changing much.
+#[test]
+fn two_apps_on_one_computer_never_ask() {
+    let cloud = Arc::new(FakeCloud::new());
+    let (a, b) = (Pc::with_id(&cloud, "sida-m5-pro", "app"), Pc::with_id(&cloud, "sida-m5-pro", "preview"));
+    a.write("周报.xml", &xml(&["one", "two", "three", "four"]));
+    let lib = a.on(None).library;
+    a.sync().unwrap();
+    b.on(Some(&lib));
+    b.sync().unwrap();
+    b.write("周报.xml", &xml(&["one", "two (b)", "three (b)", "four (b)"]));
+    b.age("周报.xml", 600);
+    a.write("周报.xml", &xml(&["one", "two (a)", "three (a)", "four (a)"]));
+    a.sync().unwrap();
+    let (_, out) = b.sync().unwrap();
+    assert!(out.conflicts.is_empty() && b.home.conflicts("k") == 0, "{out:?}");
+    assert!(b.files()["周报.xml"].contains("two (a)"));
+    a.sync().unwrap();
+    assert_eq!((a.files(), a.home.conflicts("k")), (b.files(), 0));
 }
 
 #[test]
@@ -652,7 +739,7 @@ fn two_devices_sync_through_a_server_of_their_own() {
     let cloud = Arc::new(FakeCloud::self_hosted("qk_the_server_key_000000000000"));
     let c = Connection { base: BASE.into(), secret: "qk_the_server_key_000000000000".into() };
     let pc = |name: &str| {
-        let p = Pc { home: Home::at(&temp(&format!("{name}-home")), BASE), cloud: cloud.clone(), root: temp(name), name: name.into() };
+        let p = Pc { home: Home::at(&temp(&format!("{name}-home")), BASE), cloud: cloud.clone(), root: temp(name), name: name.into(), id: format!("id-{name}") };
         connect_in(&p.home, cloud.clone(), &c, "macos").unwrap();
         p
     };
@@ -1138,4 +1225,501 @@ fn a_big_first_upload_keeps_the_bases_merges_need() {
     assert!(synced(&b.state()));
     assert!(synced(&a.state()));
     assert_eq!(a.files()["n07.md"], "# 第 7 篇\n\n第一段，Mac 改的\n\n第二段，PC 改的\n");
+}
+
+/// A service from before 云端空间's lists (2026-12-09, or a self-hosted one not updated): no `types` in its
+/// space, no route for the lists, and a history/clear that clears everything whatever the body says.
+struct OldService { cleared: std::sync::Mutex<Vec<Option<Vec<u8>>>> }
+
+impl Http for OldService {
+    fn send(&self, req: Request) -> Result<crate::remote::Response> {
+        let ok = |b: &str| Ok(crate::remote::Response { status: 200, headers: vec![], body: b.as_bytes().to_vec() });
+        let space = r#"{"usage":{"current":10,"history":5,"quota":100},"libraries":[{"id":"l","name":"Notes","current":{"bytes":10,"files":1},"kinds":{"documents":{"bytes":10,"files":1},"attachments":{"bytes":0,"files":0},"trash":{"bytes":0,"files":0},"other":{"bytes":0,"files":0}},"history":{"bytes":5,"files":2}}]}"#;
+        let path = req.url.split("://").nth(1).and_then(|u| u.find('/').map(|i| &u[i..])).unwrap_or("").split('?').next().unwrap_or("").to_string();
+        match (req.method.as_str(), path.as_str()) {
+            ("GET", "/v1/me/space") => ok(space),
+            ("POST", "/v1/libraries/l/history/clear") => { self.cleared.lock().unwrap().push(req.body.clone()); ok(space) }
+            (m, p) => Ok(crate::remote::Response { status: 404, headers: vec![], body: format!(r#"{{"error":{{"code":"not_found","message":"no route {m} {p}"}}}}"#).into_bytes() }),
+        }
+    }
+}
+
+/// The app ahead of its service: what the service can't do yet reads as unsupported, not as an error to show,
+/// and nothing that would clear more than asked reaches it; what it could do before still works.
+#[test]
+fn an_older_service_is_asked_only_what_it_can_do() {
+    let old = Arc::new(OldService { cleared: Default::default() });
+    let api = Api { http: old.clone(), base: "https://old.test".into(), token: Some("t".into()), app: "test".into() };
+    let sp = api.space().unwrap();
+    assert!(!sp.libraries[0].types.known);
+    let e = api.space_files("l", api::SpaceList::Files, None, api::SpaceSort::Size, 0, 8).unwrap_err();
+    assert!(api::unsupported(&e), "{e}");
+    // clearing by file, time, deleted files or .quiet would clear it all there: refused before it is sent
+    for what in [api::ClearHistory { deleted: true, ..Default::default() }, api::ClearHistory { before: Some(1), ..Default::default() }, api::ClearHistory { paths: vec!["a.md".into()], ..Default::default() }] {
+        assert!(api::unsupported(&api.clear("l", &what).unwrap_err()));
+    }
+    assert!(old.cleared.lock().unwrap().is_empty());
+    // 清除全部历史版本 is the old request, and goes through
+    api.clear_history("l").unwrap();
+    assert_eq!(*old.cleared.lock().unwrap(), vec![None]);
+}
+
+/// Sync turned on while the cloud has a folder of the same name, nobody asked (local::recognize): the same
+/// folder by its marker, joined whatever the files; one that holds mostly the same files, joined; another,
+/// uploaded as `Notes (2)`. 和云端那个分开 (`Some("")`) sends a joined one up again as a new folder.
+#[test]
+fn a_folder_of_the_same_name_is_recognized_or_uploaded_apart() {
+    let cloud = Arc::new(FakeCloud::new());
+    let a = Pc::new(&cloud, "Mac");
+    a.write(".quiet/format.json", r#"{"format":6,"id":"f-1"}"#);
+    for i in 0..5 { a.write(&format!("n{i}.md"), &format!("note {i}")) }
+    let lib = a.on(None).library;
+    a.sync().unwrap();
+    // 1. the same folder (its marker), here with other files: joined, the two put together
+    let b = Pc::new(&cloud, "Preview");
+    b.write(".quiet/format.json", r#"{"format":6,"id":"f-1"}"#);
+    b.write("only-here.md", "new");
+    let l = b.on(None);
+    assert_eq!((l.library.as_str(), l.merge), (lib.as_str(), true));
+    assert!(synced(&b.state()));
+    assert!(b.files().contains_key("n0.md") && b.files().contains_key("only-here.md"), "{:?}", b.files().keys());
+    // 2. no marker, mostly the same files (a copy, one changed): joined
+    let c = Pc::new(&cloud, "Air");
+    for i in 0..5 { c.write(&format!("n{i}.md"), &format!("note {i}")) }
+    c.write("n4.md", "changed");
+    assert_eq!(c.on(None).library, lib);
+    // 3. a few in common only (two of seven): another folder, uploaded as Notes (2)
+    let d = Pc::new(&cloud, "PC");
+    for i in 0..2 { d.write(&format!("n{i}.md"), &format!("note {i}")) }
+    for i in 0..5 { d.write(&format!("other{i}.md"), "x") }
+    let dl = d.on(None).library;
+    assert_ne!(dl, lib);
+    let names: Vec<String> = a.api().libraries().unwrap().into_iter().map(|l| l.name).collect();
+    assert!(names.contains(&"Notes".to_string()) && names.contains(&"Notes (2)".to_string()), "{names:?}");
+    // 和云端那个分开: off, then up again as a new one; the cloud's stays
+    turn_off(&b.home, "k").unwrap();
+    let apart = b.on(Some(""));
+    assert!(apart.library != lib && apart.library != dl && !apart.merge);
+    assert!(a.api().libraries().unwrap().iter().any(|l| l.name == "Notes (3)"));
+}
+
+#[test]
+fn folders_alike_by_most_of_their_files() {
+    let t = temp("alike");
+    let f = Dir(t.clone());
+    for i in 0..10 { f.write(&format!("{i}.md"), format!("n{i}").as_bytes()).unwrap() }
+    let own = f.list().unwrap();
+    let own: Vec<&Local> = own.iter().collect();
+    let entry = |i: usize, s: &str| Entry { path: format!("{i}.md"), sha: crate::sync_base::blob_sha(s.as_bytes()), size: s.len() as u64 };
+    let tree = |same: usize, extra: usize| (0..same).map(|i| entry(i, &format!("n{i}"))).chain((same..10).map(|i| entry(i, "zz"))).chain((10..10 + extra).map(|i| entry(i, "e"))).collect::<Vec<_>>();
+    assert!(alike(&t, &own, &tree(6, 0)));
+    assert!(!alike(&t, &own, &tree(5, 0)));
+    // the larger side counts: 6 of 10 here, but the cloud's has 15
+    assert!(!alike(&t, &own, &tree(6, 5)));
+    assert!(alike(&t, &own, &tree(10, 6)));
+}
+
+/// 设置 › 同步 lists a folder here and the cloud's copy of it once (local::pair): the same marker → paired; no
+/// marker but mostly the same files → paired; another folder of the same name → not (shown in both places);
+/// each cloud folder to one folder here at most.
+#[test]
+fn folders_here_pair_with_the_clouds_copies() {
+    let cloud = Arc::new(FakeCloud::new());
+    let a = Pc::new(&cloud, "Mac");
+    a.write(".quiet/format.json", r#"{"format":6,"id":"f-1"}"#);
+    for i in 0..5 { a.write(&format!("n{i}.md"), &format!("note {i}")) }
+    let lib = a.on(None).library;
+    a.sync().unwrap();
+    let free = a.api().libraries().unwrap();
+    let free: Vec<&Library> = free.iter().collect();
+    let ask = |pc: &Pc| pair(&pc.api(), &[("k".into(), pc.root.clone(), "Notes".into())], &free).remove("k");
+    let same = Pc::new(&cloud, "Preview");
+    same.write(".quiet/format.json", r#"{"format":6,"id":"f-1"}"#);
+    same.write("only-here.md", "x");
+    assert_eq!(ask(&same), Some(lib.clone()));
+    let copy = Pc::new(&cloud, "Air");
+    for i in 0..5 { copy.write(&format!("n{i}.md"), &format!("note {i}")) }
+    assert_eq!(ask(&copy), Some(lib.clone()));
+    let other = Pc::new(&cloud, "PC");
+    for i in 0..5 { other.write(&format!("o{i}.md"), "x") }
+    assert_eq!(ask(&other), None);
+    // two folders here that both look like it: the one with its marker gets it, the other none
+    let two = pair(&a.api(), &[("copy".into(), copy.root.clone(), "Notes".into()), ("same".into(), same.root.clone(), "Notes".into())], &free);
+    assert_eq!((two.get("same"), two.get("copy")), (Some(&lib), None));
+}
+
+/// End-to-end encryption through the app's own path (cloud-e2ee.md): a folder synced into an
+/// encrypted library, a second computer locked out until it has the keys (the recovery key here),
+/// then both editing; the keys come back after a restart from what the device keeps; the service
+/// holds no names or contents.
+#[test]
+fn an_encrypted_folder_syncs_between_two_computers() {
+    use crate::remote::cloud::e2ee::account::{DeviceKeys, recover, setup};
+    let cloud = Arc::new(FakeCloud::new());
+    let (a, b) = (Pc::new(&cloud, "Mac"), Pc::new(&cloud, "PC"));
+    assert!(a.home.unlocked(&a.api()).unwrap().is_none(), "no keys before they are set up");
+    let (u, rk) = setup(&a.api(), DeviceKeys::generate(&a.id), "Mac").unwrap();
+    let u = a.home.keep_unlocked(u);
+    let (lib, _) = a.api().create_encrypted(&u.lock().unwrap(), "机密笔记").unwrap();
+    a.home.update(|c| c.encrypted.insert(lib.id.clone())).unwrap();
+    a.write("计划X/秘密文件.md", "绝密内容-alpha-7c1f");
+    a.write("b.md", "second");
+    a.on(Some(&lib.id));
+    assert!(synced(&a.state()), "{:?}", a.state());
+    assert!(a.home.floor(&lib.id).is_some(), "the highest commit seen is kept");
+
+    // The other computer joins the library; without the keys it can't read it.
+    b.on(Some(&format!("+{}", lib.id)));
+    assert!(b.home.is_encrypted(&lib.id), "joining an encrypted library marks it");
+    assert!(matches!(b.sync(), Err(Error::Locked(m)) if m == LOCKED));
+    let ub = recover(&b.api(), &rk, DeviceKeys::generate(&b.id), "PC").unwrap();
+    b.home.keep_unlocked(ub);
+    assert!(synced(&b.state()), "{:?}", b.state());
+    assert_eq!(a.files(), b.files());
+    b.write("b.md", "edited on PC");
+    assert!(synced(&b.state()));
+    let r = a.sync();
+    assert!(r.is_ok(), "{r:?}");
+    assert_eq!(a.files()["b.md"], "edited on PC");
+
+    // After a restart: the keys from what the device kept, the log checked against the entry it saw last.
+    let again = Home::at(&a.home.data, BASE);
+    assert!(again.unlocked(&a.api()).unwrap().is_some());
+    let stored = cloud.stored();
+    for s in ["绝密内容-alpha-7c1f", "秘密文件", "计划X", "机密笔记", "edited on PC"] {
+        assert!(!stored.windows(s.len()).any(|w| w == s.as_bytes()), "{s} is on the service");
+    }
+}
+
+/// A plaintext library encrypted from one computer (cloud-e2ee.md §8): its history copied, the
+/// head swapped; the other computer, synced before, finds out on its next sync and goes on from the
+/// copy of where it was, with no download and nothing lost on either side.
+#[test]
+fn a_plaintext_folder_is_encrypted_and_the_other_computer_goes_on() {
+    use crate::remote::cloud::e2ee::account::{DeviceKeys, recover, setup};
+    let cloud = Arc::new(FakeCloud::new());
+    let (a, b) = (Pc::new(&cloud, "Mac"), Pc::new(&cloud, "PC"));
+    a.write("a.md", "one");
+    let lib = a.on(None).library;
+    assert!(synced(&a.state()));
+    a.write("a.md", "two");
+    a.write("计划/b.md", "b");
+    assert!(synced(&a.state()));
+    b.write(".quiet/format.json", "{}");
+    b.on(Some(&format!("+{lib}")));
+    assert!(synced(&b.state()));
+    let (u, rk) = setup(&a.api(), DeviceKeys::generate(&a.id), "Mac").unwrap();
+    a.home.keep_unlocked(u);
+    let ub = recover(&b.api(), &rk, DeviceKeys::generate(&b.id), "PC").unwrap();
+    b.home.keep_unlocked(ub);
+
+    let before = a.api().log(&lib, 100).unwrap().commits.len();
+    let steps = std::cell::Cell::new(0);
+    encrypt_folder(&a.run(), &a.link(), "Notes", &|_, _| steps.set(steps.get() + 1)).unwrap();
+    assert!(a.home.is_encrypted(&lib));
+    assert_eq!(steps.get(), before, "every commit copied");
+    let l = a.api().libraries().unwrap().into_iter().find(|l| l.id == lib).unwrap();
+    assert!(l.encrypted() && l.name.is_empty());
+    assert_eq!(a.api().log(&lib, 100).unwrap().commits.len(), before, "the history came along");
+    // Both carry on: A from its own swap, B from the copy of where it was.
+    a.write("a.md", "three");
+    let r = a.sync();
+    assert!(r.is_ok(), "{r:?}");
+    let r = b.sync();
+    assert!(r.is_ok(), "{r:?}");
+    assert!(b.home.is_encrypted(&lib), "the other computer finds out");
+    assert_eq!(a.files(), b.files());
+    assert_eq!(b.files()["a.md"], "three");
+    b.write("计划/b.md", "from PC");
+    assert!(b.sync().is_ok());
+    assert!(a.sync().is_ok());
+    assert_eq!(a.files()["计划/b.md"], "from PC");
+}
+
+/// iCloud Keychain / Block Store as the tests see them: one copy per service address and account.
+struct MapEscrow(std::sync::Mutex<BTreeMap<String, String>>);
+impl Escrow for MapEscrow {
+    fn get(&self, service: &str, account: &str) -> Option<String> { self.0.lock().unwrap().get(&format!("{service} {account}")).cloned() }
+    fn put(&self, service: &str, account: &str, text: &str) -> bool { self.0.lock().unwrap().insert(format!("{service} {account}"), text.into()); true }
+}
+
+/// Nothing asked of the person (cloud-e2ee.md §6.1–6.3, user 2026-12-10): with the service at
+/// `default`, the first computer sets the keys up by itself and its new folder is encrypted; a
+/// second device on the same Apple ID gets them from the system's sync (through the escrow key,
+/// which the others then see it came by); a third without it asks, and a tap of 允许 (with the four
+/// digits) on the first lets it in. No device keeps a recovery key; 导出恢复码 makes a new one,
+/// and the one before stops working.
+#[test]
+fn keys_come_with_nothing_asked() {
+    use crate::remote::cloud::e2ee::account::{self as acc, PairUi};
+    set_escrow(Box::new(MapEscrow(Default::default())));
+    let cloud = Arc::new(FakeCloud::new());
+    cloud.set_e2ee("default");
+    let at = |name: &str, base: &str| {
+        let pc = Pc { home: Home::at(&temp(&format!("{name}-home")), base), cloud: cloud.clone(), root: temp(name), name: name.into(), id: format!("id-{name}") };
+        sign_in(&pc.home, cloud.clone(), "fake:a@example.com", "macos").unwrap();
+        pc
+    };
+    // One service address shared by A and B (the same Apple ID's keychain); C's has no copy.
+    let (a, b, c) = (at("Mac", "https://escrow-a.fake.test"), at("iPhone", "https://escrow-a.fake.test"), at("PC", "https://escrow-c.fake.test"));
+    let dev = |p: &Pc| Device { id: p.id.clone(), name: p.name.clone() };
+    assert_eq!(a.home.ensure_keys(&a.api(), &dev(&a)).unwrap(), Keys::Ready, "set up with nothing asked");
+    a.write("计划.md", "只给自己看-91ac");
+    let lib = a.on(None).library;
+    assert!(a.home.is_encrypted(&lib), "a new folder is encrypted under default");
+    assert!(synced(&a.state()), "{:?}", a.state());
+    assert!(a.home.escrowed());
+
+    assert_eq!(b.home.ensure_keys(&b.api(), &dev(&b)).unwrap(), Keys::Ready, "the system's sync brought the escrow key");
+    a.home.refresh_keys(&a.api()).unwrap();
+    assert_eq!(a.home.unlocked(&a.api()).unwrap().unwrap().lock().unwrap().members.devices[&b.id].via, "escrow", "the others see how it came in");
+    b.on(Some(&format!("+{lib}")));
+    assert!(synced(&b.state()), "{:?}", b.state());
+    assert_eq!(b.files()["计划.md"], "只给自己看-91ac");
+
+    assert_eq!(c.home.ensure_keys(&c.api(), &dev(&c)).unwrap(), Keys::NeedsDevice);
+    struct Yes(std::sync::Mutex<Option<String>>);
+    impl PairUi for Yes {
+        fn show(&self, _: &str) {}
+        fn confirm(&self, digits: &str) -> bool { *self.0.lock().unwrap() = Some(digits.into()); true }
+    }
+    let (capi, cname, cid) = (c.api(), c.name.clone(), c.id.clone());
+    let cui = Arc::new(Yes(Default::default()));
+    let cui2 = cui.clone();
+    let asking = std::thread::spawn(move || acc::request(&capi, acc::DeviceKeys::generate(&cid), &cname, &*cui2));
+    let id = loop { if let Some(id) = a.home.join_requests(&a.api()).into_iter().next() { break id } std::thread::sleep(std::time::Duration::from_millis(20)) };
+    let aui = Yes(Default::default());
+    let u = a.home.unlocked(&a.api()).unwrap().unwrap();
+    let added = acc::allow(&a.api(), &mut u.lock().unwrap(), &id, &aui).unwrap();
+    a.home.note_trusted(&u.lock().unwrap());
+    let uc = asking.join().unwrap().unwrap();
+    assert_eq!(added, c.id);
+    assert_eq!(*aui.0.lock().unwrap(), *cui.0.lock().unwrap(), "both screens showed the same digits");
+    c.home.keep_unlocked(uc);
+    // 导出恢复码: a new code each time, the one before refused.
+    let first = a.home.new_recovery_words(&a.api(), false).unwrap();
+    let second = c.home.new_recovery_words(&c.api(), true).unwrap();
+    assert_ne!(first, second);
+    let d = at("Spare", "https://escrow-d.fake.test");
+    assert!(acc::recover(&d.api(), &crate::remote::cloud::e2ee::recovery::RecoveryKey::parse(&first).unwrap(), acc::DeviceKeys::generate("id-Spare"), "Spare").is_err(), "the code before stops working");
+    assert!(acc::recover(&d.api(), &crate::remote::cloud::e2ee::recovery::RecoveryKey::parse(&second).unwrap(), acc::DeviceKeys::generate("id-Spare"), "Spare").is_ok());
+    c.on(Some(&format!("+{lib}")));
+    assert!(synced(&c.state()), "{:?}", c.state());
+    assert_eq!(c.files()["计划.md"], "只给自己看-91ac");
+}
+
+/// The browser's 允许 (`Asking`): stepped, never blocking, the same messages and checks as
+/// `request`. Allowed, both screens show the same digits and the keys open the folder; the other
+/// device's `no:` ends it here; a reveal changed on the way doesn't match the commitment, and the
+/// holder shares nothing.
+#[test]
+fn a_request_asked_step_by_step() {
+    use crate::remote::cloud::e2ee::account::{self as acc, Asked, Asking, KeyService, PairUi};
+    use crate::remote::cloud::api::{BoxAt, KeyBox, LibraryKey};
+    use crate::remote::cloud::e2ee::Result as R;
+    set_escrow(Box::new(MapEscrow(Default::default())));
+    let cloud = Arc::new(FakeCloud::new());
+    cloud.set_e2ee("default");
+    let at = |name: &str| {
+        let pc = Pc { home: Home::at(&temp(&format!("{name}-home")), &format!("https://step-{name}.fake.test")), cloud: cloud.clone(), root: temp(name), name: name.into(), id: format!("id-{name}") };
+        sign_in(&pc.home, cloud.clone(), "fake:s@example.com", "macos").unwrap();
+        pc
+    };
+    let (a, w) = (at("StepMac"), at("StepWeb"));
+    let dev = |p: &Pc| Device { id: p.id.clone(), name: p.name.clone() };
+    assert_eq!(a.home.ensure_keys(&a.api(), &dev(&a)).unwrap(), Keys::Ready);
+    assert_eq!(w.home.ensure_keys(&w.api(), &dev(&w)).unwrap(), Keys::NeedsDevice);
+    a.write("计划.md", "网页也能看-3f2e");
+    let lib = a.on(None).library;
+    assert!(synced(&a.state()), "{:?}", a.state());
+    struct Say(std::sync::Mutex<Option<String>>);
+    impl PairUi for Say {
+        fn show(&self, _: &str) {}
+        fn confirm(&self, digits: &str) -> bool { *self.0.lock().unwrap() = Some(digits.into()); true }
+    }
+    let request = || loop { if let Some(id) = a.home.join_requests(&a.api()).into_iter().next() { break id } std::thread::sleep(std::time::Duration::from_millis(20)) };
+    let holder = |id: String| {
+        let (api, home) = (a.api(), Home::at(&a.home.data, &a.home.base));
+        std::thread::spawn(move || {
+            let ui = Say(Default::default());
+            let u = home.unlocked(&api).unwrap().unwrap();
+            let r = acc::allow(&api, &mut u.lock().unwrap(), &id, &ui);
+            (r.map_err(|e| e.0), ui.0.lock().unwrap().clone())
+        })
+    };
+    let run = |svc: &dyn KeyService, ask: &mut Asking| -> std::result::Result<(acc::Unlocked, String), String> {
+        let mut shown = String::new();
+        loop {
+            match ask.step(svc).map_err(|e| e.0)? {
+                Asked::Digits(d) => { shown = d; ask.confirm(svc, true).map_err(|e| e.0)? }
+                Asked::Waiting => std::thread::sleep(std::time::Duration::from_millis(20)),
+                Asked::Done(u) => return Ok((u, shown)),
+            }
+        }
+    };
+
+    // The other device says no: the next step ends it, and the keys stay where they were.
+    let mut ask = Asking::start(&w.api(), acc::DeviceKeys::generate(&w.id), &w.name).unwrap();
+    assert_eq!(request(), ask.id());
+    a.api().pair_post(ask.id(), "h:no:").unwrap();
+    let err = run(&w.api(), &mut ask).err().unwrap();
+    assert!(err.contains("stopped"), "{err}");
+    assert!(ask.step(&w.api()).is_err(), "over once refused");
+
+    // A reveal changed on the way (the service in the middle): the holder sees it isn't the key
+    // committed to and stops before any digits; this side's request ends too.
+    /// The service in the middle: changes this side's reveal on the way out (`true`), or cuts the holder's key short on the way in.
+    struct Tamper(Api, bool);
+    impl KeyService for Tamper {
+        fn key_log(&self, after: u64) -> R<Vec<(u64, String)>> { self.0.key_log(after) }
+        fn append_key(&self, seq: u64, body: &str) -> R<()> { self.0.append_key(seq, body) }
+        fn key_boxes(&self) -> R<Vec<KeyBox>> { self.0.key_boxes() }
+        fn put_key_boxes(&self, put: &[KeyBox], remove: &[BoxAt]) -> R<()> { self.0.put_key_boxes(put, remove) }
+        fn library_keys(&self, library: &str) -> R<Vec<LibraryKey>> { self.0.library_keys(library) }
+        fn put_library_keys(&self, library: &str, keys: &[LibraryKey]) -> R<()> { self.0.put_library_keys(library, keys) }
+        fn pair_open(&self) -> R<String> { self.0.pair_open() }
+        fn pair_list(&self) -> R<Vec<String>> { self.0.pair_list() }
+        fn pair_post(&self, id: &str, body: &str) -> R<()> {
+            let Some(r) = body.strip_prefix("n:reveal:").filter(|_| self.1) else { return self.0.pair_post(id, body) };
+            let mut n = crate::remote::cloud::e2ee::b64::dec(r).unwrap();
+            n[0] ^= 1;
+            self.0.pair_post(id, &format!("n:reveal:{}", crate::remote::cloud::e2ee::b64::enc(&n)))
+        }
+        fn pair_read(&self, id: &str, after: u64) -> R<Vec<(u64, String)>> {
+            let b64 = crate::remote::cloud::e2ee::b64::enc;
+            Ok(self.0.pair_read(id, after)?.into_iter().map(|(n, b)| match b.strip_prefix("h:key:").filter(|_| !self.1) {
+                Some(k) => (n, format!("h:key:{}", b64(&crate::remote::cloud::e2ee::b64::dec(k).unwrap()[..16]))),
+                None => (n, b),
+            }).collect())
+        }
+        fn pair_close(&self, id: &str) -> R<()> { self.0.pair_close(id) }
+        fn encrypted_libraries(&self) -> R<Vec<String>> { self.0.encrypted_libraries() }
+    }
+    let t = Tamper(w.api(), true);
+    let mut ask = Asking::start(&t, acc::DeviceKeys::generate(&w.id), &w.name).unwrap();
+    let h = holder(request());
+    let err = run(&t, &mut ask).err().unwrap();
+    let (held, digits) = h.join().unwrap();
+    assert!(held.as_ref().is_err_and(|e| e.contains("committed to")), "{held:?}");
+    assert_eq!(digits, None, "no digits shown on the holder");
+    assert!(err.contains("no such pairing") || err.contains("stopped"), "{err}");
+    assert!(!a.home.unlocked(&a.api()).unwrap().unwrap().lock().unwrap().members.devices.contains_key(&w.id), "not on the list");
+
+    // The holder's key cut short on the way: the reveal fails here, and the holder hears it at once
+    // (a no), not after the pairing's ten minutes.
+    let t = Tamper(w.api(), false);
+    let mut ask = Asking::start(&t, acc::DeviceKeys::generate(&w.id), &w.name).unwrap();
+    let h = holder(request());
+    let begun = std::time::Instant::now();
+    assert!(run(&t, &mut ask).is_err());
+    let (held, digits) = h.join().unwrap();
+    assert!(held.as_ref().is_err_and(|e| e.contains("stopped") || e.contains("no such pairing")), "{held:?}");
+    assert!(begun.elapsed() < std::time::Duration::from_secs(30), "the holder heard at once");
+    assert_eq!(digits, None);
+
+    // Allowed: the same digits on both, and the keys open the folder.
+    let mut ask = Asking::start(&w.api(), acc::DeviceKeys::generate(&w.id), &w.name).unwrap();
+    let h = holder(request());
+    let (u, shown) = run(&w.api(), &mut ask).unwrap();
+    let (added, theirs) = h.join().unwrap();
+    assert_eq!(added.unwrap(), w.id);
+    assert_eq!(Some(shown), theirs, "both screens showed the same digits");
+    w.home.keep_unlocked(u);
+    w.on(Some(&format!("+{lib}")));
+    assert!(synced(&w.state()), "{:?}", w.state());
+    assert_eq!(w.files()["计划.md"], "网页也能看-3f2e");
+}
+
+/// Under `default`, a plaintext folder is due to be encrypted once this device has the keys; not before, and not after.
+#[test]
+fn a_plaintext_folder_is_due_for_encryption_under_default() {
+    let cloud = Arc::new(FakeCloud::new());
+    let a = Pc::new(&cloud, "Mac");
+    a.write("a.md", "x");
+    a.on(None);
+    assert!(synced(&a.state()));
+    assert!(!migration_due(&a.home, &a.api(), &a.link()), "the service says nothing: off");
+    cloud.set_e2ee("default");
+    let a = Pc { home: Home::at(&a.home.data, BASE), ..a };
+    assert!(!migration_due(&a.home, &a.api(), &a.link()), "no keys yet");
+    a.home.ensure_keys(&a.api(), &Device { id: a.id.clone(), name: a.name.clone() }).unwrap();
+    assert!(migration_due(&a.home, &a.api(), &a.link()));
+    encrypt_folder(&a.run(), &a.link(), "Notes", &|_, _| {}).unwrap();
+    assert!(!migration_due(&a.home, &a.api(), &a.link()));
+    assert!(synced(&a.state()));
+}
+
+/// Once this device has the account's keys, the service can't turn end-to-end encryption off
+/// (cloud-sec-review 2026-12-10, finding 3): it says `off`, or nothing, and a folder joined to a
+/// plaintext library (an empty one, here) is still encrypted before any of it goes up.
+#[test]
+fn a_device_with_keys_never_uploads_plaintext() {
+    let cloud = Arc::new(FakeCloud::new());
+    cloud.set_e2ee("default");
+    let a = Pc::new(&cloud, "Mac");
+    assert_eq!(a.home.ensure_keys(&a.api(), &Device { id: a.id.clone(), name: a.name.clone() }).unwrap(), Keys::Ready);
+    cloud.set_e2ee("off");
+    let a = Pc { home: Home::at(&a.home.data, BASE), ..a };
+    assert_eq!(a.home.e2ee_mode(&a.api()), "default", "the keys keep it on");
+    let lib = a.api().create("看起来是明文的空库").unwrap();
+    a.write("秘密.md", "不该明文上传-5d2e");
+    a.on(Some(&format!("+{}", lib.id)));
+    assert!(synced(&a.state()), "{:?}", a.state());
+    assert!(a.home.is_encrypted(&lib.id));
+    assert!(a.api().libraries().unwrap().into_iter().find(|l| l.id == lib.id).unwrap().encrypted());
+    let stored = cloud.stored();
+    for s in ["不该明文上传-5d2e", "秘密"] { assert!(!stored.windows(s.len()).any(|w| w == s.as_bytes()), "{s} is on the service") }
+}
+
+/// A service passing an encrypted library off as plaintext to a device joining it: the library's
+/// keys give it away, so the device syncs it encrypted and never starts encrypting it over again.
+#[test]
+fn an_encrypted_library_passed_off_as_plaintext_stays_encrypted() {
+    let cloud = Arc::new(FakeCloud::new());
+    cloud.set_e2ee("default");
+    let a = Pc::new(&cloud, "Mac");
+    assert_eq!(a.home.ensure_keys(&a.api(), &Device { id: a.id.clone(), name: a.name.clone() }).unwrap(), Keys::Ready);
+    let lib = a.api().create("Notes").unwrap();
+    a.write("a.md", "加密的-91c4");
+    a.on(Some(&format!("+{}", lib.id)));
+    assert!(synced(&a.state()) && a.home.is_encrypted(&lib.id));
+    let commits = a.api().libraries().unwrap().into_iter().find(|l| l.id == lib.id).unwrap().head;
+    // Another folder on this device joins it, the service now saying it is plaintext.
+    a.home.update(|c| c.encrypted.remove(&lib.id)).unwrap();
+    cloud.hide_enc(true);
+    let root = temp("joined-lied-to");
+    let link = turn_on(&a.home, &a.api(), "j", &root, "Notes", Some(&lib.id)).unwrap();
+    let r = sync_folder(&a.run(), &link, &|| false, &|_, _, _, _| {});
+    assert!(synced(&folder_state(&SyncState::Off, &r)), "{r:?}");
+    assert!(a.home.is_encrypted(&lib.id));
+    assert_eq!(std::fs::read_to_string(root.join("a.md")).unwrap(), "加密的-91c4");
+    assert_eq!(a.api().libraries().unwrap().into_iter().find(|l| l.id == lib.id).unwrap().head, commits, "not encrypted over again");
+}
+
+/// Keys kept without the log entry they were checked against (a reinstall that kept the Keychain):
+/// not trusted to unlock (finding 4); the device is let in again like a new one.
+#[test]
+fn keys_without_their_anchor_dont_unlock() {
+    let cloud = Arc::new(FakeCloud::new());
+    cloud.set_e2ee("default");
+    // A service address of its own: the escrow (one for every test, once one sets it) holds no copy from another test's account.
+    const AT: &str = "https://anchor.fake.test";
+    let a = Pc { home: Home::at(&temp("Anchor-home"), AT), cloud: cloud.clone(), root: temp("Anchor"), name: "Mac".into(), id: "id-Anchor".into() };
+    sign_in(&a.home, cloud.clone(), "fake:a@example.com", "macos").unwrap();
+    let dev = Device { id: a.id.clone(), name: a.name.clone() };
+    assert_eq!(a.home.ensure_keys(&a.api(), &dev).unwrap(), Keys::Ready);
+    let dk = a.home.device_keys().unwrap();
+    // The anchor gone, the keys still there.
+    a.home.keep(&KeptKeys { device: dk.encode().to_string(), trusted: None }).unwrap();
+    let a = Pc { home: Home::at(&a.home.data, AT), ..a };
+    assert!(matches!(a.home.unlocked(&a.api()), Err(Error::Locked(m)) if m == LOST));
+    // Let in again (restored from the escrow, where a test before put one, or waiting for 允许), never set up anew or unlocked with the old keys.
+    let k = a.home.ensure_keys(&a.api(), &dev).unwrap();
+    assert!(k == Keys::NeedsDevice || k == Keys::Ready, "{k:?}");
+    assert!(a.home.device_keys().is_none_or(|n| n.sign_hex() != dk.sign_hex()), "the old keys aren't used");
+    assert_eq!(cloud_log_genesis_count(&a), 1, "not set up a second time");
+}
+
+fn cloud_log_genesis_count(pc: &Pc) -> usize {
+    crate::remote::cloud::e2ee::account::KeyService::key_log(&pc.api(), 0).unwrap().iter().filter(|(_, b)| b.contains("genesis")).count()
 }

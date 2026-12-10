@@ -361,6 +361,42 @@ fn the_service_holds_its_rules() {
 
 struct Dev { root: PathBuf, state: PathBuf, remote: QuietCloud }
 
+/// The live feed brings a head with its changes (`?caps=changes`): the pull it
+/// sets off makes no request; a stale or other library's one is left alone.
+#[test]
+fn a_head_fed_with_its_changes_pulls_without_a_request() {
+    let (cloud, token, lib) = setup();
+    let (a, b) = (Dev::new(&cloud, &token, &lib, "Mac"), Dev::new(&cloud, &token, &lib, "PC"));
+    a.write("d/1.md", "one");
+    a.sync().unwrap();
+    b.sync().unwrap();
+    let from = State::load(&b.state).unwrap().commit;
+    a.write("d/1.md", "two");
+    a.write("new.md", "n");
+    a.sync_assuming().unwrap();
+    // What the service would send on the feed: `/changes` from the head's parent, with `from`.
+    let q = serde_json::to_vec(&api::ChangesFrom { from: from.clone(), to: None, budget: None }).unwrap();
+    let r = crate::remote::Http::send(&*cloud, crate::remote::Request { method: "POST".into(), url: format!("https://api.test/v1/libraries/{lib}/changes"), headers: vec![("Authorization".into(), format!("Bearer {token}")), (api::H_PROTOCOL.into(), api::PROTOCOL.to_string())], body: Some(q) }).unwrap();
+    let (c, objs): (api::Changes, Vec<(String, Kind, Vec<u8>)>) = api::decode_framed(&r.body).unwrap();
+    let objs: Vec<(&str, Kind, &[u8])> = objs.iter().map(|(s, k, b)| (s.as_str(), *k, b.as_slice())).collect();
+    let body = api::encode_framed(&api::Fed { from: from.clone(), changes: c.clone() }, &objs);
+    // Another library's, and one from elsewhere in the history, aren't taken.
+    super::client::fed("https://api.test", "another", &body).unwrap();
+    let wrong = api::encode_framed(&api::Fed { from: Some("0".repeat(40)), changes: c.clone() }, &objs);
+    super::client::fed("https://api.test", &lib, &wrong).unwrap();
+    assert_eq!(super::client::fed("https://api.test", &lib, &body).unwrap(), c.head);
+    let n = cloud.requests().len();
+    let mut got = b.sync_since().unwrap().downloaded;
+    got.sort();
+    assert_eq!(got, ["d/1.md", "new.md"]);
+    assert!(cloud.requests()[n..].is_empty(), "{:?}", &cloud.requests()[n..]);
+    assert_eq!(b.files(), a.files());
+    // Taken once: the next pull asks again.
+    let n = cloud.requests().len();
+    b.sync_since().unwrap();
+    assert_eq!(paths(&cloud.requests()[n..]), [format!("/v1/libraries/{lib}/changes")]);
+}
+
 fn temp(what: &str) -> PathBuf {
     let p = vfs::temp_dir().join(format!("quiet-cloud-{what}-{}", uuid::Uuid::new_v4()));
     vfs::create_dir_all(&p).unwrap();
@@ -490,17 +526,24 @@ fn status_and_records_round_trip() {
             FolderSync { key: "k3".into(), name: "x".into(), library: None, state: SyncState::Off, conflicts: 0 },
         ],
         elsewhere: vec![],
+        paired: [("k3".to_string(), "lib4".to_string())].into(),
+        pending: [("k2".to_string(), vec![conflict::Pending { record: "r.json".into(), path: "周报.xml".into(), device: "iPad".into(), time: 7, places: 2, reverse: false, outside: false, gone: true }])].into(),
         devices: vec![],
         sign_in_error: None,
-        deleted: vec![api::DeletedLibrary { library: api::Library { id: "lib3".into(), name: "old".into(), format: 6, head: None, created: 1, updated: 2, bytes: 3, files: 4 }, deleted: 5, purge_at: 6 }],
+        deleted: vec![api::DeletedLibrary { library: api::Library { id: "lib3".into(), name: "old".into(), format: 6, head: None, created: 1, updated: 2, bytes: 3, files: 4 , ..Default::default() }, deleted: 5, purge_at: 6 }],
         export: Some(api::Export { id: "x".into(), status: "ready".into(), history: true, created: 1, ready: Some(2), expires: Some(3), bytes: 4, files: 5, url: None }),
         sign_ins: vec![api::SignInMethod { provider: "google".into(), email: "a@example.com".into() }, api::SignInMethod { provider: "apple".into(), email: "a@privaterelay.appleid.com".into() }],
         adding: None,
         server: Some(OwnServer { base: "https://quiet-sync.example.workers.dev".into(), info: None }),
         setup: Some(Setup::Link { link: "https://quiet-sync.example.workers.dev/pair#qp_x".into(), app_link: "quietmd://open?view=sync".into(), expires: Some(9), key: false }),
         space: None,
+        e2ee: E2ee { on: true, waiting: false, encrypted: vec!["lib1".into()], devices: vec![E2eeDevice { id: "d1".into(), name: "Mac".into(), here: true, via: "recovery".into() }], joins: vec![E2eeJoin { id: "p1".into(), since: 1 }], password: true,
+            pairing: Some(Pairing::Allowing { digits: Some("4729".into()) }), recovery: true, remind: false, request: Some("p2".into()), needs_app: false },
     };
     let j = serde_json::to_string(&s).unwrap();
+    assert_eq!(serde_json::from_str::<CloudStatus>(&j).unwrap().e2ee, s.e2ee);
+    // off, it isn't written at all (quiet sync status --json as before)
+    assert!(!serde_json::to_string(&CloudStatus::default()).unwrap().contains("e2ee"));
     assert!(!j.contains("adding"), "{j}");
     // A way to sign in added, as the service asks for it.
     assert_eq!(serde_json::to_value(api::LinkSignIn::Apple { identity_token: "t".into(), authorization_code: String::new(), nonce: "n".into(), name: None }).unwrap(), serde_json::json!({ "provider": "apple", "identity_token": "t", "nonce": "n" }));
@@ -578,10 +621,12 @@ fn conflicts_become_records() {
     assert_eq!(conflict::apply(cur, rec, conflict::Pick::Mine), None);
     assert_eq!(String::from_utf8(conflict::apply(cur, rec, conflict::Pick::Theirs).unwrap()).unwrap(), xml(&["zero", "one", "two (Mac)", "three", "four"]));
     assert_eq!(String::from_utf8(conflict::apply(cur, rec, conflict::Pick::Both).unwrap()).unwrap(), xml(&["zero", "one", "two (PC)", "two (Mac)", "three", "four"]));
-    // After an edit elsewhere the region is found again; once edited away it is left.
+    // After an edit elsewhere the region is found again; once edited away, theirs goes where ours was
+    // (the bar said it can't be found), for Theirs as for Both, and Mine leaves it.
     let moved = xml(&["new first", "zero", "one", "two (PC)", "three", "four"]);
     assert_eq!(String::from_utf8(conflict::apply(moved.as_bytes(), rec, conflict::Pick::Theirs).unwrap()).unwrap(), xml(&["new first", "zero", "one", "two (Mac)", "three", "four"]));
-    assert_eq!(conflict::apply(xml(&["gone"]).as_bytes(), rec, conflict::Pick::Theirs), None);
+    assert_eq!(String::from_utf8(conflict::apply(xml(&["gone"]).as_bytes(), rec, conflict::Pick::Theirs).unwrap()).unwrap(), xml(&["gone", "two (Mac)"]));
+    assert_eq!(conflict::apply(xml(&["gone"]).as_bytes(), rec, conflict::Pick::Mine), None);
     // A, whose paragraph lost, is told: a reversed record with its own paragraph, the file as B left it.
     sync(&a);
     assert_eq!(a.files(), b.files());
@@ -801,4 +846,371 @@ fn a_commit_whose_answer_was_lost_is_not_pulled_back_as_theirs() {
         assert_eq!(b.files(), a.files(), "case {case}");
         assert_eq!(b.files()["段落.xml"], xml(&["一 a1 a2", "二"]));
     }
+}
+
+/// The list of what is left to decide follows a file moved outside Quiet (one file of the same
+/// name elsewhere in the folder), says `gone` when it can't be found, and `settle` handles both:
+/// on a file it applies the pick, on a gone one Theirs brings their version back and Mine lets go.
+#[test]
+fn pending_records_follow_moved_files_and_settle_gone_ones() {
+    let data = temp("pending-data");
+    let root = temp("pending-root");
+    vfs::create_dir_all(root.join("新")).unwrap();
+    std::fs::write(root.join("新/周报.md"), "mine\n").unwrap();
+    std::fs::write(root.join("留着.md"), "mine\n").unwrap();
+    let c = |path: &str, time| conflict::Conflict { path: path.into(), theirs: b"theirs\n".to_vec(), theirs_device: "iPhone".into(), theirs_device_id: String::new(), regions: vec![], time, reverse: false, outside: false };
+    conflict::save(&data, "k", &c("旧/周报.md", 1)).unwrap();
+    conflict::save(&data, "k", &c("删掉的.md", 2)).unwrap();
+    conflict::save(&data, "k", &c("删掉的2.md", 3)).unwrap();
+    conflict::save(&data, "k", &c("留着.md", 4)).unwrap();
+    let p = conflict::pending(&data, "k", &root);
+    let seen: Vec<(&str, bool)> = p.iter().map(|p| (p.path.as_str(), p.gone)).collect();
+    assert_eq!(seen, [("新/周报.md", false), ("删掉的.md", true), ("删掉的2.md", true), ("留着.md", false)]);
+    assert_eq!(p[0].device, "iPhone");
+    // the moved one's record now names where it is
+    assert_eq!(conflict::load(&data, "k", "新/周报.md").len(), 1);
+    assert!(conflict::load(&data, "k", "旧/周报.md").is_empty());
+    conflict::settle(&root, &p[1].record, conflict::Pick::Theirs).unwrap();
+    assert_eq!(std::fs::read_to_string(root.join("删掉的.md")).unwrap(), "theirs\n");
+    conflict::settle(&root, &p[2].record, conflict::Pick::Mine).unwrap();
+    assert!(!root.join("删掉的2.md").exists());
+    conflict::settle(&root, &p[3].record, conflict::Pick::Theirs).unwrap();
+    assert_eq!(std::fs::read_to_string(root.join("留着.md")).unwrap(), "theirs\n");
+    let left: Vec<String> = conflict::pending(&data, "k", &root).into_iter().map(|p| p.path).collect();
+    assert_eq!(left, ["新/周报.md"]);
+}
+
+// ------------------------------------------------------------ encrypted libraries (cloud-e2ee.md)
+
+fn setup_sealed() -> (Arc<FakeCloud>, String, String) {
+    let cloud = Arc::new(FakeCloud::new());
+    let token = cloud.sign_in("a@example.com");
+    let lib = cloud.create_encrypted_library(&token);
+    (cloud, token, lib)
+}
+
+/// Two devices of one account: the library key both hold, each its own signing key, both on the list.
+fn vaults(lib: &str) -> (Arc<e2ee::vault::Vault>, Arc<e2ee::vault::Vault>, ed25519_dalek::SigningKey, ed25519_dalek::SigningKey) {
+    let key = *e2ee::keys::new_library_key();
+    let (sa, sb) = (ed25519_dalek::SigningKey::from_bytes(&e2ee::random()), ed25519_dalek::SigningKey::from_bytes(&e2ee::random()));
+    let hex = |k: &ed25519_dalek::SigningKey| k.verifying_key().as_bytes().iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let signers = [(hex(&sa), true), (hex(&sb), true)];
+    let v = |s: &ed25519_dalek::SigningKey| Arc::new(e2ee::vault::Vault::new(lib, &[(1, key)], s.clone()).unwrap().with_signer_keys(&signers));
+    (v(&sa), v(&sb), sa, sb)
+}
+
+impl Dev {
+    fn sealed(cloud: &Arc<FakeCloud>, token: &str, lib: &str, name: &str, vault: &Arc<e2ee::vault::Vault>) -> Dev {
+        Dev { root: temp(name), state: temp(&format!("{name}-state")), remote: device(cloud, token, lib, name).with_vault(vault.clone()) }
+    }
+}
+
+#[test]
+fn an_encrypted_library_syncs_like_a_plain_one() {
+    let (cloud, token, lib) = setup_sealed();
+    let (va, vb, _, _) = vaults(&lib);
+    let (a, b) = (Dev::sealed(&cloud, &token, &lib, "Mac", &va), Dev::sealed(&cloud, &token, &lib, "PC", &vb));
+    a.write("周报.md", "a1");
+    a.write("项目/计划.md", "p1");
+    // Past 1 MiB: chunked (§3.3).
+    let big: String = (0..300_000).map(|i| format!("{:x}", i % 16)).collect::<String>().repeat(10);
+    a.write("项目/大.md", &big);
+    assert_eq!(a.sync().unwrap().uploaded, ["周报.md", "项目/大.md", "项目/计划.md"]);
+    assert_eq!(b.sync().unwrap().downloaded, ["周报.md", "项目/大.md", "项目/计划.md"]);
+    assert_eq!(a.files(), b.files());
+    a.write("周报.md", "a2");
+    b.write("新.md", "n");
+    a.sync().unwrap();
+    // The head asked with what changed, as the app does: the service can't say which files, the device compares.
+    let out = b.sync_since().unwrap();
+    assert_eq!(out.downloaded, ["周报.md"]);
+    assert_eq!(out.uploaded, ["新.md"]);
+    a.sync().unwrap();
+    assert_eq!(a.files(), b.files());
+    // A plain device (no keys) can't read it.
+    let plain = Dev::new(&cloud, &token, &lib, "Old");
+    assert!(plain.sync().is_err());
+}
+
+#[test]
+fn the_service_keeps_no_plaintext() {
+    let (cloud, token, lib) = setup_sealed();
+    let (va, vb, _, _) = vaults(&lib);
+    let (a, b) = (Dev::sealed(&cloud, &token, &lib, "Sida-MacBook-秘", &va), Dev::sealed(&cloud, &token, &lib, "Office-PC-秘", &vb));
+    let secrets = ["绝密内容-alpha-7c1f", "机密计划-文件名", "项目X-目录", "blockid-5f0e9a2d", "Sida-MacBook-秘", "Office-PC-秘", "beta-contents-9d2e"];
+    a.write("项目X-目录/机密计划-文件名.md", "<title>绝密内容-alpha-7c1f</title>\n<p id=\"blockid-5f0e9a2d\">x</p>\n");
+    a.write("big.md", &"beta-contents-9d2e ".repeat(80_000));
+    a.sync().unwrap();
+    b.sync().unwrap();
+    b.write("项目X-目录/机密计划-文件名.md", "<title>绝密内容-alpha-7c1f</title>\n<p id=\"blockid-5f0e9a2d\">y</p>\n");
+    b.sync().unwrap();
+    a.sync().unwrap();
+    assert_eq!(a.files(), b.files());
+    let stored = cloud.stored();
+    use base64::Engine;
+    for s in secrets {
+        let utf16: Vec<u8> = s.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+        for form in [s.as_bytes().to_vec(), utf16, base64::engine::general_purpose::STANDARD.encode(s).into_bytes()] {
+            assert!(!stored.windows(form.len()).any(|w| w == form.as_slice()), "{s} is on the service");
+        }
+    }
+    // Nor the files' git ids (a plaintext's fingerprint), nor any byte run of the contents.
+    let sha = blob_sha("beta-contents-9d2e ".repeat(80_000).as_bytes());
+    assert!(!stored.windows(40).any(|w| w == sha.as_bytes()));
+    assert!(cloud.object_ids().iter().all(|(s, _)| !s.is_empty()));
+}
+
+#[test]
+fn a_changed_object_or_an_old_head_is_refused() {
+    let (cloud, token, lib) = setup_sealed();
+    let (va, vb, _, _) = vaults(&lib);
+    let (a, b) = (Dev::sealed(&cloud, &token, &lib, "Mac", &va), Dev::sealed(&cloud, &token, &lib, "PC", &vb));
+    a.write("x.md", "1");
+    a.sync().unwrap();
+    let first = State::load(&a.state).unwrap().commit;
+    a.write("x.md", "2");
+    a.sync().unwrap();
+    b.sync().unwrap();
+    // The service serves the old head: both devices saw the newer one, both refuse.
+    cloud.set_head(&lib, first.as_deref());
+    let e = format!("{:?}", a.sync().unwrap_err());
+    assert!(e.contains("older version"), "{e}");
+    assert!(b.sync().is_err());
+    assert_eq!(b.files()["x.md"], "2");
+    // A new device has nothing to compare with: it takes the head, but every object is checked.
+    let head = State::load(&a.state).unwrap().commit.unwrap();
+    cloud.set_head(&lib, Some(&head));
+    let c = Dev::sealed(&cloud, &token, &lib, "New", &va);
+    c.sync().unwrap();
+    assert_eq!(c.files()["x.md"], "2");
+    for (blob, _) in cloud.object_ids().into_iter().filter(|(_, k)| *k == Kind::Blob) { cloud.tamper(&blob) }
+    let d = Dev::sealed(&cloud, &token, &lib, "Newer", &va);
+    assert!(d.sync().is_err(), "a changed object doesn't open");
+}
+
+#[test]
+fn a_removed_device_moves_the_head_no_more() {
+    let (cloud, token, lib) = setup_sealed();
+    let (sa, sb) = (ed25519_dalek::SigningKey::from_bytes(&e2ee::random()), ed25519_dalek::SigningKey::from_bytes(&e2ee::random()));
+    let hex = |k: &ed25519_dalek::SigningKey| k.verifying_key().as_bytes().iter().map(|b| format!("{b:02x}")).collect::<String>();
+    // B still has the key (removed, the keys not yet rotated); A's list says it was removed.
+    let removed = [(hex(&sa), true), (hex(&sb), false)];
+    let v = |s: &ed25519_dalek::SigningKey| Arc::new(e2ee::vault::Vault::new(&lib, &[(1, [7; 32])], s.clone()).unwrap().with_signer_keys(&removed));
+    let (a, b) = (Dev::sealed(&cloud, &token, &lib, "Mac", &v(&sa)), Dev::sealed(&cloud, &token, &lib, "PC", &v(&sb)));
+    a.write("x.md", "1");
+    a.sync().unwrap();
+    // B pushes straight through its remote (its own sync would refuse the head too).
+    let base = State::load(&a.state).unwrap().commit;
+    b.remote.commit("main", base.as_deref(), &[("y.md".into(), Some(b"from the removed device".to_vec()))], "x").unwrap();
+    let e = format!("{:?}", a.sync().unwrap_err());
+    assert!(e.contains("removed device"), "{e}");
+    assert!(!a.files().contains_key("y.md"));
+}
+
+/// An encrypted library as a device writes it, for the service's tests (cloud/test/e2ee.test.ts):
+/// two commits under a known key, each with the objects it adds, and the strings none of them may
+/// show. Encryption is random, so the file isn't compared byte for byte: every object in it must
+/// open under the key it names (a known answer). `QUIET_WRITE_E2EE_VECTORS=1` writes it again.
+#[test]
+fn encrypted_vectors_open_and_hold_no_plaintext() {
+    use base64::Engine;
+    let path = format!("{SHARED}/e2ee-library.json");
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let secrets = ["绝密内容-alpha-7c1f", "机密计划-文件名", "项目X-目录", "blockid-5f0e9a2d", "Sida-MacBook-秘", "commit-message-秘"];
+    if std::env::var("QUIET_WRITE_E2EE_VECTORS").is_ok() {
+        let (cloud, token, lib) = setup_sealed();
+        let lib_name = "lib-e2ee-vectors";
+        let vault = Arc::new(e2ee::vault::Vault::new(lib_name, &[(1, [0x42; 32])], ed25519_dalek::SigningKey::from_bytes(&[0x24; 32])).unwrap());
+        let a = device(&cloud, &token, &lib, "Sida-MacBook-秘").with_vault(vault);
+        let mut seen = std::collections::HashSet::new();
+        let mut commits = vec![];
+        let steps: [Vec<(String, Option<Vec<u8>>)>; 2] = [
+            vec![change("项目X-目录/机密计划-文件名.md", Some("<title>绝密内容-alpha-7c1f</title>\n<p id=\"blockid-5f0e9a2d\">x</p>\n")), change("项目X-目录/第二.md", Some("beta 绝密内容-alpha-7c1f"))],
+            vec![change("项目X-目录/机密计划-文件名.md", Some("<title>绝密内容-alpha-7c1f</title>\n<p id=\"blockid-5f0e9a2d\">y</p>\n"))],
+        ];
+        let mut parent: Option<String> = None;
+        for ch in steps {
+            let c = a.commit("main", parent.as_deref(), &ch, "commit-message-秘").unwrap();
+            let id = a.stored_id(&c);
+            let mut objects = vec![];
+            for (s, k) in cloud.object_ids() { if seen.insert(s.clone()) { objects.push(serde_json::json!([s, k.name(), b64.encode(cloud.object(&s).unwrap().1)])) } }
+            // The commit last: what a device sends with the head move.
+            objects.sort_by_key(|o| o[1] == "commit");
+            commits.push(serde_json::json!({ "commit": id, "parent": parent.as_ref().map(|p| a.stored_id(p)), "objects": objects }));
+            parent = Some(c);
+        }
+        let out = serde_json::json!({ "library": lib_name, "epoch": 1, "key": e2ee::hex(&[0x42; 32]), "secrets": secrets, "commits": commits });
+        std::fs::write(&path, serde_json::to_string_pretty(&out).unwrap() + "\n").unwrap();
+    }
+    let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let key: [u8; 32] = e2ee::unhex(v["key"].as_str().unwrap()).unwrap().try_into().unwrap();
+    let lk = e2ee::keys::LibraryKey::derive(&key, v["library"].as_str().unwrap(), 1);
+    let mut all = vec![];
+    for c in v["commits"].as_array().unwrap() {
+        for o in c["objects"].as_array().unwrap() {
+            let bytes = b64.decode(o[2].as_str().unwrap()).unwrap();
+            let opened = lk.open_object(o[0].as_str().unwrap(), &bytes).unwrap();
+            assert_eq!(opened.kind.name(), o[1].as_str().unwrap());
+            all.extend(bytes);
+        }
+    }
+    for s in secrets { assert!(!all.windows(s.len()).any(|w| w == s.as_bytes()), "{s}") }
+}
+
+// ------------------------------------------------------------ the account's keys (cloud-e2ee.md §6)
+
+fn key_api(cloud: &Arc<FakeCloud>, token: &str) -> local::Api { local::Api { http: cloud.clone(), base: "https://api.test".into(), token: Some(token.into()), app: "0.0.0/test".into() } }
+
+struct Screen { shown: std::sync::Mutex<Option<String>>, digits: std::sync::Mutex<Option<String>>, agree: bool }
+impl Screen {
+    fn new(agree: bool) -> Arc<Screen> { Arc::new(Screen { shown: Default::default(), digits: Default::default(), agree }) }
+    fn code(&self) -> String { loop { if let Some(c) = self.shown.lock().unwrap().clone() { return c } std::thread::sleep(std::time::Duration::from_millis(20)) } }
+}
+impl e2ee::account::PairUi for Screen {
+    fn show(&self, code: &str) { *self.shown.lock().unwrap() = Some(code.into()) }
+    fn confirm(&self, digits: &str) -> bool { *self.digits.lock().unwrap() = Some(digits.into()); self.agree }
+}
+
+/// Pairs a new device with `holder`'s keys over the mailbox, QR or typed: both run at once, as two devices do.
+fn pair(cloud: &Arc<FakeCloud>, token: &str, holder: &mut e2ee::account::Unlocked, id: &str, qr: bool) -> e2ee::account::Unlocked {
+    use e2ee::account::{DeviceKeys, Hold, Join, hold, join};
+    let (sh, sn) = (Screen::new(true), Screen::new(true));
+    // The new device signs in on its own session, as a real one does (the mailbox is bound to the two).
+    let email = cloud.inner_email(token);
+    let (c2, t2, sh2, sn2, id2) = (cloud.clone(), cloud.sign_in(&email), sh.clone(), sn.clone(), id.to_string());
+    let newcomer = std::thread::spawn(move || {
+        let code = sh2.code();
+        join(&key_api(&c2, &t2), DeviceKeys::generate(&id2), "New device", if qr { Join::Qr(code) } else { Join::Code(code) }, &*sn2)
+    });
+    let added = hold(&key_api(cloud, token), holder, if qr { Hold::Qr } else { Hold::Code }, &*sh).unwrap();
+    let joined = newcomer.join().unwrap().unwrap();
+    assert_eq!(added, id);
+    assert_eq!(sh.digits.lock().unwrap().clone(), sn.digits.lock().unwrap().clone(), "both screens show the same digits");
+    joined
+}
+
+#[test]
+fn keys_set_up_pair_recover_and_remove() {
+    use e2ee::account::{DeviceKeys, recover, setup, unlock};
+    let cloud = Arc::new(FakeCloud::new());
+    let token = cloud.sign_in("keys@example.com");
+    let api = key_api(&cloud, &token);
+    let (mut a, rk) = setup(&api, DeviceKeys::generate("dev-Mac"), "Mac").unwrap();
+    assert!(setup(&api, DeviceKeys::generate("dev-2"), "Again").is_err(), "once per account");
+    assert_eq!(a.device_name("dev-Mac").as_deref(), Some("Mac"));
+    // The keys come back on the same device from what it keeps (its own keys, the last entry seen).
+    let kept = a.device.encode();
+    let trusted = a.trusted();
+    let again = unlock(&api, DeviceKeys::decode(&kept).unwrap(), &trusted).unwrap();
+    assert_eq!(again.epoch(), 1);
+
+    // A library made on A, its name sealed.
+    let (lib, va) = api.create_encrypted(&a, "机密计划").unwrap();
+    assert_eq!(lib.name, "");
+    assert_eq!(a.open_name(&va, lib.meta.as_deref().unwrap()).unwrap(), "机密计划");
+    let dev_a = Dev::sealed(&cloud, &token, &lib.id, "Mac", &Arc::new(va));
+    dev_a.write("x.md", "from A");
+    dev_a.sync().unwrap();
+
+    // B pairs by QR, C by a typed code: both read it.
+    let mut b = pair(&cloud, &token, &mut a, "dev-PC", true);
+    let c = pair(&cloud, &token, &mut a, "dev-Phone", false);
+    assert_eq!(b.device_name("dev-PC").as_deref(), Some("New device"));
+    let dev_b = Dev::sealed(&cloud, &token, &lib.id, "PC", &Arc::new(b.vault(&api, &lib.id).unwrap()));
+    assert_eq!(dev_b.sync().unwrap().downloaded, ["x.md"]);
+    let dev_c = Dev::sealed(&cloud, &token, &lib.id, "Phone", &Arc::new(c.vault(&api, &lib.id).unwrap()));
+    dev_c.sync().unwrap();
+    assert_eq!(dev_c.files()["x.md"], "from A");
+
+    // The 24 words on a fresh device.
+    let words = rk.words(false).join(" ");
+    let d = recover(&api, &e2ee::recovery::RecoveryKey::parse(&words).unwrap(), DeviceKeys::generate("dev-Restored"), "Restored").unwrap();
+    let dev_d = Dev::sealed(&cloud, &token, &lib.id, "Restored", &Arc::new(d.vault(&api, &lib.id).unwrap()));
+    dev_d.sync().unwrap();
+    assert_eq!(dev_d.files()["x.md"], "from A");
+    assert!(recover(&api, &e2ee::recovery::RecoveryKey::generate(), DeviceKeys::generate("dev-X"), "X").is_err(), "another account's words");
+
+    // C is removed (from A): the keys rotate past it.
+    a.revoke(&api, "dev-Phone").unwrap();
+    assert_eq!(a.epoch(), 2);
+    // A writes with the new key; B (still on the list) catches up and reads it.
+    let va2 = Arc::new(a.vault(&api, &lib.id).unwrap());
+    assert_eq!(va2.current, 2);
+    let dev_a = Dev { remote: device(&cloud, &token, &lib.id, "Mac").with_vault(va2), ..dev_a };
+    dev_a.write("x.md", "after C left");
+    dev_a.sync().unwrap();
+    b.refresh(&api).unwrap();
+    let dev_b = Dev { remote: device(&cloud, &token, &lib.id, "PC").with_vault(Arc::new(b.vault(&api, &lib.id).unwrap())), ..dev_b };
+    dev_b.sync().unwrap();
+    assert_eq!(dev_b.files()["x.md"], "after C left");
+    // C can't: not on the list any more, no key for the new epoch; its old vault fails on the new objects.
+    assert!(unlock(&api, DeviceKeys::decode(&c.device.encode()).unwrap(), &c.trusted()).is_err());
+    assert!(c.vault(&api, &lib.id).is_err(), "it has no key for the new epoch");
+    assert!(dev_c.sync().is_err(), "a removed device reads nothing written since");
+    assert_eq!(dev_c.files()["x.md"], "from A");
+    // Nor can it move the head: its commits aren't taken.
+    let base = State::load(&dev_a.state).unwrap().commit;
+    let _ = dev_c.remote.commit("main", base.as_deref(), &[("y.md".into(), Some(b"c".to_vec()))], "x");
+    assert!(dev_b.sync().is_err() || !dev_b.files().contains_key("y.md"));
+}
+
+#[test]
+fn a_root_key_the_service_sealed_itself_is_refused() {
+    use e2ee::account::{DeviceKeys, setup, unlock};
+    let cloud = Arc::new(FakeCloud::new());
+    let token = cloud.sign_in("evil@example.com");
+    let api = key_api(&cloud, &token);
+    let dk = DeviceKeys::generate("dev-Mac");
+    let pk = dk.public();
+    let (a, _) = setup(&api, dk, "Mac").unwrap();
+    // The service seals a key of its own to the device (it knows the device's public key).
+    let mine = [9u8; 32];
+    let forged = api::KeyBox { epoch: 1, recipient: pk.fingerprint(), sealed: e2ee::b64::enc(&e2ee::xwing::seal_to(&pk, "root 1", &mine)) };
+    e2ee::account::KeyService::put_key_boxes(&api, &[forged], &[]).unwrap();
+    let e = unlock(&api, DeviceKeys::decode(&a.device.encode()).unwrap(), &a.trusted()).err().unwrap();
+    assert!(e.0.contains("isn't the one the device log names"), "{}", e.0);
+}
+
+#[test]
+fn digits_that_differ_share_nothing() {
+    use e2ee::account::{DeviceKeys, Hold, Join, hold, join, setup};
+    let cloud = Arc::new(FakeCloud::new());
+    let token = cloud.sign_in("mitm@example.com");
+    let api = key_api(&cloud, &token);
+    let (mut a, _) = setup(&api, DeviceKeys::generate("dev-Mac"), "Mac").unwrap();
+    let (sh, sn) = (Screen::new(false), Screen::new(true));
+    let (c2, t2, sh2, sn2) = (cloud.clone(), token.clone(), sh.clone(), sn.clone());
+    let newcomer = std::thread::spawn(move || join(&key_api(&c2, &t2), DeviceKeys::generate("dev-X"), "X", Join::Code(sh2.code()), &*sn2));
+    assert!(hold(&api, &mut a, Hold::Code, &*sh).is_err());
+    assert!(newcomer.join().unwrap().is_err());
+    assert_eq!(a.members.devices.len(), 1, "no one added");
+}
+
+/// The recovery password (cloud-e2ee.md §6.4, off by default): turned on from a device, it lets a
+/// new one in with nothing else (its parameters read from the log, signed); a wrong one doesn't;
+/// the others see how it came in; turned off, it lets in nothing.
+#[test]
+fn a_recovery_password_lets_a_new_device_in() {
+    use e2ee::account::{DeviceKeys, recover_with_password, setup};
+    let cloud = Arc::new(FakeCloud::new());
+    let token = cloud.sign_in("pw@example.com");
+    let api = key_api(&cloud, &token);
+    let (mut a, _) = setup(&api, DeviceKeys::generate("dev-Mac"), "Mac").unwrap();
+    assert!(!a.has_password());
+    assert_eq!(a.members.devices["dev-Mac"].via, "device", "the first device: there from the start");
+    assert!(recover_with_password(&api, "a long enough password", DeviceKeys::generate("dev-X"), "X").is_err(), "none set");
+    assert!(a.set_password(&api, Some("short")).is_err());
+    a.set_password(&api, Some("correct horse battery staple")).unwrap();
+    assert!(a.has_password());
+    assert!(recover_with_password(&api, "correct horse battery stapler", DeviceKeys::generate("dev-X"), "X").is_err(), "a wrong password");
+    let b = recover_with_password(&api, "correct horse battery staple", DeviceKeys::generate("dev-PC"), "PC").unwrap();
+    assert_eq!(b.epoch(), a.epoch());
+    a.refresh(&api).unwrap();
+    assert_eq!(a.members.devices["dev-PC"].via, "password");
+    // Used again (unlike the escrow key, it isn't spent), then off.
+    assert!(recover_with_password(&api, "correct horse battery staple", DeviceKeys::generate("dev-Phone"), "Phone").is_ok());
+    a.refresh(&api).unwrap();
+    a.set_password(&api, None).unwrap();
+    assert!(!a.has_password());
+    assert!(recover_with_password(&api, "correct horse battery staple", DeviceKeys::generate("dev-Y"), "Y").is_err(), "off");
 }

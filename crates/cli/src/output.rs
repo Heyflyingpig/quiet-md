@@ -208,6 +208,12 @@ pub fn text(op: &str, v: &Value) -> String {
             o += &format!("{}\n  icon {}\n  cover {}\n  width {}\n  reading {}\n  references {}\n  outline {}\n  info row {}\n", s(v, "path"),
                 if v["icon"].is_string() { s(v, "icon") } else { "none".into() }, if v["cover"].is_object() { s(&v["cover"], "src") } else { "none".into() },
                 s(v, "width"), onoff(&v["reading"]), onoff(&v["refs"]), onoff(&v["outline"]), if v["info_row"].is_string() { s(v, "info_row") } else { v["info_row"].as_array().map(|l| l.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(",")).unwrap_or_default() });
+            let ps: Vec<&Value> = list(v, "properties").collect();
+            if !ps.is_empty() { o += "  properties\n"; }
+            for p in ps {
+                let val = match &p["value"] { Value::Array(l) => l.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "), Value::Bool(b) => b.to_string(), Value::String(t) => t.replace('\n', " ⏎ "), x => x.to_string() };
+                o += &format!("    {} ({}): {}\n", s(p, "name"), s(p, "type"), val);
+            }
         }
         "insert" => o += &format!("inserted {}\n", refs(&v["inserted"])),
         "replace" => o += &format!("replaced {} block(s) with {}\n", s(v, "replaced"), refs(&v["inserted"])),
@@ -261,35 +267,3 @@ pub fn report(r: &Value, dry: bool) -> String {
     o
 }
 
-/// `quiet git` / `log` / `revert` for people.
-pub fn git(cmd: &str, v: &Value) -> String {
-    let mut o = String::new();
-    match cmd {
-        "log" => for c in v.as_array().into_iter().flatten() {
-            let files: Vec<&str> = list(c, "files").filter_map(|f| f.get("path").and_then(Value::as_str)).collect();
-            o += &format!("{}  {}  {}  {}{}\n    {}\n", s(c, "commit").get(..8).unwrap_or(""), s(c, "date"), s(c, "author"), s(c, "message"), if c["reverts"].is_string() { "  (revert)" } else { "" }, files.join(", "));
-        },
-        "revert" => {
-            o += &format!("reverted {} in {}\n", s(v, "commit"), s(v, "folder"));
-            for (k, label) in [("restored", "put back"), ("conflicts", "changed again since, left as they are (to put them back as well: --take PATH)"), ("would_revert", "would revert")] {
-                let l: Vec<&str> = list(v, k).filter_map(Value::as_str).collect();
-                if !l.is_empty() { o += &format!("  {label}: {}\n", l.join(", ")); }
-            }
-        }
-        _ => {
-            if let Some(a) = v.get("always") { o += &format!("always record folders agents edit: {}\n", if a.as_bool() == Some(true) { "on" } else { "off" }); }
-            for f in list(v, "folders").chain(v.as_array().into_iter().flatten()) {
-                o += &format!("{}: {}\n", s(f, "folder"), if f["history"].as_bool() == Some(true) { format!("Git history {}", f.get("where").and_then(Value::as_str).unwrap_or("on")) } else { "no history".into() });
-            }
-        }
-    }
-    o
-}
-
-/// What a commit did with each folder's Git history, after its changes.
-pub fn history(h: &[Value]) -> String {
-    h.iter().map(|x| match x.get("commit").and_then(Value::as_str) {
-        Some(c) => format!("recorded in Git: {} in {}  (undo: {})\n", &c[..8.min(c.len())], s(x, "folder"), s(x, "undo")),
-        None => format!("{}: {}\n", s(x, "folder"), s(x, "hint")),
-    }).collect()
-}

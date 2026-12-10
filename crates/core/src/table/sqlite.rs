@@ -48,9 +48,12 @@ pub fn create(path: &Path, base: &Base) -> Result<()> {
         write(&tx, base, None)?;
         Ok(tx.commit()?)
     })();
-    if done.is_err() { let _ = std::fs::remove_file(path); }
+    if done.is_err() { let _ = std::fs::remove_file(path); } else { wrote(path) }
     done
 }
+
+/// SQLite writes the file itself, past `vfs`: told to `writers` here, so an agent's table edit is noted like its pages.
+fn wrote(path: &Path) { crate::writers::saw(crate::writers::Op::Write(path.to_path_buf())) }
 
 /// Write what `dirty` says changed, in one transaction. Nothing changed:
 /// the file is not touched. (A file that went missing is written whole.)
@@ -59,7 +62,9 @@ pub fn save(path: &Path, base: &Base, dirty: &Dirty) -> Result<()> {
     let mut conn = open(path, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     write(&tx, base, Some(dirty))?;
-    Ok(tx.commit()?)
+    tx.commit()?;
+    wrote(path);
+    Ok(())
 }
 
 /// Something that changes whenever the file does, to notice another
@@ -394,6 +399,7 @@ pub fn rewrite_notes(path: &Path, f: impl Fn(&str) -> Option<String>) -> Result<
         if stamped.is_err() { tx.execute(&format!("UPDATE {} SET {} = ? WHERE rowid = ?", q(t), q(c)), params![new, id])?; }
     }
     tx.commit()?;
+    wrote(path);
     Ok(changes.len())
 }
 
@@ -412,7 +418,7 @@ pub fn replace_text(path: &Path, from: &str, to: &str) -> Result<usize> {
     }
     tx.commit()?;
     // the old text gone from the file too, not left in its free pages
-    if n > 0 { conn.execute_batch("VACUUM")?; }
+    if n > 0 { conn.execute_batch("VACUUM")?; wrote(path); }
     Ok(n)
 }
 

@@ -52,14 +52,15 @@ impl Value {
     /// The type the panel shows `self` as, under `key`.
     pub fn kind(&self, key: &str) -> Option<Kind> {
         Some(match self {
-            Value::Text(s) if s.is_empty() && LIST_KEYS.contains(&key) => Kind::List,
+            Value::Raw(_) => return None,
+            // Obsidian's `tags: a` (or `tags:`): one item, or none
+            _ if LIST_KEYS.contains(&key) => Kind::List,
             Value::Text(_) => Kind::Text,
             Value::List(_) => Kind::List,
             Value::Number(_) => Kind::Number,
             Value::Checkbox(_) => Kind::Checkbox,
             Value::Date(_) => Kind::Date,
             Value::DateTime(_) => Kind::DateTime,
-            Value::Raw(_) => return None,
         })
     }
 
@@ -76,14 +77,21 @@ impl Value {
         }
     }
 
-    /// The items a list shows (one for a non-empty text under a list key: Obsidian's `tags: a`).
+    /// The items a list shows (one for a single value under a list key: Obsidian's `tags: a`).
     pub fn items(&self) -> Vec<String> {
-        match self { Value::List(v) => v.clone(), Value::Text(s) if !s.is_empty() => vec![s.clone()], _ => vec![] }
+        match self { Value::List(v) => v.clone(), Value::Raw(_) => vec![], v => Some(v.display()).filter(|s| !s.is_empty()).into_iter().collect() }
     }
 
-    /// `self` as `kind`: what carries over does (a number's text, a list's first item), else empty.
+    /// `self` as `kind`: what carries over does (a number's text, a list's first item); words that
+    /// don't fit stay words (`typed` keeps them so too), never dropped.
     pub fn convert(&self, kind: Kind) -> Value {
         let text = match self { Value::List(v) => v.first().cloned().unwrap_or_default(), Value::Raw(_) => String::new(), v => v.display() };
+        let fits = match kind {
+            Kind::Number => is_number(&text), Kind::Date | Kind::DateTime => is_date(&text) || is_datetime(&text),
+            Kind::Checkbox => matches!(self, Value::Checkbox(_)) || text.eq_ignore_ascii_case("true") || text.eq_ignore_ascii_case("false"),
+            Kind::Text | Kind::List => true,
+        };
+        if !fits && !text.is_empty() { return Value::Text(if matches!(self, Value::List(_)) { self.display() } else { text }) }
         match kind {
             Kind::Text => Value::Text(if matches!(self, Value::List(_)) { self.display() } else { text }),
             Kind::List => Value::List(match self { Value::List(v) => v.clone(), _ if text.is_empty() => vec![], _ => vec![text] }),
@@ -131,7 +139,12 @@ pub fn parse(src: &str) -> Vec<Prop> {
         let Some((key, key_len)) = key_of(line) else { i += 1; continue };
         let mut j = i + 1;
         // its value's further lines: indented, or a list's `- ` at the margin
-        while j < lines.len() && { let l = lines[j].1; l.starts_with([' ', '\t']) && !l.trim().is_empty() || l.starts_with("- ") || l.trim_end() == "-" } { j += 1; }
+        let goes_on = |l: &str| l.starts_with([' ', '\t']) && !l.trim().is_empty() || l.starts_with("- ") || l.trim_end() == "-";
+        loop {
+            // blank lines with more of the value after them are the value's too
+            let k = (j..lines.len()).find(|&k| !lines[k].1.trim().is_empty()).unwrap_or(lines.len());
+            if k < lines.len() && goes_on(lines[k].1) { j = k + 1 } else { break }
+        }
         let end = lines.get(j).map_or(src.len(), |l| l.0);
         let text = &src[start..end];
         let rest = &line[key_len + 1..];
@@ -211,6 +224,52 @@ pub fn merge3(base: &str, ours: &str, theirs: &str) -> (String, bool) {
     (out, clash)
 }
 
+/// The page's tags: its `tags` (Obsidian also reads `tag`), without a leading `#`, each once.
+pub fn tags(src: &str) -> Vec<String> { named_items(src, &["tags", "tag"], true) }
+
+/// The other names the page answers to (`aliases`, or `alias`): `[[别名]]` finds it.
+pub fn aliases(src: &str) -> Vec<String> { named_items(src, &["aliases", "alias"], false) }
+
+fn named_items(src: &str, keys: &[&str], tag: bool) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    for p in parse(src).into_iter().filter(|p| keys.contains(&p.key.as_str())) {
+        for i in p.value.items() {
+            // Obsidian's older `tags: a, b` (and `a b`) are several
+            let parts: Vec<&str> = if tag { i.split([',', ' ']).collect() } else { vec![i.as_str()] };
+            for t in parts {
+                let t = t.trim();
+                let t = if tag { t.trim_start_matches('#') } else { t };
+                if !t.is_empty() && !out.iter().any(|o| o.eq_ignore_ascii_case(t)) { out.push(t.to_string()) }
+            }
+        }
+    }
+    out
+}
+
+/// The `#标签` written in `text` (a line of a page, code aside), as Obsidian
+/// reads them: `#` after a space, the line's start or a full-width mark (`，`),
+/// then letters, digits, `_`, `-` and `/`, not all digits. Without the `#`.
+pub fn body_tags(text: &str, out: &mut Vec<String>) {
+    for (_, t) in tag_spans(text) { if !out.iter().any(|o| o.eq_ignore_ascii_case(t)) { out.push(t.to_string()) } }
+}
+
+/// Where `body_tags` finds each tag in `text`: the range of `#` and the tag, and the tag.
+pub fn tag_spans(text: &str) -> Vec<(Range<usize>, &str)> {
+    let mut out = vec![];
+    if !text.contains('#') { return out }
+    let mut prev: Option<char> = None;
+    for (i, c) in text.char_indices() {
+        if c == '#' && prev.is_none_or(|p| p.is_whitespace() || !p.is_ascii() && !p.is_alphanumeric()) {
+            let rest = &text[i + 1..];
+            let end = rest.find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '-' | '/'))).unwrap_or(rest.len());
+            let t = rest[..end].trim_end_matches('/');
+            if !t.is_empty() && !t.chars().all(|c| c.is_ascii_digit()) { out.push((i..i + 1 + t.len(), t)) }
+        }
+        prev = Some(c);
+    }
+    out
+}
+
 /// A new property's name: `base`, else `base 1`, `base 2`…
 pub fn free_key(src: &str, base: &str) -> String {
     let taken: Vec<String> = parse(src).into_iter().map(|p| p.key).collect();
@@ -225,18 +284,8 @@ fn newline(src: &str) -> &'static str { if src.contains("\r\n") { "\r\n" } else 
 /// A key at the start of `line` and the length of its text (up to its `:`).
 fn key_of(line: &str) -> Option<(String, usize)> {
     if line.starts_with([' ', '\t', '#', '-', '\r', '\n']) || line.starts_with("---") || line.is_empty() { return None }
-    if let Some(q) = line.chars().next().filter(|c| *c == '"' || *c == '\'') {
-        // the closing quote: not one escaped by `\` (in "…") or doubled (in '…')
-        let b = line.as_bytes();
-        let mut i = 1;
-        let close = loop {
-            match b.get(i)? {
-                b'\\' if q == '"' => i += 2,
-                c if *c == q as u8 && q == '\'' && b.get(i + 1) == Some(&b'\'') => i += 2,
-                c if *c == q as u8 => break i,
-                _ => i += 1,
-            }
-        };
+    if line.starts_with(['"', '\'']) {
+        let close = closing_quote(line)?;
         if !line[close + 1..].starts_with(':') { return None }
         return Some((unquote(&line[..=close])?, close + 1));
     }
@@ -246,12 +295,28 @@ fn key_of(line: &str) -> Option<(String, usize)> {
     (!key.is_empty() && !key.contains(" #") && !key.starts_with(['[', '{', '&', '*', '!', '|', '>', '?', '%', '@', '`'])).then(|| (key.to_string(), colon))
 }
 
+/// Where the quoted string `s` opens with closes: not at a quote escaped by `\` (in "…") or doubled (in '…').
+fn closing_quote(s: &str) -> Option<usize> {
+    let b = s.as_bytes();
+    let q = *b.first()?;
+    let mut i = 1;
+    loop {
+        match b.get(i)? {
+            b'\\' if q == b'"' => i += 2,
+            c if *c == q && q == b'\'' && b.get(i + 1) == Some(&b'\'') => i += 2,
+            c if *c == q => return Some(i),
+            _ => i += 1,
+        }
+    }
+}
+
 /// The value after a key's `:` (`rest`, its line break included) and its further lines; None: Raw.
 fn value_of(rest: &str, more: &[&str]) -> Option<Value> {
     let first = uncomment(rest.trim());
     if !more.is_empty() {
         if !first.is_empty() { return None }
         let mut items = vec![];
+        let more: Vec<&str> = more.iter().copied().filter(|l| !l.trim().is_empty()).collect();
         let indent = more[0].len() - more[0].trim_start().len();
         for l in more {
             let t = l.trim_end_matches(['\n', '\r']);
@@ -306,7 +371,9 @@ fn split_flow(s: &str) -> Option<Vec<&str>> {
 
 /// A plain value without its ` # comment`.
 fn uncomment(s: &str) -> &str {
-    if s.starts_with(['"', '\'']) { return s }
+    if s.starts_with(['"', '\'']) {
+        return match closing_quote(s) { Some(i) if s[i + 1..].trim_start().starts_with('#') && s[i + 1..].starts_with([' ', '\t']) => &s[..=i], _ => s };
+    }
     match s.find(" #") { Some(i) => s[..i].trim_end(), None => if s.starts_with('#') { "" } else { s } }
 }
 
@@ -362,8 +429,9 @@ fn key_text(key: &str) -> String {
 fn entry(keyed: &str, value: &Value, nl: &str) -> String {
     match value {
         Value::Raw(s) => format!("{s}{nl}"),
-        Value::List(v) if v.is_empty() => format!("{keyed}:{nl}"),
-        Value::List(v) => format!("{keyed}:{nl}{}", v.iter().map(|i| format!("  - {}{nl}", scalar(i))).collect::<String>()),
+        // `[]`: an empty `key:` reads back as an empty text
+        Value::List(v) if v.is_empty() => format!("{keyed}: []{nl}"),
+        Value::List(v) => format!("{keyed}:{nl}{}", v.iter().map(|i| format!("  - {}{nl}", item_text(i))).collect::<String>()),
         Value::Text(s) | Value::Number(s) | Value::Date(s) | Value::DateTime(s) if s.is_empty() => format!("{keyed}:{nl}"),
         Value::Number(s) if is_number(s) => format!("{keyed}: {s}{nl}"),
         Value::Date(s) if is_date(s) => format!("{keyed}: {s}{nl}"),
@@ -379,6 +447,14 @@ fn scalar(s: &str) -> String {
         && !s.starts_with(['[', ']', '{', '}', '&', '*', '!', '|', '>', '\'', '"', '%', '@', '`', '#', ',', '?', '-', ':'])
         && value_of(&format!(" {s}\n"), &[]) == Some(Value::Text(s.to_string()));
     if plain { s.to_string() } else { quoted(s) }
+}
+
+/// A list item as written: plain when it reads back the same (`- 2024`
+/// stays a plain `2024`, as Obsidian writes it), else as `scalar` writes it.
+fn item_text(s: &str) -> String {
+    let plain = !s.is_empty() && s.trim() == s && !s.contains(['\n', '\r', '\t']) && !s.contains(" #") && !s.ends_with(':')
+        && !s.starts_with(['?', ':', ',', ']', '}']) && !matches!(s, "~" | "null" | "Null" | "NULL") && item_of(s).as_deref() == Some(s);
+    if plain { s.to_string() } else { scalar(s) }
 }
 
 fn quoted(s: &str) -> String {
@@ -460,6 +536,60 @@ mod tests {
         assert_eq!(merge3(base, "a: 9\nb: 2\nc: 3\n", "a: 7\nb: 2\nc: 3\nd: x\n"), ("a: 9\nb: 2\nc: 3\nd: x\n".into(), true));
     }
 
+    /// Front matter as Obsidian, Hugo and people write it: every property
+    /// reads, and setting or removing any one leaves the others as they were.
+    #[test]
+    fn obsidian_front_matter_edits_one_property_at_a_time() {
+        use Value::*;
+        let src = "title: \"It's: here\" # 标题\nsub: 'a ''b'''\ntags: 日记\naliases:\n- 别名\n- \"2024\"\n\n- 第三\ncssclasses: wide\ncreated: 2024-01-05 10:30\nupdated: 2024-01-05T10:30:00.000Z\npublish: yes\nversion: 1.2.0\nphone: 0123\nsource: https://example.com/a#b\nrating: .5\nempty: ~\nlist: []\nmore:\n  - 2024\n  - true\n  - \"#x\" # c\ndesc: >-\n  long\n\n  text\nnested:\n  a: [1, 2]\n";
+        let v = values(src);
+        let want = [
+            ("title", Text("It's: here".into())), ("sub", Text("a 'b'".into())), ("tags", Text("日记".into())),
+            ("aliases", List(vec!["别名".into(), "2024".into(), "第三".into()])), ("cssclasses", Text("wide".into())),
+            ("created", DateTime("2024-01-05 10:30".into())), ("updated", DateTime("2024-01-05T10:30:00.000Z".into())),
+            ("publish", Text("yes".into())), ("version", Text("1.2.0".into())), ("phone", Text("0123".into())),
+            ("source", Text("https://example.com/a#b".into())), ("rating", Number(".5".into())), ("empty", Text("".into())),
+            ("list", List(vec![])), ("more", List(vec!["2024".into(), "true".into(), "#x".into()])),
+            ("desc", Raw("desc: >-\n  long\n\n  text".into())), ("nested", Raw("nested:\n  a: [1, 2]".into())),
+        ];
+        assert_eq!(v, want.iter().map(|(k, v)| (k.to_string(), v.clone())).collect::<Vec<_>>());
+        assert_eq!(v[2].1.kind("tags"), Some(Kind::List));
+        assert_eq!(v[2].1.items(), ["日记"]);
+        assert_eq!(v[4].1.kind("cssclasses"), Some(Kind::List));
+        for (k, val) in &v {
+            let others = |s: &str| values(s).into_iter().filter(|(x, _)| x != k).collect::<Vec<_>>();
+            let all = others(src);
+            let same = set(src, k, val);
+            assert_eq!(values(&same), v, "{k} set to itself: {same}");
+            let changed = set(src, k, &Text("新".into()));
+            assert_eq!(others(&changed), all, "{k} changed: {changed}");
+            assert_eq!(get(&changed, k).unwrap().value, Text("新".into()));
+            let gone = remove(src, k);
+            assert_eq!(values(&gone), all, "{k} removed: {gone}");
+        }
+        // a list's items keep the form they were written in
+        assert_eq!(set("more:\n  - 2024\n", "more", &List(vec!["2024".into(), "新".into()])), "more:\n  - 2024\n  - 新\n");
+        // a tag added to `tags: 日记` makes it a list
+        let t = set(src, "tags", &List([v[2].1.items(), vec!["读书".into()]].concat()));
+        assert!(t.contains("tags:\n  - 日记\n  - 读书\n"), "{t}");
+        // CRLF throughout
+        let crlf = src.replace('\n', "\r\n");
+        assert_eq!(values(&crlf).len(), v.len());
+        assert_eq!(set(&crlf, "rating", &Number("4".into())), crlf.replace("rating: .5", "rating: 4"));
+    }
+
+    #[test]
+    fn tags_and_aliases() {
+        assert_eq!(tags("tags:\n  - 读书\n  - \"#科幻\"\n  - 读书\n"), ["读书", "科幻"]);
+        assert_eq!(tags("tags: a, b c\n"), ["a", "b", "c"]);
+        assert_eq!(tags("tag: x\n"), ["x"]);
+        assert_eq!(aliases("aliases: [三体 I, Three Body]\n"), ["三体 I", "Three Body"]);
+        assert_eq!(aliases("alias: 别名\n"), ["别名"]);
+        let mut t = vec![];
+        body_tags("今天 #读书/科幻 读了 #2024 和 a#b，#书单。", &mut t);
+        assert_eq!(t, ["读书/科幻", "书单"]);
+    }
+
     #[test]
     fn conversions() {
         assert_eq!(Value::Text("5".into()).convert(Kind::Number), Value::Number("5".into()));
@@ -467,6 +597,10 @@ mod tests {
         assert_eq!(Value::List(vec!["a".into(), "b".into()]).convert(Kind::Text), Value::Text("a, b".into()));
         assert_eq!(Value::Date("2026-12-05".into()).convert(Kind::DateTime), Value::DateTime("2026-12-05T00:00".into()));
         assert_eq!(Value::typed(Kind::Number, "x"), Value::Text("x".into()));
+        // what doesn't fit isn't lost
+        assert_eq!(Value::Text("hello".into()).convert(Kind::Date), Value::Text("hello".into()));
+        assert_eq!(Value::List(vec!["a".into(), "b".into()]).convert(Kind::Checkbox), Value::Text("a, b".into()));
+        assert_eq!(Value::Text("".into()).convert(Kind::Number), Value::Number("".into()));
         assert_eq!(Value::typed(Kind::DateTime, "2026-12-05 08:00"), Value::DateTime("2026-12-05T08:00".into()));
     }
 }

@@ -55,7 +55,7 @@
 | 21 | 导出 Markdown 到「下载」（另存为） | 通过；对话框原来比屏幕宽，已修（`17`） |
 | 22 | 分享文档 | 通过：系统分享面板里是文档文件（`16`） |
 | 23 | 正式包：从 `https://download.quiet.md/latest/quiet-md-android-arm64.apk` 下载，核对 SHA-256、minisign（`packaging/update-key.pub`）和证书 SHA-1，卸载调试版后安装、打开 | 通过：登录页正常 |
-| 24 | `quietmd://` 链接（连接自部署服务器的那部分要先带 `--es env QUIET_SELFHOST=1` 启动，没设时 `connect=` 不理会）：`adb shell am start -a android.intent.action.VIEW -d 'quietmd://open?view=sync&connect=<quiet sync pair 的配对链接>'`，冷启动和应用已在运行时各一次；点「连接」；再 `quietmd://open?view=trash` | 通过：登录页问「连接到你的服务器 quiet-selfhost-test…？」，点连接后连上自部署测试服务器，云端文件夹下来；回收站链接打开回收站。设置 › 同步里断开后回到官方服务器的登录页 |
+| 24 | `quietmd://` 链接（0.2.8 起默认就理会 `connect=`；带 `--es env QUIET_SELFHOST=0` 启动则不理会）：`adb shell am start -a android.intent.action.VIEW -d 'quietmd://open?view=sync&connect=<quiet sync pair 的配对链接>'`，冷启动和应用已在运行时各一次；点「连接」；再 `quietmd://open?view=trash` | 通过：登录页问「连接到你的服务器 quiet-selfhost-test…？」，点连接后连上自部署测试服务器，云端文件夹下来；回收站链接打开回收站。设置 › 同步里断开后回到官方服务器的登录页 |
 
 ## 留给真机
 

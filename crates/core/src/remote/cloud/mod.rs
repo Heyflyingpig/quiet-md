@@ -22,7 +22,10 @@ mod client;
 pub mod conflict;
 #[cfg(not(target_family = "wasm"))]
 pub mod deploy;
+pub mod e2ee;
 mod fake;
+#[cfg(not(target_family = "wasm"))]
+pub mod history;
 #[cfg(not(target_family = "wasm"))]
 pub mod live;
 pub mod local;

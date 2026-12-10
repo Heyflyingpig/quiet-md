@@ -30,7 +30,7 @@
 //
 // web/build-cloud.sh renames the files by content: the two names below are rewritten with them.
 
-import init, { QuietSync, seed, seed_backed, seed_dir, evict } from "./quiet_sync.js";
+import init, { QuietSync, seed, seed_backed, seed_dir, evict, keychain_seed } from "./quiet_sync.js";
 import { fetchAll } from "./ahead.js";
 
 /**
@@ -70,6 +70,47 @@ self.quietRead = (path) => {
   if (!f) return null;
   try { return new Uint8Array(new FileReaderSync().readAsArrayBuffer(f)); }
   catch (e) { console.warn("opfs read", path, e); return null; }
+};
+
+// ---- This browser's end-to-end keys (cloud-e2ee.md §6.5): in IndexedDB, each sealed (AES-GCM, the
+// account name as associated data) with a key WebCrypto made unexportable, kept beside them; opened
+// into the engine before it reads them (keychain_seed), each change sealed and kept (quietKeep).
+// Signing out deletes the database (here, and from the page: src/cloud/web.rs).
+
+const KEYS_DB = "quiet-keys";
+let keysDb = null, wrapKey = null, keeping = Promise.resolve();
+const idbReq = (r) => new Promise((ok, no) => { r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
+function keysStore(name, mode) { return keysDb.transaction(name, mode).objectStore(name); }
+
+async function loadKeys() {
+  try {
+    const open = indexedDB.open(KEYS_DB, 1);
+    open.onupgradeneeded = () => { open.result.createObjectStore("wrap"); open.result.createObjectStore("keys"); };
+    keysDb = await idbReq(open);
+    wrapKey = await idbReq(keysStore("wrap", "readonly").get("k"));
+    if (!wrapKey) {
+      wrapKey = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+      await idbReq(keysStore("wrap", "readwrite").put(wrapKey, "k"));
+    }
+    const names = await idbReq(keysStore("keys", "readonly").getAllKeys());
+    for (const account of names) {
+      const v = await idbReq(keysStore("keys", "readonly").get(account));
+      try {
+        const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: v.iv, additionalData: new TextEncoder().encode(account) }, wrapKey, v.data);
+        keychain_seed(account, new TextDecoder().decode(plain));
+      } catch (e) { console.warn("a kept key doesn't open", account, e); }
+    }
+  } catch (e) { console.warn("no IndexedDB: this browser's keys last until the tab closes", e); keysDb = null; }
+}
+
+self.quietKeep = (account, value) => {
+  if (!keysDb) return;
+  keeping = keeping.then(async () => {
+    if (value == null) return idbReq(keysStore("keys", "readwrite").delete(account));
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const data = await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: new TextEncoder().encode(account) }, wrapKey, new TextEncoder().encode(value));
+    return idbReq(keysStore("keys", "readwrite").put({ iv, data }, account));
+  }).catch((e) => console.warn("keeping a key", e));
 };
 
 /** One thing at a time: wasm calls block, OPFS writes wait their turn. */
@@ -175,8 +216,9 @@ async function handle(m) {
     }
     case "ack": return w.ack(m.gen);
     case "now": for (const id of ids(m.id)) await sync(id, false); return;
-    case "focus": for (const id of ids()) await sync(id, false); return refreshAccount();
+    case "focus": for (const id of ids()) await sync(id, false); if (unlock?.state === "error") await checkKeys(); return refreshAccount();
     case "account": return refreshAccount();
+    case "keys": clearTimeout(askTimer); return checkKeys();
     case "open": return openLibrary(m.library, m.made ? JSON.parse(m.made) : null);
     case "close": {
       const s = libs.get(m.id); if (s) { stopLive(s); clearTimeout(s.timer); clearTimeout(s.retry); libs.delete(m.id); }
@@ -233,6 +275,7 @@ const ids = (id) => (id ? [id] : [...libs.keys()]);
 
 /** Every copy here goes (signing out, on a shared computer); the page then ends the session and starts over. */
 async function forget() {
+  clearTimeout(askTimer);
   for (const s of libs.values()) { stopLive(s); clearTimeout(s.timer); clearTimeout(s.retry); }
   libs.clear();
   queue.length = 0;
@@ -242,6 +285,9 @@ async function forget() {
   // All of it but this browser's device id: signed in again, it is the same device, not one more
   // in every folder's metadata (as a computer stays one across signing out).
   if (opfs) { try { await clearExcept(opfs, "", w.device_file); } catch (e) { console.warn("opfs clear", e); } }
+  await keeping;
+  if (keysDb) { keysDb.close(); keysDb = null; }
+  try { await idbReq(indexedDB.deleteDatabase(KEYS_DB)); } catch (e) { console.warn("keys clear", e); }
   return post({ t: "forgotten" });
 }
 
@@ -311,6 +357,7 @@ async function start(requested) {
     navigator.storage.persist?.().catch(() => {});
     n = await loadAll();
   } catch (e) { console.warn("no OPFS: folders are kept in memory only", e); opfs = null; }
+  await loadKeys();
   w = new QuietSync(location.origin, deviceName(), TAB);
   // A library's folder left behind by an older build (removed from the cloud, the page's late writes kept) goes.
   w.tidy();
@@ -341,6 +388,7 @@ async function start(requested) {
   for (const o of fresh) fetching.add(o.id);
   // Each library's first sync a step at a time, the smallest first (enqueue sorts them).
   for (const o of JSON.parse(w.opened())) { live(o.id, lib(o.id)); enqueue(o.id); }
+  later(checkKeys);
   setInterval(() => later(async () => { for (const id of libs.keys()) await sync(id, false); }), FULL);
 }
 
@@ -372,6 +420,36 @@ async function refreshAccount() {
   account = { ...(account ?? {}), usage: a.usage, libraries: a.libraries };
   await followNames();
   status();
+}
+
+// ---- Let in to the account's encrypted folders (cloud-e2ee.md §6.3): with nothing kept here, the
+// browser asks the account's devices (they show 允许 and four digits, as the page does; a phone can
+// scan the page's code to get there); looked at every ASK ms until one lets it in. Then the
+// encrypted folders that waited open, and those open sync again.
+
+const ASK = 2000, ASK_AGAIN = 15_000;
+let unlock = null, askTimer = 0;
+
+async function checkKeys() { if (!signedOut && account) onKeys(JSON.parse(w.keys())); }
+async function askStep() { if (!signedOut && account) onKeys(JSON.parse(w.ask_step())); }
+
+function onKeys(k) {
+  clearTimeout(askTimer);
+  const was = unlock?.state;
+  unlock = k.error ? { state: "error", kind: k.error.kind } : k;
+  post({ t: "e2ee", unlock: JSON.stringify(unlock) });
+  if (k.error) { if (k.error.kind === "auth") return later(expired); askTimer = setTimeout(() => later(checkKeys), ASK_AGAIN); return; }
+  if (k.state === "asking") askTimer = setTimeout(() => later(askStep), ASK);
+  // No device on the account has keys yet: asked again once one may have (the person opens an app).
+  if (k.state === "needs_app") askTimer = setTimeout(() => later(checkKeys), ASK_AGAIN);
+  if (k.state === "ready" && was && was !== "ready") later(letIn);
+}
+
+async function letIn() {
+  await refreshAccount();
+  for (const o of JSON.parse(w.open_waiting(JSON.stringify(account?.libraries ?? [])))) { fetching.add(o.id); post({ t: "fetching", ids: [o.id] }); live(o.id, lib(o.id)); enqueue(o.id); }
+  status();
+  for (const id of libs.keys()) await sync(id, false);
 }
 
 // ---- When to sync.

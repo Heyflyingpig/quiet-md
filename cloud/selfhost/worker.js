@@ -8,7 +8,7 @@ import { WorkerEntrypoint } from "cloudflare:workers";
 
 // ../shared/protocol.json
 var protocol_default = {
-  protocol: 1,
+  protocol: 2,
   object_version: 1,
   format: 6,
   chunk_threshold: 33554432,
@@ -53,6 +53,8 @@ var EMAIL_CODE_WRONG = "that code isn't right";
 var EMAIL_CODE_EXPIRED = "that code has expired or was used; ask for a new one";
 var LINK_IN_USE = "it signs in to another Quiet account that has folders";
 var LINK_HAS_ONE = "this account already signs in with another account of that kind";
+var CAPS_CHANGES = "changes";
+var CAPS_PEERS = "peers";
 function encodeFramed(head, objects) {
   const h = new TextEncoder().encode(JSON.stringify(head) + "\n"), b = encodeBatch(objects);
   const out = new Uint8Array(h.length + b.length);
@@ -110,10 +112,10 @@ var enc = new TextEncoder();
 var dec = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false });
 async function objectSha(kind, bytes) {
   const head = enc.encode(`${kind} ${bytes.length}\0`);
-  const all = new Uint8Array(head.length + bytes.length);
-  all.set(head);
-  all.set(bytes, head.length);
-  const d = new Uint8Array(await crypto.subtle.digest("SHA-1", all));
+  const all2 = new Uint8Array(head.length + bytes.length);
+  all2.set(head);
+  all2.set(bytes, head.length);
+  const d = new Uint8Array(await crypto.subtle.digest("SHA-1", all2));
   return [...d].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 __name(objectSha, "objectSha");
@@ -211,6 +213,59 @@ async function diff(a, b, fetch2, prefix = "", out = []) {
 }
 __name(diff, "diff");
 var OBJECT_VERSION = protocol_default.object_version;
+var MAGIC = [81, 88, 49, 0];
+var KIND_BYTES = { 1: "blob", 2: "tree", 3: "commit", 4: "chunks" };
+var ID_BYTES = 20;
+var isSealed = /* @__PURE__ */ __name((b) => b.length >= 4 && MAGIC.every((m, i) => b[i] === m), "isSealed");
+function parseEnvelope(b) {
+  if (b.length < 11 || !isSealed(b)) throw new BadObject("not an encrypted object");
+  const kind = KIND_BYTES[b[4]];
+  if (!kind) throw new BadObject("an encrypted object of an unknown kind");
+  const epoch2 = (b[5] << 24 | b[6] << 16 | b[7] << 8 | b[8]) >>> 0;
+  const n = b[9] << 8 | b[10];
+  const body2 = 11 + n * ID_BYTES;
+  if (b.length < body2 + 24 + 16) throw new BadObject("an encrypted object cut short");
+  const refs = [];
+  for (let i = 0; i < n; i++) refs.push([...b.subarray(11 + i * ID_BYTES, 11 + (i + 1) * ID_BYTES)].map((x) => x.toString(16).padStart(2, "0")).join(""));
+  return { kind, epoch: epoch2, refs };
+}
+__name(parseEnvelope, "parseEnvelope");
+async function acceptable(kind, sha, bytes, sealed) {
+  if (sealed && isSealed(bytes)) {
+    try {
+      return parseEnvelope(bytes).kind === kind;
+    } catch {
+      return false;
+    }
+  }
+  return await objectSha(kind, bytes) === sha;
+}
+__name(acceptable, "acceptable");
+async function introducedRefs(next, prev, refs) {
+  const added = [], missing = [];
+  const seen = /* @__PURE__ */ new Set();
+  let fresh = [next], gone = prev ? [prev] : [];
+  while (fresh.length) {
+    const f = new Set(fresh), g = new Set(gone);
+    const nf = fresh.filter((s) => !g.has(s) && !seen.has(s)), ng = gone.filter((s) => !f.has(s));
+    const nextFresh = [], nextGone = [];
+    for (const s of nf) {
+      seen.add(s);
+      added.push(s);
+      const r = await refs(s);
+      if (r === null) missing.push(s);
+      else nextFresh.push(...r);
+    }
+    for (const s of ng) {
+      const r = await refs(s);
+      if (r) nextGone.push(...r);
+    }
+    fresh = [...new Set(nextFresh)];
+    gone = [...new Set(nextGone)];
+  }
+  return { added, missing };
+}
+__name(introducedRefs, "introducedRefs");
 
 // ../node_modules/jose/dist/webapi/lib/buffer_utils.js
 var encoder = new TextEncoder();
@@ -879,9 +934,9 @@ async function importJWK(jwk, alg, options) {
   if (!is_object_default(jwk)) {
     throw new TypeError("JWK must be an object");
   }
-  let ext;
+  let ext2;
   alg ??= jwk.alg;
-  ext ??= options?.extractable ?? jwk.ext;
+  ext2 ??= options?.extractable ?? jwk.ext;
   switch (jwk.kty) {
     case "oct":
       if (typeof jwk.k !== "string" || !jwk.k) {
@@ -892,7 +947,7 @@ async function importJWK(jwk, alg, options) {
       if ("oth" in jwk && jwk.oth !== void 0) {
         throw new JOSENotSupported('RSA JWK "oth" (Other Primes Info) Parameter value is not supported');
       }
-      return jwk_to_key_default({ ...jwk, alg, ext });
+      return jwk_to_key_default({ ...jwk, alg, ext: ext2 });
     case "AKP": {
       if (typeof jwk.alg !== "string" || !jwk.alg) {
         throw new TypeError('missing "alg" (Algorithm) Parameter value');
@@ -900,11 +955,11 @@ async function importJWK(jwk, alg, options) {
       if (alg !== void 0 && alg !== jwk.alg) {
         throw new TypeError("JWK alg and alg option value mismatch");
       }
-      return jwk_to_key_default({ ...jwk, ext });
+      return jwk_to_key_default({ ...jwk, ext: ext2 });
     }
     case "EC":
     case "OKP":
-      return jwk_to_key_default({ ...jwk, alg, ext });
+      return jwk_to_key_default({ ...jwk, alg, ext: ext2 });
     default:
       throw new JOSENotSupported('Unsupported "kty" (Key Type) Parameter value');
   }
@@ -1597,12 +1652,12 @@ function validateClaimsSet(protectedHeader, encodedPayload, options = {}) {
     }
   }
   if (maxTokenAge) {
-    const age = now2 - payload.iat;
+    const age2 = now2 - payload.iat;
     const max = typeof maxTokenAge === "number" ? maxTokenAge : secs_default(maxTokenAge);
-    if (age - tolerance > max) {
+    if (age2 - tolerance > max) {
       throw new JWTExpired('"iat" claim timestamp check failed (too far in the past)', payload, "iat", "check_failed");
     }
-    if (age < 0 - tolerance) {
+    if (age2 < 0 - tolerance) {
       throw new JWTClaimValidationFailed('"iat" claim timestamp check failed (it should be in the past)', payload, "iat", "check_failed");
     }
   }
@@ -2252,9 +2307,9 @@ async function sealKey(env) {
 __name(sealKey, "sealKey");
 var b64 = /* @__PURE__ */ __name((u) => btoa(String.fromCharCode(...u)), "b64");
 var unb64 = /* @__PURE__ */ __name((s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0)), "unb64");
-async function seal(env, text2) {
+async function seal(env, text3) {
   const iv = crypto.getRandomValues(new Uint8Array(12));
-  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await sealKey(env), new TextEncoder().encode(text2)));
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await sealKey(env), new TextEncoder().encode(text3)));
   return `v1.${b64(iv)}.${b64(ct)}`;
 }
 __name(seal, "seal");
@@ -2463,7 +2518,7 @@ async function google(env, token, nonce) {
   if (secret2 && secret2.length >= 32 && TEST_ENVIRONMENTS.has(env.ENVIRONMENT) && token.startsWith("test:")) {
     const [, given, email] = token.split(":");
     if (email && /^[^@\s]+@[^@\s]+$/.test(email) && await sha256hex(given ?? "") === await sha256hex(secret2))
-      return { subject: `test-${email}`, email, name: email.split("@")[0], picture: null, quota: Number(email.match(/^quota-(\d+)@/)?.[1] ?? NaN) || void 0 };
+      return { subject: `test-${email}`, email, name: email.split("@")[0], picture: null, quota: Number(email.match(/^quota-(\d+)(?:\+[^@]*)?@/)?.[1] ?? NaN) || void 0 };
     return fail("unauthorized", "bad test sign-in");
   }
   const audience = env.GOOGLE_CLIENT_IDS.split(",").map((s) => s.trim()).filter(Boolean);
@@ -2659,9 +2714,9 @@ async function link(env, user, b, nonce) {
 __name(link, "link");
 async function unlink(env, user, provider) {
   if (!PROVIDERS.includes(provider)) fail("bad_request", "provider");
-  const all = await signInsOf(env, user);
-  if (!all.some((s) => s.provider === provider)) return all;
-  if (all.length < 2) fail("forbidden", "this is the only way to sign in to this account; add another first");
+  const all2 = await signInsOf(env, user);
+  if (!all2.some((s) => s.provider === provider)) return all2;
+  if (all2.length < 2) fail("forbidden", "this is the only way to sign in to this account; add another first");
   if (provider === "apple") await revoke(env, user);
   await env.DB.batch([
     env.DB.prepare("DELETE FROM identities WHERE user_id = ? AND provider = ?").bind(user, provider),
@@ -2717,944 +2772,139 @@ async function authenticate(env, req, ctx) {
 }
 __name(authenticate, "authenticate");
 
-// src/jobs.ts
-import * as zlib from "node:zlib";
+// src/account.ts
+import { DurableObject as DurableObject3 } from "cloudflare:workers";
 
-// src/zip.ts
-var enc2 = new TextEncoder();
-var MAX32 = 4294967295;
-var Out = class {
-  static {
-    __name(this, "Out");
-  }
-  b;
-  v;
-  at = 0;
-  constructor(n) {
-    this.b = new Uint8Array(n);
-    this.v = new DataView(this.b.buffer);
-  }
-  u16(x) {
-    this.v.setUint16(this.at, x, true);
-    this.at += 2;
-    return this;
-  }
-  u32(x) {
-    this.v.setUint32(this.at, x >>> 0, true);
-    this.at += 4;
-    return this;
-  }
-  u64(x) {
-    this.v.setBigUint64(this.at, BigInt(x), true);
-    this.at += 8;
-    return this;
-  }
-  bytes(x) {
-    this.b.set(x, this.at);
-    this.at += x.length;
-    return this;
-  }
-  done() {
-    return this.b.subarray(0, this.at);
-  }
-};
-function zoneOf(offset, cf) {
-  if (typeof offset === "number" && Number.isInteger(offset) && Math.abs(offset) <= 14 * 60) return { offset };
-  if (typeof cf === "string" && cf) try {
-    new Intl.DateTimeFormat("en-US", { timeZone: cf });
-    return { zone: cf };
+// src/keys.ts
+var MAX_KEY_BYTES = 256 * 1024;
+var PAIR_MS = 10 * 6e4;
+var PAIR_MESSAGES = 16;
+var text2 = /* @__PURE__ */ __name((v, max = MAX_KEY_BYTES) => typeof v === "string" && v.length > 0 && v.length <= max, "text");
+var epoch = /* @__PURE__ */ __name((v) => Number.isSafeInteger(v) && v >= 0 && v < 2 ** 32, "epoch");
+var recipient = /* @__PURE__ */ __name((v) => typeof v === "string" && /^[0-9a-f]{16,128}$/.test(v), "recipient");
+async function keyLog(env, user, after) {
+  const rows = (await env.DB.prepare("SELECT seq, body FROM key_log WHERE user_id = ? AND seq > ? ORDER BY seq LIMIT 1000").bind(user, after).all()).results;
+  return { records: rows.map((r) => ({ seq: r.seq, body: r.body })) };
+}
+__name(keyLog, "keyLog");
+async function appendKey(env, user, req) {
+  const b = await body(req);
+  if (!b || !Number.isSafeInteger(b.seq) || b.seq < 1 || !text2(b.body)) fail("bad_request", "seq and body");
+  const last = (await env.DB.prepare("SELECT MAX(seq) AS n FROM key_log WHERE user_id = ?").bind(user).first())?.n ?? 0;
+  if (b.seq !== last + 1) fail("head_moved", "the device list moved on", { head: { commit: null, seq: last } });
+  try {
+    await env.DB.prepare("INSERT INTO key_log (user_id, seq, body, created_at) VALUES (?, ?, ?, ?)").bind(user, b.seq, b.body, now()).run();
   } catch {
+    fail("head_moved", "the device list moved on");
   }
-  return null;
+  return keyLog(env, user, b.seq - 1);
 }
-__name(zoneOf, "zoneOf");
-function wallClock(t, z) {
-  if (!z) return t;
-  if ("offset" in z) return t + z.offset * 6e4;
-  try {
-    const p = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: z.zone, hourCycle: "h23", year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric", second: "numeric" }).formatToParts(new Date(t)).map((x) => [x.type, x.value]));
-    return Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute, +p.second, (t % 1e3 + 1e3) % 1e3);
-  } catch {
-    return t;
+__name(appendKey, "appendKey");
+async function keyBoxes(env, user) {
+  const rows = (await env.DB.prepare("SELECT epoch, recipient, box FROM key_boxes WHERE user_id = ? ORDER BY epoch, recipient").bind(user).all()).results;
+  return { boxes: rows.map((r) => ({ epoch: r.epoch, recipient: r.recipient, box: r.box })) };
+}
+__name(keyBoxes, "keyBoxes");
+async function putKeyBoxes(env, user, req) {
+  const b = await body(req);
+  const boxes = b?.boxes ?? [], remove = b?.remove ?? [];
+  if (!Array.isArray(boxes) || !Array.isArray(remove) || boxes.length + remove.length > 100) fail("bad_request", "boxes and remove: up to 100");
+  if (!boxes.every((x) => epoch(x?.epoch) && recipient(x?.recipient) && text2(x?.box, 64 * 1024))) fail("bad_request", "a box");
+  if (!remove.every((x) => epoch(x?.epoch) && recipient(x?.recipient))) fail("bad_request", "a box to remove");
+  const t = now();
+  await env.DB.batch([
+    ...boxes.map((x) => env.DB.prepare("INSERT OR REPLACE INTO key_boxes (user_id, epoch, recipient, box, created_at) VALUES (?, ?, ?, ?, ?)").bind(user, x.epoch, x.recipient, x.box, t)),
+    ...remove.map((x) => env.DB.prepare("DELETE FROM key_boxes WHERE user_id = ? AND epoch = ? AND recipient = ?").bind(user, x.epoch, x.recipient))
+  ]);
+  return keyBoxes(env, user);
+}
+__name(putKeyBoxes, "putKeyBoxes");
+async function libraryKeys(env, lib) {
+  const rows = (await env.DB.prepare("SELECT epoch, box FROM library_keys WHERE library_id = ? ORDER BY epoch").bind(lib).all()).results;
+  return { keys: rows.map((r) => ({ epoch: r.epoch, box: r.box })) };
+}
+__name(libraryKeys, "libraryKeys");
+function checkLibraryKeys(keys2) {
+  if (!Array.isArray(keys2) || keys2.length > 100 || !keys2.every((k) => epoch(k?.epoch) && text2(k?.box, 4096))) fail("bad_request", "keys: up to 100 of {epoch, box}");
+  return keys2;
+}
+__name(checkLibraryKeys, "checkLibraryKeys");
+async function putLibraryKeys(env, lib, keys2) {
+  const t = now();
+  if (keys2.length) await env.DB.batch(keys2.map((k) => env.DB.prepare("INSERT OR IGNORE INTO library_keys (library_id, epoch, box, created_at) VALUES (?, ?, ?, ?)").bind(lib, k.epoch, k.box, t)));
+  return libraryKeys(env, lib);
+}
+__name(putLibraryKeys, "putLibraryKeys");
+function pairAnswer(r) {
+  if (r && typeof r === "object" && "error" in r) {
+    const e = r.error;
+    return fail(e, e === "not_found" ? "no such pairing, or it ran out" : e === "rate_limited" ? "too many pairings or messages" : e === "forbidden" ? "this pairing is between two other devices" : "body", e === "rate_limited" ? { retry_after: 60 } : {});
   }
+  return r;
 }
-__name(wallClock, "wallClock");
-function dos(ms) {
-  const d = new Date(Math.max(ms, Date.UTC(1980, 0, 1)));
-  const time = d.getUTCHours() << 11 | d.getUTCMinutes() << 5 | d.getUTCSeconds() >> 1;
-  const date = d.getUTCFullYear() - 1980 << 9 | d.getUTCMonth() + 1 << 5 | d.getUTCDate();
-  return [time, date];
-}
-__name(dos, "dos");
-var FLAGS = 2056;
-function localHeader(name, time) {
-  const n = enc2.encode(name), [t, d] = dos(time);
-  return new Out(30 + n.length).u32(67324752).u16(20).u16(FLAGS).u16(0).u16(t).u16(d).u32(0).u32(0).u32(0).u16(n.length).u16(0).bytes(n).done();
-}
-__name(localHeader, "localHeader");
-function dataDescriptor(crc, size) {
-  return new Out(16).u32(134695760).u32(crc).u32(size).u32(size).done();
-}
-__name(dataDescriptor, "dataDescriptor");
-function centralHeader(name, time, crc, size, offset) {
-  const n = enc2.encode(name), [t, d] = dos(time), z64 = offset >= MAX32;
-  const o = new Out(46 + n.length + (z64 ? 12 : 0)).u32(33639248).u16(z64 ? 45 : 20).u16(z64 ? 45 : 20).u16(FLAGS).u16(0).u16(t).u16(d).u32(crc).u32(size).u32(size).u16(n.length).u16(z64 ? 12 : 0).u16(0).u16(0).u16(0).u32(0).u32(z64 ? MAX32 : offset).bytes(n);
-  if (z64) o.u16(1).u16(8).u64(offset);
-  return o.done();
-}
-__name(centralHeader, "centralHeader");
-function end(count, start2, size) {
-  const z64 = count >= 65535 || start2 >= MAX32 || size >= MAX32 || start2 + size >= MAX32;
-  const o = new Out(22 + (z64 ? 56 + 20 : 0));
-  if (z64) {
-    const at = start2 + size;
-    o.u32(101075792).u64(44).u16(45).u16(45).u32(0).u32(0).u64(count).u64(count).u64(size).u64(start2);
-    o.u32(117853008).u32(0).u64(at).u32(1);
-  }
-  o.u32(101010256).u16(0).u16(0).u16(Math.min(count, 65535)).u16(Math.min(count, 65535)).u32(Math.min(size, MAX32)).u32(Math.min(start2, MAX32)).u16(0);
-  return o.done();
-}
-__name(end, "end");
-function component(name) {
-  const s = name.replace(/[\/\\\0]/g, "_").replace(/^\.+$/, "_").trim();
-  return s || "Untitled";
-}
-__name(component, "component");
-function versionName(path, time) {
-  const d = new Date(time).toISOString();
-  const label = `${d.slice(0, 10)} ${d.slice(11, 13)}${d.slice(14, 16)}${d.slice(17, 19)}`;
-  const slash = path.lastIndexOf("/");
-  const dir = path.slice(0, slash + 1), file = path.slice(slash + 1);
-  const dot = file.lastIndexOf(".");
-  return dot > 0 ? `${dir}${file.slice(0, dot)} (${label})${file.slice(dot)}` : `${dir}${file} (${label})`;
-}
-__name(versionName, "versionName");
-
-// src/jobs.ts
-var DAY2 = 864e5;
-var GRACE = 7 * DAY2;
-var RELEASE_GRACE = 10 * 6e4;
-var PART = 5 * 1024 * 1024;
-var blobKey = /* @__PURE__ */ __name((user, sha) => `u/${user}/o/${sha}`, "blobKey");
-function jobTables(sql) {
-  sql.exec(`
-    CREATE TABLE IF NOT EXISTS gc_todo (sha TEXT PRIMARY KEY);
-    CREATE TABLE IF NOT EXISTS gc_roots (sha TEXT PRIMARY KEY);
-    CREATE TABLE IF NOT EXISTS gc_hist (sha TEXT NOT NULL, lib TEXT NOT NULL, path TEXT NOT NULL, old INTEGER NOT NULL, PRIMARY KEY (sha, lib, path, old));
-    CREATE TABLE IF NOT EXISTS gc_seen (sha TEXT NOT NULL, lib TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY (sha, lib, path));
-    CREATE TABLE IF NOT EXISTS gc_live (lib TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY (lib, path));
-    CREATE TABLE IF NOT EXISTS gc_expired (lib TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY (lib, path));
-    CREATE TABLE IF NOT EXISTS gc_libs (lib TEXT PRIMARY KEY, seq INTEGER NOT NULL);
-    CREATE TABLE IF NOT EXISTS ex_todo (id INTEGER PRIMARY KEY, a TEXT, b TEXT NOT NULL, prefix TEXT NOT NULL, hist INTEGER NOT NULL, time INTEGER NOT NULL);
-    CREATE TABLE IF NOT EXISTS ex_files (n INTEGER PRIMARY KEY, path TEXT NOT NULL, sha TEXT NOT NULL, size INTEGER NOT NULL, chunks TEXT,
-      time INTEGER NOT NULL, crc INTEGER NOT NULL DEFAULT 0, off INTEGER NOT NULL DEFAULT 0);
-    CREATE TABLE IF NOT EXISTS ex_carry (i INTEGER PRIMARY KEY, bytes BLOB NOT NULL);`);
-}
-__name(jobTables, "jobTables");
-var inList = /* @__PURE__ */ __name((n) => Array(n).fill("?").join(","), "inList");
-async function gc(a, user, s) {
-  const env = a.x, t = Date.now();
-  switch (s.phase) {
-    case "start": {
-      const release = !!a.get("release") || (a.get("release_due") ?? Infinity) <= t;
-      if (!release && !a.get("dirty") && t - (a.get("gc_full") ?? 0) < GRACE) return finishGc(a, user, null);
-      a.sql.exec(CLEAR_GC);
-      const libs = (await env.DB.prepare("SELECT id FROM libraries WHERE user_id = ? ORDER BY id").bind(user).all()).results.map((r) => r.id);
-      a.set("dirty", 0);
-      a.set("release", 0);
-      a.set("release_due", null);
-      return { state: { phase: "thin", epoch: (a.get("gc_epoch") ?? 0) + 1, started: t, libs, i: 0, release } };
-    }
-    case "thin": {
-      const part = s.libs.slice(s.i, s.i + 6);
-      const stmts = [];
-      for (const id of part) {
-        const r = await env.LIBRARY.get(env.LIBRARY.idFromName(id)).thin(user, s.started, s.started - KEEP_DELETED);
-        if (r.head) a.sql.exec("INSERT OR IGNORE INTO gc_todo (sha) VALUES (?)", r.head);
-        const recent = new Set(r.recent);
-        for (const c of r.retained) a.sql.exec("INSERT OR IGNORE INTO gc_hist (sha, lib, path, old) VALUES (?, ?, '', ?)", c, id, recent.has(c) ? 0 : 1);
-        a.sql.exec("INSERT OR REPLACE INTO gc_libs (lib, seq) VALUES (?, ?)", id, r.seq);
-        for (let i2 = 0; i2 < r.removed.length; i2 += 90) {
-          const seqs = r.removed.slice(i2, i2 + 90);
-          stmts.push(env.DB.prepare(`DELETE FROM file_versions WHERE library_id = ? AND seq IN (${inList(seqs.length)})`).bind(id, ...seqs));
-        }
-      }
-      for (let i2 = 0; i2 < stmts.length; i2 += 50) await env.DB.batch(stmts.slice(i2, i2 + 50));
-      const i = s.i + part.length;
-      return { state: i >= s.libs.length ? { ...s, i, phase: "mark", cur: 1 } : { ...s, i } };
-    }
-    case "mark": {
-      let budget = 1200, empty = false;
-      while (budget > 0 && !empty) {
-        const rows = a.sql.exec("SELECT sha FROM gc_todo LIMIT 100").toArray();
-        if (!rows.length) empty = true;
-        for (const r of rows) {
-          a.sql.exec("DELETE FROM gc_todo WHERE sha = ?", r.sha);
-          budget -= mark(a, r.sha, s.epoch, s.cur);
-        }
-      }
-      if (!empty) return { state: s };
-      if (s.cur === 1) {
-        a.sql.exec("INSERT OR IGNORE INTO gc_hist (sha, lib, path, old) SELECT sha, '', '', 0 FROM gc_roots; DELETE FROM gc_roots;");
-        return { state: { ...s, cur: 0 } };
-      }
-      let hist = 1200;
-      while (hist > 0) {
-        const rows = a.sql.exec("SELECT sha, lib, path, old FROM gc_hist ORDER BY old LIMIT 100").toArray();
-        if (!rows.length) break;
-        for (const r of rows) {
-          a.sql.exec("DELETE FROM gc_hist WHERE sha = ? AND lib = ? AND path = ? AND old = ?", r.sha, r.lib, r.path, r.old);
-          hist -= markOld(a, r.sha, r.lib, r.path, s.epoch, r.old === 1);
-        }
-      }
-      if (hist <= 0) return { state: s };
-      a.set("history", a.sql.exec("SELECT COALESCE(SUM(size), 0) AS n FROM objects WHERE created < ? AND NOT (epoch IS ? AND cur IS 1)", s.started, s.epoch).one().n);
-      return { state: { ...s, phase: "sweep" } };
-    }
-    case "sweep": {
-      const cutoff = s.started - GRACE;
-      const released = s.release ? s.started - RELEASE_GRACE : cutoff;
-      for (let k = 0; k < 5; k++) {
-        const n = await a.exclusive(async () => {
-          const rows = a.sql.exec("SELECT sha, kind, size, created FROM objects WHERE (epoch IS NULL OR epoch != ?) AND (created < ? OR (epoch IS NOT NULL AND created < ?)) LIMIT 1000", s.epoch, cutoff, released).toArray();
-          const keys2 = rows.filter((r) => r.kind === "blob").map((r) => blobKey(user, r.sha));
-          if (keys2.length) {
-            try {
-              await env.OBJECTS.delete(keys2);
-            } catch (e) {
-              console.error(e);
-              return -1;
-            }
-          }
-          for (let i = 0; i < rows.length; i += 90) {
-            const part = rows.slice(i, i + 90).map((r) => r.sha);
-            a.sql.exec(`DELETE FROM objects WHERE sha IN (${inList(part.length)})`, ...part);
-          }
-          const freed = rows.reduce((n2, r) => n2 + (r.created < s.started ? r.size : 0), 0);
-          if (freed) a.set("history", Math.max(0, (a.get("history") ?? 0) - freed));
-          return rows.length;
-        });
-        if (n < 0) throw new Error("couldn't delete from R2");
-        if (n < 1e3) {
-          if (s.release && a.sql.exec("SELECT COUNT(*) AS n FROM objects WHERE epoch IS NOT NULL AND epoch != ? AND created >= ?", s.epoch, released).one().n)
-            a.set("release_due", s.started + RELEASE_GRACE + 6e4);
-          await forgetExpired(a);
-          return finishGc(a, user, s);
-        }
-      }
-      return { state: s };
+__name(pairAnswer, "pairAnswer");
+function pairTables(sql) {
+  sql.exec(`CREATE TABLE IF NOT EXISTS pair_boxes (id TEXT PRIMARY KEY, expires INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS pair_messages (id TEXT NOT NULL, n INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY (id, n));`);
+  for (const c of ["owner TEXT", "owner_role TEXT", "peer TEXT", "peer_role TEXT"]) {
+    try {
+      sql.exec(`ALTER TABLE pair_boxes ADD COLUMN ${c}`);
+    } catch {
     }
   }
-  return finishGc(a, user, null);
 }
-__name(gc, "gc");
-var CLEAR_GC = "DELETE FROM gc_todo; DELETE FROM gc_roots; DELETE FROM gc_hist; DELETE FROM gc_seen; DELETE FROM gc_live; DELETE FROM gc_expired; DELETE FROM gc_libs;";
-var KEEP_DELETED = 30 * DAY2;
-function markOld(a, sha, lib, path, epoch, old) {
-  const r = a.sql.exec("SELECT kind, bytes, epoch, cur FROM objects WHERE sha = ? AND state = 1", sha).toArray()[0];
-  if (!r) return 1;
-  if (r.kind === "tree") {
-    if (old && r.epoch === epoch && r.cur === 1) return 1;
-    if (a.sql.exec("SELECT 1 FROM gc_seen WHERE sha = ? AND lib = ? AND path = ?", sha, lib, path).toArray().length) return 1;
-    a.sql.exec("INSERT INTO gc_seen (sha, lib, path) VALUES (?, ?, ?)", sha, lib, path);
-  } else if (r.epoch === epoch) return 1;
-  const leaf = /* @__PURE__ */ __name((s) => a.sql.exec("UPDATE objects SET epoch = ?, cur = 0 WHERE sha = ? AND (epoch IS NULL OR epoch != ?)", epoch, s, epoch), "leaf");
-  const push = /* @__PURE__ */ __name((s, p) => a.sql.exec("INSERT OR IGNORE INTO gc_hist (sha, lib, path, old) VALUES (?, ?, ?, ?)", s, lib, p, old ? 1 : 0), "push");
-  leaf(sha);
-  const b = r.bytes ? new Uint8Array(r.bytes) : null;
-  try {
-    if (r.kind === "commit" && b) {
-      push(decodeCommit(b).tree, "");
-      return 2;
-    }
-    if (r.kind === "tree" && b) {
-      const items = decodeTree(b);
-      for (const it of items) {
-        const p = path ? `${path}/${it.name}` : it.name;
-        if (it.kind !== "dir" && lib) {
-          if (!old) a.sql.exec("INSERT OR IGNORE INTO gc_live (lib, path) VALUES (?, ?)", lib, p);
-          else if (!a.sql.exec("SELECT 1 FROM gc_live WHERE lib = ? AND path = ?", lib, p).toArray().length) {
-            a.sql.exec("INSERT OR IGNORE INTO gc_expired (lib, path) VALUES (?, ?)", lib, p);
-            continue;
-          }
-        }
-        const [s, k] = stored(it);
-        if (k === "blob") leaf(s);
-        else push(s, p);
-        if (it.chunks) leaf(it.sha);
-      }
-      return 1 + items.length;
-    }
-    if (r.kind === "chunks" && b) {
-      const c = decodeChunks(b);
-      for (const x of c.chunks) leaf(x);
-      return 1 + c.chunks.length;
-    }
-  } catch (e) {
-    if (!(e instanceof BadObject)) throw e;
-  }
-  return 1;
-}
-__name(markOld, "markOld");
-async function forgetExpired(a) {
-  const rows = a.sql.exec("SELECT e.lib, e.path, l.seq FROM gc_expired e JOIN gc_libs l ON l.lib = e.lib").toArray();
-  const del = a.x.DB.prepare("DELETE FROM file_versions WHERE library_id = ? AND path = ? AND seq <= ?");
-  const stmts = rows.map((r) => del.bind(r.lib, r.path, r.seq));
-  for (let i = 0; i < stmts.length; i += 50) await a.x.DB.batch(stmts.slice(i, i + 50));
-}
-__name(forgetExpired, "forgetExpired");
-function mark(a, sha, epoch, cur) {
-  const r = a.sql.exec("SELECT kind, bytes, epoch FROM objects WHERE sha = ? AND state = 1", sha).toArray()[0];
-  if (!r || r.epoch === epoch) return 1;
-  a.sql.exec("UPDATE objects SET epoch = ?, cur = ? WHERE sha = ?", epoch, cur, sha);
-  const leaf = /* @__PURE__ */ __name((s) => a.sql.exec("UPDATE objects SET epoch = ?, cur = ? WHERE sha = ? AND (epoch IS NULL OR epoch != ?)", epoch, cur, s, epoch), "leaf");
-  const push = /* @__PURE__ */ __name((s) => a.sql.exec("INSERT OR IGNORE INTO gc_todo (sha) VALUES (?)", s), "push");
-  const b = r.bytes ? new Uint8Array(r.bytes) : null;
-  try {
-    if (r.kind === "commit" && b) {
-      push(decodeCommit(b).tree);
-      return 2;
-    }
-    if (r.kind === "tree" && b) {
-      const items = decodeTree(b);
-      for (const it of items) {
-        const [s, k] = stored(it);
-        if (k === "blob") leaf(s);
-        else push(s);
-        if (it.chunks) leaf(it.sha);
-      }
-      return 1 + items.length;
-    }
-    if (r.kind === "chunks" && b) {
-      const c = decodeChunks(b);
-      for (const x of c.chunks) leaf(x);
-      return 1 + c.chunks.length;
-    }
-  } catch (e) {
-    if (!(e instanceof BadObject)) throw e;
-  }
-  return 1;
-}
-__name(mark, "mark");
-async function finishGc(a, user, s) {
+__name(pairTables, "pairTables");
+function openPair(sql, id, session) {
   const t = Date.now();
-  if (s) {
-    a.set("gc_epoch", s.epoch);
-    a.set("gc_full", t);
-    a.sql.exec(CLEAR_GC);
-  }
-  await a.x.DB.prepare("UPDATE users SET gc_at = ? WHERE id = ?").bind(t, user).run();
-  const later = a.get("release_due");
-  return { state: { phase: "start" }, due: a.get("release") ? t : later !== null && later > t ? later : t + DAY2 };
+  sql.exec("DELETE FROM pair_messages WHERE id IN (SELECT id FROM pair_boxes WHERE expires < ?)", t);
+  sql.exec("DELETE FROM pair_boxes WHERE expires < ?", t);
+  sql.exec("DELETE FROM pair_messages WHERE id IN (SELECT id FROM pair_boxes WHERE owner = ?)", session);
+  sql.exec("DELETE FROM pair_boxes WHERE owner = ?", session);
+  if (sql.exec("SELECT COUNT(*) AS n FROM pair_boxes").one().n >= 5) return { error: "rate_limited" };
+  sql.exec("INSERT INTO pair_boxes (id, expires, owner) VALUES (?, ?, ?)", id, t + PAIR_MS, session);
+  return { id, expires: t + PAIR_MS };
 }
-__name(finishGc, "finishGc");
-var ExportFailed = class extends Error {
-  static {
-    __name(this, "ExportFailed");
-  }
-};
-var Carry = class {
-  constructor(a) {
-    this.a = a;
-    for (const r of a.sql.exec("SELECT bytes FROM ex_carry ORDER BY i")) this.add(new Uint8Array(r.bytes));
-  }
-  a;
-  static {
-    __name(this, "Carry");
-  }
-  parts = [];
-  length = 0;
-  add(b) {
-    if (b.length) {
-      this.parts.push(b);
-      this.length += b.length;
-    }
-  }
-  take(n) {
-    const out = new Uint8Array(n);
-    let at = 0;
-    while (at < n) {
-      const p = this.parts[0], k = Math.min(p.length, n - at);
-      out.set(p.subarray(0, k), at);
-      at += k;
-      if (k === p.length) this.parts.shift();
-      else this.parts[0] = p.subarray(k);
-    }
-    this.length -= n;
-    return out;
-  }
-  save() {
-    const all = this.take(this.length);
-    this.add(all);
-    this.a.sql.exec("DELETE FROM ex_carry");
-    for (let i = 0; i * 1048576 < all.length; i++) this.a.sql.exec("INSERT INTO ex_carry (i, bytes) VALUES (?, ?)", i, all.slice(i * 1048576, (i + 1) * 1048576).buffer);
-  }
-};
-function commitOf(a, sha) {
-  const b = a.small(sha, "commit");
-  if (!b) throw new ExportFailed(`commit ${sha} isn't stored`);
-  return decodeCommit(b);
+__name(openPair, "openPair");
+var live = /* @__PURE__ */ __name((sql, id) => {
+  const r = sql.exec("SELECT expires FROM pair_boxes WHERE id = ?", id).toArray()[0];
+  return !!r && r.expires >= Date.now();
+}, "live");
+function postPair(sql, id, msg, session) {
+  if (!live(sql, id)) return { error: "not_found" };
+  if (!text2(msg, 64 * 1024)) return { error: "bad_request" };
+  const role = msg.slice(0, 2);
+  if (role !== "h:" && role !== "n:") return { error: "bad_request" };
+  const b = sql.exec("SELECT owner, owner_role, peer, peer_role FROM pair_boxes WHERE id = ?", id).one();
+  const other = /* @__PURE__ */ __name((r) => r !== null && r === role, "other");
+  if (b.owner === session || b.owner === null) {
+    if (b.owner_role !== null ? b.owner_role !== role : other(b.peer_role)) return { error: "forbidden" };
+    if (b.owner_role === null) sql.exec("UPDATE pair_boxes SET owner = ?, owner_role = ? WHERE id = ?", session, role, id);
+  } else if (b.peer === null || b.peer === session) {
+    if (b.peer_role !== null ? b.peer_role !== role : other(b.owner_role)) return { error: "forbidden" };
+    if (b.peer === null) sql.exec("UPDATE pair_boxes SET peer = ?, peer_role = ? WHERE id = ?", session, role, id);
+  } else return { error: "forbidden" };
+  const n = sql.exec("SELECT COUNT(*) AS n FROM pair_messages WHERE id = ?", id).one().n + 1;
+  if (n > PAIR_MESSAGES) return { error: "rate_limited" };
+  sql.exec("INSERT INTO pair_messages (id, n, body) VALUES (?, ?, ?)", id, n, msg);
+  return { messages: [{ n, body: msg }] };
 }
-__name(commitOf, "commitOf");
-function clearExport(a) {
-  a.sql.exec("DELETE FROM ex_todo; DELETE FROM ex_files; DELETE FROM ex_carry;");
+__name(postPair, "postPair");
+function readPair(sql, id, after) {
+  if (!live(sql, id)) return { error: "not_found" };
+  return { messages: sql.exec("SELECT n, body FROM pair_messages WHERE id = ? AND n > ? ORDER BY n", id, after).toArray().map((r) => ({ n: r.n, body: r.body })) };
 }
-__name(clearExport, "clearExport");
-async function exportJob(a, user, s) {
-  try {
-    return await exportStep(a, user, s);
-  } catch (e) {
-    if (!(e instanceof ExportFailed) || s.phase === "fail") throw e;
-    console.error("export failed", e.message);
-    return exportStep(a, user, { ...s, phase: "fail" });
-  }
+__name(readPair, "readPair");
+function listPairs(sql) {
+  return { pairings: sql.exec("SELECT id, expires FROM pair_boxes WHERE expires >= ? ORDER BY expires DESC", Date.now()).toArray().map((r) => ({ id: r.id, expires: r.expires })) };
 }
-__name(exportJob, "exportJob");
-async function exportStep(a, user, s) {
-  const env = a.x;
-  const todo = /* @__PURE__ */ __name((prev, tree, prefix, hist, time) => a.sql.exec("INSERT INTO ex_todo (a, b, prefix, hist, time) VALUES (?, ?, ?, ?, ?)", prev, tree, prefix, hist, time), "todo");
-  switch (s.phase) {
-    case "start": {
-      clearExport(a);
-      const rows = (await env.DB.prepare("SELECT id, name FROM libraries WHERE user_id = ? AND deleted_at IS NULL ORDER BY created_at, id").bind(user).all()).results;
-      const used = /* @__PURE__ */ new Set();
-      const libs = rows.map((r) => {
-        const base = component(r.name);
-        let name = base;
-        for (let k = 2; used.has(name.toLowerCase()) || used.has(`${name} (history)`.toLowerCase()); k++) name = `${base} (${k})`;
-        used.add(name.toLowerCase());
-        used.add(`${name} (history)`.toLowerCase());
-        return { id: r.id, name };
-      });
-      return { state: { ...s, phase: "libs", libs, li: 0 } };
-    }
-    case "libs": {
-      const part = s.libs.slice(s.li, s.li + 10);
-      for (const l of part) {
-        const lib = env.LIBRARY.get(env.LIBRARY.idFromName(l.id));
-        const commits = s.history ? await lib.commits(user) : [];
-        const head = s.history ? commits[commits.length - 1]?.commit ?? null : (await lib.head()).commit;
-        if (head) {
-          const c = commitOf(a, head);
-          todo(null, c.tree, l.name, 0, c.time);
-        }
-        let prev = null;
-        for (const x of commits) {
-          const c = commitOf(a, x.commit);
-          if (c.tree !== prev) todo(prev, c.tree, `${l.name} (history)`, 1, c.time);
-          prev = c.tree;
-        }
-      }
-      const li = s.li + part.length;
-      return { state: { ...s, li, phase: li >= s.libs.length ? "plan" : "libs" } };
-    }
-    case "plan": {
-      let budget = 800, empty = false;
-      while (budget > 0) {
-        const r = a.sql.exec("SELECT id, a, b, prefix, hist, time FROM ex_todo ORDER BY id LIMIT 1").toArray()[0];
-        if (!r) {
-          empty = true;
-          break;
-        }
-        a.sql.exec("DELETE FROM ex_todo WHERE id = ?", r.id);
-        let items, old;
-        try {
-          old = new Map((r.a ? a.tree(r.a) : []).map((i) => [i.name, i]));
-          items = a.tree(r.b);
-        } catch (e) {
-          throw new ExportFailed(`tree: ${e.message}`);
-        }
-        for (const it of items) {
-          const o = old.get(it.name);
-          if (o && o.kind === it.kind && o.sha === it.sha && o.chunks === it.chunks) continue;
-          const path = `${r.prefix}/${it.name}`;
-          if (it.kind === "dir") todo(o?.kind === "dir" ? o.sha : null, it.sha, path, r.hist, r.time);
-          else if (r.hist && !a.sql.exec("SELECT 1 FROM objects WHERE sha = ? AND state = 1", it.chunks ?? it.sha).toArray().length) continue;
-          else a.sql.exec(
-            "INSERT INTO ex_files (path, sha, size, chunks, time) VALUES (?, ?, ?, ?, ?)",
-            r.hist ? versionName(path, wallClock(r.time, s.tz ?? null)) : path,
-            it.sha,
-            it.size ?? 0,
-            it.chunks ?? null,
-            r.time
-          );
-        }
-        budget -= 1 + items.length;
-      }
-      if (!empty) return { state: s };
-      const up = await env.OBJECTS.createMultipartUpload(s.key, { httpMetadata: { contentType: "application/zip" } });
-      const first = a.sql.exec("SELECT MIN(n) AS n FROM ex_files").one().n ?? 0;
-      return { state: { ...s, phase: "write", uploadId: up.uploadId, parts: [], pos: 0, n: first, off: -1, crc: 0 } };
-    }
-    case "write":
-    case "cd": {
-      const up = env.OBJECTS.resumeMultipartUpload(s.key, s.uploadId);
-      const out = new Carry(a), st = { ...s, parts: [...s.parts] };
-      const push = /* @__PURE__ */ __name((b) => {
-        out.add(b);
-        st.pos += b.length;
-      }, "push");
-      const flush = /* @__PURE__ */ __name(async (last) => {
-        while (out.length >= PART) {
-          const p = await up.uploadPart(st.parts.length + 1, out.take(PART));
-          st.parts.push({ partNumber: p.partNumber, etag: p.etag });
-        }
-        if (last && (out.length > 0 || st.parts.length === 0)) {
-          const p = await up.uploadPart(st.parts.length + 1, out.take(out.length));
-          st.parts.push({ partNumber: p.partNumber, etag: p.etag });
-        }
-      }, "flush");
-      if (st.phase === "write") {
-        let reads = 0, bytes = 0;
-        while (reads < 20 && bytes < PART) {
-          const f = a.sql.exec("SELECT n, path, sha, size, chunks, time FROM ex_files WHERE n >= ? ORDER BY n LIMIT 1", st.n).toArray()[0];
-          if (!f) {
-            st.phase = "cd";
-            st.cdStart = st.pos;
-            st.cdN = 0;
-            break;
-          }
-          if (st.off < 0) {
-            a.sql.exec("UPDATE ex_files SET off = ? WHERE n = ?", st.pos, f.n);
-            push(localHeader(f.path, wallClock(f.time, st.tz ?? null)));
-            st.off = 0;
-            st.crc = 0;
-          }
-          if (st.off < f.size) {
-            const data = await readRange(a, user, f, st.off, Math.min(f.size - st.off, PART - bytes));
-            reads++;
-            st.crc = zlib.crc32(data, st.crc);
-            push(data);
-            st.off += data.length;
-            bytes += data.length;
-          }
-          if (st.off >= f.size) {
-            push(dataDescriptor(st.crc, f.size));
-            a.sql.exec("UPDATE ex_files SET crc = ? WHERE n = ?", st.crc, f.n);
-            st.n = f.n + 1;
-            st.off = -1;
-          }
-          await flush(false);
-        }
-      }
-      if (st.phase === "cd") {
-        const rows = a.sql.exec("SELECT n, path, time, crc, size, off FROM ex_files WHERE n >= ? ORDER BY n LIMIT 2000", st.cdN).toArray();
-        for (const r of rows) push(centralHeader(r.path, wallClock(r.time, st.tz ?? null), r.crc, r.size, r.off));
-        if (rows.length) st.cdN = rows[rows.length - 1].n + 1;
-        if (rows.length < 2e3) {
-          const count = a.sql.exec("SELECT COUNT(*) AS n FROM ex_files").one().n;
-          push(end(count, st.cdStart, st.pos - st.cdStart));
-          await flush(true);
-          await up.complete(st.parts);
-          clearExport(a);
-          const t = Date.now();
-          await env.DB.batch([
-            env.DB.prepare("UPDATE exports SET status = 'ready', ready_at = ?, expires_at = ?, bytes = ?, files = ? WHERE id = ? AND user_id = ? AND status = 'running'").bind(t, t + DAY2, st.pos, count, st.id, user),
-            env.DB.prepare("INSERT INTO audit (user_id, kind, detail, time) VALUES (?, 'export', ?, ?)").bind(user, st.history ? "history" : "latest", t)
-          ]);
-          return null;
-        }
-        await flush(false);
-      }
-      out.save();
-      return { state: st };
-    }
-    case "fail": {
-      if (s.uploadId) {
-        try {
-          await env.OBJECTS.resumeMultipartUpload(s.key, s.uploadId).abort();
-        } catch {
-        }
-      }
-      clearExport(a);
-      await env.DB.prepare("UPDATE exports SET status = 'failed' WHERE id = ? AND user_id = ? AND status = 'running'").bind(s.id, user).run();
-      return null;
-    }
-  }
-  return null;
+__name(listPairs, "listPairs");
+function closePair(sql, id, session) {
+  const b = sql.exec("SELECT owner, peer FROM pair_boxes WHERE id = ?", id).toArray()[0];
+  if (b && b.owner !== session && b.peer !== session && b.owner !== null) return;
+  sql.exec("DELETE FROM pair_messages WHERE id = ?", id);
+  sql.exec("DELETE FROM pair_boxes WHERE id = ?", id);
 }
-__name(exportStep, "exportStep");
-async function readRange(a, user, f, off, want) {
-  let key = blobKey(user, f.sha), at = off, len = want;
-  if (f.chunks) {
-    const b = a.small(f.chunks, "chunks");
-    if (!b) throw new ExportFailed(`chunk list ${f.chunks} isn't stored`);
-    const c = decodeChunks(b), cs = P.chunk_size, i = Math.floor(off / cs);
-    if (i >= c.chunks.length) throw new ExportFailed(`chunk list ${f.chunks} is short`);
-    at = off - i * cs;
-    len = Math.min(want, (i === c.chunks.length - 1 ? f.size - i * cs : cs) - at);
-    key = blobKey(user, c.chunks[i]);
-  }
-  const o = await a.x.OBJECTS.get(key, { range: { offset: at, length: len } });
-  if (!o) throw new ExportFailed(`${key} isn't stored`);
-  const data = new Uint8Array(await o.arrayBuffer());
-  if (!data.length) throw new ExportFailed(`${key} is shorter than its tree says`);
-  return data;
-}
-__name(readRange, "readRange");
-async function dropLibrary(a, user, id) {
-  const env = a.x;
-  await env.LIBRARY.get(env.LIBRARY.idFromName(id)).purge(user);
-  for (let k = 0; k < 4; k++) {
-    const r = await env.DB.prepare("DELETE FROM file_versions WHERE rowid IN (SELECT rowid FROM file_versions WHERE library_id = ? LIMIT 5000)").bind(id).run();
-    if ((r.meta.changes ?? 0) < 5e3) {
-      await env.DB.prepare("DELETE FROM libraries WHERE id = ? AND user_id = ?").bind(id, user).run();
-      return true;
-    }
-  }
-  return false;
-}
-__name(dropLibrary, "dropLibrary");
-async function drop(a, user, s) {
-  const libs = [...s.libs];
-  const now2 = s.now ?? [];
-  for (let n = 0; libs.length && n < 4; n++) {
-    const due2 = await a.x.DB.prepare("SELECT 1 FROM libraries WHERE id = ? AND user_id = ? AND deleted_at IS NOT NULL AND deleted_at < ?").bind(libs[0], user, now2.includes(libs[0]) ? Date.now() : Date.now() - 30 * DAY2).first();
-    if (due2 && !await dropLibrary(a, user, libs[0])) return { state: { libs, now: now2 } };
-    libs.shift();
-  }
-  if (libs.length) return { state: { libs, now: now2 } };
-  await a.scheduleGc(user, 0, true, now2.length > 0);
-  return null;
-}
-__name(drop, "drop");
-async function purge(a, user, s) {
-  const env = a.x;
-  switch (s.phase) {
-    case "start": {
-      const ex = a.job("export");
-      if (ex?.state.uploadId) {
-        try {
-          await env.OBJECTS.resumeMultipartUpload(ex.state.key, ex.state.uploadId).abort();
-        } catch {
-        }
-      }
-      for (const n of ["export", "gc", "drop"]) a.dropJob(n);
-      clearExport(a);
-      a.sql.exec("DELETE FROM gc_todo; DELETE FROM gc_roots;");
-      return { state: { phase: "libraries" } };
-    }
-    case "libraries": {
-      const libs = (await env.DB.prepare("SELECT id FROM libraries WHERE user_id = ? LIMIT 5").bind(user).all()).results;
-      if (!libs.length) return { state: { phase: "r2", prefix: 0 } };
-      for (const l of libs) await dropLibrary(a, user, l.id);
-      return { state: s };
-    }
-    case "r2": {
-      const prefixes = [`u/${user}/`, `exports/${user}/`];
-      let p = s.prefix;
-      for (let calls = 0; calls < 30 && p < prefixes.length; calls += 2) {
-        const list = await env.OBJECTS.list({ prefix: prefixes[p], limit: 1e3 });
-        if (!list.objects.length) {
-          p++;
-          continue;
-        }
-        await env.OBJECTS.delete(list.objects.map((o) => o.key));
-      }
-      return { state: p < prefixes.length ? { ...s, prefix: p } : { phase: "rows" } };
-    }
-    case "rows": {
-      const t = Date.now();
-      await env.DB.batch([
-        env.DB.prepare("DELETE FROM exports WHERE user_id = ?").bind(user),
-        env.DB.prepare("DELETE FROM sessions WHERE user_id = ?").bind(user),
-        env.DB.prepare("DELETE FROM identities WHERE user_id = ?").bind(user),
-        env.DB.prepare("DELETE FROM apple_tokens WHERE user_id = ?").bind(user),
-        env.DB.prepare("DELETE FROM audit WHERE user_id = ?").bind(user),
-        env.DB.prepare("DELETE FROM users WHERE id = ?").bind(user),
-        // The only trace left: that this account id was deleted, and when.
-        env.DB.prepare("INSERT INTO audit (user_id, kind, detail, time) VALUES (?, 'account_deleted', '', ?)").bind(user, t)
-      ]);
-      return "gone";
-    }
-  }
-  return { state: { phase: "start" } };
-}
-__name(purge, "purge");
-var JOBS = { purge, drop, export: exportJob, gc };
-
-// src/ops.ts
-var DAY3 = 864e5;
-var UNDELETE_DAYS = 30;
-var EXPORTS_PER_DAY = 5;
-function library(r) {
-  return { id: r.id, name: r.name, format: r.format, head: r.head ?? null, created: r.created_at, updated: r.updated_at, bytes: r.bytes ?? 0, files: r.files ?? 0 };
-}
-__name(library, "library");
-var account = /* @__PURE__ */ __name((env, user) => env.ACCOUNT.get(env.ACCOUNT.idFromName(user)), "account");
-async function me(env, user) {
-  const u = await env.DB.prepare("SELECT id, email, name, picture, plan FROM users WHERE id = ? AND deleted_at IS NULL").bind(user).first();
-  if (!u) fail("not_found", "no such account");
-  return {
-    user: { id: u.id, email: u.email, name: u.name, picture: u.picture ?? null, plan: u.plan },
-    usage: await account(env, user).usage(),
-    limits: { max_file_bytes: P.max_file_bytes, max_files_per_library: P.max_files_per_library, upload_bytes_per_hour: P.upload_bytes_per_hour },
-    sign_ins: await signInsOf(env, user)
-  };
-}
-__name(me, "me");
-async function libraries(env, user) {
-  const rows = await env.DB.prepare("SELECT * FROM libraries WHERE user_id = ? AND deleted_at IS NULL ORDER BY created_at").bind(user).all();
-  return rows.results.map(library);
-}
-__name(libraries, "libraries");
-async function deletedLibraries(env, user) {
-  const rows = await env.DB.prepare("SELECT * FROM libraries WHERE user_id = ? AND deleted_at IS NOT NULL AND deleted_at > ? ORDER BY deleted_at DESC").bind(user, now() - UNDELETE_DAYS * DAY3).all();
-  return rows.results.map((r) => ({ ...library(r), deleted: r.deleted_at, purge_at: r.deleted_at + UNDELETE_DAYS * DAY3 }));
-}
-__name(deletedLibraries, "deletedLibraries");
-async function deleteLibrary(env, user, id) {
-  const r = await env.DB.prepare("UPDATE libraries SET deleted_at = ? WHERE id = ? AND user_id = ? AND deleted_at IS NULL").bind(now(), id, user).run();
-  if (!r.meta.changes) fail("not_found", "no such library");
-}
-__name(deleteLibrary, "deleteLibrary");
-async function undeleteLibrary(env, user, id) {
-  const row = await env.DB.prepare("SELECT * FROM libraries WHERE id = ? AND user_id = ? AND deleted_at IS NOT NULL AND deleted_at > ?").bind(id, user, now() - UNDELETE_DAYS * DAY3).first();
-  if (!row) fail("not_found", "no deleted library with that id in the last 30 days");
-  await env.DB.prepare("UPDATE libraries SET deleted_at = NULL WHERE id = ? AND user_id = ?").bind(id, user).run();
-  return library(row);
-}
-__name(undeleteLibrary, "undeleteLibrary");
-var LAST = "WITH last AS (SELECT path, sha, size, MAX(seq) AS seq FROM file_versions WHERE library_id = ?1 GROUP BY path)";
-var OLD = `${LAST}, cur AS (SELECT sha FROM last WHERE sha IS NOT NULL),
-  old AS (SELECT DISTINCT path, sha, size FROM file_versions WHERE library_id = ?1 AND sha IS NOT NULL AND sha NOT IN (SELECT sha FROM cur))`;
-var KIND = `CASE WHEN path LIKE '.quiet/trash/%' THEN 'trash' WHEN path LIKE '.quiet/%' THEN 'other'
-  WHEN path LIKE '.assets/%' OR path LIKE '%/.assets/%' OR ${["png", "jpg", "jpeg", "gif", "webp", "bmp", "pdf"].map((e) => `lower(path) LIKE '%.${e}'`).join(" OR ")} THEN 'attachments' ELSE 'documents' END`;
-var LARGEST = 20;
-async function librarySpace(env, l) {
-  const db = env.DB;
-  const [kinds, largest, hist, histTotal] = await db.batch([
-    db.prepare(`${LAST} SELECT ${KIND} AS kind, COUNT(*) AS files, COALESCE(SUM(size), 0) AS bytes FROM last WHERE sha IS NOT NULL GROUP BY kind`).bind(l.id),
-    db.prepare(`${LAST} SELECT path, size FROM last WHERE sha IS NOT NULL ORDER BY size DESC LIMIT ${LARGEST}`).bind(l.id),
-    db.prepare(`${OLD} SELECT old.path AS path, COUNT(*) AS versions, SUM(old.size) AS bytes, COALESCE((SELECT last.sha IS NULL FROM last WHERE last.path = old.path), 1) AS deleted
-      FROM old GROUP BY old.path ORDER BY bytes DESC LIMIT ${LARGEST}`).bind(l.id),
-    db.prepare(`${OLD} SELECT COALESCE(SUM(size), 0) AS bytes, (SELECT COUNT(DISTINCT path) FROM old) AS files FROM (SELECT sha, MAX(size) AS size FROM old GROUP BY sha)`).bind(l.id)
-  ]);
-  const zero = /* @__PURE__ */ __name(() => ({ bytes: 0, files: 0 }), "zero");
-  const k = { documents: zero(), attachments: zero(), trash: zero(), other: zero() };
-  for (const r of kinds.results) k[r.kind] = { bytes: r.bytes, files: r.files };
-  const current = Object.values(k).reduce((a, b) => ({ bytes: a.bytes + b.bytes, files: a.files + b.files }), zero());
-  const h = histTotal.results[0] ?? { bytes: 0, files: 0 };
-  return {
-    id: l.id,
-    name: l.name,
-    deleted: l.deleted_at ?? null,
-    current,
-    kinds: k,
-    history: { bytes: h.bytes ?? 0, files: h.files ?? 0 },
-    largest: largest.results.map((r) => ({ path: r.path, size: r.size })),
-    largest_history: hist.results.map((r) => ({ path: r.path, bytes: r.bytes, versions: r.versions, deleted: !!r.deleted }))
-  };
-}
-__name(librarySpace, "librarySpace");
-async function space(env, user) {
-  const rows = (await env.DB.prepare("SELECT id, name, deleted_at FROM libraries WHERE user_id = ? AND (deleted_at IS NULL OR deleted_at > ?) ORDER BY created_at").bind(user, now() - UNDELETE_DAYS * DAY3).all()).results;
-  const all = [];
-  for (const l of rows) all.push(await librarySpace(env, l));
-  return { usage: await account(env, user).usage(), libraries: all.filter((l) => l.deleted === null), deleted: all.filter((l) => l.deleted !== null) };
-}
-__name(space, "space");
-async function clearHistory(env, user, id) {
-  const lib = await env.LIBRARY.get(env.LIBRARY.idFromName(id)).clearHistory(user);
-  if (lib.head) {
-    await env.DB.batch([
-      env.DB.prepare("DELETE FROM file_versions AS f WHERE library_id = ?1 AND EXISTS (SELECT 1 FROM file_versions g WHERE g.library_id = ?1 AND g.path = f.path AND g.seq > f.seq)").bind(id),
-      env.DB.prepare("DELETE FROM file_versions WHERE library_id = ? AND sha IS NULL").bind(id),
-      env.DB.prepare("INSERT INTO audit (user_id, kind, detail, time) VALUES (?, 'clear_history', ?, ?)").bind(user, id, now())
-    ]);
-  }
-  await account(env, user).scheduleGc(user, 0, true, true);
-  return space(env, user);
-}
-__name(clearHistory, "clearHistory");
-async function purgeLibrary(env, user, id) {
-  const row = await env.DB.prepare("SELECT 1 FROM libraries WHERE id = ? AND user_id = ? AND deleted_at IS NOT NULL").bind(id, user).first();
-  if (!row) fail("not_found", "no folder removed from the cloud with that id");
-  await account(env, user).dropLibraries(user, [id], true);
-  return space(env, user);
-}
-__name(purgeLibrary, "purgeLibrary");
-async function deleteAccount(env, user, confirm) {
-  const u = await env.DB.prepare("SELECT email FROM users WHERE id = ? AND deleted_at IS NULL").bind(user).first();
-  if (!u) fail("not_found", "no such account");
-  if (typeof confirm !== "string" || confirm.trim().toLowerCase() !== u.email.toLowerCase()) fail("bad_request", "type the account's email to confirm");
-  const t = now();
-  await env.DB.batch([
-    env.DB.prepare("UPDATE users SET deleted_at = ? WHERE id = ?").bind(t, user),
-    env.DB.prepare("UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL").bind(t, user)
-  ]);
-  await revoke(env, user);
-  await account(env, user).startPurge(user);
-}
-__name(deleteAccount, "deleteAccount");
-var sessionId = /* @__PURE__ */ __name((hash) => hash.slice(0, 16), "sessionId");
-async function sessionsOf(env, user, current) {
-  const rows = await env.DB.prepare("SELECT token_hash, kind, device_name, platform, app_version, created_at, last_seen FROM sessions WHERE user_id = ? AND revoked_at IS NULL AND expires_at > ? ORDER BY last_seen DESC LIMIT 200").bind(user, now()).all();
-  return rows.results.map((r) => ({ id: sessionId(r.token_hash), kind: r.kind, device_name: r.device_name, platform: r.platform, app_version: r.app_version, created: r.created_at, last_seen: r.last_seen, current: r.token_hash === current }));
-}
-__name(sessionsOf, "sessionsOf");
-async function revokeSessions(env, user, id, current = null) {
-  if (id !== null && !/^[0-9a-f]{16}$/.test(id)) fail("not_found", "no such session");
-  const which = id === null ? "" : " AND substr(token_hash, 1, 16) = ?";
-  const args = id === null ? [user] : [user, id];
-  const rows = (await env.DB.prepare(`SELECT token_hash FROM sessions WHERE user_id = ? AND revoked_at IS NULL${which}`).bind(...args).all()).results;
-  if (id !== null && !rows.length) fail("not_found", "no such session");
-  const t = now();
-  await env.DB.batch([
-    env.DB.prepare(`UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL${which}`).bind(t, ...args),
-    env.DB.prepare("INSERT INTO audit (user_id, kind, detail, time) VALUES (?, 'sessions_revoked', ?, ?)").bind(user, id === null ? `all ${rows.length}` : "one", t)
-  ]);
-  await closeFeeds(env, user, rows.map((r) => sessionId(r.token_hash)));
-  return { revoked: rows.length, current: current !== null && rows.some((r) => r.token_hash === current) };
-}
-__name(revokeSessions, "revokeSessions");
-async function closeFeeds(env, user, ids) {
-  if (!ids.length) return;
-  const libs = (await env.DB.prepare("SELECT id FROM libraries WHERE user_id = ? AND deleted_at IS NULL").bind(user).all()).results;
-  await Promise.all(libs.map((l) => env.LIBRARY.get(env.LIBRARY.idFromName(l.id)).signedOut(ids).catch(() => {
-  })));
-}
-__name(closeFeeds, "closeFeeds");
-function exportBody(r, url = null) {
-  return { id: r.id, status: r.status, history: !!r.history, created: r.created_at, ready: r.ready_at ?? null, expires: r.expires_at ?? null, bytes: r.bytes, files: r.files, url };
-}
-__name(exportBody, "exportBody");
-async function startExport(env, user, history, tz = null) {
-  const t = now();
-  const running = await env.DB.prepare("SELECT * FROM exports WHERE user_id = ? AND status = 'running'").bind(user).first();
-  if (running) return exportBody(running);
-  const n = await env.DB.prepare("SELECT COUNT(*) AS n FROM exports WHERE user_id = ? AND created_at > ?").bind(user, t - DAY3).first();
-  if ((n?.n ?? 0) >= EXPORTS_PER_DAY) fail("rate_limited", `at most ${EXPORTS_PER_DAY} exports a day`, { retry_after: 3600 });
-  const id = newId("x_");
-  const row = { id, user_id: user, status: "running", history: history ? 1 : 0, r2_key: `exports/${user}/${id}.zip`, bytes: 0, files: 0, created_at: t };
-  await env.DB.prepare("INSERT INTO exports (id, user_id, status, history, r2_key, created_at) VALUES (?, ?, 'running', ?, ?, ?)").bind(id, user, row.history, row.r2_key, t).run();
-  if (!await account(env, user).startExport(user, id, history, tz)) {
-    await env.DB.prepare("UPDATE exports SET status = 'failed' WHERE id = ?").bind(id).run();
-    fail("rate_limited", "an export is already being made", { retry_after: 60 });
-  }
-  return exportBody(row);
-}
-__name(startExport, "startExport");
-async function exportsOf(env, user) {
-  const rows = await env.DB.prepare("SELECT * FROM exports WHERE user_id = ? ORDER BY created_at DESC LIMIT 10").bind(user).all();
-  return rows.results.map((r) => exportBody(r));
-}
-__name(exportsOf, "exportsOf");
-async function exportStatus(env, user, id) {
-  const r = await env.DB.prepare("SELECT * FROM exports WHERE id = ? AND user_id = ?").bind(id, user).first();
-  if (!r) fail("not_found", "no such export");
-  if (r.status !== "ready" || r.expires_at < now()) return exportBody(r);
-  const token = newId("") + newId("");
-  await env.DB.prepare("UPDATE exports SET token_hash = ? WHERE id = ? AND user_id = ?").bind(await sha256hex(token), id, user).run();
-  return exportBody(r, `${env.PUBLIC_API.replace(/\/$/, "")}/v1/exports/${id}/${token}`);
-}
-__name(exportStatus, "exportStatus");
-async function downloadExport(env, ctx, id, token, day2 = null, zone = null) {
-  const r = await env.DB.prepare("SELECT * FROM exports WHERE id = ?").bind(id).first();
-  const gone = /* @__PURE__ */ __name(() => fail("not_found", "this download link was used already or has expired; make a new export"), "gone");
-  if (!r || r.status !== "ready" || !r.token_hash || r.expires_at < now() || r.token_hash !== await sha256hex(token)) return gone();
-  const used = await env.DB.prepare("UPDATE exports SET token_hash = NULL WHERE id = ? AND token_hash = ? AND status = 'ready'").bind(id, r.token_hash).run();
-  if (used.meta.changes !== 1) return gone();
-  const o = await env.OBJECTS.get(r.r2_key);
-  if (!o) return gone();
-  const { readable, writable } = new FixedLengthStream(o.size);
-  ctx.waitUntil(o.body.pipeTo(writable).catch(() => {
-  }));
-  return new Response(readable, { headers: {
-    "Content-Type": "application/zip",
-    "Content-Disposition": `attachment; filename="Quiet export ${exportDay(r.created_at, day2, zone)}.zip"`,
-    "Cache-Control": "no-store",
-    "X-Content-Type-Options": "nosniff"
-  } });
-}
-__name(downloadExport, "downloadExport");
-function exportDay(t, day2, zone) {
-  if (day2 && /^\d{4}-\d\d-\d\d$/.test(day2)) return day2;
-  if (zone) try {
-    return new Intl.DateTimeFormat("en-CA", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(t));
-  } catch {
-  }
-  return new Date(t).toISOString().slice(0, 10);
-}
-__name(exportDay, "exportDay");
-function status(env) {
-  return { ok: true, protocol: P.protocol, min_protocol: 1, min_app: env.MIN_APP ?? null, message: null };
-}
-__name(status, "status");
-async function due(env) {
-  const t = now();
-  const libs = (await env.DB.prepare("SELECT l.id, l.user_id FROM libraries l JOIN users u ON u.id = l.user_id WHERE l.deleted_at IS NOT NULL AND l.deleted_at < ? AND u.deleted_at IS NULL LIMIT 200").bind(t - UNDELETE_DAYS * DAY3).all()).results;
-  const byUser = /* @__PURE__ */ new Map();
-  for (const l of libs) byUser.set(l.user_id, [...byUser.get(l.user_id) ?? [], l.id]);
-  for (const [user, ids] of [...byUser].slice(0, 10)) await account(env, user).dropLibraries(user, ids);
-  const gone = (await env.DB.prepare("SELECT id FROM users WHERE deleted_at IS NOT NULL AND deleted_at < ? LIMIT 5").bind(t - 6e5).all()).results;
-  for (const u of gone) await account(env, u.id).startPurge(u.id);
-  const old = (await env.DB.prepare("SELECT id, r2_key FROM exports WHERE status IN ('ready', 'downloaded') AND expires_at IS NOT NULL AND expires_at < ? LIMIT 500").bind(t).all()).results;
-  if (old.length) await env.OBJECTS.delete(old.map((e) => e.r2_key));
-  const stmts = [];
-  for (let i = 0; i < old.length; i += 90) {
-    const ids = old.slice(i, i + 90).map((e) => e.id);
-    stmts.push(env.DB.prepare(`UPDATE exports SET status = CASE status WHEN 'ready' THEN 'expired' ELSE status END, expires_at = NULL, token_hash = NULL WHERE id IN (${ids.map(() => "?").join(",")})`).bind(...ids));
-  }
-  stmts.push(env.DB.prepare("UPDATE exports SET status = 'failed' WHERE status = 'running' AND created_at < ?").bind(t - 2 * DAY3));
-  stmts.push(env.DB.prepare("DELETE FROM exports WHERE status != 'running' AND created_at < ? AND expires_at IS NULL").bind(t - 30 * DAY3));
-  await env.DB.batch(stmts);
-  const late = (await env.DB.prepare("SELECT id FROM users WHERE deleted_at IS NULL AND created_at < ? AND (gc_at IS NULL OR gc_at < ?) ORDER BY gc_at LIMIT 15").bind(t - 2 * DAY3, t - 2 * DAY3).all()).results;
-  for (const u of late) await account(env, u.id).scheduleGc(u.id);
-}
-__name(due, "due");
-async function wrap(f) {
-  try {
-    return { ok: true, value: await f() };
-  } catch (e) {
-    if (e instanceof ApiError) return { ok: false, code: e.code, message: e.message, ...e.extra.retry_after ? { retry_after: e.extra.retry_after } : {} };
-    console.error(e);
-    return { ok: false, code: "internal", message: "something went wrong on our side" };
-  }
-}
-__name(wrap, "wrap");
-function internalApi(env) {
-  return {
-    /** `ip`: the browser's address (the web Worker's request's CF-Connecting-IP), counted against `auth_per_ip_per_minute`. */
-    signIn: /* @__PURE__ */ __name((idToken, nonce, deviceName, ip = null) => wrap(async () => {
-      await limitSignIn(env, ip);
-      return signInWith(env, { id_token: idToken, device_id: "", device_name: deviceName, platform: "web" }, "web", nonce ?? void 0, ip);
-    }), "signIn"),
-    /** Apple's form post, read by the web Worker: the token, its code and the nonce it sent (in the clear). */
-    signInApple: /* @__PURE__ */ __name((identityToken, code, nonce, name, deviceName, ip = null) => wrap(async () => {
-      await limitSignIn(env, ip);
-      const b = { identity_token: identityToken, authorization_code: code ?? void 0, nonce, name, device_id: "", device_name: deviceName, platform: "web" };
-      return signInAppleWith(env, b, "web", ip);
-    }), "signInApple"),
-    /** The web's sign-in page asking for a code (`ip`: the browser's). */
-    emailStart: /* @__PURE__ */ __name((address, ip = null) => wrap(async () => {
-      await limitSignIn(env, ip);
-      return start(env, normalize(address), ip);
-    }), "emailStart"),
-    /** The code typed there, for a 'web' session. */
-    signInEmail: /* @__PURE__ */ __name((address, code, deviceName, ip = null) => wrap(async () => {
-      await limitSignIn(env, ip);
-      return signInEmailWith(env, { email: address, code, device_id: "", device_name: deviceName, platform: "web" }, "web", ip);
-    }), "signInEmail"),
-    /** Another way to sign in, added on the web's account page (`nonce`: the one sent Google). */
-    link: /* @__PURE__ */ __name((user, b, nonce) => wrap(() => link(env, user, b, nonce ?? void 0)), "link"),
-    unlink: /* @__PURE__ */ __name((user, provider) => wrap(() => unlink(env, user, provider)), "unlink"),
-    me: /* @__PURE__ */ __name((user) => wrap(() => me(env, user)), "me"),
-    libraries: /* @__PURE__ */ __name((user) => wrap(async () => ({ libraries: await libraries(env, user), deleted: await deletedLibraries(env, user) })), "libraries"),
-    deleteLibrary: /* @__PURE__ */ __name((user, id) => wrap(() => deleteLibrary(env, user, id)), "deleteLibrary"),
-    undeleteLibrary: /* @__PURE__ */ __name((user, id) => wrap(() => undeleteLibrary(env, user, id)), "undeleteLibrary"),
-    /** `current`: the web session's token hash, to mark it in the list. */
-    sessions: /* @__PURE__ */ __name((user, current) => wrap(() => sessionsOf(env, user, current)), "sessions"),
-    /** `id` null: every session of the account, the web one asking too. */
-    revokeSessions: /* @__PURE__ */ __name((user, id, current) => wrap(() => revokeSessions(env, user, id, current)), "revokeSessions"),
-    deleteAccount: /* @__PURE__ */ __name((user, confirm) => wrap(() => deleteAccount(env, user, confirm)), "deleteAccount"),
-    startExport: /* @__PURE__ */ __name((user, history, tz = null) => wrap(() => startExport(env, user, history, tz)), "startExport"),
-    exports: /* @__PURE__ */ __name((user) => wrap(() => exportsOf(env, user)), "exports"),
-    exportStatus: /* @__PURE__ */ __name((user, id) => wrap(() => exportStatus(env, user, id)), "exportStatus"),
-    status: /* @__PURE__ */ __name(() => wrap(async () => status(env)), "status")
-  };
-}
-__name(internalApi, "internalApi");
+__name(closePair, "closePair");
 
 // src/blobs.ts
 import { DurableObject as DurableObject2 } from "cloudflare:workers";
@@ -3846,13 +3096,13 @@ function doBucket(ns, hint) {
         if (b === null) return null;
         parts.push(new Uint8Array(b));
       }
-      const all = new Uint8Array(parts.reduce((n, p2) => n + p2.length, 0));
+      const all2 = new Uint8Array(parts.reduce((n, p2) => n + p2.length, 0));
       let p = 0;
       for (const x of parts) {
-        all.set(x, p);
+        all2.set(x, p);
         p += x.length;
       }
-      return stored2(key, size, all.buffer);
+      return stored2(key, size, all2.buffer);
     },
     async head(key) {
       const size = await at().size(key);
@@ -3941,6 +3191,10 @@ CREATE TABLE allowlist (
   {
     "name": "0006_selfhost.sql",
     "sql": "-- A server on someone's own Cloudflare account (docs/design/cloud-self-host.md): its key and\n-- one-time pairing codes. Empty tables on Quiet's own service, which never reads them.\nCREATE TABLE IF NOT EXISTS selfhost (\n  k TEXT PRIMARY KEY,              -- key_hash (SHA-256 of the server key), key_set_at\n  v TEXT NOT NULL\n);\n\n-- Codes a connected device makes for another (POST /v1/pair): good once, for ten minutes.\nCREATE TABLE IF NOT EXISTS pair_codes (\n  hash TEXT PRIMARY KEY,           -- SHA-256 of the code\n  created_at INTEGER NOT NULL,\n  expires_at INTEGER NOT NULL,\n  used_at INTEGER,\n  by_session TEXT NOT NULL DEFAULT ''\n);\n"
+  },
+  {
+    "name": "0007_e2ee.sql",
+    "sql": "-- End-to-end encrypted libraries (docs/design/cloud-e2ee.md \xA77). The service keeps these for the\n-- devices and reads none of them: records and boxes are signed or sealed by the devices.\n\n-- The account's device list: signed, hash-chained records (\xA75.3), appended at the end only.\nCREATE TABLE IF NOT EXISTS key_log (\n  user_id TEXT NOT NULL,\n  seq INTEGER NOT NULL,\n  body TEXT NOT NULL,              -- the record as the device wrote it (JSON, base64 inside)\n  created_at INTEGER NOT NULL,\n  PRIMARY KEY (user_id, seq)\n);\n\n-- The account root key, sealed to each recipient (a device, the recovery key, the password) per epoch.\nCREATE TABLE IF NOT EXISTS key_boxes (\n  user_id TEXT NOT NULL,\n  epoch INTEGER NOT NULL,\n  recipient TEXT NOT NULL,         -- the recipient's X-Wing key fingerprint\n  box TEXT NOT NULL,\n  created_at INTEGER NOT NULL,\n  PRIMARY KEY (user_id, epoch, recipient)\n);\n\n-- Each encrypted library's key per epoch, wrapped under the account root key.\nCREATE TABLE IF NOT EXISTS library_keys (\n  library_id TEXT NOT NULL,\n  epoch INTEGER NOT NULL,\n  box TEXT NOT NULL,\n  created_at INTEGER NOT NULL,\n  PRIMARY KEY (library_id, epoch)\n);\n\n-- An encrypted library's name and counts, sealed (its `name` is empty); when its plaintext was let go of.\nALTER TABLE libraries ADD COLUMN meta TEXT;\nALTER TABLE libraries ADD COLUMN plaintext_purged_at INTEGER;\n"
   }
 ];
 
@@ -4184,14 +3438,693 @@ function pairPage(req) {
 }
 __name(pairPage, "pairPage");
 
+// src/jobs.ts
+import * as zlib from "node:zlib";
+
+// src/zip.ts
+var enc2 = new TextEncoder();
+var MAX32 = 4294967295;
+var Out = class {
+  static {
+    __name(this, "Out");
+  }
+  b;
+  v;
+  at = 0;
+  constructor(n) {
+    this.b = new Uint8Array(n);
+    this.v = new DataView(this.b.buffer);
+  }
+  u16(x) {
+    this.v.setUint16(this.at, x, true);
+    this.at += 2;
+    return this;
+  }
+  u32(x) {
+    this.v.setUint32(this.at, x >>> 0, true);
+    this.at += 4;
+    return this;
+  }
+  u64(x) {
+    this.v.setBigUint64(this.at, BigInt(x), true);
+    this.at += 8;
+    return this;
+  }
+  bytes(x) {
+    this.b.set(x, this.at);
+    this.at += x.length;
+    return this;
+  }
+  done() {
+    return this.b.subarray(0, this.at);
+  }
+};
+function zoneOf(offset, cf) {
+  if (typeof offset === "number" && Number.isInteger(offset) && Math.abs(offset) <= 14 * 60) return { offset };
+  if (typeof cf === "string" && cf) try {
+    new Intl.DateTimeFormat("en-US", { timeZone: cf });
+    return { zone: cf };
+  } catch {
+  }
+  return null;
+}
+__name(zoneOf, "zoneOf");
+function wallClock(t, z) {
+  if (!z) return t;
+  if ("offset" in z) return t + z.offset * 6e4;
+  try {
+    const p = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: z.zone, hourCycle: "h23", year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric", second: "numeric" }).formatToParts(new Date(t)).map((x) => [x.type, x.value]));
+    return Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute, +p.second, (t % 1e3 + 1e3) % 1e3);
+  } catch {
+    return t;
+  }
+}
+__name(wallClock, "wallClock");
+function dos(ms) {
+  const d = new Date(Math.max(ms, Date.UTC(1980, 0, 1)));
+  const time = d.getUTCHours() << 11 | d.getUTCMinutes() << 5 | d.getUTCSeconds() >> 1;
+  const date = d.getUTCFullYear() - 1980 << 9 | d.getUTCMonth() + 1 << 5 | d.getUTCDate();
+  return [time, date];
+}
+__name(dos, "dos");
+var FLAGS = 2056;
+function localHeader(name, time) {
+  const n = enc2.encode(name), [t, d] = dos(time);
+  return new Out(30 + n.length).u32(67324752).u16(20).u16(FLAGS).u16(0).u16(t).u16(d).u32(0).u32(0).u32(0).u16(n.length).u16(0).bytes(n).done();
+}
+__name(localHeader, "localHeader");
+function dataDescriptor(crc, size) {
+  return new Out(16).u32(134695760).u32(crc).u32(size).u32(size).done();
+}
+__name(dataDescriptor, "dataDescriptor");
+function centralHeader(name, time, crc, size, offset) {
+  const n = enc2.encode(name), [t, d] = dos(time), z64 = offset >= MAX32;
+  const o = new Out(46 + n.length + (z64 ? 12 : 0)).u32(33639248).u16(z64 ? 45 : 20).u16(z64 ? 45 : 20).u16(FLAGS).u16(0).u16(t).u16(d).u32(crc).u32(size).u32(size).u16(n.length).u16(z64 ? 12 : 0).u16(0).u16(0).u16(0).u32(0).u32(z64 ? MAX32 : offset).bytes(n);
+  if (z64) o.u16(1).u16(8).u64(offset);
+  return o.done();
+}
+__name(centralHeader, "centralHeader");
+function end(count, start2, size) {
+  const z64 = count >= 65535 || start2 >= MAX32 || size >= MAX32 || start2 + size >= MAX32;
+  const o = new Out(22 + (z64 ? 56 + 20 : 0));
+  if (z64) {
+    const at = start2 + size;
+    o.u32(101075792).u64(44).u16(45).u16(45).u32(0).u32(0).u64(count).u64(count).u64(size).u64(start2);
+    o.u32(117853008).u32(0).u64(at).u32(1);
+  }
+  o.u32(101010256).u16(0).u16(0).u16(Math.min(count, 65535)).u16(Math.min(count, 65535)).u32(Math.min(size, MAX32)).u32(Math.min(start2, MAX32)).u16(0);
+  return o.done();
+}
+__name(end, "end");
+function component(name) {
+  const s = name.replace(/[\/\\\0]/g, "_").replace(/^\.+$/, "_").trim();
+  return s || "Untitled";
+}
+__name(component, "component");
+function versionName(path, time) {
+  const d = new Date(time).toISOString();
+  const label = `${d.slice(0, 10)} ${d.slice(11, 13)}${d.slice(14, 16)}${d.slice(17, 19)}`;
+  const slash = path.lastIndexOf("/");
+  const dir = path.slice(0, slash + 1), file = path.slice(slash + 1);
+  const dot = file.lastIndexOf(".");
+  return dot > 0 ? `${dir}${file.slice(0, dot)} (${label})${file.slice(dot)}` : `${dir}${file} (${label})`;
+}
+__name(versionName, "versionName");
+
+// src/jobs.ts
+var DAY2 = 864e5;
+var GRACE = 7 * DAY2;
+var RELEASE_GRACE = 10 * 6e4;
+var PART = 5 * 1024 * 1024;
+var blobKey = /* @__PURE__ */ __name((user, sha) => `u/${user}/o/${sha}`, "blobKey");
+function jobTables(sql) {
+  sql.exec(`
+    CREATE TABLE IF NOT EXISTS gc_todo (sha TEXT PRIMARY KEY);
+    CREATE TABLE IF NOT EXISTS gc_roots (sha TEXT PRIMARY KEY);
+    CREATE TABLE IF NOT EXISTS gc_hist (sha TEXT NOT NULL, lib TEXT NOT NULL, path TEXT NOT NULL, old INTEGER NOT NULL, PRIMARY KEY (sha, lib, path, old));
+    CREATE TABLE IF NOT EXISTS gc_seen (sha TEXT NOT NULL, lib TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY (sha, lib, path));
+    CREATE TABLE IF NOT EXISTS gc_live (lib TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY (lib, path));
+    CREATE TABLE IF NOT EXISTS gc_expired (lib TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY (lib, path));
+    CREATE TABLE IF NOT EXISTS gc_libs (lib TEXT PRIMARY KEY, seq INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS gc_forget (lib TEXT NOT NULL, path TEXT NOT NULL, sha TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (lib, path, sha));
+    CREATE TABLE IF NOT EXISTS ex_todo (id INTEGER PRIMARY KEY, a TEXT, b TEXT NOT NULL, prefix TEXT NOT NULL, hist INTEGER NOT NULL, time INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS ex_files (n INTEGER PRIMARY KEY, path TEXT NOT NULL, sha TEXT NOT NULL, size INTEGER NOT NULL, chunks TEXT,
+      time INTEGER NOT NULL, crc INTEGER NOT NULL DEFAULT 0, off INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS ex_carry (i INTEGER PRIMARY KEY, bytes BLOB NOT NULL);`);
+}
+__name(jobTables, "jobTables");
+var inList = /* @__PURE__ */ __name((n) => Array(n).fill("?").join(","), "inList");
+async function gc(a, user, s) {
+  const env = a.x, t = Date.now();
+  switch (s.phase) {
+    case "start": {
+      const release = !!a.get("release") || (a.get("release_due") ?? Infinity) <= t;
+      if (!release && !a.get("dirty") && t - (a.get("gc_full") ?? 0) < GRACE) return finishGc(a, user, null);
+      a.sql.exec(CLEAR_GC);
+      const libs = (await env.DB.prepare("SELECT id FROM libraries WHERE user_id = ? ORDER BY id").bind(user).all()).results.map((r) => r.id);
+      a.set("dirty", 0);
+      a.set("release", 0);
+      a.set("release_due", null);
+      return { state: { phase: "thin", epoch: (a.get("gc_epoch") ?? 0) + 1, started: t, libs, i: 0, release } };
+    }
+    case "thin": {
+      const part = s.libs.slice(s.i, s.i + 6);
+      for (const id of part) {
+        const r = await env.LIBRARY.get(env.LIBRARY.idFromName(id)).thin(id, user, s.started, s.started - KEEP_DELETED);
+        if (r.head) a.sql.exec("INSERT OR IGNORE INTO gc_todo (sha) VALUES (?)", r.head);
+        const recent = new Set(r.recent);
+        for (const c of r.retained) a.sql.exec("INSERT OR IGNORE INTO gc_hist (sha, lib, path, old) VALUES (?, ?, '', ?)", c, id, recent.has(c) ? 0 : 1);
+        a.sql.exec("INSERT OR REPLACE INTO gc_libs (lib, seq) VALUES (?, ?)", id, r.seq);
+      }
+      const i = s.i + part.length;
+      return { state: i >= s.libs.length ? { ...s, i, phase: "mark", cur: 1 } : { ...s, i } };
+    }
+    case "mark": {
+      let budget = 1200, empty = false;
+      while (budget > 0 && !empty) {
+        const rows = a.sql.exec("SELECT sha FROM gc_todo LIMIT 100").toArray();
+        if (!rows.length) empty = true;
+        for (const r of rows) {
+          a.sql.exec("DELETE FROM gc_todo WHERE sha = ?", r.sha);
+          budget -= mark(a, r.sha, s.epoch, s.cur);
+        }
+      }
+      if (!empty) return { state: s };
+      if (s.cur === 1) {
+        a.sql.exec("INSERT OR IGNORE INTO gc_hist (sha, lib, path, old) SELECT sha, '', '', 0 FROM gc_roots; DELETE FROM gc_roots;");
+        return { state: { ...s, cur: 0 } };
+      }
+      let hist = 1200;
+      while (hist > 0) {
+        const rows = a.sql.exec("SELECT sha, lib, path, old FROM gc_hist ORDER BY old LIMIT 100").toArray();
+        if (!rows.length) break;
+        for (const r of rows) {
+          a.sql.exec("DELETE FROM gc_hist WHERE sha = ? AND lib = ? AND path = ? AND old = ?", r.sha, r.lib, r.path, r.old);
+          hist -= markOld(a, r.sha, r.lib, r.path, s.epoch, r.old === 1);
+        }
+      }
+      if (hist <= 0) return { state: s };
+      a.set("history", a.sql.exec("SELECT COALESCE(SUM(size), 0) AS n FROM objects WHERE created < ? AND NOT (epoch IS ? AND cur IS 1)", s.started, s.epoch).one().n);
+      return { state: { ...s, phase: "sweep" } };
+    }
+    case "sweep": {
+      const cutoff = s.started - GRACE;
+      const released = s.release ? s.started - RELEASE_GRACE : cutoff;
+      for (let k = 0; k < 5; k++) {
+        const n = await a.exclusive(async () => {
+          const rows = a.sql.exec("SELECT sha, kind, size, created, bytes IS NULL AS r2 FROM objects WHERE (epoch IS NULL OR epoch != ?) AND (created < ? OR (epoch IS NOT NULL AND created < ?)) LIMIT 1000", s.epoch, cutoff, released).toArray();
+          const keys2 = rows.filter((r) => r.kind === "blob" && r.r2).map((r) => blobKey(user, r.sha));
+          if (keys2.length) {
+            try {
+              await env.OBJECTS.delete(keys2);
+            } catch (e) {
+              console.error(e);
+              return -1;
+            }
+          }
+          for (let i = 0; i < rows.length; i += 90) {
+            const part = rows.slice(i, i + 90).map((r) => r.sha);
+            a.sql.exec(`DELETE FROM objects WHERE sha IN (${inList(part.length)})`, ...part);
+          }
+          const freed = rows.reduce((n2, r) => n2 + (r.created < s.started ? r.size : 0), 0);
+          if (freed) a.set("history", Math.max(0, (a.get("history") ?? 0) - freed));
+          return rows.length;
+        });
+        if (n < 0) throw new Error("couldn't delete from R2");
+        if (n < 1e3) {
+          if (s.release && a.sql.exec("SELECT COUNT(*) AS n FROM objects WHERE epoch IS NOT NULL AND epoch != ? AND created >= ?", s.epoch, released).one().n)
+            a.set("release_due", s.started + RELEASE_GRACE + 6e4);
+          await forgetExpired(a, user);
+          return finishGc(a, user, s);
+        }
+      }
+      return { state: s };
+    }
+  }
+  return finishGc(a, user, null);
+}
+__name(gc, "gc");
+var CLEAR_GC = "DELETE FROM gc_todo; DELETE FROM gc_roots; DELETE FROM gc_hist; DELETE FROM gc_seen; DELETE FROM gc_live; DELETE FROM gc_expired; DELETE FROM gc_libs;";
+var KEEP_DELETED = 30 * DAY2;
+function markOld(a, sha, lib, path, epoch2, old) {
+  const r = a.sql.exec("SELECT kind, bytes, epoch, cur FROM objects WHERE sha = ? AND state = 1", sha).toArray()[0];
+  if (!r) return 1;
+  if (r.kind === "tree") {
+    if (old && r.epoch === epoch2 && r.cur === 1) return 1;
+    if (a.sql.exec("SELECT 1 FROM gc_seen WHERE sha = ? AND lib = ? AND path = ?", sha, lib, path).toArray().length) return 1;
+    a.sql.exec("INSERT INTO gc_seen (sha, lib, path) VALUES (?, ?, ?)", sha, lib, path);
+  } else if (r.epoch === epoch2) return 1;
+  const leaf = /* @__PURE__ */ __name((s) => a.sql.exec("UPDATE objects SET epoch = ?, cur = 0 WHERE sha = ? AND (epoch IS NULL OR epoch != ?)", epoch2, s, epoch2), "leaf");
+  const push = /* @__PURE__ */ __name((s, p) => a.sql.exec("INSERT OR IGNORE INTO gc_hist (sha, lib, path, old) VALUES (?, ?, ?, ?)", s, lib, p, old ? 1 : 0), "push");
+  leaf(sha);
+  const b = r.bytes ? new Uint8Array(r.bytes) : null;
+  try {
+    if (b && isSealed(b)) {
+      const refs = parseEnvelope(b).refs;
+      for (const x of refs) push(x, "");
+      return 1 + refs.length;
+    }
+    if (r.kind === "commit" && b) {
+      push(decodeCommit(b).tree, "");
+      return 2;
+    }
+    if (r.kind === "tree" && b) {
+      const items = decodeTree(b);
+      for (const it of items) {
+        const p = path ? `${path}/${it.name}` : it.name;
+        if (it.kind !== "dir" && lib) {
+          if (!old) a.sql.exec("INSERT OR IGNORE INTO gc_live (lib, path) VALUES (?, ?)", lib, p);
+          else if (!a.sql.exec("SELECT 1 FROM gc_live WHERE lib = ? AND path = ?", lib, p).toArray().length) {
+            a.sql.exec("INSERT OR IGNORE INTO gc_expired (lib, path) VALUES (?, ?)", lib, p);
+            continue;
+          }
+        }
+        if (it.kind !== "dir" && lib && a.sql.exec("SELECT 1 FROM gc_forget WHERE lib = ? AND path = ? AND sha = ?", lib, p, it.sha).toArray().length) continue;
+        const [s, k] = stored(it);
+        if (k === "blob") leaf(s);
+        else push(s, p);
+        if (it.chunks) leaf(it.sha);
+      }
+      return 1 + items.length;
+    }
+    if (r.kind === "chunks" && b) {
+      const c = decodeChunks(b);
+      for (const x of c.chunks) leaf(x);
+      return 1 + c.chunks.length;
+    }
+  } catch (e) {
+    if (!(e instanceof BadObject)) throw e;
+  }
+  return 1;
+}
+__name(markOld, "markOld");
+async function forgetExpired(a, user) {
+  const rows = a.sql.exec("SELECT e.lib, e.path, l.seq FROM gc_expired e JOIN gc_libs l ON l.lib = e.lib ORDER BY e.lib").toArray();
+  const by = /* @__PURE__ */ new Map();
+  for (const r of rows) {
+    const l = r.lib;
+    if (!by.has(l)) by.set(l, []);
+    by.get(l).push({ path: r.path, seq: r.seq });
+  }
+  for (const [lib, paths] of by) for (let i = 0; i < paths.length; i += 2e3) await a.x.LIBRARY.get(a.x.LIBRARY.idFromName(lib)).expire(lib, user, paths.slice(i, i + 2e3));
+}
+__name(forgetExpired, "forgetExpired");
+function mark(a, sha, epoch2, cur) {
+  const r = a.sql.exec("SELECT kind, bytes, epoch FROM objects WHERE sha = ? AND state = 1", sha).toArray()[0];
+  if (!r || r.epoch === epoch2) return 1;
+  a.sql.exec("UPDATE objects SET epoch = ?, cur = ? WHERE sha = ?", epoch2, cur, sha);
+  const leaf = /* @__PURE__ */ __name((s) => a.sql.exec("UPDATE objects SET epoch = ?, cur = ? WHERE sha = ? AND (epoch IS NULL OR epoch != ?)", epoch2, cur, s, epoch2), "leaf");
+  const push = /* @__PURE__ */ __name((s) => a.sql.exec("INSERT OR IGNORE INTO gc_todo (sha) VALUES (?)", s), "push");
+  const b = r.bytes ? new Uint8Array(r.bytes) : null;
+  try {
+    if (b && isSealed(b)) {
+      const refs = parseEnvelope(b).refs;
+      for (const x of refs) push(x);
+      return 1 + refs.length;
+    }
+    if (r.kind === "commit" && b) {
+      push(decodeCommit(b).tree);
+      return 2;
+    }
+    if (r.kind === "tree" && b) {
+      const items = decodeTree(b);
+      for (const it of items) {
+        const [s, k] = stored(it);
+        if (k === "blob") leaf(s);
+        else push(s);
+        if (it.chunks) leaf(it.sha);
+      }
+      return 1 + items.length;
+    }
+    if (r.kind === "chunks" && b) {
+      const c = decodeChunks(b);
+      for (const x of c.chunks) leaf(x);
+      return 1 + c.chunks.length;
+    }
+  } catch (e) {
+    if (!(e instanceof BadObject)) throw e;
+  }
+  return 1;
+}
+__name(mark, "mark");
+async function finishGc(a, user, s) {
+  const t = Date.now();
+  if (s) {
+    a.set("gc_epoch", s.epoch);
+    a.set("gc_full", t);
+    a.sql.exec(CLEAR_GC);
+    a.sql.exec("DELETE FROM gc_forget WHERE at < ?", s.started - DAY2);
+  }
+  await a.x.DB.prepare("UPDATE users SET gc_at = ? WHERE id = ?").bind(t, user).run();
+  const later = a.get("release_due");
+  return { state: { phase: "start" }, due: a.get("release") ? t : later !== null && later > t ? later : t + DAY2 };
+}
+__name(finishGc, "finishGc");
+var ExportFailed = class extends Error {
+  static {
+    __name(this, "ExportFailed");
+  }
+};
+var sealedCommit = /* @__PURE__ */ __name((a, sha) => {
+  const b = a.small(sha, "commit");
+  return !!b && isSealed(b);
+}, "sealedCommit");
+var Carry = class {
+  constructor(a) {
+    this.a = a;
+    for (const r of a.sql.exec("SELECT bytes FROM ex_carry ORDER BY i")) this.add(new Uint8Array(r.bytes));
+  }
+  a;
+  static {
+    __name(this, "Carry");
+  }
+  parts = [];
+  length = 0;
+  add(b) {
+    if (b.length) {
+      this.parts.push(b);
+      this.length += b.length;
+    }
+  }
+  take(n) {
+    const out = new Uint8Array(n);
+    let at = 0;
+    while (at < n) {
+      const p = this.parts[0], k = Math.min(p.length, n - at);
+      out.set(p.subarray(0, k), at);
+      at += k;
+      if (k === p.length) this.parts.shift();
+      else this.parts[0] = p.subarray(k);
+    }
+    this.length -= n;
+    return out;
+  }
+  save() {
+    const all2 = this.take(this.length);
+    this.add(all2);
+    this.a.sql.exec("DELETE FROM ex_carry");
+    for (let i = 0; i * 1048576 < all2.length; i++) this.a.sql.exec("INSERT INTO ex_carry (i, bytes) VALUES (?, ?)", i, all2.slice(i * 1048576, (i + 1) * 1048576).buffer);
+  }
+};
+function commitOf(a, sha) {
+  const b = a.small(sha, "commit");
+  if (!b) throw new ExportFailed(`commit ${sha} isn't stored`);
+  return decodeCommit(b);
+}
+__name(commitOf, "commitOf");
+function clearExport(a) {
+  a.sql.exec("DELETE FROM ex_todo; DELETE FROM ex_files; DELETE FROM ex_carry;");
+}
+__name(clearExport, "clearExport");
+async function exportJob(a, user, s) {
+  try {
+    return await exportStep(a, user, s);
+  } catch (e) {
+    if (!(e instanceof ExportFailed) || s.phase === "fail") throw e;
+    console.error("export failed", e.message);
+    return exportStep(a, user, { ...s, phase: "fail" });
+  }
+}
+__name(exportJob, "exportJob");
+async function exportStep(a, user, s) {
+  const env = a.x;
+  const todo = /* @__PURE__ */ __name((prev, tree, prefix, hist, time) => a.sql.exec("INSERT INTO ex_todo (a, b, prefix, hist, time) VALUES (?, ?, ?, ?, ?)", prev, tree, prefix, hist, time), "todo");
+  switch (s.phase) {
+    case "start": {
+      clearExport(a);
+      const rows = (await env.DB.prepare("SELECT id, name FROM libraries WHERE user_id = ? AND deleted_at IS NULL ORDER BY created_at, id").bind(user).all()).results;
+      const used = /* @__PURE__ */ new Set();
+      const libs = rows.map((r) => {
+        const base = component(r.name);
+        let name = base;
+        for (let k = 2; used.has(name.toLowerCase()) || used.has(`${name} (history)`.toLowerCase()); k++) name = `${base} (${k})`;
+        used.add(name.toLowerCase());
+        used.add(`${name} (history)`.toLowerCase());
+        return { id: r.id, name };
+      });
+      return { state: { ...s, phase: "libs", libs, li: 0 } };
+    }
+    case "libs": {
+      const part = s.libs.slice(s.li, s.li + 10);
+      for (const l of part) {
+        const lib = env.LIBRARY.get(env.LIBRARY.idFromName(l.id));
+        const commits = s.history ? await lib.commits(user) : [];
+        const head = s.history ? commits[commits.length - 1]?.commit ?? null : (await lib.head()).commit;
+        if (head && sealedCommit(a, head)) continue;
+        if (head) {
+          const c = commitOf(a, head);
+          todo(null, c.tree, l.name, 0, c.time);
+        }
+        let prev = null;
+        for (const x of commits) {
+          if (sealedCommit(a, x.commit)) continue;
+          const c = commitOf(a, x.commit);
+          if (c.tree !== prev) todo(prev, c.tree, `${l.name} (history)`, 1, c.time);
+          prev = c.tree;
+        }
+      }
+      const li = s.li + part.length;
+      return { state: { ...s, li, phase: li >= s.libs.length ? "plan" : "libs" } };
+    }
+    case "plan": {
+      let budget = 800, empty = false;
+      while (budget > 0) {
+        const r = a.sql.exec("SELECT id, a, b, prefix, hist, time FROM ex_todo ORDER BY id LIMIT 1").toArray()[0];
+        if (!r) {
+          empty = true;
+          break;
+        }
+        a.sql.exec("DELETE FROM ex_todo WHERE id = ?", r.id);
+        let items, old;
+        try {
+          old = new Map((r.a ? a.tree(r.a) : []).map((i) => [i.name, i]));
+          items = a.tree(r.b);
+        } catch (e) {
+          throw new ExportFailed(`tree: ${e.message}`);
+        }
+        for (const it of items) {
+          const o = old.get(it.name);
+          if (o && o.kind === it.kind && o.sha === it.sha && o.chunks === it.chunks) continue;
+          const path = `${r.prefix}/${it.name}`;
+          if (it.kind === "dir") todo(o?.kind === "dir" ? o.sha : null, it.sha, path, r.hist, r.time);
+          else if (r.hist && !a.sql.exec("SELECT 1 FROM objects WHERE sha = ? AND state = 1", it.chunks ?? it.sha).toArray().length) continue;
+          else a.sql.exec(
+            "INSERT INTO ex_files (path, sha, size, chunks, time) VALUES (?, ?, ?, ?, ?)",
+            r.hist ? versionName(path, wallClock(r.time, s.tz ?? null)) : path,
+            it.sha,
+            it.size ?? 0,
+            it.chunks ?? null,
+            r.time
+          );
+        }
+        budget -= 1 + items.length;
+      }
+      if (!empty) return { state: s };
+      const up = await env.OBJECTS.createMultipartUpload(s.key, { httpMetadata: { contentType: "application/zip" } });
+      const first = a.sql.exec("SELECT MIN(n) AS n FROM ex_files").one().n ?? 0;
+      return { state: { ...s, phase: "write", uploadId: up.uploadId, parts: [], pos: 0, n: first, off: -1, crc: 0 } };
+    }
+    case "write":
+    case "cd": {
+      const up = env.OBJECTS.resumeMultipartUpload(s.key, s.uploadId);
+      const out = new Carry(a), st = { ...s, parts: [...s.parts] };
+      const push = /* @__PURE__ */ __name((b) => {
+        out.add(b);
+        st.pos += b.length;
+      }, "push");
+      const flush = /* @__PURE__ */ __name(async (last) => {
+        while (out.length >= PART) {
+          const p = await up.uploadPart(st.parts.length + 1, out.take(PART));
+          st.parts.push({ partNumber: p.partNumber, etag: p.etag });
+        }
+        if (last && (out.length > 0 || st.parts.length === 0)) {
+          const p = await up.uploadPart(st.parts.length + 1, out.take(out.length));
+          st.parts.push({ partNumber: p.partNumber, etag: p.etag });
+        }
+      }, "flush");
+      if (st.phase === "write") {
+        let reads = 0, bytes = 0;
+        while (reads < 20 && bytes < PART) {
+          const f = a.sql.exec("SELECT n, path, sha, size, chunks, time FROM ex_files WHERE n >= ? ORDER BY n LIMIT 1", st.n).toArray()[0];
+          if (!f) {
+            st.phase = "cd";
+            st.cdStart = st.pos;
+            st.cdN = 0;
+            break;
+          }
+          if (st.off < 0) {
+            a.sql.exec("UPDATE ex_files SET off = ? WHERE n = ?", st.pos, f.n);
+            push(localHeader(f.path, wallClock(f.time, st.tz ?? null)));
+            st.off = 0;
+            st.crc = 0;
+          }
+          if (st.off < f.size) {
+            const data = await readRange(a, user, f, st.off, Math.min(f.size - st.off, PART - bytes));
+            reads++;
+            st.crc = zlib.crc32(data, st.crc);
+            push(data);
+            st.off += data.length;
+            bytes += data.length;
+          }
+          if (st.off >= f.size) {
+            push(dataDescriptor(st.crc, f.size));
+            a.sql.exec("UPDATE ex_files SET crc = ? WHERE n = ?", st.crc, f.n);
+            st.n = f.n + 1;
+            st.off = -1;
+          }
+          await flush(false);
+        }
+      }
+      if (st.phase === "cd") {
+        const rows = a.sql.exec("SELECT n, path, time, crc, size, off FROM ex_files WHERE n >= ? ORDER BY n LIMIT 2000", st.cdN).toArray();
+        for (const r of rows) push(centralHeader(r.path, wallClock(r.time, st.tz ?? null), r.crc, r.size, r.off));
+        if (rows.length) st.cdN = rows[rows.length - 1].n + 1;
+        if (rows.length < 2e3) {
+          const count = a.sql.exec("SELECT COUNT(*) AS n FROM ex_files").one().n;
+          push(end(count, st.cdStart, st.pos - st.cdStart));
+          await flush(true);
+          await up.complete(st.parts);
+          clearExport(a);
+          const t = Date.now();
+          await env.DB.batch([
+            env.DB.prepare("UPDATE exports SET status = 'ready', ready_at = ?, expires_at = ?, bytes = ?, files = ? WHERE id = ? AND user_id = ? AND status = 'running'").bind(t, t + DAY2, st.pos, count, st.id, user),
+            env.DB.prepare("INSERT INTO audit (user_id, kind, detail, time) VALUES (?, 'export', ?, ?)").bind(user, st.history ? "history" : "latest", t)
+          ]);
+          return null;
+        }
+        await flush(false);
+      }
+      out.save();
+      return { state: st };
+    }
+    case "fail": {
+      if (s.uploadId) {
+        try {
+          await env.OBJECTS.resumeMultipartUpload(s.key, s.uploadId).abort();
+        } catch {
+        }
+      }
+      clearExport(a);
+      await env.DB.prepare("UPDATE exports SET status = 'failed' WHERE id = ? AND user_id = ? AND status = 'running'").bind(s.id, user).run();
+      return null;
+    }
+  }
+  return null;
+}
+__name(exportStep, "exportStep");
+async function readRange(a, user, f, off, want) {
+  let key = blobKey(user, f.sha), at = off, len = want;
+  const held = f.chunks ? null : a.small(f.sha, "blob");
+  if (held) {
+    const data2 = held.subarray(off, off + want);
+    if (!data2.length) throw new ExportFailed(`${f.sha} is shorter than its tree says`);
+    return data2;
+  }
+  if (f.chunks) {
+    const b = a.small(f.chunks, "chunks");
+    if (!b) throw new ExportFailed(`chunk list ${f.chunks} isn't stored`);
+    const c = decodeChunks(b), cs = P.chunk_size, i = Math.floor(off / cs);
+    if (i >= c.chunks.length) throw new ExportFailed(`chunk list ${f.chunks} is short`);
+    at = off - i * cs;
+    len = Math.min(want, (i === c.chunks.length - 1 ? f.size - i * cs : cs) - at);
+    key = blobKey(user, c.chunks[i]);
+  }
+  const o = await a.x.OBJECTS.get(key, { range: { offset: at, length: len } });
+  if (!o) throw new ExportFailed(`${key} isn't stored`);
+  const data = new Uint8Array(await o.arrayBuffer());
+  if (!data.length) throw new ExportFailed(`${key} is shorter than its tree says`);
+  return data;
+}
+__name(readRange, "readRange");
+async function dropLibrary(a, user, id) {
+  const env = a.x;
+  await env.LIBRARY.get(env.LIBRARY.idFromName(id)).purge(user);
+  for (let k = 0; k < 4; k++) {
+    const r = await env.DB.prepare("DELETE FROM file_versions WHERE rowid IN (SELECT rowid FROM file_versions WHERE library_id = ? LIMIT 5000)").bind(id).run();
+    if ((r.meta.changes ?? 0) < 5e3) {
+      await env.DB.prepare("DELETE FROM libraries WHERE id = ? AND user_id = ?").bind(id, user).run();
+      return true;
+    }
+  }
+  return false;
+}
+__name(dropLibrary, "dropLibrary");
+async function drop(a, user, s) {
+  const libs = [...s.libs];
+  const now2 = s.now ?? [];
+  for (let n = 0; libs.length && n < 4; n++) {
+    const due2 = await a.x.DB.prepare("SELECT 1 FROM libraries WHERE id = ? AND user_id = ? AND deleted_at IS NOT NULL AND deleted_at < ?").bind(libs[0], user, now2.includes(libs[0]) ? Date.now() : Date.now() - 30 * DAY2).first();
+    if (due2 && !await dropLibrary(a, user, libs[0])) return { state: { libs, now: now2 } };
+    libs.shift();
+  }
+  if (libs.length) return { state: { libs, now: now2 } };
+  await a.scheduleGc(user, 0, true, now2.length > 0);
+  return null;
+}
+__name(drop, "drop");
+async function purge(a, user, s) {
+  const env = a.x;
+  switch (s.phase) {
+    case "start": {
+      const ex = a.job("export");
+      if (ex?.state.uploadId) {
+        try {
+          await env.OBJECTS.resumeMultipartUpload(ex.state.key, ex.state.uploadId).abort();
+        } catch {
+        }
+      }
+      for (const n of ["export", "gc", "drop"]) a.dropJob(n);
+      clearExport(a);
+      a.sql.exec("DELETE FROM gc_todo; DELETE FROM gc_roots;");
+      return { state: { phase: "libraries" } };
+    }
+    case "libraries": {
+      const libs = (await env.DB.prepare("SELECT id FROM libraries WHERE user_id = ? LIMIT 5").bind(user).all()).results;
+      if (!libs.length) return { state: { phase: "r2", prefix: 0 } };
+      for (const l of libs) await dropLibrary(a, user, l.id);
+      return { state: s };
+    }
+    case "r2": {
+      const prefixes = [`u/${user}/`, `exports/${user}/`];
+      let p = s.prefix;
+      for (let calls = 0; calls < 30 && p < prefixes.length; calls += 2) {
+        const list = await env.OBJECTS.list({ prefix: prefixes[p], limit: 1e3 });
+        if (!list.objects.length) {
+          p++;
+          continue;
+        }
+        await env.OBJECTS.delete(list.objects.map((o) => o.key));
+      }
+      return { state: p < prefixes.length ? { ...s, prefix: p } : { phase: "rows" } };
+    }
+    case "rows": {
+      const t = Date.now();
+      await env.DB.batch([
+        env.DB.prepare("DELETE FROM exports WHERE user_id = ?").bind(user),
+        env.DB.prepare("DELETE FROM sessions WHERE user_id = ?").bind(user),
+        env.DB.prepare("DELETE FROM identities WHERE user_id = ?").bind(user),
+        env.DB.prepare("DELETE FROM apple_tokens WHERE user_id = ?").bind(user),
+        env.DB.prepare("DELETE FROM audit WHERE user_id = ?").bind(user),
+        env.DB.prepare("DELETE FROM users WHERE id = ?").bind(user),
+        // The only trace left: that this account id was deleted, and when.
+        env.DB.prepare("INSERT INTO audit (user_id, kind, detail, time) VALUES (?, 'account_deleted', '', ?)").bind(user, t)
+      ]);
+      return "gone";
+    }
+  }
+  return { state: { phase: "start" } };
+}
+__name(purge, "purge");
+var JOBS = { purge, drop, export: exportJob, gc };
+
 // src/account.ts
-import { DurableObject as DurableObject3 } from "cloudflare:workers";
 var MAX_CHANGE_TREES = 400;
 var MAX_CHANGES = 2e3;
 var MAX_CHANGE_TREE_BYTES = 1024 * 1024;
-var DAY4 = 864e5;
-var GRACE2 = 7 * DAY4;
+var DAY3 = 864e5;
+var GRACE2 = 7 * DAY3;
 var BIG_REMOVAL = 8 * 1024 * 1024;
+var INLINE_BLOB = 64 * 1024;
 var Account = class extends DurableObject3 {
   static {
     __name(this, "Account");
@@ -4209,7 +4142,7 @@ var Account = class extends DurableObject3 {
       CREATE TABLE IF NOT EXISTS objects (
         sha TEXT PRIMARY KEY, kind TEXT NOT NULL, size INTEGER NOT NULL,
         state INTEGER NOT NULL,          -- 0 being uploaded, 1 stored
-        bytes BLOB,                      -- trees, commits and chunk lists
+        bytes BLOB,                      -- trees, commits, chunk lists, and blobs up to INLINE_BLOB (the rest are in R2)
         created INTEGER NOT NULL);       -- written, or last confirmed present to a client
       CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v);
       CREATE TABLE IF NOT EXISTS jobs (name TEXT PRIMARY KEY, due INTEGER NOT NULL, state TEXT NOT NULL);`);
@@ -4217,6 +4150,7 @@ var Account = class extends DurableObject3 {
     if (!cols.has("epoch")) this.sql.exec("ALTER TABLE objects ADD COLUMN epoch INTEGER; ALTER TABLE objects ADD COLUMN cur INTEGER;");
     this.sql.exec("CREATE INDEX IF NOT EXISTS objects_created ON objects(created)");
     jobTables(this.sql);
+    pairTables(this.sql);
   }
   /** The bindings, for the jobs. */
   get x() {
@@ -4243,8 +4177,8 @@ var Account = class extends DurableObject3 {
   }
   /** `history`: bytes only older versions reach, as of the last garbage collection; the rest is `current`. */
   usage() {
-    const used = this.used(), history = Math.min(used, this.get("history") ?? 0);
-    return { current: used - history, history, quota: this.quota() };
+    const used = this.used(), history2 = Math.min(used, this.get("history") ?? 0);
+    return { current: used - history2, history: history2, quota: this.quota() };
   }
   /**
    * Objects a client was just told are stored, or reused: their grace starts
@@ -4255,7 +4189,7 @@ var Account = class extends DurableObject3 {
     const t = Date.now();
     for (let i = 0; i < shas.length; i += 90) {
       const part = shas.slice(i, i + 90);
-      this.sql.exec(`UPDATE objects SET created = ? WHERE created < ? AND sha IN (${part.map(() => "?").join(",")})`, t, t - DAY4, ...part);
+      this.sql.exec(`UPDATE objects SET created = ? WHERE created < ? AND sha IN (${part.map(() => "?").join(",")})`, t, t - DAY3, ...part);
     }
   }
   /** Which of `shas` aren't stored. */
@@ -4311,11 +4245,12 @@ var Account = class extends DurableObject3 {
     if (adding && this.used() + adding > this.quota()) return { ok: false, put: [] };
     const t = Date.now();
     for (const o of fresh) {
-      if (o.kind === "blob") this.sql.exec("INSERT INTO objects (sha, kind, size, state, created) VALUES (?, 'blob', ?, 0, ?)", o.sha, o.size, t);
+      if (o.kind === "blob" && !o.bytes) this.sql.exec("INSERT INTO objects (sha, kind, size, state, created) VALUES (?, 'blob', ?, 0, ?)", o.sha, o.size, t);
       else this.sql.exec("INSERT INTO objects (sha, kind, size, state, bytes, created) VALUES (?, ?, ?, 1, ?, ?)", o.sha, o.kind, o.size, o.bytes, t);
     }
+    for (const o of objs) if (o.kind === "blob" && o.bytes && have.get(o.sha) === 0) this.sql.exec("UPDATE objects SET state = 1, bytes = ? WHERE sha = ?", o.bytes, o.sha);
     this.touch([...have.keys()]);
-    return { ok: true, put: objs.filter((o) => o.kind === "blob" && have.get(o.sha) !== 1).map((o) => o.sha) };
+    return { ok: true, put: objs.filter((o) => o.kind === "blob" && !o.bytes && have.get(o.sha) !== 1).map((o) => o.sha) };
   }
   storedMany(shas) {
     for (const s of shas) this.stored(s);
@@ -4340,8 +4275,49 @@ var Account = class extends DurableObject3 {
     return out;
   }
   small(sha, kind) {
-    const r = this.sql.exec("SELECT bytes FROM objects WHERE sha = ? AND kind = ? AND state = 1", sha, kind).toArray()[0];
+    const r = this.sql.exec("SELECT bytes FROM objects WHERE sha = ? AND kind = ? AND state = 1 AND bytes IS NOT NULL", sha, kind).toArray()[0];
     return r ? new Uint8Array(r.bytes) : null;
+  }
+  /**
+   * The ids a stored object of an encrypted library names (its envelope's refs): `[]` for a leaf
+   * (a blob, here or in R2), null when it isn't stored (cloud-e2ee.md §7).
+   */
+  refsOf(sha) {
+    const r = this.sql.exec("SELECT bytes FROM objects WHERE sha = ? AND state = 1", sha).toArray()[0];
+    if (!r) return null;
+    if (!r.bytes) return [];
+    const b = new Uint8Array(r.bytes);
+    return isSealed(b) ? parseEnvelope(b).refs : [];
+  }
+  /** Whether commit `sha` is stored encrypted (cloud-e2ee.md). */
+  sealedCommit(sha) {
+    const b = this.small(sha, "commit");
+    return !!b && isSealed(b);
+  }
+  /** Stored objects' sizes by id. */
+  sizes(shas) {
+    const out = {};
+    for (let i = 0; i < shas.length; i += 90) {
+      const part = shas.slice(i, i + 90);
+      for (const r of this.sql.exec(`SELECT sha, size FROM objects WHERE state = 1 AND sha IN (${part.map(() => "?").join(",")})`, ...part)) out[r.sha] = r.size;
+    }
+    return out;
+  }
+  // The pairing mailbox (keys.ts): in the account, gone with it, never in D1.
+  openPair(id, session) {
+    return openPair(this.sql, id, session);
+  }
+  postPair(id, msg, session) {
+    return postPair(this.sql, id, msg, session);
+  }
+  readPair(id, after) {
+    return readPair(this.sql, id, after);
+  }
+  closePair(id, session) {
+    closePair(this.sql, id, session);
+  }
+  listPairs() {
+    return listPairs(this.sql);
   }
   /** A stored tree's items; throws when it isn't here. */
   tree(sha) {
@@ -4361,6 +4337,7 @@ var Account = class extends DurableObject3 {
     try {
       const cb = this.small(sha, "commit");
       if (!cb) return { ok: false, code: "missing_objects", message: "the commit isn't stored", missing: [sha] };
+      if (isSealed(cb)) return this.verifySealed(sha, expect, user);
       const c = decodeCommit(cb);
       if (c.parent !== expect) return { ok: false, code: "bad_object", message: "the commit's parent isn't the expected head" };
       if (c.format > P.format) return { ok: false, code: "upgrade_required", message: "the folder's format is newer than the service's" };
@@ -4376,26 +4353,66 @@ var Account = class extends DurableObject3 {
       }
       const missing = this.missing([...new Set(need.map(([s]) => s))]);
       if (missing.length) return { ok: false, code: "missing_objects", message: `${missing.length} objects aren't stored`, missing: missing.slice(0, 100) };
-      const all = [.../* @__PURE__ */ new Set([sha, ...need.map(([s]) => s)])];
-      for (let i = 0; i < all.length; i += 90) {
-        const part = all.slice(i, i + 90);
+      const all2 = [.../* @__PURE__ */ new Set([sha, ...need.map(([s]) => s)])];
+      for (let i = 0; i < all2.length; i += 90) {
+        const part = all2.slice(i, i + 90);
         this.sql.exec(`UPDATE objects SET epoch = 0 WHERE epoch IS NULL AND sha IN (${part.map(() => "?").join(",")})`, ...part);
       }
       const d = await diff(oldTree, c.tree, fetchTree);
       if (c.parent && user && this.get("history") === null) await this.scheduleGc(user, 10 * 6e4);
       const changes2 = d.map(([path, , after]) => ({ path, sha: after?.sha ?? null, size: after?.size ?? 0 }));
-      let bytes = 0, files = 0;
+      let bytes = 0, files2 = 0;
       for (const [, before, after] of d) {
         bytes += (after?.size ?? 0) - (before?.size ?? 0);
-        files += (after ? 1 : 0) - (before ? 1 : 0);
+        files2 += (after ? 1 : 0) - (before ? 1 : 0);
       }
-      this.set("dirty", 1);
+      if (this.get("dirty") !== 1) this.set("dirty", 1);
       if (user && bytes < -BIG_REMOVAL) await this.scheduleGc(user, 10 * 6e4);
-      return { ok: true, time: c.time, device_name: c.device_name, message: c.message, parent: c.parent, changes: changes2, bytes, files };
+      return { ok: true, time: c.time, device_name: c.device_name, message: c.message, parent: c.parent, changes: changes2, bytes, files: files2 };
     } catch (e) {
       if (e instanceof BadObject) return { ok: false, code: "bad_object", message: e.message };
       throw e;
     }
+  }
+  /**
+   * `verify` for an encrypted library's commit, which can't be read: complete when everything it
+   * reaches that `expect` doesn't is stored. No paths (the index of versions comes from the device),
+   * the size by the new objects', the time the service's.
+   */
+  async verifySealed(sha, expect, user) {
+    const { added, missing } = await introducedRefs(sha, expect, async (s) => this.refsOf(s));
+    if (missing.length) return { ok: false, code: "missing_objects", message: `${missing.length} objects aren't stored`, missing: missing.slice(0, 100) };
+    for (let i = 0; i < added.length; i += 90) {
+      const part = added.slice(i, i + 90);
+      this.sql.exec(`UPDATE objects SET epoch = 0 WHERE epoch IS NULL AND sha IN (${part.map(() => "?").join(",")})`, ...part);
+    }
+    let bytes = 0;
+    for (let i = 0; i < added.length; i += 90) {
+      const part = added.slice(i, i + 90);
+      for (const r of this.sql.exec(`SELECT size FROM objects WHERE sha IN (${part.map(() => "?").join(",")})`, ...part)) bytes += r.size;
+    }
+    if (expect && user && this.get("history") === null) await this.scheduleGc(user, 10 * 6e4);
+    if (this.get("dirty") !== 1) this.set("dirty", 1);
+    return { ok: true, time: Date.now(), device_name: "", message: "", parent: expect, changes: [], bytes, files: 0, sealed: true };
+  }
+  /**
+   * `/changes` of an encrypted library: no files to name, only `to`'s commit and the trees and
+   * chunk lists it reaches that `from` doesn't (up to MAX_CHANGE_TREE_BYTES), then the device
+   * compares the trees itself; small new blobs come with them as contents.
+   */
+  async changesSealed(from, to) {
+    const { added } = await introducedRefs(to, from, async (s) => this.refsOf(s));
+    const nodes = this.getSmall(added).filter((o) => o.kind !== "blob");
+    nodes.sort((a, b) => a.sha === to ? -1 : b.sha === to ? 1 : a.bytes.byteLength - b.bytes.byteLength);
+    const objects = [];
+    let size = 0;
+    for (const o of nodes) {
+      if (o.sha !== to && size + o.bytes.byteLength > MAX_CHANGE_TREE_BYTES) continue;
+      size += o.bytes.byteLength;
+      objects.push(o);
+    }
+    const kinds = this.kinds(added);
+    return { objects, blobs: added.filter((s) => kinds[s] === "blob") };
   }
   /**
    * The files that differ between commits `from` and `to` (null: an empty
@@ -4406,7 +4423,7 @@ var Account = class extends DurableObject3 {
    * the device then compares the trees itself, as it always could.
    */
   async changes(from, to) {
-    const none = { changes: null, objects: [] };
+    const none2 = { changes: null, objects: [] };
     const commitOf2 = /* @__PURE__ */ __name((c) => c === null ? null : this.small(c, "commit") ?? void 0, "commitOf");
     const read = /* @__PURE__ */ new Map();
     const bytes = /* @__PURE__ */ new Map();
@@ -4423,10 +4440,10 @@ var Account = class extends DurableObject3 {
     }, "fetch");
     try {
       const ca = commitOf2(from), cb = commitOf2(to);
-      if (ca === void 0 || cb === void 0) return none;
+      if (ca === void 0 || cb === void 0) return none2;
       const a = ca ? decodeCommit(ca).tree : null, b = cb ? decodeCommit(cb).tree : null;
       const d = await diff(a, b, fetch2);
-      if (d.length > MAX_CHANGES) return none;
+      if (d.length > MAX_CHANGES) return none2;
       const changes2 = d.map(([path, x, y]) => ({ path, before: x?.sha ?? null, sha: y?.sha ?? null, size: y?.size ?? 0, ...y?.chunks ? { chunks: y.chunks } : {} }));
       const objects = [];
       if (cb && to) {
@@ -4441,7 +4458,7 @@ var Account = class extends DurableObject3 {
       }
       return { changes: changes2, objects };
     } catch (e) {
-      if (e instanceof TooBig || e instanceof Missing || e instanceof BadObject) return none;
+      if (e instanceof TooBig || e instanceof Missing || e instanceof BadObject) return none2;
       throw e;
     }
   }
@@ -4453,6 +4470,7 @@ var Account = class extends DurableObject3 {
   async restoreCommit(target, parent, device, deviceName) {
     const tb = this.small(target, "commit");
     if (!tb) return { ok: false, code: "not_found", message: "that version isn't stored" };
+    if (isSealed(tb)) return { ok: false, code: "bad_object", message: "an encrypted library is restored by a device" };
     try {
       const t = decodeCommit(tb);
       if (parent) {
@@ -4471,20 +4489,30 @@ var Account = class extends DurableObject3 {
   }
   /**
    * A token bucket per account: holds `capacity`, refills `capacity` every
-   * `periodMs`. False when `name` is spent for now.
+   * `periodMs`. False when `name` is spent for now. Kept in memory and written to `meta` at most
+   * once a minute: every request takes from one, and a row per request was the most a commit
+   * wrote (history-and-sync.md §1.3). An object put away after a quiet spell picks up the
+   * written state, so a restart gives back at most a minute's worth.
    */
   take(name, cost, capacity, periodMs) {
     const t = Date.now();
-    const b = this.get(`bucket:${name}`)?.split(":").map(Number) ?? [capacity, t];
-    let [tokens, at] = b;
-    tokens = Math.min(capacity, tokens + (t - at) / periodMs * capacity);
-    if (tokens < cost) {
-      this.set(`bucket:${name}`, `${tokens}:${t}`);
-      return false;
+    let b = this.buckets.get(name);
+    if (!b) {
+      const [tokens, at] = this.get(`bucket:${name}`)?.split(":").map(Number) ?? [capacity, t];
+      b = { tokens, at, saved: t };
+      this.buckets.set(name, b);
     }
-    this.set(`bucket:${name}`, `${tokens - cost}:${t}`);
-    return true;
+    b.tokens = Math.min(capacity, b.tokens + (t - b.at) / periodMs * capacity);
+    b.at = t;
+    const ok = b.tokens >= cost;
+    if (ok) b.tokens -= cost;
+    if (t - b.saved >= 6e4) {
+      this.set(`bucket:${name}`, `${b.tokens}:${t}`);
+      b.saved = t;
+    }
+    return ok;
   }
+  buckets = /* @__PURE__ */ new Map();
   // ---- Jobs: one alarm, several kinds of work, one step per alarm. ----
   /** The account's user id (a Durable Object doesn't know its own name), and its daily collection booked. */
   remember(user) {
@@ -4493,7 +4521,7 @@ var Account = class extends DurableObject3 {
     if (!this.gcKnown) {
       this.gcKnown = true;
       if (!this.job("gc")) {
-        this.putJob("gc", Date.now() + DAY4, { phase: "start" });
+        this.putJob("gc", Date.now() + DAY3, { phase: "start" });
         void this.schedule();
       }
     }
@@ -4515,7 +4543,10 @@ var Account = class extends DurableObject3 {
     if (this.gone) return;
     const r = this.sql.exec("SELECT MIN(due) AS due FROM jobs").one().due;
     if (r === null) await this.ctx.storage.deleteAlarm();
-    else await this.ctx.storage.setAlarm(Math.max(r, Date.now()));
+    else {
+      const at = Math.max(r, Date.now());
+      if (await this.ctx.storage.getAlarm() !== at || r < Date.now()) await this.ctx.storage.setAlarm(at);
+    }
   }
   /**
    * Garbage collection soon (after a library was removed for good) or at the next daily run.
@@ -4534,6 +4565,12 @@ var Account = class extends DurableObject3 {
     else if (j.state.phase === "start" && j.due > due2) this.putJob("gc", due2, j.state);
     await this.schedule();
   }
+  /** Versions of files in library `lib` whose history was cleared by file: collections pass over them in older commits. */
+  forget(lib, entries) {
+    if (this.gone) return;
+    const t = Date.now();
+    for (const e of entries) this.sql.exec("INSERT OR REPLACE INTO gc_forget (lib, path, sha, at) VALUES (?, ?, ?, ?)", lib, e.path, e.sha, t);
+  }
   /** Deleting the account (§5.5): everything else stops; idempotent. */
   async startPurge(user) {
     if (this.gone) return;
@@ -4542,11 +4579,11 @@ var Account = class extends DurableObject3 {
     await this.schedule();
   }
   /** An export (§5.5) into `exports/<user>/<id>.zip`, its times read in `tz`; false while one is running or the account is being deleted. */
-  async startExport(user, id, history, tz = null) {
+  async startExport(user, id, history2, tz = null) {
     if (this.gone) return false;
     this.remember(user);
     if (this.job("purge") || this.job("export")) return false;
-    this.putJob("export", Date.now(), { phase: "start", id, history, tz, key: `exports/${user}/${id}.zip` });
+    this.putJob("export", Date.now(), { phase: "start", id, history: history2, tz, key: `exports/${user}/${id}.zip` });
     await this.schedule();
     return true;
   }
@@ -4625,8 +4662,501 @@ var TooBig = class extends Error {
   }
 };
 
+// src/pull.ts
+async function pull(env, user, account2, head, from, to, budget, extra = {}) {
+  const target = to === void 0 ? head.commit : to;
+  const sealed = target !== null && from !== target ? await account2.sealedCommit(target) : false;
+  if (sealed) return pullSealed(env, user, account2, head, from, target, budget, extra);
+  const got = from === target ? { changes: [], objects: [] } : await account2.changes(from, target);
+  const list = got.changes;
+  const out = got.objects.map((o) => [o.sha, o.kind, new Uint8Array(o.bytes)]);
+  if (list) {
+    const want = /* @__PURE__ */ new Map();
+    for (const c of list) if (c.sha && !c.chunks && c.size <= budget) want.set(c.sha, c.size);
+    let size = 0, reads = 0;
+    const held = new Map((await account2.getSmall([...want.keys()].filter((s) => want.get(s) <= INLINE_BLOB))).map((o) => [o.sha, new Uint8Array(o.bytes)]));
+    for (const [sha, n] of [...want].sort((a, b) => a[1] - b[1])) {
+      if (size + n > budget) break;
+      const h = held.get(sha);
+      if (h) {
+        size += h.length;
+        out.push([sha, "blob", h]);
+        continue;
+      }
+      if (++reads > 32) break;
+      const o = await env.OBJECTS.get(blobKey(user, sha));
+      if (!o) continue;
+      const b = new Uint8Array(await o.arrayBuffer());
+      size += b.length;
+      out.push([sha, "blob", b]);
+    }
+  }
+  const answer = { head, to: target, changes: list };
+  return encodeFramed({ ...answer, ...extra }, out);
+}
+__name(pull, "pull");
+async function pullSealed(env, user, account2, head, from, to, budget, extra) {
+  const got = await account2.changesSealed(from, to);
+  const out = got.objects.map((o) => [o.sha, o.kind, new Uint8Array(o.bytes)]);
+  const held = new Map((await account2.getSmall(got.blobs)).map((o) => [o.sha, new Uint8Array(o.bytes)]));
+  let size = 0, reads = 0;
+  const sized = await account2.sizes(got.blobs);
+  for (const sha of [...got.blobs].sort((a, b) => (sized[a] ?? 0) - (sized[b] ?? 0))) {
+    const n = sized[sha] ?? 0;
+    if (size + n > budget) break;
+    const h = held.get(sha);
+    if (h) {
+      size += h.length;
+      out.push([sha, "blob", h]);
+      continue;
+    }
+    if (++reads > 32) break;
+    const o = await env.OBJECTS.get(blobKey(user, sha));
+    if (!o) continue;
+    const b = new Uint8Array(await o.arrayBuffer());
+    size += b.length;
+    out.push([sha, "blob", b]);
+  }
+  const answer = { head, to, changes: null };
+  return encodeFramed({ ...answer, ...extra }, out);
+}
+__name(pullSealed, "pullSealed");
+
+// src/ops.ts
+var DAY4 = 864e5;
+var UNDELETE_DAYS = 30;
+var EXPORTS_PER_DAY = 5;
+function library(r) {
+  const out = { id: r.id, name: r.name, format: r.format, head: r.head ?? null, created: r.created_at, updated: r.updated_at, bytes: r.bytes ?? 0, files: r.files ?? 0 };
+  if (r.enc && r.enc !== "none") Object.assign(out, { enc: r.enc, meta: r.meta ?? null, plaintext_purged: r.plaintext_purged_at ?? null });
+  return out;
+}
+__name(library, "library");
+var account = /* @__PURE__ */ __name((env, user) => env.ACCOUNT.get(env.ACCOUNT.idFromName(user)), "account");
+async function me(env, user) {
+  const u = await env.DB.prepare("SELECT id, email, name, picture, plan FROM users WHERE id = ? AND deleted_at IS NULL").bind(user).first();
+  if (!u) fail("not_found", "no such account");
+  return {
+    user: { id: u.id, email: u.email, name: u.name, picture: u.picture ?? null, plan: u.plan },
+    usage: await account(env, user).usage(),
+    limits: { max_file_bytes: P.max_file_bytes, max_files_per_library: P.max_files_per_library, upload_bytes_per_hour: P.upload_bytes_per_hour },
+    sign_ins: await signInsOf(env, user)
+  };
+}
+__name(me, "me");
+async function libraries(env, user) {
+  const rows = await env.DB.prepare("SELECT * FROM libraries WHERE user_id = ? AND deleted_at IS NULL ORDER BY created_at").bind(user).all();
+  return rows.results.map(library);
+}
+__name(libraries, "libraries");
+async function deletedLibraries(env, user) {
+  const rows = await env.DB.prepare("SELECT * FROM libraries WHERE user_id = ? AND deleted_at IS NOT NULL AND deleted_at > ? ORDER BY deleted_at DESC").bind(user, now() - UNDELETE_DAYS * DAY4).all();
+  return rows.results.map((r) => ({ ...library(r), deleted: r.deleted_at, purge_at: r.deleted_at + UNDELETE_DAYS * DAY4 }));
+}
+__name(deletedLibraries, "deletedLibraries");
+async function deleteLibrary(env, user, id) {
+  const r = await env.DB.prepare("UPDATE libraries SET deleted_at = ? WHERE id = ? AND user_id = ? AND deleted_at IS NULL").bind(now(), id, user).run();
+  if (!r.meta.changes) fail("not_found", "no such library");
+}
+__name(deleteLibrary, "deleteLibrary");
+async function undeleteLibrary(env, user, id) {
+  const row = await env.DB.prepare("SELECT * FROM libraries WHERE id = ? AND user_id = ? AND deleted_at IS NOT NULL AND deleted_at > ?").bind(id, user, now() - UNDELETE_DAYS * DAY4).first();
+  if (!row) fail("not_found", "no deleted library with that id in the last 30 days");
+  await env.DB.prepare("UPDATE libraries SET deleted_at = NULL WHERE id = ? AND user_id = ?").bind(id, user).run();
+  return library(row);
+}
+__name(undeleteLibrary, "undeleteLibrary");
+async function librarySpace(env, user, l) {
+  const f = await env.LIBRARY.get(env.LIBRARY.idFromName(l.id)).space(l.id, user, l.deleted_at !== null);
+  return { id: l.id, name: l.name, deleted: l.deleted_at ?? null, ...f };
+}
+__name(librarySpace, "librarySpace");
+async function space(env, user) {
+  const rows = (await env.DB.prepare("SELECT id, name, deleted_at FROM libraries WHERE user_id = ? AND (deleted_at IS NULL OR deleted_at > ?) ORDER BY created_at").bind(user, now() - UNDELETE_DAYS * DAY4).all()).results;
+  const all2 = [];
+  for (const l of rows) all2.push(await librarySpace(env, user, l));
+  return { usage: await account(env, user).usage(), libraries: all2.filter((l) => l.deleted === null), deleted: all2.filter((l) => l.deleted !== null) };
+}
+__name(space, "space");
+async function spaceFiles(env, user, id, q) {
+  const pick = /* @__PURE__ */ __name((k) => q.get(k), "pick");
+  return env.LIBRARY.get(env.LIBRARY.idFromName(id)).files(id, user, { view: pick("view"), type: pick("type"), sort: pick("sort"), offset: pick("offset"), limit: pick("limit") });
+}
+__name(spaceFiles, "spaceFiles");
+var CLEAR_PATHS = 1e3;
+async function clearHistory(env, user, id, b = {}) {
+  const db = env.DB;
+  const audit = /* @__PURE__ */ __name((detail) => db.prepare("INSERT INTO audit (user_id, kind, detail, time) VALUES (?, 'clear_history', ?, ?)").bind(user, detail, now()), "audit");
+  if (typeof b !== "object" || b === null || b.paths !== void 0 && !Array.isArray(b.paths) || b.deleted !== void 0 && typeof b.deleted !== "boolean" || b.internal !== void 0 && typeof b.internal !== "boolean") fail("bad_request", "paths, deleted, internal or before");
+  const byFile = Array.isArray(b.paths) || b.deleted === true || b.internal === true;
+  if (byFile && b.before !== void 0) fail("bad_request", "before, or by file: not both");
+  if (byFile) {
+    const paths = Array.isArray(b.paths) ? b.paths : [];
+    if (paths.length > CLEAR_PATHS || !paths.every((p) => typeof p === "string" && p.length > 0 && p.length <= 4096)) fail("bad_request", `paths: up to ${CLEAR_PATHS}`);
+    const forget = await env.LIBRARY.get(env.LIBRARY.idFromName(id)).clearFiles(id, user, { paths, deleted: b.deleted === true, internal: b.internal === true });
+    const acct = account(env, user);
+    for (let i = 0; i < forget.length; i += 5e3) await acct.forget(id, forget.slice(i, i + 5e3));
+    await audit(`${id} files`).run();
+    await acct.scheduleGc(user, 0, true, true);
+    return space(env, user);
+  }
+  if (b.before !== void 0 && !(typeof b.before === "number" && Number.isFinite(b.before))) fail("bad_request", "before");
+  const lib = await env.LIBRARY.get(env.LIBRARY.idFromName(id)).clearHistory(id, user, b.before);
+  if (lib.head && lib.removed.length) await audit(b.before === void 0 ? id : `${id} before ${b.before}`).run();
+  await account(env, user).scheduleGc(user, 0, true, true);
+  return space(env, user);
+}
+__name(clearHistory, "clearHistory");
+async function purgeLibrary(env, user, id) {
+  const row = await env.DB.prepare("SELECT 1 FROM libraries WHERE id = ? AND user_id = ? AND deleted_at IS NOT NULL").bind(id, user).first();
+  if (!row) fail("not_found", "no folder removed from the cloud with that id");
+  await account(env, user).dropLibraries(user, [id], true);
+  return space(env, user);
+}
+__name(purgeLibrary, "purgeLibrary");
+async function deleteAccount(env, user, confirm) {
+  const u = await env.DB.prepare("SELECT email FROM users WHERE id = ? AND deleted_at IS NULL").bind(user).first();
+  if (!u) fail("not_found", "no such account");
+  if (typeof confirm !== "string" || confirm.trim().toLowerCase() !== u.email.toLowerCase()) fail("bad_request", "type the account's email to confirm");
+  const t = now();
+  await env.DB.batch([
+    env.DB.prepare("UPDATE users SET deleted_at = ? WHERE id = ?").bind(t, user),
+    env.DB.prepare("UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL").bind(t, user)
+  ]);
+  await revoke(env, user);
+  await account(env, user).startPurge(user);
+}
+__name(deleteAccount, "deleteAccount");
+var sessionId = /* @__PURE__ */ __name((hash) => hash.slice(0, 16), "sessionId");
+async function sessionsOf(env, user, current) {
+  const rows = await env.DB.prepare("SELECT token_hash, kind, device_name, platform, app_version, created_at, last_seen FROM sessions WHERE user_id = ? AND revoked_at IS NULL AND expires_at > ? ORDER BY last_seen DESC LIMIT 200").bind(user, now()).all();
+  return rows.results.map((r) => ({ id: sessionId(r.token_hash), kind: r.kind, device_name: r.device_name, platform: r.platform, app_version: r.app_version, created: r.created_at, last_seen: r.last_seen, current: r.token_hash === current }));
+}
+__name(sessionsOf, "sessionsOf");
+async function revokeSessions(env, user, id, current = null) {
+  if (id !== null && !/^[0-9a-f]{16}$/.test(id)) fail("not_found", "no such session");
+  const which = id === null ? "" : " AND substr(token_hash, 1, 16) = ?";
+  const args = id === null ? [user] : [user, id];
+  const rows = (await env.DB.prepare(`SELECT token_hash FROM sessions WHERE user_id = ? AND revoked_at IS NULL${which}`).bind(...args).all()).results;
+  if (id !== null && !rows.length) fail("not_found", "no such session");
+  const t = now();
+  await env.DB.batch([
+    env.DB.prepare(`UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL${which}`).bind(t, ...args),
+    env.DB.prepare("INSERT INTO audit (user_id, kind, detail, time) VALUES (?, 'sessions_revoked', ?, ?)").bind(user, id === null ? `all ${rows.length}` : "one", t)
+  ]);
+  await closeFeeds(env, user, rows.map((r) => sessionId(r.token_hash)));
+  return { revoked: rows.length, current: current !== null && rows.some((r) => r.token_hash === current) };
+}
+__name(revokeSessions, "revokeSessions");
+async function closeFeeds(env, user, ids) {
+  if (!ids.length) return;
+  const libs = (await env.DB.prepare("SELECT id FROM libraries WHERE user_id = ? AND deleted_at IS NULL").bind(user).all()).results;
+  await Promise.all(libs.map((l) => env.LIBRARY.get(env.LIBRARY.idFromName(l.id)).signedOut(ids).catch(() => {
+  })));
+}
+__name(closeFeeds, "closeFeeds");
+function exportBody(r, url = null) {
+  return { id: r.id, status: r.status, history: !!r.history, created: r.created_at, ready: r.ready_at ?? null, expires: r.expires_at ?? null, bytes: r.bytes, files: r.files, url };
+}
+__name(exportBody, "exportBody");
+async function startExport(env, user, history2, tz = null) {
+  const t = now();
+  const running = await env.DB.prepare("SELECT * FROM exports WHERE user_id = ? AND status = 'running'").bind(user).first();
+  if (running) return exportBody(running);
+  const n = await env.DB.prepare("SELECT COUNT(*) AS n FROM exports WHERE user_id = ? AND created_at > ?").bind(user, t - DAY4).first();
+  if ((n?.n ?? 0) >= EXPORTS_PER_DAY) fail("rate_limited", `at most ${EXPORTS_PER_DAY} exports a day`, { retry_after: 3600 });
+  const id = newId("x_");
+  const row = { id, user_id: user, status: "running", history: history2 ? 1 : 0, r2_key: `exports/${user}/${id}.zip`, bytes: 0, files: 0, created_at: t };
+  await env.DB.prepare("INSERT INTO exports (id, user_id, status, history, r2_key, created_at) VALUES (?, ?, 'running', ?, ?, ?)").bind(id, user, row.history, row.r2_key, t).run();
+  if (!await account(env, user).startExport(user, id, history2, tz)) {
+    await env.DB.prepare("UPDATE exports SET status = 'failed' WHERE id = ?").bind(id).run();
+    fail("rate_limited", "an export is already being made", { retry_after: 60 });
+  }
+  return exportBody(row);
+}
+__name(startExport, "startExport");
+async function exportsOf(env, user) {
+  const rows = await env.DB.prepare("SELECT * FROM exports WHERE user_id = ? ORDER BY created_at DESC LIMIT 10").bind(user).all();
+  return rows.results.map((r) => exportBody(r));
+}
+__name(exportsOf, "exportsOf");
+async function exportStatus(env, user, id) {
+  const r = await env.DB.prepare("SELECT * FROM exports WHERE id = ? AND user_id = ?").bind(id, user).first();
+  if (!r) fail("not_found", "no such export");
+  if (r.status !== "ready" || r.expires_at < now()) return exportBody(r);
+  const token = newId("") + newId("");
+  await env.DB.prepare("UPDATE exports SET token_hash = ? WHERE id = ? AND user_id = ?").bind(await sha256hex(token), id, user).run();
+  return exportBody(r, `${env.PUBLIC_API.replace(/\/$/, "")}/v1/exports/${id}/${token}`);
+}
+__name(exportStatus, "exportStatus");
+async function downloadExport(env, ctx, id, token, day2 = null, zone = null) {
+  const r = await env.DB.prepare("SELECT * FROM exports WHERE id = ?").bind(id).first();
+  const gone = /* @__PURE__ */ __name(() => fail("not_found", "this download link was used already or has expired; make a new export"), "gone");
+  if (!r || r.status !== "ready" || !r.token_hash || r.expires_at < now() || r.token_hash !== await sha256hex(token)) return gone();
+  const used = await env.DB.prepare("UPDATE exports SET token_hash = NULL WHERE id = ? AND token_hash = ? AND status = 'ready'").bind(id, r.token_hash).run();
+  if (used.meta.changes !== 1) return gone();
+  const o = await env.OBJECTS.get(r.r2_key);
+  if (!o) return gone();
+  const { readable, writable } = new FixedLengthStream(o.size);
+  ctx.waitUntil(o.body.pipeTo(writable).catch(() => {
+  }));
+  return new Response(readable, { headers: {
+    "Content-Type": "application/zip",
+    "Content-Disposition": `attachment; filename="Quiet export ${exportDay(r.created_at, day2, zone)}.zip"`,
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff"
+  } });
+}
+__name(downloadExport, "downloadExport");
+function exportDay(t, day2, zone) {
+  if (day2 && /^\d{4}-\d\d-\d\d$/.test(day2)) return day2;
+  if (zone) try {
+    return new Intl.DateTimeFormat("en-CA", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(t));
+  } catch {
+  }
+  return new Date(t).toISOString().slice(0, 10);
+}
+__name(exportDay, "exportDay");
+function e2eeMode(env) {
+  if (env.E2EE === "opt-in" || env.E2EE === "default" || env.E2EE === "off") return env.E2EE;
+  return env.MODE === "selfhost" ? "opt-in" : "off";
+}
+__name(e2eeMode, "e2eeMode");
+function status(env) {
+  const e2ee2 = e2eeMode(env);
+  return { ok: true, protocol: P.protocol, min_protocol: 1, min_app: env.MIN_APP ?? null, message: null, e2ee: e2ee2 };
+}
+__name(status, "status");
+async function due(env) {
+  const t = now();
+  const libs = (await env.DB.prepare("SELECT l.id, l.user_id FROM libraries l JOIN users u ON u.id = l.user_id WHERE l.deleted_at IS NOT NULL AND l.deleted_at < ? AND u.deleted_at IS NULL LIMIT 200").bind(t - UNDELETE_DAYS * DAY4).all()).results;
+  const byUser = /* @__PURE__ */ new Map();
+  for (const l of libs) byUser.set(l.user_id, [...byUser.get(l.user_id) ?? [], l.id]);
+  for (const [user, ids] of [...byUser].slice(0, 10)) await account(env, user).dropLibraries(user, ids);
+  const gone = (await env.DB.prepare("SELECT id FROM users WHERE deleted_at IS NOT NULL AND deleted_at < ? LIMIT 5").bind(t - 6e5).all()).results;
+  for (const u of gone) await account(env, u.id).startPurge(u.id);
+  const old = (await env.DB.prepare("SELECT id, r2_key FROM exports WHERE status IN ('ready', 'downloaded') AND expires_at IS NOT NULL AND expires_at < ? LIMIT 500").bind(t).all()).results;
+  if (old.length) await env.OBJECTS.delete(old.map((e) => e.r2_key));
+  const stmts = [];
+  for (let i = 0; i < old.length; i += 90) {
+    const ids = old.slice(i, i + 90).map((e) => e.id);
+    stmts.push(env.DB.prepare(`UPDATE exports SET status = CASE status WHEN 'ready' THEN 'expired' ELSE status END, expires_at = NULL, token_hash = NULL WHERE id IN (${ids.map(() => "?").join(",")})`).bind(...ids));
+  }
+  stmts.push(env.DB.prepare("UPDATE exports SET status = 'failed' WHERE status = 'running' AND created_at < ?").bind(t - 2 * DAY4));
+  stmts.push(env.DB.prepare("DELETE FROM exports WHERE status != 'running' AND created_at < ? AND expires_at IS NULL").bind(t - 30 * DAY4));
+  await env.DB.batch(stmts);
+  const late = (await env.DB.prepare("SELECT id FROM users WHERE deleted_at IS NULL AND created_at < ? AND (gc_at IS NULL OR gc_at < ?) ORDER BY gc_at LIMIT 15").bind(t - 2 * DAY4, t - 2 * DAY4).all()).results;
+  for (const u of late) await account(env, u.id).scheduleGc(u.id);
+}
+__name(due, "due");
+async function wrap(f) {
+  try {
+    return { ok: true, value: await f() };
+  } catch (e) {
+    if (e instanceof ApiError) return { ok: false, code: e.code, message: e.message, ...e.extra.retry_after ? { retry_after: e.extra.retry_after } : {} };
+    console.error(e);
+    return { ok: false, code: "internal", message: "something went wrong on our side" };
+  }
+}
+__name(wrap, "wrap");
+function internalApi(env) {
+  return {
+    /** `ip`: the browser's address (the web Worker's request's CF-Connecting-IP), counted against `auth_per_ip_per_minute`. */
+    signIn: /* @__PURE__ */ __name((idToken, nonce, deviceName, ip = null) => wrap(async () => {
+      await limitSignIn(env, ip);
+      return signInWith(env, { id_token: idToken, device_id: "", device_name: deviceName, platform: "web" }, "web", nonce ?? void 0, ip);
+    }), "signIn"),
+    /** Apple's form post, read by the web Worker: the token, its code and the nonce it sent (in the clear). */
+    signInApple: /* @__PURE__ */ __name((identityToken, code, nonce, name, deviceName, ip = null) => wrap(async () => {
+      await limitSignIn(env, ip);
+      const b = { identity_token: identityToken, authorization_code: code ?? void 0, nonce, name, device_id: "", device_name: deviceName, platform: "web" };
+      return signInAppleWith(env, b, "web", ip);
+    }), "signInApple"),
+    /** The web's sign-in page asking for a code (`ip`: the browser's). */
+    emailStart: /* @__PURE__ */ __name((address, ip = null) => wrap(async () => {
+      await limitSignIn(env, ip);
+      return start(env, normalize(address), ip);
+    }), "emailStart"),
+    /** The code typed there, for a 'web' session. */
+    signInEmail: /* @__PURE__ */ __name((address, code, deviceName, ip = null) => wrap(async () => {
+      await limitSignIn(env, ip);
+      return signInEmailWith(env, { email: address, code, device_id: "", device_name: deviceName, platform: "web" }, "web", ip);
+    }), "signInEmail"),
+    /** Another way to sign in, added on the web's account page (`nonce`: the one sent Google). */
+    link: /* @__PURE__ */ __name((user, b, nonce) => wrap(() => link(env, user, b, nonce ?? void 0)), "link"),
+    unlink: /* @__PURE__ */ __name((user, provider) => wrap(() => unlink(env, user, provider)), "unlink"),
+    me: /* @__PURE__ */ __name((user) => wrap(() => me(env, user)), "me"),
+    libraries: /* @__PURE__ */ __name((user) => wrap(async () => ({ libraries: await libraries(env, user), deleted: await deletedLibraries(env, user) })), "libraries"),
+    deleteLibrary: /* @__PURE__ */ __name((user, id) => wrap(() => deleteLibrary(env, user, id)), "deleteLibrary"),
+    undeleteLibrary: /* @__PURE__ */ __name((user, id) => wrap(() => undeleteLibrary(env, user, id)), "undeleteLibrary"),
+    /** `current`: the web session's token hash, to mark it in the list. */
+    sessions: /* @__PURE__ */ __name((user, current) => wrap(() => sessionsOf(env, user, current)), "sessions"),
+    /** `id` null: every session of the account, the web one asking too. */
+    revokeSessions: /* @__PURE__ */ __name((user, id, current) => wrap(() => revokeSessions(env, user, id, current)), "revokeSessions"),
+    deleteAccount: /* @__PURE__ */ __name((user, confirm) => wrap(() => deleteAccount(env, user, confirm)), "deleteAccount"),
+    startExport: /* @__PURE__ */ __name((user, history2, tz = null) => wrap(() => startExport(env, user, history2, tz)), "startExport"),
+    exports: /* @__PURE__ */ __name((user) => wrap(() => exportsOf(env, user)), "exports"),
+    exportStatus: /* @__PURE__ */ __name((user, id) => wrap(() => exportStatus(env, user, id)), "exportStatus"),
+    status: /* @__PURE__ */ __name(() => wrap(async () => status(env)), "status")
+  };
+}
+__name(internalApi, "internalApi");
+
 // src/library.ts
 import { DurableObject as DurableObject4 } from "cloudflare:workers";
+
+// src/versions.ts
+function create(sql) {
+  sql.exec(`CREATE TABLE IF NOT EXISTS file_versions (
+      path TEXT NOT NULL, seq INTEGER NOT NULL, commit_sha TEXT NOT NULL,
+      sha TEXT,                        -- NULL: removed
+      size INTEGER NOT NULL DEFAULT 0, time INTEGER NOT NULL, device_name TEXT NOT NULL DEFAULT '',
+      PRIMARY KEY (path, seq)) WITHOUT ROWID`);
+}
+__name(create, "create");
+function record(sql, seq, commit, time, deviceName, changes2) {
+  for (const c of changes2) {
+    const prev = sql.exec("SELECT sha FROM file_versions WHERE path = ? ORDER BY seq DESC LIMIT 1", c.path).toArray()[0];
+    if (prev ? prev.sha === c.sha : c.sha === null) continue;
+    sql.exec("INSERT OR IGNORE INTO file_versions (path, seq, commit_sha, sha, size, time, device_name) VALUES (?, ?, ?, ?, ?, ?, ?)", c.path, seq, commit, c.sha, c.size, time, deviceName);
+  }
+}
+__name(record, "record");
+function history(sql, path) {
+  const rows = sql.exec("SELECT commit_sha, sha, size, time, device_name FROM file_versions WHERE path = ? ORDER BY seq DESC LIMIT 501", path).toArray().map((v) => ({ commit: v.commit_sha, sha: v.sha, size: v.size, time: v.time, device_name: v.device_name }));
+  return rows.filter((v, i) => i + 1 >= rows.length ? i < 500 : rows[i + 1].sha !== v.sha);
+}
+__name(history, "history");
+var LAST = "WITH last AS (SELECT path, sha, size, MAX(seq) AS seq FROM file_versions GROUP BY path)";
+var OLD = `${LAST}, cur AS (SELECT sha FROM last WHERE sha IS NOT NULL),
+  old AS (SELECT DISTINCT path, sha, size FROM file_versions WHERE sha IS NOT NULL AND sha NOT IN (SELECT sha FROM cur))`;
+var KIND = `CASE WHEN path LIKE '.quiet/trash/%' THEN 'trash' WHEN path LIKE '.quiet/%' THEN 'other'
+  WHEN path LIKE '.assets/%' OR path LIKE '%/.assets/%' OR ${["png", "jpg", "jpeg", "gif", "webp", "bmp", "pdf"].map((e) => `lower(path) LIKE '%.${e}'`).join(" OR ")} THEN 'attachments' ELSE 'documents' END`;
+var LARGEST = 20;
+var ext = /* @__PURE__ */ __name((es) => es.map((e) => `lower(path) LIKE '%.${e}'`).join(" OR "), "ext");
+var IN_ASSETS = "(path LIKE '.assets/%' OR path LIKE '%/.assets/%')";
+var TYPE = `CASE WHEN path LIKE '.quiet/trash/%' THEN 'trash' WHEN path LIKE '.quiet/%' THEN 'internal'
+  WHEN lower(path) LIKE '%.sqlite' THEN 'tables'
+  WHEN ${ext(["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "heic", "avif", "tif", "tiff"])} THEN 'pictures'
+  WHEN NOT ${IN_ASSETS} AND (${ext(["xml", "md", "markdown", "mdown", "mdx", "excalidraw"])}) THEN 'documents' ELSE 'files' END`;
+var SUPERSEDED = "(f.sha IS NULL OR EXISTS (SELECT 1 FROM file_versions g WHERE g.path = f.path AND g.seq > f.seq))";
+var USER_PATH = "path NOT LIKE '.quiet/%'";
+var INTERNAL = "(path LIKE '.quiet/%' AND path NOT LIKE '.quiet/trash/%')";
+var all = /* @__PURE__ */ __name((sql, q, ...args) => sql.exec(q, ...args).toArray(), "all");
+var one = /* @__PURE__ */ __name((sql, q, ...args) => sql.exec(q, ...args).toArray()[0] ?? {}, "one");
+function age(sql, b, r) {
+  if (b <= 0) return 0;
+  return one(sql, `WITH gone AS (SELECT f.sha, f.size FROM file_versions f WHERE f.seq <= ?1 AND f.sha IS NOT NULL
+      AND EXISTS (SELECT 1 FROM file_versions g WHERE g.path = f.path AND g.seq > f.seq AND g.seq <= ?2)),
+    stay AS (SELECT f.sha FROM file_versions f WHERE f.sha IS NOT NULL AND (f.seq > ?1
+      OR NOT EXISTS (SELECT 1 FROM file_versions g WHERE g.path = f.path AND g.seq > f.seq AND g.seq <= ?2)))
+    SELECT COALESCE(SUM(size), 0) AS bytes FROM (SELECT sha, MAX(size) AS size FROM gone WHERE sha NOT IN (SELECT sha FROM stay) GROUP BY sha)`, b, r).bytes ?? 0;
+}
+__name(age, "age");
+function space2(sql, cuts) {
+  const zero = /* @__PURE__ */ __name(() => ({ bytes: 0, files: 0 }), "zero");
+  const k = { documents: zero(), attachments: zero(), trash: zero(), other: zero() };
+  for (const r of all(sql, `${LAST} SELECT ${KIND} AS kind, COUNT(*) AS files, COALESCE(SUM(size), 0) AS bytes FROM last WHERE sha IS NOT NULL GROUP BY kind`)) k[r.kind] = { bytes: r.bytes, files: r.files };
+  const ty = { documents: zero(), pictures: zero(), files: zero(), tables: zero(), internal: zero(), trash: zero() };
+  for (const r of all(sql, `${LAST} SELECT ${TYPE} AS type, COUNT(*) AS files, COALESCE(SUM(size), 0) AS bytes FROM last WHERE sha IS NOT NULL GROUP BY type`)) ty[r.type] = { bytes: r.bytes, files: r.files };
+  const largest = all(sql, `${LAST} SELECT path, size FROM last WHERE sha IS NOT NULL ORDER BY size DESC LIMIT ${LARGEST}`);
+  const hist = all(sql, `${OLD} SELECT old.path AS path, COUNT(*) AS versions, SUM(old.size) AS bytes, COALESCE((SELECT last.sha IS NULL FROM last WHERE last.path = old.path), 1) AS deleted
+      FROM old GROUP BY old.path ORDER BY bytes DESC LIMIT ${LARGEST}`);
+  const h = one(sql, `${OLD} SELECT COALESCE(SUM(size), 0) AS bytes, (SELECT COUNT(DISTINCT path) FROM old) AS files FROM (SELECT sha, MAX(size) AS size FROM old GROUP BY sha)`);
+  const g = one(sql, `${OLD} SELECT COALESCE(SUM(size), 0) AS bytes, (SELECT COUNT(DISTINCT path) FROM old WHERE path IN (SELECT path FROM last WHERE sha IS NULL)) AS files
+      FROM (SELECT sha, MAX(size) AS size FROM old WHERE path IN (SELECT path FROM last WHERE sha IS NULL) GROUP BY sha)`);
+  const hi = one(sql, `${OLD} SELECT COALESCE(SUM(size), 0) AS bytes, (SELECT COUNT(DISTINCT path) FROM old WHERE ${INTERNAL}) AS files FROM (SELECT sha, MAX(size) AS size FROM old WHERE ${INTERNAL} GROUP BY sha)`);
+  const d = one(sql, `${LAST} SELECT COUNT(*) AS groups, COALESCE(SUM(n), 0) AS files, COALESCE(SUM(size * (n - 1)), 0) AS bytes
+      FROM (SELECT sha, COUNT(*) AS n, MAX(size) AS size FROM last WHERE sha IS NOT NULL AND ${USER_PATH} AND size > 0 GROUP BY sha HAVING COUNT(*) > 1)`);
+  const freed = /* @__PURE__ */ __name((i) => cuts[i] ? age(sql, cuts[i].b, cuts[i].r) : 0, "freed");
+  const current = Object.values(k).reduce((a, b) => ({ bytes: a.bytes + b.bytes, files: a.files + b.files }), zero());
+  return {
+    current,
+    kinds: k,
+    history: { bytes: h.bytes ?? 0, files: h.files ?? 0 },
+    largest: largest.map((r) => ({ path: r.path, size: r.size })),
+    largest_history: hist.map((r) => ({ path: r.path, bytes: r.bytes, versions: r.versions, deleted: !!r.deleted })),
+    types: ty,
+    history_deleted: { bytes: g.bytes ?? 0, files: g.files ?? 0 },
+    history_internal: { bytes: hi.bytes ?? 0, files: hi.files ?? 0 },
+    history_age: { d7: freed(0), d30: freed(1), d90: freed(2) },
+    duplicates: { groups: d.groups ?? 0, files: d.files ?? 0, bytes: d.bytes ?? 0 }
+  };
+}
+__name(space2, "space");
+function none() {
+  const zero = /* @__PURE__ */ __name(() => ({ bytes: 0, files: 0 }), "zero");
+  return {
+    current: zero(),
+    kinds: { documents: zero(), attachments: zero(), trash: zero(), other: zero() },
+    history: zero(),
+    largest: [],
+    largest_history: [],
+    types: { documents: zero(), pictures: zero(), files: zero(), tables: zero(), internal: zero(), trash: zero() },
+    history_deleted: zero(),
+    history_internal: zero(),
+    history_age: { d7: 0, d30: 0, d90: 0 },
+    duplicates: { groups: 0, files: 0, bytes: 0 }
+  };
+}
+__name(none, "none");
+var VIEWS = ["files", "history", "duplicates"];
+var TYPES = ["all", "documents", "pictures", "files", "tables"];
+var SORTS = ["size", "name", "time", "versions"];
+function files(sql, q) {
+  const pick = /* @__PURE__ */ __name((v, all2) => all2.includes(v) ? v : all2[0], "pick");
+  const view = pick(q.view, VIEWS), type = pick(q.type, TYPES), sort = pick(q.sort, SORTS);
+  const offset = Math.max(0, Math.floor(Number(q.offset) || 0)), limit = Math.min(200, Math.max(1, Math.floor(Number(q.limit) || 50)));
+  const typed = type === "all" ? "" : `AND (${TYPE}) = '${type}'`;
+  const base = `${LAST}, cur AS (SELECT sha FROM last WHERE sha IS NOT NULL),
+    olds AS (SELECT path, COUNT(DISTINCT sha) AS versions, SUM(size) AS bytes FROM (SELECT DISTINCT path, sha, size FROM file_versions WHERE sha IS NOT NULL AND sha NOT IN (SELECT sha FROM cur)) GROUP BY path),
+    lastgood AS (SELECT f.path, f.size, f.sha FROM file_versions f JOIN (SELECT path, MAX(seq) AS seq FROM file_versions WHERE sha IS NOT NULL GROUP BY path) m ON m.path = f.path AND m.seq = f.seq),
+    copies AS (SELECT sha, COUNT(*) AS n FROM last WHERE sha IS NOT NULL AND ${USER_PATH} GROUP BY sha),
+    rows AS (SELECT last.path AS path, CASE WHEN last.sha IS NULL THEN COALESCE(lastgood.size, 0) ELSE last.size END AS size, COALESCE(last.sha, lastgood.sha) AS sha,
+      (SELECT time FROM file_versions WHERE path = last.path AND seq = last.seq) AS time,
+      COALESCE(olds.versions, 0) AS versions, COALESCE(olds.bytes, 0) AS history_bytes, last.sha IS NULL AS deleted, COALESCE(copies.n, 0) AS copies
+      FROM last LEFT JOIN olds ON olds.path = last.path LEFT JOIN lastgood ON lastgood.path = last.path LEFT JOIN copies ON copies.sha = last.sha WHERE ${USER_PATH.replace("path", "last.path")})`;
+  const where = view === "files" ? "NOT deleted" : view === "history" ? "history_bytes > 0" : "NOT deleted AND copies > 1 AND size > 0";
+  const order = view === "duplicates" ? "size * copies DESC, sha, path" : { size: view === "history" ? "history_bytes DESC, path" : "size DESC, path", name: "path COLLATE NOCASE", time: "time DESC, path", versions: "versions DESC, history_bytes DESC, path" }[sort];
+  const total = one(sql, `${base} SELECT COUNT(*) AS n FROM rows WHERE (${where}) ${typed}`).n ?? 0;
+  const items = all(sql, `${base} SELECT * FROM rows WHERE (${where}) ${typed} ORDER BY ${order} LIMIT ? OFFSET ?`, limit, offset);
+  return {
+    total,
+    items: items.map((r) => ({ path: r.path, size: r.size ?? 0, sha: r.sha ?? null, time: r.time ?? 0, versions: r.versions ?? 0, history_bytes: r.history_bytes ?? 0, deleted: !!r.deleted, copies: r.copies ?? 0, group: view === "duplicates" ? r.sha : null }))
+  };
+}
+__name(files, "files");
+function clearFiles(sql, b) {
+  const conds = [];
+  for (let i = 0; i < b.paths.length; i += 90) {
+    const part = b.paths.slice(i, i + 90);
+    conds.push({ sql: `f.path IN (${part.map(() => "?").join(",")})`, args: part });
+  }
+  if (b.deleted) conds.push({ sql: "f.path IN (SELECT path FROM (SELECT path, sha, MAX(seq) FROM file_versions GROUP BY path) WHERE sha IS NULL)", args: [] });
+  if (b.internal) conds.push({ sql: INTERNAL.replaceAll("path", "f.path"), args: [] });
+  const forget = [];
+  for (const c of conds) forget.push(...all(sql, `SELECT DISTINCT f.path, f.sha FROM file_versions f WHERE f.sha IS NOT NULL AND ${SUPERSEDED} AND ${c.sql}`, ...c.args));
+  for (const c of conds) sql.exec(`DELETE FROM file_versions AS f WHERE ${SUPERSEDED} AND ${c.sql}`, ...c.args);
+  return forget;
+}
+__name(clearFiles, "clearFiles");
+function cleared(sql, last, kept) {
+  sql.exec("DELETE FROM file_versions AS f WHERE f.seq <= ?1 AND (f.sha IS NULL OR EXISTS (SELECT 1 FROM file_versions g WHERE g.path = f.path AND g.seq > f.seq AND g.seq <= ?2))", last, kept);
+  sql.exec("DELETE FROM file_versions AS f WHERE f.sha IS NULL AND NOT EXISTS (SELECT 1 FROM file_versions g WHERE g.path = f.path AND g.seq < f.seq AND g.sha IS NOT NULL)");
+}
+__name(cleared, "cleared");
+function dropSeqs(sql, seqs) {
+  if (seqs.length) sql.exec("DELETE FROM file_versions WHERE seq IN (SELECT value FROM json_each(?))", JSON.stringify(seqs));
+}
+__name(dropSeqs, "dropSeqs");
+function expire(sql, paths) {
+  for (const p of paths) sql.exec("DELETE FROM file_versions WHERE path = ? AND seq <= ?", p.path, p.seq);
+}
+__name(expire, "expire");
+
+// src/library.ts
+var LIVE_INLINE_BYTES = 256 * 1024;
+var LIVE_MAX_BYTES = 1e3 * 1024;
 var HOUR2 = 36e5;
 var DAY5 = 24 * HOUR2;
 function thin(rows, now2) {
@@ -4660,8 +5190,33 @@ var Library = class extends DurableObject4 {
     const cols = new Set(this.sql.exec("PRAGMA table_info(log)").toArray().map((r) => r.name));
     if (!cols.has("bytes")) this.sql.exec("ALTER TABLE log ADD COLUMN bytes INTEGER NOT NULL DEFAULT 0; ALTER TABLE log ADD COLUMN files INTEGER NOT NULL DEFAULT 0;");
     this.sql.exec("CREATE INDEX IF NOT EXISTS log_commit ON log(commit_sha)");
+    create(this.sql);
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair(JSON.stringify({ type: "ping" }), JSON.stringify({ type: "pong" })));
   }
+  /**
+   * The history index came here from D1 (versions.ts): once per library, its rows there are copied in before anything
+   * reads or writes it, with no other call in between. `lib` is this library's id, which a Durable Object doesn't know.
+   */
+  async ready(lib) {
+    if (this.indexed || this.gone) return;
+    if (this.get("versions") === 1) {
+      this.indexed = true;
+      return;
+    }
+    await this.ctx.blockConcurrencyWhile(async () => {
+      if (this.get("versions") === 1) return;
+      let after = ["", -1];
+      for (; ; ) {
+        const rows = (await this.env.DB.prepare("SELECT path, seq, commit_sha, sha, size, time, device_name FROM file_versions WHERE library_id = ? AND (path, seq) > (?, ?) ORDER BY path, seq LIMIT 5000").bind(lib, after[0], after[1]).all()).results;
+        for (const r of rows) this.sql.exec("INSERT OR IGNORE INTO file_versions (path, seq, commit_sha, sha, size, time, device_name) VALUES (?, ?, ?, ?, ?, ?, ?)", r.path, r.seq, r.commit_sha, r.sha, r.size, r.time, r.device_name);
+        if (rows.length < 5e3) break;
+        after = [rows[rows.length - 1].path, rows[rows.length - 1].seq];
+      }
+      this.set("versions", 1);
+    });
+    this.indexed = true;
+  }
+  indexed = false;
   get(k) {
     return this.sql.exec("SELECT v FROM meta WHERE k = ?", k).toArray()[0]?.v ?? null;
   }
@@ -4679,8 +5234,9 @@ var Library = class extends DurableObject4 {
     return owner2 === null || owner2 === user;
   }
   /** Moves the head from `expect` to `commit` once the account confirms the commit is whole. */
-  async move(user, expect, commit, device) {
+  async move(lib, user, expect, commit, device, enc3 = "none") {
     if (this.gone) return { ok: false, code: "not_found", message: "no such library" };
+    await this.ready(lib);
     if (!this.owns(user)) return { ok: false, code: "bad_object", message: "not this account's library" };
     if (this.get("user") === null) this.set("user", user);
     const head = this.head();
@@ -4694,10 +5250,12 @@ var Library = class extends DurableObject4 {
     const account2 = this.env.ACCOUNT.get(this.env.ACCOUNT.idFromName(user));
     const v = await account2.verify(commit, expect, user);
     if (!v.ok) return { ok: false, code: v.code, message: v.message, missing: v.missing };
+    const x1 = enc3 === "x1" || this.get("enc") === "x1";
+    if (!!v.sealed !== x1) return { ok: false, code: "bad_object", message: x1 ? "this library is end-to-end encrypted" : "this library isn't end-to-end encrypted" };
     const now2 = this.head();
     if (now2.commit !== expect) return { ok: false, code: "head_moved", message: "another device synced first", head: now2 };
     const prev = this.sql.exec("SELECT bytes, files FROM log WHERE seq = ?", now2.seq).toArray()[0];
-    const bytes = Math.max(0, (prev?.bytes ?? 0) + v.bytes), files = Math.max(0, (prev?.files ?? 0) + v.files);
+    const bytes = Math.max(0, (prev?.bytes ?? 0) + v.bytes), files2 = Math.max(0, (prev?.files ?? 0) + v.files);
     const seq = now2.seq + 1;
     this.sql.exec(
       "INSERT INTO log (seq, commit_sha, parent, time, device_name, message, device, at, bytes, files) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -4710,25 +5268,94 @@ var Library = class extends DurableObject4 {
       device,
       Date.now(),
       bytes,
-      files
+      files2
     );
+    record(this.sql, seq, commit, v.time, v.device_name, v.changes);
     const moved2 = { commit, seq };
-    const msg = { type: "head", ...moved2 };
+    const msg = JSON.stringify({ type: "head", ...moved2 }), fed = [];
     for (const ws of this.ctx.getWebSockets()) {
-      if (this.ctx.getTags(ws).includes(`device:${device}`)) continue;
+      const tags = this.ctx.getTags(ws);
+      if (tags.includes(`device:${device}`)) continue;
+      if (tags.includes(`caps:${CAPS_CHANGES}`)) {
+        fed.push(ws);
+        continue;
+      }
       try {
-        ws.send(JSON.stringify(msg));
+        ws.send(msg);
       } catch {
       }
     }
-    return { ok: true, head: moved2, entry: { seq, commit, parent: v.parent, time: v.time, device_name: v.device_name, message: v.message }, changes: v.changes, bytes, files };
+    if (fed.length) this.ctx.waitUntil(this.feed(fed, account2, user, moved2, v.parent, msg));
+    return { ok: true, head: moved2, entry: { seq, commit, parent: v.parent, time: v.time, device_name: v.device_name, message: v.message }, changes: v.changes, bytes, files: files2 };
+  }
+  /**
+   * A plaintext library swapped for its encrypted copy (cloud-e2ee.md §8): `commits` (oldest first,
+   * the new head last) each complete over the one before, the head still `expect`. The encrypted
+   * chain is appended to the log, then the plaintext entries and their history index are dropped.
+   * Returns the head and the plaintext commits let go of; the caller marks the library and has the
+   * account collect what nothing reaches any more.
+   */
+  async encrypt(lib, user, expect, commits, device, times = []) {
+    if (this.gone) return { ok: false, code: "not_found", message: "no such library" };
+    await this.ready(lib);
+    if (!this.owns(user)) return { ok: false, code: "bad_object", message: "not this account's library" };
+    if (this.get("enc") === "x1") return { ok: true, head: this.head(), dropped: 0 };
+    if (this.get("user") === null) this.set("user", user);
+    const head = this.head();
+    if (head.commit !== expect) return { ok: false, code: "head_moved", message: "another device synced first", head };
+    const account2 = this.env.ACCOUNT.get(this.env.ACCOUNT.idFromName(user));
+    let prev = null;
+    const checked = [];
+    for (const c of commits) {
+      const v = await account2.verify(c, prev, user);
+      if (!v.ok) return { ok: false, code: v.code, message: v.message, missing: v.missing };
+      if (!v.sealed) return { ok: false, code: "bad_object", message: "an encrypted library's commits are encrypted" };
+      checked.push({ commit: c, time: v.time, parent: prev });
+      prev = c;
+    }
+    const now2 = this.head();
+    if (now2.commit !== expect) return { ok: false, code: "head_moved", message: "another device synced first", head: now2 };
+    const old = this.sql.exec("SELECT seq FROM log").toArray().map((r) => r.seq);
+    let seq = now2.seq;
+    const t = Date.now();
+    const at = /* @__PURE__ */ __name((i) => {
+      const x = times[i];
+      return Number.isFinite(x) && x > 0 && x <= t ? x : t;
+    }, "at");
+    checked.forEach((c, i) => this.sql.exec("INSERT INTO log (seq, commit_sha, parent, time, device_name, message, device, at, bytes, files) VALUES (?, ?, ?, ?, '', '', ?, ?, 0, 0)", ++seq, c.commit, c.parent, c.time, device, at(i)));
+    for (let i = 0; i < old.length; i += 90) {
+      const part = old.slice(i, i + 90);
+      this.sql.exec(`DELETE FROM log WHERE seq IN (${part.map(() => "?").join(",")})`, ...part);
+    }
+    this.sql.exec("DELETE FROM file_versions");
+    this.set("enc", "x1");
+    const moved2 = { commit: prev, seq };
+    const msg = JSON.stringify({ type: "head", ...moved2 });
+    for (const ws of this.ctx.getWebSockets()) try {
+      ws.send(msg);
+    } catch {
+    }
+    return { ok: true, head: moved2, dropped: old.length };
+  }
+  /** Sends `moved` to devices that take it with its changes ([`Fed`]); the plain head when that can't be. */
+  async feed(to, account2, user, moved2, from, plain) {
+    let out = plain;
+    try {
+      const b = await pull(this.env, user, account2, moved2, from, moved2.commit, LIVE_INLINE_BYTES, { from });
+      if (b.length <= LIVE_MAX_BYTES) out = b;
+    } catch {
+    }
+    for (const ws of to) try {
+      ws.send(out);
+    } catch {
+    }
   }
   /**
    * Restores the whole library to `commit` (§5.2): a new commit on top of the
    * head whose tree is that commit's, so history is never rewritten. Only a
    * commit in this library's log can be restored.
    */
-  async restore(user, commit, device, deviceName) {
+  async restore(lib, user, commit, device, deviceName) {
     if (this.gone || this.get("user") === null || !this.owns(user)) return { ok: false, code: "not_found", message: "no such library" };
     if (!this.sql.exec("SELECT 1 FROM log WHERE commit_sha = ? LIMIT 1", commit).toArray().length)
       return { ok: false, code: "not_found", message: "that version isn't in this library's history" };
@@ -4737,7 +5364,7 @@ var Library = class extends DurableObject4 {
     const made2 = await account2.restoreCommit(commit, head.commit, device, deviceName);
     if (!made2.ok) return { ok: false, code: made2.code, message: made2.message };
     if (made2.sha === null) return { ok: true, head, unchanged: true };
-    return this.move(user, head.commit, made2.sha, device);
+    return this.move(lib, user, head.commit, made2.sha, device);
   }
   log(before, limit) {
     if (this.gone) return [];
@@ -4749,14 +5376,16 @@ var Library = class extends DurableObject4 {
     return this.sql.exec("SELECT commit_sha, time FROM log ORDER BY seq").toArray().map((r) => ({ commit: r.commit_sha, time: r.time }));
   }
   /** Applies the retention rule and lists what is left, for garbage collection. */
-  thin(user, now2, since = now2) {
+  async thin(lib, user, now2, since = now2) {
     if (this.gone || !this.owns(user)) return { head: null, retained: [], recent: [], seq: 0, removed: [] };
+    await this.ready(lib);
     const rows = this.sql.exec("SELECT seq, at FROM log ORDER BY seq DESC").toArray();
     const { drop: drop2 } = thin(rows, now2);
     for (let i = 0; i < drop2.length; i += 90) {
       const part = drop2.slice(i, i + 90);
       this.sql.exec(`DELETE FROM log WHERE seq IN (${part.map(() => "?").join(",")})`, ...part);
     }
+    dropSeqs(this.sql, drop2);
     const left = this.sql.exec("SELECT seq, commit_sha, at FROM log ORDER BY seq DESC").toArray();
     const retained = left.map((r) => r.commit_sha);
     const before = left.findIndex((r) => r.at < since);
@@ -4764,16 +5393,65 @@ var Library = class extends DurableObject4 {
     return { head: retained[0] ?? null, retained, recent, seq: left[0]?.seq ?? 0, removed: drop2 };
   }
   /**
-   * 清除历史版本: every commit but the head leaves the log, so only the head's files are kept
-   * (the next collection removes the rest). The seqs removed, for the history index.
+   * 清除历史版本: every commit but the head leaves the log (`before`: only those that came before then, on the
+   * server's clock), so only the files those left have are kept (the next collection removes the rest). The
+   * seqs removed, and the first seq kept after them, for the history index.
    */
-  clearHistory(user) {
-    if (this.gone || !this.owns(user)) return { head: null, removed: [] };
+  async clearHistory(lib, user, before) {
+    if (this.gone || !this.owns(user)) return { head: null, removed: [], kept: 0 };
+    await this.ready(lib);
     const top = this.sql.exec("SELECT seq, commit_sha FROM log ORDER BY seq DESC LIMIT 1").toArray()[0];
-    if (!top) return { head: null, removed: [] };
-    const removed = this.sql.exec("SELECT seq FROM log WHERE seq < ?", top.seq).toArray().map((r) => r.seq);
-    this.sql.exec("DELETE FROM log WHERE seq < ?", top.seq);
-    return { head: top.commit_sha, removed };
+    if (!top) return { head: null, removed: [], kept: 0 };
+    const cut = before ?? Number.MAX_SAFE_INTEGER;
+    const removed = this.sql.exec("SELECT seq FROM log WHERE seq < ? AND at < ?", top.seq, cut).toArray().map((r) => r.seq);
+    this.sql.exec("DELETE FROM log WHERE seq < ? AND at < ?", top.seq, cut);
+    const last = removed.length ? Math.max(...removed) : 0;
+    const kept = this.sql.exec("SELECT MIN(seq) AS s FROM log WHERE seq > ?", last).one().s ?? top.seq;
+    if (removed.length) cleared(this.sql, last, kept);
+    return { head: top.commit_sha, removed, kept };
+  }
+  /** For each time, where clearing the history before it would cut: the last seq it removes (0: none) and the first it keeps. */
+  cuts(times) {
+    if (this.gone) return times.map(() => ({ b: 0, r: 0 }));
+    const top = this.sql.exec("SELECT MAX(seq) AS s FROM log").one().s ?? 0;
+    return times.map((t) => {
+      const b = this.sql.exec("SELECT MAX(seq) AS s FROM log WHERE seq < ? AND at < ?", top, t).one().s ?? 0;
+      const r = this.sql.exec("SELECT MIN(seq) AS s FROM log WHERE seq > ?", b).one().s ?? top;
+      return { b, r };
+    });
+  }
+  /** A file's versions, newest first (`POST …/history`). */
+  async history(lib, user, path) {
+    if (this.gone || !this.owns(user)) return [];
+    await this.ready(lib);
+    return history(this.sql, path);
+  }
+  /** 云端空间's figures for this folder; for one deleted (`deleted`), no figures for clearing by age. */
+  async space(lib, user, deleted) {
+    if (this.gone) return none();
+    await this.ready(lib);
+    if (!this.owns(user)) return none();
+    const t = Date.now();
+    return space2(this.sql, deleted ? [] : this.cuts([t - 7 * DAY5, t - 30 * DAY5, t - 90 * DAY5]));
+  }
+  /** 云端空间's list of this folder's files, history or duplicates. */
+  async files(lib, user, q) {
+    if (this.gone) return { total: 0, items: [] };
+    await this.ready(lib);
+    if (!this.owns(user)) return { total: 0, items: [] };
+    return files(this.sql, q);
+  }
+  /** 清除历史版本 by file: what the collection is to pass over (versions.clearFiles). */
+  async clearFiles(lib, user, b) {
+    if (this.gone || !this.owns(user)) return [];
+    await this.ready(lib);
+    return clearFiles(this.sql, b);
+  }
+  /** Files whose space a collection let go of (versions.expire). */
+  async expire(lib, user, paths) {
+    if (this.gone || !this.owns(user)) return;
+    await this.ready(lib);
+    expire(this.sql, paths);
   }
   /** Removes everything: the library was deleted for good, or its account was. */
   async purge(user) {
@@ -4804,8 +5482,10 @@ var Library = class extends DurableObject4 {
     if (req.headers.get("Upgrade") !== "websocket") return new Response("expected a WebSocket", { status: 426 });
     const q = new URL(req.url).searchParams;
     const [client, server] = Object.values(new WebSocketPair());
-    this.ctx.acceptWebSocket(server, [`device:${q.get("device") ?? ""}`, `session:${q.get("session") ?? ""}`]);
+    const caps = (q.get("caps") ?? "").split(",").filter((c) => c === CAPS_CHANGES || c === CAPS_PEERS).map((c) => `caps:${c}`);
+    this.ctx.acceptWebSocket(server, [`device:${q.get("device") ?? ""}`, `session:${q.get("session") ?? ""}`, ...caps]);
     server.send(JSON.stringify({ type: "head", ...this.head() }));
+    this.peers();
     const sub = (req.headers.get("Sec-WebSocket-Protocol") ?? "").split(",").map((x) => x.trim()).includes("quiet");
     return new Response(null, { status: 101, webSocket: client, ...sub ? { headers: { "Sec-WebSocket-Protocol": "quiet" } } : {} });
   }
@@ -4816,6 +5496,21 @@ var Library = class extends DurableObject4 {
     try {
       ws.close(code, "bye");
     } catch {
+    }
+    this.peers(ws);
+  }
+  /** Tells each feed that asked (`caps:peers`) how many other devices have one open (`gone`: closing, not counted). */
+  peers(gone) {
+    const open2 = this.ctx.getWebSockets().filter((ws) => ws !== gone && ws.readyState !== WebSocket.CLOSING && ws.readyState !== WebSocket.CLOSED);
+    const device = /* @__PURE__ */ __name((ws) => this.ctx.getTags(ws).find((t) => t.startsWith("device:")) ?? "", "device");
+    const all2 = new Set(open2.map(device));
+    for (const ws of open2) {
+      if (!this.ctx.getTags(ws).includes(`caps:${CAPS_PEERS}`)) continue;
+      const devices = all2.size - (all2.has(device(ws)) ? 1 : 0);
+      try {
+        ws.send(JSON.stringify({ type: "peers", devices }));
+      } catch {
+      }
     }
   }
 };
@@ -4865,8 +5560,8 @@ var Internal = class extends WorkerEntrypoint {
   deleteAccount(user, confirm) {
     return this.api.deleteAccount(user, confirm);
   }
-  startExport(user, history, tz = null) {
-    return this.api.startExport(user, history, tz);
+  startExport(user, history2, tz = null) {
+    return this.api.startExport(user, history2, tz);
   }
   exports(user) {
     return this.api.exports(user);
@@ -4985,17 +5680,39 @@ async function route(req, env, ctx) {
   }
   if (is("POST", "v1", "libraries")) {
     const b = await body(req);
-    const name = typeof b.name === "string" ? b.name.trim().slice(0, 255) : "";
-    if (!name || !Number.isSafeInteger(b.format)) fail("bad_request", "name and format");
+    const sealed = b.enc === "x1";
+    if (b.enc !== void 0 && b.enc !== "none" && !sealed) fail("bad_request", "enc");
+    if (sealed && (!e2ee(env) || protocol < 2)) fail("upgrade_required", "end-to-end encryption isn't available here");
+    const name = sealed ? "" : typeof b.name === "string" ? b.name.trim().slice(0, 255) : "";
+    if (!name && !sealed || !Number.isSafeInteger(b.format)) fail("bad_request", "name and format");
+    if (sealed && b.meta !== void 0 && !(typeof b.meta === "string" && b.meta.length > 0 && b.meta.length <= 8192)) fail("bad_request", "meta");
+    const libKeys = sealed && b.keys !== void 0 ? checkLibraryKeys(b.keys) : [];
     if (b.format > P.format) fail("upgrade_required", "the folder's format is newer than the service's");
     const id = newId("l_"), t = now();
-    await env.DB.prepare("INSERT INTO libraries (id, user_id, name, format, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)").bind(id, who.user, name, b.format, t, t).run();
-    return json(library({ id, name, format: b.format, head: null, created_at: t, updated_at: t, bytes: 0, files: 0 }), 201);
+    const enc3 = sealed ? "x1" : "none", meta = sealed ? b.meta ?? null : null;
+    await env.DB.prepare("INSERT INTO libraries (id, user_id, name, format, enc, meta, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").bind(id, who.user, name, b.format, enc3, meta, t, t).run();
+    if (libKeys.length) await putLibraryKeys(env, id, libKeys);
+    return json(library({ id, name, format: b.format, enc: enc3, meta, head: null, created_at: t, updated_at: t, bytes: 0, files: 0 }), 201);
   }
   if (is("POST", "v1", "libraries", "*", "undelete")) return json(await undeleteLibrary(env, who.user, parts[2]));
   if (is("POST", "v1", "libraries", "*", "purge")) return json(await purgeLibrary(env, who.user, parts[2]));
   if (is("GET", "v1", "me", "space")) return json(await space(env, who.user));
-  if (parts[0] === "v1" && parts[1] === "libraries" && parts[2]) return inLibrary(req, env, ctx, who, parts[2], parts.slice(3), url);
+  if (parts[0] === "v1" && parts[1] === "libraries" && parts[2]) return inLibrary(req, env, ctx, who, parts[2], parts.slice(3), url, protocol);
+  if (parts[0] === "v1" && parts[1] === "keys") {
+    if (!e2ee(env)) fail("not_found", "end-to-end encryption isn't available here");
+    if (is("GET", "v1", "keys", "log")) return json(await keyLog(env, who.user, Number(url.searchParams.get("after") ?? 0) || 0));
+    if (is("POST", "v1", "keys", "log")) return json(await appendKey(env, who.user, req));
+    if (is("GET", "v1", "keys", "boxes")) return json(await keyBoxes(env, who.user));
+    if (is("PUT", "v1", "keys", "boxes")) return json(await putKeyBoxes(env, who.user, req));
+    if (is("GET", "v1", "keys", "pair")) return json(await account2.listPairs());
+    if (is("POST", "v1", "keys", "pair")) return json(pairAnswer(await account2.openPair(newId("p_"), sessionId(who.session))), 201);
+    if (is("PUT", "v1", "keys", "pair", "*")) return json(pairAnswer(await account2.postPair(parts[3], (await body(req))?.body, sessionId(who.session))));
+    if (is("GET", "v1", "keys", "pair", "*")) return json(pairAnswer(await account2.readPair(parts[3], Number(url.searchParams.get("after") ?? 0) || 0)));
+    if (is("DELETE", "v1", "keys", "pair", "*")) {
+      await account2.closePair(parts[3], sessionId(who.session));
+      return json({});
+    }
+  }
   if (is("POST", "v1", "objects", "missing")) {
     const b = await body(req);
     const shas = checkShas(b.shas);
@@ -5008,18 +5725,57 @@ async function route(req, env, ctx) {
   return fail("not_found", `no route ${m} ${url.pathname}`);
 }
 __name(route, "route");
+async function optionalBody(req) {
+  const text3 = await req.text();
+  if (!text3.trim()) return {};
+  try {
+    return JSON.parse(text3);
+  } catch {
+    return fail("bad_request", "the body isn't JSON");
+  }
+}
+__name(optionalBody, "optionalBody");
 function checkShas(shas) {
   if (!Array.isArray(shas) || shas.length > P.max_shas_per_request || !shas.every(isSha)) fail("bad_request", `shas: up to ${P.max_shas_per_request} ids`);
   return shas;
 }
 __name(checkShas, "checkShas");
-async function inLibrary(req, env, ctx, who, id, rest, url) {
+async function inLibrary(req, env, ctx, who, id, rest, url, protocol) {
   const account2 = env.ACCOUNT.get(env.ACCOUNT.idFromName(who.user));
   const row = await env.DB.prepare("SELECT * FROM libraries WHERE id = ? AND user_id = ? AND deleted_at IS NULL").bind(id, who.user).first();
   if (!row) fail("not_found", "no such library");
+  const sealed = row.enc === "x1";
+  if (sealed && protocol < 2 && !(req.method === "GET" && rest.length === 0)) fail("upgrade_required", "update Quiet to keep syncing this folder");
   const lib = env.LIBRARY.get(env.LIBRARY.idFromName(id));
   const m = req.method, r = rest.join("/");
   if (m === "GET" && r === "") return json(library(row));
+  if (m === "PATCH" && r === "" && sealed) {
+    const b = await body(req);
+    if (!(typeof b.meta === "string" && b.meta.length > 0 && b.meta.length <= 8192)) fail("bad_request", "meta");
+    await env.DB.prepare("UPDATE libraries SET meta = ?, updated_at = ? WHERE id = ?").bind(b.meta, now(), id).run();
+    return json(library({ ...row, meta: b.meta }));
+  }
+  if (m === "GET" && r === "keys") return json(await libraryKeys(env, id));
+  if (m === "PUT" && r === "keys") return json(await putLibraryKeys(env, id, checkLibraryKeys((await body(req))?.keys)));
+  if (m === "POST" && r === "encrypt") {
+    if (!e2ee(env) || protocol < 2) fail("upgrade_required", "end-to-end encryption isn't available here");
+    if (sealed) fail("bad_request", "this library is encrypted already");
+    const b = await body(req);
+    const commits = Array.isArray(b.commits) ? b.commits : b.commit ? [b.commit] : [];
+    if (!(b.expect === null || isSha(b.expect)) || !commits.length && b.expect !== null || commits.length > 5e3 || !commits.every(isSha)) fail("bad_request", "expect and commits");
+    const times = Array.isArray(b.times) && b.times.length === commits.length && b.times.every((x) => Number.isSafeInteger(x)) ? b.times : [];
+    if (!(typeof b.meta === "string" && b.meta.length > 0 && b.meta.length <= 8192)) fail("bad_request", "meta");
+    const libKeys = checkLibraryKeys(b.keys);
+    if (!libKeys.length) fail("bad_request", "keys");
+    await putLibraryKeys(env, id, libKeys);
+    const res = await lib.encrypt(id, who.user, b.expect, commits, who.device, times);
+    if (!res.ok) fail(res.code, res.message, { ...res.missing ? { missing: res.missing } : {}, ...res.code === "head_moved" && res.head ? { head: res.head } : {} });
+    const ok = res;
+    await env.DB.prepare("UPDATE libraries SET enc = 'x1', meta = ?, name = '', head = ?, seq = ?, updated_at = ? WHERE id = ?").bind(b.meta, ok.head.commit, ok.head.seq, now(), id).run();
+    await account2.scheduleGc(who.user, 0, true, true);
+    ctx.waitUntil(purgeVersions(env, id));
+    return json(ok.head);
+  }
   if (m === "PATCH" && r === "") {
     const b = await body(req);
     const name = typeof b.name === "string" ? b.name.trim().slice(0, 255) : "";
@@ -5031,12 +5787,13 @@ async function inLibrary(req, env, ctx, who, id, rest, url) {
     await deleteLibrary(env, who.user, id);
     return json({});
   }
-  if (m === "POST" && r === "history/clear") return json(await clearHistory(env, who.user, id));
+  if (m === "POST" && r === "history/clear") return json(await clearHistory(env, who.user, id, await optionalBody(req)));
+  if (m === "GET" && r === "space/files") return json(await spaceFiles(env, who.user, id, url.searchParams));
   if (m === "GET" && r === "head") return json(await lib.head());
   if (m === "POST" && r === "head") {
     const b = await body(req);
     if (!isSha(b.commit) || !(b.expect === null || isSha(b.expect))) fail("bad_request", "expect and commit");
-    return moved(env, ctx, id, await lib.move(who.user, b.expect, b.commit, who.device));
+    return moved(env, ctx, id, await lib.move(id, who.user, b.expect, b.commit, who.device, row.enc));
   }
   if (m === "POST" && r === "commit") {
     const bytes = await requestBytes(req, "a push is at most 32 MB");
@@ -5048,7 +5805,7 @@ async function inLibrary(req, env, ctx, who, id, rest, url) {
     }
     if (!push || !isSha(push.commit) || !(push.expect === null || isSha(push.expect))) fail("bad_request", "expect and commit");
     await store(env, who, account2, objs, bytes.length);
-    return moved(env, ctx, id, await lib.move(who.user, push.expect, push.commit, who.device));
+    return moved(env, ctx, id, await lib.move(id, who.user, push.expect, push.commit, who.device, row.enc));
   }
   if (m === "POST" && r === "changes") {
     const b = await body(req);
@@ -5059,7 +5816,7 @@ async function inLibrary(req, env, ctx, who, id, rest, url) {
   if (m === "POST" && r === "restore") {
     const b = await body(req);
     if (!isSha(b.commit)) fail("bad_request", "commit");
-    const res = await lib.restore(who.user, b.commit, who.device, who.device_name || "Quiet");
+    const res = await lib.restore(id, who.user, b.commit, who.device, who.device_name || "Quiet");
     if (res.ok && "unchanged" in res) return json(res.head);
     if (res.ok) ctx.waitUntil(env.DB.prepare("INSERT INTO audit (user_id, kind, detail, time) VALUES (?, 'restore', ?, ?)").bind(who.user, id, now()).run());
     return moved(env, ctx, id, res);
@@ -5072,8 +5829,7 @@ async function inLibrary(req, env, ctx, who, id, rest, url) {
   if (m === "POST" && r === "history") {
     const path = (await body(req)).path;
     if (typeof path !== "string" || !path || path.length > 4096) fail("bad_request", "path");
-    const rows = await env.DB.prepare("SELECT commit_sha, sha, size, time, device_name FROM file_versions WHERE library_id = ? AND path = ? ORDER BY seq DESC LIMIT 500").bind(id, path).all();
-    return json({ versions: rows.results.map((v) => ({ commit: v.commit_sha, sha: v.sha, size: v.size, time: v.time, device_name: v.device_name })) });
+    return json({ versions: await lib.history(id, who.user, path) });
   }
   if (m === "GET" && r === "live") {
     if (req.headers.get("Upgrade") !== "websocket") fail("bad_request", "expected a WebSocket");
@@ -5093,13 +5849,11 @@ function moved(env, ctx, id, res) {
 }
 __name(moved, "moved");
 async function index(env, lib, m) {
-  const { head, entry } = m;
-  const ins = env.DB.prepare("INSERT OR IGNORE INTO file_versions (library_id, path, seq, commit_sha, sha, size, time, device_name) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
-  const stmts = m.changes.map((c) => ins.bind(lib, c.path, head.seq, head.commit, c.sha, c.size, entry.time, entry.device_name));
-  stmts.push(env.DB.prepare("UPDATE libraries SET head = ?, seq = ?, bytes = ?, files = ?, updated_at = ? WHERE id = ? AND seq < ?").bind(head.commit, head.seq, m.bytes, m.files, now(), lib, head.seq));
-  for (let i = 0; i < stmts.length; i += 100) await env.DB.batch(stmts.slice(i, i + 100));
+  const { head } = m;
+  await env.DB.prepare("UPDATE libraries SET head = ?, seq = ?, bytes = ?, files = ?, updated_at = ? WHERE id = ? AND seq < ?").bind(head.commit, head.seq, m.bytes, m.files, now(), lib, head.seq).run();
 }
 __name(index, "index");
+var e2ee = /* @__PURE__ */ __name((env) => e2eeMode(env) !== "off", "e2ee");
 async function putObject(req, env, who, account2, sha) {
   const kind = req.headers.get(P.headers.object);
   if (!isSha(sha) || !isKind(kind)) fail("bad_request", `an object id and ${P.headers.object}`);
@@ -5107,9 +5861,9 @@ async function putObject(req, env, who, account2, sha) {
   if (len > P.max_request_bytes) fail("too_large", "an object is at most 32 MB");
   const bytes = new Uint8Array(await req.arrayBuffer());
   if (bytes.length > P.max_request_bytes) fail("too_large", "an object is at most 32 MB");
-  if (await objectSha(kind, bytes) !== sha) fail("bad_object", "the object doesn't match its id");
+  if (!await acceptable(kind, sha, bytes, e2ee(env))) fail("bad_object", "the object doesn't match its id");
   if (!await account2.take("upload", bytes.length, P.upload_bytes_per_hour, 36e5)) fail("rate_limited", "uploading too much at once", { retry_after: 60 });
-  if (kind === "blob") {
+  if (kind === "blob" && bytes.length > INLINE_BLOB) {
     if (!await account2.reserve(sha, bytes.length)) fail("quota_exceeded", "the account's space is full");
     try {
       await env.OBJECTS.put(blobKey(who.user, sha), bytes);
@@ -5128,11 +5882,8 @@ async function putObject(req, env, who, account2, sha) {
 __name(putObject, "putObject");
 async function getObject(req, env, who, account2, sha) {
   if (!isSha(sha)) fail("bad_request", "an object id");
-  const hint = req.headers.get(P.headers.object);
-  if (hint !== "blob") {
-    const [hit] = await account2.getSmall([sha]);
-    if (hit) return new Response(hit.bytes, { headers: { [P.headers.object]: hit.kind, "Content-Type": "application/octet-stream", "Cache-Control": "private, max-age=31536000, immutable" } });
-  }
+  const [hit] = await account2.getSmall([sha]);
+  if (hit) return new Response(hit.bytes, { headers: { [P.headers.object]: hit.kind, "Content-Type": "application/octet-stream", "Cache-Control": "private, max-age=31536000, immutable" } });
   const o = await env.OBJECTS.get(blobKey(who.user, sha));
   if (!o) fail("not_found", "no such object");
   return new Response(o.body, { headers: { [P.headers.object]: "blob", "Content-Type": "application/octet-stream", "Cache-Control": "private, max-age=31536000, immutable" } });
@@ -5193,11 +5944,11 @@ async function store(env, who, account2, objs, size) {
   for (const [sha, kind, b] of objs) {
     if (!isSha(sha)) fail("bad_request", "an object id");
     if (kind !== "blob" && b.length > 4 * 1024 * 1024) fail("too_large", "a tree, commit or chunk list is at most 4 MB");
-    if (await objectSha(kind, b) !== sha) fail("bad_object", `object ${sha} doesn't match its id`);
+    if (!await acceptable(kind, sha, b, e2ee(env))) fail("bad_object", `object ${sha} doesn't match its id`);
   }
   if (!objs.length) return;
   if (!await account2.take("upload", size, P.upload_bytes_per_hour, 36e5)) fail("rate_limited", "uploading too much at once", { retry_after: 60 });
-  const r = await account2.accept(objs.map(([sha, kind, b]) => ({ sha, kind, size: b.length, ...kind === "blob" ? {} : { bytes: b.slice().buffer } })));
+  const r = await account2.accept(objs.map(([sha, kind, b]) => ({ sha, kind, size: b.length, ...kind === "blob" && b.length > INLINE_BLOB ? {} : { bytes: b.slice().buffer } })));
   if (!r.ok) fail("quota_exceeded", "the account's space is full");
   const blobs = new Map(objs.map(([s, , b]) => [s, b]));
   await Promise.all(r.put.map((s) => env.OBJECTS.put(blobKey(who.user, s), blobs.get(s))));
@@ -5205,27 +5956,19 @@ async function store(env, who, account2, objs, size) {
 }
 __name(store, "store");
 async function changes(env, who, account2, head, from, to, budget) {
-  const target = to === void 0 ? head.commit : to;
-  const got = from === target ? { changes: [], objects: [] } : await account2.changes(from, target);
-  const list = got.changes;
-  const out = got.objects.map((o) => [o.sha, o.kind, new Uint8Array(o.bytes)]);
-  if (list) {
-    const want = /* @__PURE__ */ new Map();
-    for (const c of list) if (c.sha && !c.chunks && c.size <= budget) want.set(c.sha, c.size);
-    let size = 0, reads = 0;
-    for (const [sha, n] of [...want].sort((a, b) => a[1] - b[1])) {
-      if (size + n > budget || ++reads > 32) break;
-      const o = await env.OBJECTS.get(blobKey(who.user, sha));
-      if (!o) continue;
-      const b = new Uint8Array(await o.arrayBuffer());
-      size += b.length;
-      out.push([sha, "blob", b]);
-    }
-  }
-  const answer = { head, to: target, changes: list };
-  return new Response(encodeFramed(answer, out), { headers: { "Content-Type": "application/octet-stream" } });
+  return new Response(await pull(env, who.user, account2, head, from, to, budget), { headers: { "Content-Type": "application/octet-stream" } });
 }
 __name(changes, "changes");
+async function purgeVersions(env, id) {
+  for (let i = 0; i < 400; i++) {
+    const r = await env.DB.prepare("DELETE FROM file_versions WHERE rowid IN (SELECT rowid FROM file_versions WHERE library_id = ? LIMIT 5000)").bind(id).run();
+    if (!r.meta.changes) {
+      await env.DB.prepare("UPDATE libraries SET plaintext_purged_at = ? WHERE id = ? AND enc = 'x1'").bind(now(), id).run();
+      return;
+    }
+  }
+}
+__name(purgeVersions, "purgeVersions");
 export {
   Account,
   Blobs,

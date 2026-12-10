@@ -25,5 +25,13 @@ for abi in $abis; do
   cp $lib $out/libquiet_md.so
   # The shipped library goes without its symbol table (a release's is kept beside the APK).
   if [[ $profile == dist ]]; then cp $lib $dir/libquiet_md.full.so; $STRIP_ANDROID --strip-all $out/libquiet_md.so; fi
+  # Every symbol it takes from the system must be there on the oldest Android it installs on:
+  # bionic grows by API level, and a name from a newer one (libc's `backtrace`, API 33) fails the
+  # library's load, the app closing at once (#663).
+  sysroot=$NDK/toolchains/llvm/prebuilt/$host/sysroot/usr/lib/$target/$API
+  have=$(for so in $($READELF -d $out/libquiet_md.so | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p'); do [[ -f $sysroot/$so ]] && $bin/llvm-nm -D --defined-only $sysroot/$so | awk '{print $NF}'; done | sed 's/@.*//' | sort -u)
+  # (weak ones, `w`, may be missing: Rust's std looks before it calls `copy_file_range`)
+  missing=$(comm -23 <($bin/llvm-nm -D --undefined-only $out/libquiet_md.so | awk '$1 == "U" {print $2}' | sed 's/@.*//' | sort -u) <(echo $have))
+  if [[ -n $missing ]]; then echo "libquiet_md.so needs symbols Android API $API doesn't have:" >&2; echo $missing >&2; exit 1; fi
   ls -l $out/libquiet_md.so
 done

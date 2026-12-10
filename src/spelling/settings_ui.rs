@@ -6,7 +6,7 @@ use crate::design::{Button, ButtonSize, Field, FieldSize};
 use crate::input::{TextField, TextFieldEvent};
 use crate::settings::{group, prefs, row, switch, tr};
 use crate::theme::Theme;
-use gpui::*;
+use gpui::{prelude::FluentBuilder, *};
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -80,7 +80,9 @@ impl Workspace {
         let p = prefs();
         let mut rows = vec![
             row(tr("输入时检查拼写", "Check spelling while typing"),
-                Some(tr("拼错的单词下面画红色波浪线，右键选正确的拼写，或者学习、忽略它。中文、代码、链接、公式、标签和文件名不检查。", "Misspelled words get a red wavy underline; right-click one to pick the right spelling, learn it or ignore it. Chinese, code, links, formulas, tags and file names aren’t checked.").into()),
+                // a phone has no right click: a long press opens the same menu (Editor::on_long_press)
+                Some(if cfg!(mobile) { tr("拼错的单词下面画红色波浪线，长按选正确的拼写，或者学习、忽略它。中文、代码、链接、公式、标签和文件名不检查。", "Misspelled words get a red wavy underline; press and hold one to pick the right spelling, learn it or ignore it. Chinese, code, links, formulas, tags and file names aren’t checked.") }
+                    else { tr("拼错的单词下面画红色波浪线，右键选正确的拼写，或者学习、忽略它。中文、代码、链接、公式、标签和文件名不检查。", "Misspelled words get a red wavy underline; right-click one to pick the right spelling, learn it or ignore it. Chinese, code, links, formulas, tags and file names aren’t checked.") }.into()),
                 switch("pref-spell", p.spell_check).on_click(cx.listener(|w, _, _, cx| w.set_pref(|p| p.spell_check = !p.spell_check, cx)))).into_any_element(),
         ];
         if super::grammar_available() && p.spell_check {
@@ -110,13 +112,16 @@ impl Workspace {
         let field = self.spelling_field(cx);
         let typed = !field.read(cx).text.trim().is_empty();
         let about = if words.is_empty() {
-            tr("学习过的单词不再标出。在拼错的单词上右键选「学习拼写」，或在这里添加。", "Words you teach are never marked. Right-click a word and choose Learn Spelling, or add it here.").to_string()
+            if cfg!(mobile) { tr("学习过的单词不再标出。在拼错的单词上长按选「学习拼写」，或在这里添加。", "Words you teach are never marked. Press and hold a word and choose Learn Spelling, or add it here.") }
+            else { tr("学习过的单词不再标出。在拼错的单词上右键选「学习拼写」，或在这里添加。", "Words you teach are never marked. Right-click a word and choose Learn Spelling, or add it here.") }.to_string()
         } else {
             crate::localized_format!("学习过的单词不再标出（{} 个），点单词可以移除。", "Words you teach are never marked ({}); click one to remove it.", words.len())
         };
-        let control = div().flex_none().flex().items_center().gap(px(8.))
-            .child(Field::new("spell-word").sized(FieldSize::Sm).w(px(160.)).child(div().flex_1().min_w_0().child(field)))
-            .child(Button::outline("spell-add").sized(ButtonSize::Sm).label(tr("添加", "Add")).disabled(!typed).on_click(cx.listener(|w, _, _, cx| w.add_spelling_word(cx))));
+        // on a phone under the words, the field taking what 添加 leaves (`settings::row`)
+        let narrow = crate::settings::narrow();
+        let control = crate::settings::Wide(div().flex_none().flex().items_center().gap(px(8.))
+            .child(Field::new("spell-word").sized(FieldSize::Sm).when(narrow, |f| f.flex_1().min_w_0()).when(!narrow, |f| f.w(px(160.))).child(div().flex_1().min_w_0().child(field)))
+            .child(Button::outline("spell-add").sized(ButtonSize::Sm).label(tr("添加", "Add")).disabled(!typed).on_click(cx.listener(|w, _, _, cx| w.add_spelling_word(cx)))));
         let head = row(tr("自定义词典", "Custom dictionary"), Some(about.into()), control);
         if words.is_empty() { return head.into_any_element() }
         let chips = div().w_full().px(px(16.)).pb(px(14.)).flex().flex_wrap().gap(px(6.)).children(words.into_iter().enumerate().map(|(i, w)| {

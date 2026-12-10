@@ -1,0 +1,69 @@
+web: a paste keeps its HTML flavor beside the text (ClipboardString::html, as on the desktop), so formatting from a web page, Word or Feishu survives; HTML alone comes with empty text. After qhhonx's #449.
+
+diff --git a/crates/gpui_web/src/events.rs b/crates/gpui_web/src/events.rs
+index cdde7f678199e3b01d39d4414718719d87cf6c3b..62c11e71c8d82b75518c436d9d45c0181a88b084 100644
+--- a/crates/gpui_web/src/events.rs
++++ b/crates/gpui_web/src/events.rs
+@@ -21,6 +21,13 @@ thread_local! {
+     static PASTE_SEQ: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+ }
+ 
++/// Quiet: a paste's text with its HTML flavor, if it brought either.
++fn pasted_string(text: Option<String>, html: Option<String>) -> Option<ClipboardString> {
++    if text.is_none() && html.is_none() { return None }
++    let s = ClipboardString::new(text.unwrap_or_default());
++    Some(match html { Some(h) => s.with_html(h), None => s })
++}
++
+ /// ⌘V on a Mac, Ctrl+V elsewhere, with or without shift (paste as plain text).
+ fn is_paste_key(k: &Keystroke, is_mac: bool) -> bool {
+     let m = &k.modifiers;
+@@ -1149,6 +1156,13 @@ impl WebWindowInner {
+                 .get_data("text/plain")
+                 .ok()
+                 .filter(|text| !text.is_empty());
++            // Quiet: the HTML flavor rides with the text (`ClipboardString::html`), as on the
++            // desktop, so a paste from a web page, Word or Feishu keeps its formatting; HTML alone
++            // comes with empty text (qhhonx, #449).
++            let html = clipboard_data
++                .get_data("text/html")
++                .ok()
++                .filter(|html| !html.trim().is_empty());
+ 
+             // File handles must be collected synchronously: the browser
+             // clears `clipboardData`'s item list once this handler returns,
+@@ -1181,11 +1195,10 @@ impl WebWindowInner {
+             let as_files = (files.len() > image_files.len() || image_files.iter().any(|(_, f)| named(f))) && crate::files::has_sink();
+ 
+             event.prevent_default();
+-            if text.is_none() && image_files.is_empty() && !as_files {
+-                // Nothing here, or only what this can't read (an HTML page, a file with nowhere
+-                // to go): no earlier paste is read again.
+-                let html = clipboard_data.get_data("text/html").ok().is_some_and(|h| !h.is_empty());
+-                crate::files::forget_clipboard(html || !files.is_empty());
++            if text.is_none() && html.is_none() && image_files.is_empty() && !as_files {
++                // Nothing here, or only what this can't read (a file with nowhere to go): no
++                // earlier paste is read again.
++                crate::files::forget_clipboard(!files.is_empty());
+                 if keystroke.is_some() {
+                     this.deliver_paste(keystroke, None);
+                 }
+@@ -1193,15 +1206,15 @@ impl WebWindowInner {
+             }
+ 
+             if image_files.is_empty() && !as_files {
+-                this.deliver_paste(keystroke, text.map(ClipboardItem::new_string));
++                this.deliver_paste(keystroke, pasted_string(text, html).map(|s| ClipboardItem { entries: vec![ClipboardEntry::String(s)] }));
+                 return;
+             }
+ 
+             let this = Rc::clone(&this);
+             wasm_bindgen_futures::spawn_local(async move {
+                 let mut entries = Vec::new();
+-                if let Some(text) = text {
+-                    entries.push(ClipboardEntry::String(ClipboardString::new(text)));
++                if let Some(s) = pasted_string(text, html) {
++                    entries.push(ClipboardEntry::String(s));
+                 }
+                 if as_files {
+                     let paths = crate::files::take_files(files).await;

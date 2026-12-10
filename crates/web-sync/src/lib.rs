@@ -26,7 +26,7 @@ mod bind {
     use wasm_bindgen::prelude::*;
 
     fn err(e: &Error) -> Value {
-        let kind = match e { Error::Offline(_) => "offline", Error::Auth(_) => "auth", Error::NotFound(_) => "not_found", Error::Quota(_) => "quota", Error::Upgrade => "upgrade", Error::RateLimited { .. } => "rate_limited", _ => "other" };
+        let kind = match e { Error::Offline(_) => "offline", Error::Auth(_) => "auth", Error::NotFound(_) => "not_found", Error::Quota(_) => "quota", Error::Upgrade => "upgrade", Error::RateLimited { .. } => "rate_limited", Error::Locked(_) => "locked", _ => "other" };
         json!({ "error": { "kind": kind, "message": e.to_string() } })
     }
 
@@ -80,6 +80,19 @@ mod bind {
     #[wasm_bindgen]
     pub fn seed_dir(path: &str) { vfs::unjournaled(|| { let _ = vfs::create_dir_all(path); }) }
 
+    /// What IndexedDB kept of this browser's end-to-end keys (`account` → the secret, opened by the
+    /// script with its key WebCrypto won't export), before the first sync reads them.
+    #[wasm_bindgen]
+    pub fn keychain_seed(account: &str, value: &str) { fdl_core::remote::cloud::local::web_keychain_seed(account, value) }
+
+    /// Each change to those keys goes to the script's `quietKeep(account, value | null)`, which seals and keeps it.
+    fn keep_keys() {
+        fdl_core::remote::cloud::local::set_web_keychain(Box::new(|account, value| {
+            let Some(f) = Reflect::get(&js_sys::global(), &"quietKeep".into()).ok().and_then(|f| f.dyn_into::<js_sys::Function>().ok()) else { return };
+            let _ = f.call2(&JsValue::NULL, &account.into(), &value.map(JsValue::from).unwrap_or(JsValue::NULL));
+        }));
+    }
+
     /// Where libraries open, in memory and in OPFS: `/Cloud/Notes` (shown as `Notes`).
     const ROOT: &str = "/Cloud";
 
@@ -99,6 +112,7 @@ mod bind {
         pub fn new(origin: &str, device: &str, tab: &str) -> Result<QuietSync, JsValue> {
             console_panics();
             vfs::set_loader(load);
+            keep_keys();
             let data = fdl_core::store::local_data_dir();
             let base = super::core::server_base(&data, origin);
             let base = base.as_str();
@@ -251,6 +265,18 @@ mod bind {
                 let _ = progress.call1(&JsValue::NULL, &serde_json::to_string(s).expect("encodes").into());
             };
             serde_json::to_string(&self.w.sync(id, edit, budget.map(|b| b as u64), &on)).expect("encodes")
+        }
+
+        /// Where this browser stands on end-to-end encryption (`Worker::keys`): `{state: off | ready |
+        /// asking, pairing, digits}` or `{error}`; asking, the script calls `ask_step` every few seconds.
+        pub fn keys(&mut self) -> String { match self.w.keys() { Ok(u) => serde_json::to_string(&u).expect("encodes"), Err(e) => err(&e).to_string() } }
+        pub fn ask_step(&mut self) -> String { match self.w.ask_step() { Ok(u) => serde_json::to_string(&u).expect("encodes"), Err(e) => err(&e).to_string() } }
+        pub fn stop_asking(&mut self) { self.w.stop_asking() }
+        /// Let in: the encrypted libraries that waited for it open (`Worker::open_waiting`), with the
+        /// account's list as `account` has it. `[opened]`.
+        pub fn open_waiting(&mut self, libraries: &str) -> String {
+            let libs: Vec<fdl_core::remote::cloud::api::Library> = serde_json::from_str(libraries).unwrap_or_default();
+            serde_json::to_string(&self.w.open_waiting(&libs)).expect("encodes")
         }
 
         pub fn states(&self) -> String { serde_json::to_string(&self.w.states).expect("encodes") }

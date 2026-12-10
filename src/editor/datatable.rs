@@ -109,6 +109,8 @@ impl Editor {
                 }
                 // 笔记 cells: the workspace opens, lists and keeps the notes
                 TableEvent::OpenNote(doc) => cx.emit(EditorEvent::OpenDoc(doc.clone())),
+                // a block shows a file's table, never a folder's
+                TableEvent::OpenPage(_) => {}
                 TableEvent::LibraryChanged => cx.emit(EditorEvent::LibraryChanged),
                 TableEvent::NoteSaved(n) => cx.emit(EditorEvent::NoteSaved(n.clone())),
                 TableEvent::Toast(msg) => e.toast_kind(crate::ui::ToastKind::Info, msg, cx),

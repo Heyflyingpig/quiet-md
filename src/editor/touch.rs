@@ -1,7 +1,7 @@
 //! Touch editing (docs/design/mobile.md 3.1), laid out as Feishu's iOS editor
 //! lays it out: handles on both ends of a selection and one edit menu hung
 //! over it (no format toolbar floating there too); a bar docked on the
-//! keyboard (格式 Aa, 插入, the block's menu, 待办, indents, undo / redo,
+//! keyboard (格式 Aa, 插入, the block's menu, 图片, 待办, indents, undo / redo,
 //! the keyboard away), its Aa opening the formats over it; and a tap that
 //! shows a block's handle where a mouse would hover, only where the margin
 //! has room for it (never over the text: a phone's page has none). All drawn
@@ -57,12 +57,22 @@ pub struct Touch {
     pub format: bool,
     /// The Aa button's window bounds, as last drawn: the panel hangs from it.
     aa: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
+    /// A tap has put the caret down in this note (the one it opened with was not).
+    pub tapped: bool,
+    /// The bar's 插入 (+) and block (⠿) buttons' window bounds, as last drawn: what
+    /// they open hangs from them.
+    plus: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
+    grip: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
+    /// The open slash or block menu came from the bar: it hangs over its button, clear
+    /// of the keyboard whatever its height (facekee, 九宫格: the + and ⠿ menus opened
+    /// at the caret, under the keyboard).
+    pub from_bar: bool,
 }
 
 impl Default for Touch {
     fn default() -> Self {
         let pinned = cfg!(feature = "devtools") && std::env::var_os("FDL_TOUCH").is_some();
-        Touch { on: cfg!(mobile) || pinned, grab: None, block: None, menu: false, handle: None, pinned, seen: None, format: false, aa: Default::default() }
+        Touch { on: cfg!(mobile) || pinned, grab: None, block: None, menu: false, handle: None, pinned, seen: None, format: false, aa: Default::default(), tapped: false, plus: Default::default(), grip: Default::default(), from_bar: false }
     }
 }
 
@@ -73,7 +83,7 @@ impl Touch {
     /// True when there was something to take.
     pub fn moused(&mut self) -> bool {
         if !self.on || self.pinned { return false }
-        *self = Touch { on: false, grab: None, block: None, menu: false, handle: None, pinned: false, seen: None, format: false, aa: Default::default() };
+        *self = Touch { on: false, grab: None, block: None, menu: false, handle: None, pinned: false, seen: None, format: false, aa: Default::default(), tapped: false, plus: Default::default(), grip: Default::default(), from_bar: false };
         true
     }
 }
@@ -242,12 +252,15 @@ impl Editor {
     }
 
     /// The tap placed the caret or selected: a tap on the caret where it
-    /// already was (`was`: the caret before), or a double or triple tap's word
-    /// or line, brings the menu.
+    /// already was (`was`: the caret before, while it showed) and where an earlier
+    /// tap put it, or a double or triple tap's word or line, brings the menu. The
+    /// caret a note opens with (its start, the first tap landing there) is not one
+    /// the person put down: no menu (facekee: 「每次进点去，都有这个菜单」).
     pub(super) fn touch_tap(&mut self, was: Option<Pos>, taps: usize, window: &Window, cx: &App) {
         if !self.touch.on { return }
         let caret = self.core.sel.is_collapsed();
-        self.touch.menu = if caret { was.is_some() && Some(self.core.sel.head) == was } else { taps >= 2 };
+        self.touch.menu = if caret { self.touch.tapped && was.is_some() && Some(self.core.sel.head) == was } else { taps >= 2 };
+        self.touch.tapped = true;
         log::info!("touch: placed {:?} menu={} focused={:?} dragging={}", self.core.sel, self.touch.menu, window.focused(cx), self.dragging);
     }
 
@@ -283,7 +296,8 @@ impl Editor {
     pub(super) fn touch_layers(&self, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut out = vec![];
         if !self.touch.on || !self.focus.is_focused(window) { return out }
-        if let Some(bars) = self.sel_bars() {
+        // Under a menu (拼写's, held on a flagged word) the handles would draw over it.
+        if let Some(bars) = self.sel_bars().filter(|_| self.menu.is_none()) {
             for (end, b) in bars {
                 // The dot sits on the outer end: above the start, below the end.
                 let dot = div().absolute().left(px((BAR_W - DOT) / 2.)).size(px(DOT)).rounded_full().bg(Theme::primary());
@@ -329,16 +343,19 @@ impl Editor {
         let format = Button::ghost("kb-format").sized(ButtonSize::Tool).label("Aa").selected(self.touch.format).has_popup()
             .child(canvas(move |b, _, _| aa.set(Some(b)), |_, _, _, _| {}).absolute().inset_0())
             .on_mouse_down(MouseButton::Left, cx.listener(|e: &mut Editor, _: &MouseDownEvent, _, cx| { cx.stop_propagation(); e.touch.format = !e.touch.format; cx.notify(); }));
-        let insert = tool("kb-insert", "plus").on_mouse_down(MouseButton::Left, cx.listener(|e: &mut Editor, _: &MouseDownEvent, window, cx| {
+        let bounds = |c: &std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>| { let c = c.clone(); canvas(move |b, _, _| c.set(Some(b)), |_, _, _, _| {}).absolute().inset_0() };
+        let insert = tool("kb-insert", "plus").child(bounds(&self.touch.plus)).on_mouse_down(MouseButton::Left, cx.listener(|e: &mut Editor, _: &MouseDownEvent, window, cx| {
             cx.stop_propagation();
             e.touch.format = false;
             e.insert_slash(window, cx);
+            e.touch.from_bar = e.slash.is_some();
         }));
-        let block = tool("kb-block", "grip-vertical").on_mouse_down(MouseButton::Left, cx.listener(|e: &mut Editor, _: &MouseDownEvent, window, cx| {
+        let block = tool("kb-block", "grip-vertical").child(bounds(&self.touch.grip)).on_mouse_down(MouseButton::Left, cx.listener(|e: &mut Editor, _: &MouseDownEvent, window, cx| {
             cx.stop_propagation();
             e.touch.format = false;
             let b = e.core.ordered().0.block;
             if b != core::TITLE { e.toggle_block_menu(b, false, window, cx); }
+            e.touch.from_bar = e.menu.is_some();
         }));
         let away = tool("kb-hide", "keyboard").on_mouse_down(MouseButton::Left, cx.listener(|e: &mut Editor, _: &MouseDownEvent, window, cx| {
             cx.stop_propagation();
@@ -350,6 +367,12 @@ impl Editor {
             .child(format)
             .child(insert)
             .child(block)
+            // 图片 on the bar itself, used too often for the + menu (#636)
+            .child(tool("kb-image", "image").on_mouse_down(MouseButton::Left, cx.listener(|e: &mut Editor, _: &MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                e.touch.format = false;
+                e.pick_image(window, cx);
+            })))
             .child(tool("kb-todo", "todo").on_mouse_down(MouseButton::Left, act(Box::new(k::TurnTodo))))
             .child(tool("kb-indent", "indent-increase").on_mouse_down(MouseButton::Left, act(Box::new(k::Tab))))
             .child(tool("kb-outdent", "indent-decrease").on_mouse_down(MouseButton::Left, act(Box::new(k::ShiftTab))))
@@ -406,6 +429,17 @@ impl Editor {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(div().flex().flex_col().gap(px(6.)).child(marks).child(crate::design::MenuSeparator::new()).child(heads).child(lists));
         Some(at(self.rel(point(b.left(), b.top() - px(4.))), Anchor::BottomLeft, panel))
+    }
+
+    /// Where a menu the bar opened hangs: over its button (`grip`: ⠿, else +), side top
+    /// as the Aa panel hangs, its bottom 4pt above the bar; and the height it has up to
+    /// the window's top bar. None when the menu didn't come from the bar or the bar is down.
+    pub(super) fn bar_hang(&self, grip: bool, window: &Window) -> Option<(Point<Pixels>, f32)> {
+        if !self.touch.from_bar { return None }
+        let top = self.key_bar_top(window)?;
+        let b = if grip { self.touch.grip.get() } else { self.touch.plus.get() }?;
+        let ceiling = f32::from(window.insets().safe_area.top) + 8.;
+        Some((point(b.left(), top - px(4.)), (f32::from(top) - 4. - ceiling).max(0.)))
     }
 
     /// 插入: the slash menu at the caret, as typing "/" there opens it (after a space

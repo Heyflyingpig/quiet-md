@@ -45,13 +45,13 @@ impl Workspace {
         let code = cx.new(|cx| { let mut f = TextField::new("123456", cx); f.digits = true; f.max_len = Some(6); f.mono = true; f.size = 20.; f.line_height = 28.; f });
         cx.subscribe_in(&email, window, |w, _, ev: &TextFieldEvent, window, cx| match ev {
             TextFieldEvent::Submit => w.email_send(window, cx),
-            TextFieldEvent::Cancel => w.close_email_login(cx),
+            TextFieldEvent::Cancel => w.close_email_login(window, cx),
             TextFieldEvent::Changed if w.email_login.as_ref().is_some_and(|l| l.error.is_some()) => { if let Some(l) = &mut w.email_login { l.error = None } cx.notify() },
             _ => {}
         }).detach();
         cx.subscribe_in(&code, window, |w, f, ev: &TextFieldEvent, window, cx| match ev {
             TextFieldEvent::Submit => w.email_verify(window, cx),
-            TextFieldEvent::Cancel => w.close_email_login(cx),
+            TextFieldEvent::Cancel => w.close_email_login(window, cx),
             // all six there (a paste, the last digit typed, an input method's commit): straight on
             TextFieldEvent::Changed => if fdl_core::remote::cloud::local::clean_code(&f.read(cx).text).len() == 6 { w.email_verify(window, cx) } else if w.email_login.as_ref().is_some_and(|l| l.error.is_some()) { if let Some(l) = &mut w.email_login { l.error = None } cx.notify() },
             _ => {}
@@ -62,8 +62,10 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(crate) fn close_email_login(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn close_email_login(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.email_login = None;
+        // its fields go with it: so does the keyboard they brought up (Android leaves it up otherwise)
+        window.dismiss_virtual_keyboard();
         cx.notify();
     }
 
@@ -89,6 +91,8 @@ impl Workspace {
                         l.code.update(cx, |f, cx| f.set_text("", cx));
                         let h = l.code.focus_handle(cx);
                         window.focus(&h, cx);
+                        // Android shows its keyboard only when asked: the address's went down with 发送 (#620)
+                        window.request_virtual_keyboard();
                         w.email_tick(window, cx);
                     }
                     Err(e) => l.error = Some(error_text(&e)),
@@ -124,12 +128,13 @@ impl Workspace {
                 let Some(l) = &mut w.email_login else { return };
                 l.busy = false;
                 match r {
-                    Ok(()) => w.email_login = None,
+                    Ok(()) => w.close_email_login(window, cx),
                     Err(e) => {
                         l.error = Some(error_text(&e));
                         l.code.update(cx, |f, cx| f.set_text("", cx));
                         let h = l.code.focus_handle(cx);
                         window.focus(&h, cx);
+                        window.request_virtual_keyboard();
                     }
                 }
                 cx.notify();
@@ -185,10 +190,10 @@ impl Workspace {
         let actions = if big {
             // a phone: the button full width, then the links, then 返回
             div().w_full().flex().flex_col().items_center().gap(px(8.)).child(primary).children(spin).children(more)
-                .child(Button::ghost("email-login-cancel").sized(ButtonSize::Default).label(tr("返回", "Back")).on_click(cx.listener(|w, _, _, cx| w.close_email_login(cx))))
+                .child(Button::ghost("email-login-cancel").sized(ButtonSize::Default).label(tr("返回", "Back")).on_click(cx.listener(|w, _, window, cx| w.close_email_login(window, cx))))
         } else {
             div().w_full().flex().items_center().gap(px(8.)).child(div().flex_1().children(more)).children(spin)
-                .child(Button::outline("email-login-cancel").label(tr("取消", "Cancel")).on_click(cx.listener(|w, _, _, cx| w.close_email_login(cx))))
+                .child(Button::outline("email-login-cancel").label(tr("取消", "Cancel")).on_click(cx.listener(|w, _, window, cx| w.close_email_login(window, cx))))
                 .child(primary)
         };
         (body, actions)
@@ -206,7 +211,7 @@ impl Workspace {
         let dialog = Dialog::new("email-login")
             .w(px(if crate::theme::compact(vw) { (vw - 32.).min(420.) } else { 420. }))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .closable(cx.listener(|w, _, _, cx| w.close_email_login(cx)))
+            .closable(cx.listener(|w, _, window, cx| w.close_email_login(window, cx)))
             .title(title)
             .description(lede)
             .child(body)

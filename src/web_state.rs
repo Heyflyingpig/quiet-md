@@ -18,7 +18,7 @@ const WINDOW: &str = "quiet.window";
 /// The settings folder's files kept (text, all of them), and its themes.
 const NAMES: [&str; 4] = ["preferences.json", "shortcuts.json", "emoji.json", "settings.json"];
 const THEMES: &str = "themes";
-const PAGES: [Page; 8] = [Page::General, Page::Appearance, Page::Editing, Page::Shortcuts, Page::Sync, Page::Privacy, Page::Agents, Page::About];
+const PAGES: [Page; 9] = [Page::General, Page::Appearance, Page::Editing, Page::Shortcuts, Page::Sync, Page::Privacy, Page::Agents, Page::Changelog, Page::About];
 /// localStorage holds a few MB per site: a settings folder past this isn't kept.
 const MOST: usize = 1 << 20;
 

@@ -37,6 +37,8 @@ xc() { sed -n "s/^$1 *= *//p" packaging/ios/Config/Base.xcconfig | head -1 }
 sed -e "s/\$(MARKETING_VERSION)/$(xc MARKETING_VERSION)/" -e "s/\$(CURRENT_PROJECT_VERSION)/${BUILD:-1}/" -e "s/\$(GOOGLE_IOS_CLIENT_ID)/$(xc GOOGLE_IOS_CLIENT_ID)/" packaging/ios/Info.plist > $app/Info.plist
 cp packaging/ios/PrivacyInfo.xcprivacy $app/
 packaging/ios/icons.sh $app
+# The asset catalog (Assets.car): the launch colour and the Home Screen long press's icons (src/home_shortcuts.rs).
+xcrun actool packaging/ios/Assets.xcassets --compile $app --platform iphonesimulator --minimum-deployment-target 17.0 --target-device iphone --target-device ipad --output-partial-info-plist target/ios/$profile/assets.plist >/dev/null
 codesign --force --sign - $app
 xcrun simctl install $dev $app
 log=${LOG:-target/ios/console.log}

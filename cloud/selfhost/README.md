@@ -52,6 +52,7 @@ The server migrates its database itself on its first request. Nothing else needs
 - The key (`QUIET_KEY`, or the one made in the app) is the only way in. Devices exchange it once for their own session, which you can remove in Settings › Sync. **Change Key** replaces the key; connected devices stay connected.
 - A device you add with **Add Device** never sees the key: it gets a one-time code that works for ten minutes.
 - Only `https://app.quiet.md` may call the server from a browser (CORS); set `ALLOWED_ORIGINS` to change that.
+- End-to-end encryption follows your devices: a self-hosted server allows it (`opt-in`), and for the folders your devices encrypt, the server (and your Cloudflare account) keeps only ciphertext. Set the variable `E2EE=off` on the Worker to turn it off, or `E2EE=default` to encrypt new folders by default.
 - Lost every device and the key? Set a new `QUIET_KEY` in Cloudflare, then run `DELETE FROM selfhost WHERE k = 'key_hash'` on the D1 database `quiet-sync` (Cloudflare dashboard › D1 › Console).
 
 `worker.js` is built from `cloud/api` by `npm run build:selfhost` in `cloud/`. Don't edit it by hand.

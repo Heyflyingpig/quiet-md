@@ -311,7 +311,7 @@ fn rich_cut(e: &CatEntry, rich: &RichText, strong: bool, avail: f32, window: &mu
 impl Editor {
     /// The text column's max width: a theme sets 标准 (max-width); 较宽 / 全宽 stay.
     pub(super) fn column_max(&self) -> Option<f32> {
-        match self.page_width {
+        match self.page_width.unwrap_or_else(crate::settings::page_width) {
             crate::store::PageWidth::Standard => Some(crate::editor_theme::style().num("page.width")),
             w => w.max(),
         }

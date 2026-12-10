@@ -11,6 +11,14 @@ pub struct FakeClipboard {
 
 pub static FAKE_CLIPBOARD: std::sync::Mutex<Option<FakeClipboard>> = std::sync::Mutex::new(None);
 
+/// Plain text onto the clipboard, or a script's stand-in for it (devtools `clip`).
+pub fn write_text(text: String, cx: &mut gpui::App) {
+    match FAKE_CLIPBOARD.lock().unwrap().as_mut() {
+        Some(f) => *f = FakeClipboard { text, ..Default::default() },
+        None => cx.write_to_clipboard(gpui::ClipboardItem::new_string(text)),
+    }
+}
+
 /// The HTML other apps copied beside the text, `item` as read from the
 /// clipboard. macOS: the `public.html` flavor of the general pasteboard, or
 /// the older `Apple HTML pasteboard type` some apps still write (gpui reads
@@ -47,6 +55,43 @@ pub fn clipboard_html(item: Option<&gpui::ClipboardItem>) -> Option<String> {
         _ => None,
     })?;
     Some(fdl_core::clip_html::cf_html_page(html)).filter(|h| !h.trim().is_empty())
+}
+
+/// The page the copied HTML came from, when the browser says (#626): Windows' CF_HTML header's
+/// `SourceURL`, Chrome's `org.chromium.source-url` on macOS. Pictures copied with it are fetched
+/// with it as the Referer, as the browser did (sites that refuse other people's pages, WordPress
+/// ones among them, answer 404 without).
+#[cfg(target_os = "macos")]
+pub fn clipboard_source_url(_item: Option<&gpui::ClipboardItem>) -> Option<String> {
+    use objc::runtime::Object;
+    use objc::{class, msg_send, sel, sel_impl};
+    let t = "org.chromium.source-url";
+    unsafe {
+        let pb: *mut Object = msg_send![class!(NSPasteboard), generalPasteboard];
+        let ty: *mut Object = msg_send![class!(NSString), alloc];
+        let ty: *mut Object = msg_send![ty, initWithBytes: t.as_ptr() length: t.len() encoding: 4usize];
+        let s: *mut Object = msg_send![pb, stringForType: ty];
+        let _: () = msg_send![ty, release];
+        if s.is_null() { return None }
+        let p: *const std::os::raw::c_char = msg_send![s, UTF8String];
+        if p.is_null() { return None }
+        web_page(&std::ffi::CStr::from_ptr(p).to_string_lossy())
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn clipboard_source_url(item: Option<&gpui::ClipboardItem>) -> Option<String> {
+    let html = item?.entries().iter().find_map(|e| match e {
+        gpui::ClipboardEntry::String(s) => s.html.as_deref(),
+        _ => None,
+    })?;
+    fdl_core::clip_html::cf_html_source(html).as_deref().and_then(web_page)
+}
+
+/// An `http(s)` address, trimmed.
+fn web_page(s: &str) -> Option<String> {
+    let s = s.trim().trim_end_matches('\0');
+    (s.starts_with("http://") || s.starts_with("https://")).then(|| s.to_string())
 }
 
 /// Our copy for the clipboard: the text, the blocks as DocxXML for pasting

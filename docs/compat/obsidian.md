@@ -24,7 +24,7 @@
 | 直接打开库 | 添加顶层文件夹（`top_folders.rs`） | 原地编辑 `.md`；库里新增 `.quiet/`（自带 `.gitignore`）。插图先放进 `.assets/`，保存时复制到 Obsidian 的附件文件夹，文件里链接的是那份副本 |
 | 复制导入 | 从其他应用导入 → Obsidian（`src/import_sources.rs`，`ImportKind::Folder`） | 复制进 Quiet 的库，原库不动 |
 
-库里能看到的文件：`.md` / `.markdown` / `.mdown`、图片、PDF 等白名单类型（`shown::LIBRARY_FILES`）。`.canvas`、`.base` 不显示（缺失，见下）。
+库里能看到的文件：`.md` / `.markdown` / `.mdown` / `.mdx`、图片、PDF 等白名单类型（`shown::LIBRARY_FILES`）。`.canvas`、`.base` 不显示（缺失，见下）。
 
 ## 语法矩阵
 
@@ -92,7 +92,7 @@
 | 脚注 `[^1]` + `[^1]: …` | 往返 | 引用是上标，定义是普通段落 | 不变 | `paste::footnote_ref` / `footnote_def` | `footnotes_are_written_back_as_they_are` |
 | 行内脚注 `^[…]` | 保留 | 原文 | 不变 | `least_escaped` | `markdown::tests::edited_blocks_keep_what_the_reader_takes_as_words` |
 | 注释块 `%%⏎…⏎%%` | 保留 | **显示为可见文字** | 不变 | — | `compat_obsidian` |
-| HTML 块 `<div>`、`<details>`、`<!-- -->` | 保留 | 每行显示成一个原文段落 | 不变 | `least_escaped` | `markdown::tests::edited_blocks_keep_what_the_reader_takes_as_words` |
+| HTML 块 `<div>`、`<details>`、`<!-- -->`、`<script>`；MDX 的 JSX 组件和 `import`/`export` 行 | 保留 | 一个 HTML（`import`/`export` 为 JavaScript）代码块，显示原文、可编辑 | 原样写回，不加围栏（`Code { raw }`）；改得不再像 HTML 才加围栏 | `paste::html_block_len`、`Writer::block` | `markdown::html_blocks::*` |
 | 块 ID 独占一行 `^list-id` | 保留 | 原文段落 | 不变 | — | `compat_obsidian` |
 
 ### 行内
@@ -110,7 +110,7 @@
 | 块 ID `段落 ^abc123` | 保留 | 原文 | 不变 | — | `compat_obsidian` |
 | 行内注释 `%%…%%` | 保留 | 显示为可见文字 | 不变 | — | `compat_obsidian` |
 | Dataview 行内字段 `Key:: 值`、`` `= 表达式` `` | 保留 | 原文 / 行内代码 | 不变 | — | `compat_obsidian` |
-| 行内 HTML `<mark>` `<sup>` `<sub>` `<span style>` | 保留 | 原文标签 | 不变；作者自己写的 `\<b>` 转义也保留 | `least_escaped` | `markdown::tests::edited_blocks_keep_what_the_reader_takes_as_words` |
+| 行内 HTML `<mark>` `<sup>` `<sub>` `<kbd>` `<span style>` | 保留 | 原文标签 | 不变；新写的文件也不转义（`<u>`、`<br>` 除外）；作者自己写的 `\<b>` 转义也保留 | `escape_in`、`least_escaped` | `markdown::html_blocks::tags_among_words_are_not_escaped_and_typed_ones_stay_words`、`markdown::tests::edited_blocks_keep_what_the_reader_takes_as_words` |
 | 自动链接 `<https://…>` | 保留 | 原文 | 不变 | `least_escaped` | `markdown::tests::edited_blocks_keep_what_the_reader_takes_as_words` |
 | 裸网址 `https://…`、`www.…` | 往返 | 链接 | 不变 | `paste::md_inline`、`markdown::inline` | `markdown::tests::edited_blocks_keep_what_the_reader_takes_as_words` |
 | 引用式链接 `[a][r]`、`[a][]`、`[r]` 和定义 `[r]: url "title"` | 往返 | 链接；定义行不显示；独占一行的 `![alt][r]` 是图片 | 不变：编辑过的行仍写成 `[a][r]`；定义行周围的块变了也保留（挪到文末） | `paste::ref_link_at`、`markdown::as_written`、`markdown::preserve` | `markdown::tests::reference_links`、`compat_obsidian` |

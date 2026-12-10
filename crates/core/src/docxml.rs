@@ -492,6 +492,7 @@ fn parse_block_inner(e: &Element, out: &mut Vec<Block>) {
                     caption: caption_of(e),
                     wrap: e.attr("wrap") == Some("true"),
                     show_code: e.attr("view") == Some("code"),
+                    raw: e.attr("md-raw") == Some("true"),
                 },
                 RichText::plain(text),
             )
@@ -1152,7 +1153,7 @@ fn write_block(b: &Block, s: &mut String, depth: usize) {
             s.push_str("</checkbox>\n");
         }
         BlockKind::Bullet | BlockKind::Ordered { .. } => unreachable!("handled by write_blocks"),
-        BlockKind::Code { lang, caption, wrap, show_code } => {
+        BlockKind::Code { lang, caption, wrap, show_code, raw } => {
             s.push_str(&format!("<pre lang=\"{}\"", esc_attr(&crate::lang::to_token(lang))));
             if let Some(c) = caption {
                 s.push_str(&format!(" caption=\"{}\"", esc_attr(c)));
@@ -1162,6 +1163,9 @@ fn write_block(b: &Block, s: &mut String, depth: usize) {
             }
             if *show_code {
                 s.push_str(" view=\"code\"");
+            }
+            if *raw {
+                s.push_str(" md-raw=\"true\"");
             }
             s.push_str(fo);
             s.push_str(&cm_attr(b));
@@ -1460,6 +1464,20 @@ fn serialize_el(e: &Element) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 属性 whose words need care in XML come back as they were.
+    #[test]
+    fn properties_keep_awkward_words() {
+        use crate::props::{self, Value};
+        let mut yaml = String::new();
+        for (k, v) in [("多行", "a\nb"), ("空格", "  pad  "), ("符号", "<&>\"'"), ("制表", "a\tb"), ("空", ""), ("链接", "[[某篇]]")] { yaml = props::set(&yaml, k, &Value::Text(v.into())); }
+        yaml = props::set(&yaml, "tags", &Value::List(vec!["a, b".into(), " c ".into()]));
+        yaml.push_str("nested:\n  x: 1\n\n  y: 2\n");
+        let doc = Document { props: Some(yaml.clone()), ..Default::default() };
+        let back = parse(&serialize(&doc)).unwrap();
+        let values = |y: &str| props::parse(y).into_iter().map(|p| (p.key, p.value)).collect::<Vec<_>>();
+        assert_eq!(values(back.props.as_deref().unwrap()), values(&yaml), "{}", serialize(&doc));
+    }
 
     const SAMPLE: &str = r#"<title>示例 <b>文档</b></title>
 <h1 seq="auto">一级标题</h1>

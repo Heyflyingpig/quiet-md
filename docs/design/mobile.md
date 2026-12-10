@@ -275,6 +275,7 @@ iOS 本身不需要新的同步机制：**iCloud 云盘把文件夹同步过来�
 iOS 改为只用官方云同步（cloud-sync.md），不再走第 6 节的 iCloud 容器方案。手机上只放账户里的云端文件夹。
 
 - **先登录**：首次打开是整屏登录页（`src/cloud/ui/mobile.rs` 的 `render_sign_in`）。登录后才进入应用。登录方式列在 `PROVIDERS` 里，目前只有 Google，Sign in with Apple 以后加一项即可。
+- **主屏幕长按图标**（`src/home_shortcuts.rs`）：Quick Actions 里的「新建文档」，启动时和换语言时由应用设置（`UIApplication.shortcutItems`，跟应用自己的界面语言走），图标是资源目录里的 Nucleo 钢笔模板图。点了以后，场景代理把条目的类型 `quiet-shortcut:new` 交给 `on_open_urls`（vendor 补丁 0066，冷启动从 connectionOptions 取），`open_link` 在 ⌘N 的位置新建文档、标题获得焦点、弹出键盘。没登录（没有文件夹）时只打开应用。
 - **Google 登录**：和桌面版共用一套流程（`signin`：PKCE、本机回环端口、桌面 OAuth 客户端），只是页面开在 ASWebAuthenticationSession 弹层里（`src/ios_auth.rs`）。换取令牌后，端口把弹层带到 `quietmd://signed-in`，弹层自动关闭。不需要单独的 iOS OAuth 客户端。
 - **没有凌驾在顶层文件夹之上的页面**（2026-12-03 去掉了「文件夹」总览页，和桌面一致）：启动直接进一个顶层文件夹的页面（`folders.rs` 的 `start_top`）：上次打开的那个，没有就进第一个同步中的，再没有就进默认/第一个。顶层文件夹页是根，没有「‹」；切换顶层文件夹只走侧栏（手机是抽屉）。
   - 登录后自动同步账户里的全部文件夹，不用点下载（`desktop::join_all`）。以后云端新出现、本机还没有的文件夹，也自动同步下来。

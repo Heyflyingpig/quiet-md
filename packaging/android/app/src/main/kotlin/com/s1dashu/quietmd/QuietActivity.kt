@@ -5,6 +5,10 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ApplicationInfo
+import android.content.pm.ShortcutInfo
+import android.content.pm.ShortcutManager
+import android.graphics.drawable.Icon
+import android.net.Uri
 import android.net.ConnectivityManager
 import android.net.Network
 import android.os.Build
@@ -21,6 +25,9 @@ import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialException
 import androidx.credentials.exceptions.NoCredentialException
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
+import com.google.mlkit.vision.barcode.common.Barcode
+import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
+import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import org.holool.gpui.GpuiActivity
 import java.io.File
@@ -39,7 +46,7 @@ class QuietActivity : GpuiActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (debuggable) registerReceiver(testIme, IntentFilter(TEST_IME), Context.RECEIVER_EXPORTED)
+        if (debuggable) androidx.core.content.ContextCompat.registerReceiver(this, testIme, IntentFilter(TEST_IME), androidx.core.content.ContextCompat.RECEIVER_EXPORTED)
         getSystemService(ConnectivityManager::class.java)?.registerDefaultNetworkCallback(network)
     }
 
@@ -87,6 +94,11 @@ class QuietActivity : GpuiActivity() {
     /** 拼写检查 (Spelling.kt): whether the system's spell checker is on, and a paragraph's misspellings. */
     fun spellAvailable(): Boolean = Spelling.available(applicationContext)
     fun spellCheck(text: String): Array<String> = Spelling.check(applicationContext, text)
+
+    /** End-to-end encryption's recovery key in Block Store (BlockStore.kt), for src/android.rs's `BlockStore`. */
+    fun escrowGet(service: String, account: String): String? = if (hasPlayServices()) BlockStore.get(applicationContext, service, account) else null
+    fun escrowPut(service: String, account: String, text: String): Boolean = hasPlayServices() && BlockStore.put(applicationContext, service, account, text)
+    fun escrowAvailable(): Boolean = hasPlayServices() && BlockStore.available(applicationContext)
 
     fun hasPlayServices(): Boolean = runCatching { packageManager.getPackageInfo("com.google.android.gms", 0); true }.getOrDefault(false)
 
@@ -138,6 +150,47 @@ class QuietActivity : GpuiActivity() {
                     .putExtra(Intent.EXTRA_TITLE, file.name).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 startActivity(Intent.createChooser(send, null))
             }.onFailure { android.util.Log.w("Quiet", "share failed: $it") }
+        }
+    }
+
+    /**
+     * The launcher's long-press items (src/home_shortcuts.rs): type and title, one item per two
+     * lines. Each opens this Activity with ACTION_VIEW and the type as its data, which
+     * GpuiActivity hands to the app as a link is, at launch or while running.
+     */
+    fun setHomeShortcuts(items: String) {
+        runCatching {
+            val lines = items.split('\n')
+            val shortcuts = (0 until lines.size / 2).map { i ->
+                val (type, title) = lines[2 * i] to lines[2 * i + 1]
+                val open = Intent(Intent.ACTION_VIEW, Uri.parse(type), this, QuietActivity::class.java)
+                ShortcutInfo.Builder(this, type.substringAfter(':')).setShortLabel(title).setLongLabel(title)
+                    .setIcon(Icon.createWithResource(this, R.drawable.ic_shortcut_new)).setIntent(open).build()
+            }
+            getSystemService(ShortcutManager::class.java)?.dynamicShortcuts = shortcuts
+        }.onFailure { android.util.Log.w("Quiet", "shortcuts failed: $it") }
+    }
+
+    /**
+     * 扫码 (pairing a device for end-to-end encryption): Google's code scanner, its own camera screen
+     * with no permission asked. A `quietmd://` code scanned comes back as a link does (onNewIntent),
+     * as when the system camera opens one; anything else is let go. The two sentences are the app's,
+     * in its language: the scanner still downloading (first use), or failing.
+     */
+    fun scanQr(downloading: String, failed: String) {
+        runOnUiThread {
+            val options = GmsBarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_QR_CODE).build()
+            GmsBarcodeScanning.getClient(this, options).startScan()
+                .addOnSuccessListener { code ->
+                    val v = code.rawValue ?: return@addOnSuccessListener
+                    if (v.startsWith("quietmd://", ignoreCase = true)) startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(v), this, QuietActivity::class.java))
+                }
+                .addOnFailureListener {
+                    android.util.Log.w("Quiet", "scan failed: $it")
+                    // The scanner's screen comes from Google Play services on first use; until it has, say so.
+                    val waiting = (it as? com.google.mlkit.common.MlKitException)?.errorCode == com.google.mlkit.common.MlKitException.UNAVAILABLE || it.message?.contains("download", true) == true
+                    android.widget.Toast.makeText(this, if (waiting) downloading else failed, android.widget.Toast.LENGTH_LONG).show()
+                }
         }
     }
 

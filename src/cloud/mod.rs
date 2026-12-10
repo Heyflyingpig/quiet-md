@@ -24,6 +24,8 @@ mod desktop;
 mod runtime;
 #[cfg(not(target_family = "wasm"))]
 mod twins;
+#[cfg(not(target_family = "wasm"))]
+pub(crate) mod e2ee;
 #[cfg(target_family = "wasm")]
 pub mod web;
 #[cfg(not(target_family = "wasm"))]
@@ -50,6 +52,41 @@ use gpui::{App, AppContext as _, BorrowAppContext as _, Global, Task};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+/// What the person does about end-to-end encryption (设置 › 同步 › 端到端加密, and the home's notices).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum E2eeAct {
+    /// 允许 a new device that asked (pairing id): the digits come next.
+    Allow(String),
+    /// The digits match (允许) or not.
+    Answer(bool),
+    /// Stop the pairing under way, or put away how the last one ended.
+    Cancel,
+    /// This device asks to be let in again.
+    Retry,
+    /// A QR code for a phone to scan.
+    ShowQr,
+    /// Take a device off the ones that can open the files.
+    Remove(String),
+    /// 导出恢复码's reminder waved away.
+    Dismiss,
+    /// 用恢复码找回: this device gets the keys with the account's recovery words.
+    Recover(String),
+    /// 忽略 a request to join that isn't the person's.
+    Ignore(String),
+    /// 用恢复密码找回 (§6.4, when it was turned on).
+    RecoverPassword(String),
+    /// Join through another device's QR code (`quietmd://pair?…`): a phone's scan or the link opened.
+    #[cfg_attr(not(mobile), allow(dead_code))] // open_link sends it, a scanned code's or the system camera's (领域 12)
+    JoinQr(String),
+}
+
+/// 扫码加入: the phone's own scanner (VisionKit on iOS, Google Code Scanner on Android), its code handed to
+/// `Cloud::e2ee(E2eeAct::JoinQr(code))`. 领域 12 (mobile) fills this in; nothing on a computer.
+pub fn scan_pair(_cx: &mut App) {
+    #[cfg(mobile)]
+    if let Err(m) = ui::mobile::scan_pair() { desktop::toast(_cx, crate::design::ToastTone::Error, m.into()) }
+}
+
 /// Which side a conflict bar's button keeps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[allow(dead_code)]
@@ -58,11 +95,19 @@ pub enum Keep { Mine, Theirs, Both }
 pub struct Cloud {
     status: CloudStatus,
     fake: bool,
-    /// Conflict records per folder, counted when a sync settles (reading them each time would be slow).
+    /// Conflict records per folder, read when a sync settles or a pick is made (reading them each time
+    /// would be slow), and the files they are on, for the sidebar's dot.
     #[cfg_attr(target_family = "wasm", allow(dead_code))]
-    conflicts: HashMap<String, usize>,
+    conflicts: HashMap<String, Vec<fdl_core::remote::cloud::conflict::Pending>>,
+    conflicted: std::collections::HashSet<PathBuf>,
     /// The site's demo (wasm, not the web client): nothing behind the interface.
     off: bool,
+    /// Where 设置 › 同步 is: its home or one of its pages, and which of the home's folded rows are open.
+    view: ui::page::View,
+    /// Folders here not syncing that are one of the cloud's (key → library, `local::pair`), and what they
+    /// were found from (asked again only when that changes).
+    #[cfg_attr(target_family = "wasm", allow(dead_code))]
+    pairs: (String, std::collections::BTreeMap<String, String>),
 }
 
 impl Global for Cloud {}
@@ -71,7 +116,7 @@ pub fn init(cx: &mut App) {
     let fake = std::env::var("QUIET_CLOUD_FAKE").ok();
     let status = fake.as_deref().map(fake_status).unwrap_or_default();
     let off = cfg!(target_family = "wasm") && !web_client();
-    cx.set_global(Cloud { status, fake: fake.is_some(), conflicts: HashMap::new(), off });
+    cx.set_global(Cloud { status, fake: fake.is_some(), conflicts: HashMap::new(), conflicted: Default::default(), off, view: Default::default(), pairs: Default::default() });
     if fake.is_none() && !off { backend::init(cx) }
 }
 
@@ -80,18 +125,20 @@ pub fn init(cx: &mut App) {
 pub fn sync_first() -> bool { cfg!(mobile) }
 
 /// Whether the ways to start using a server of one's own show (cloud-self-host.md): deploying, connecting,
-/// a scanned 添加设备 code or `quietmd://` link, 添加设备 itself. Off until that work is done
-/// (`QUIET_SELFHOST=1` turns it on; in the web client `?selfhost=1` once, kept in localStorage).
+/// a scanned 添加设备 code or `quietmd://` link, 添加设备 itself. On since 0.2.8; `QUIET_SELFHOST=0` hides
+/// them (in the web client `?selfhost=0` once, kept in localStorage; `?selfhost=1` shows them again).
 /// A device already on its own server keeps it, and can go back to Quiet's.
 pub fn selfhost_entries() -> bool {
     #[cfg(not(target_family = "wasm"))]
-    { static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *ON.get_or_init(|| std::env::var("QUIET_SELFHOST").is_ok_and(|v| v == "1")) }
+    { static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *ON.get_or_init(|| std::env::var("QUIET_SELFHOST").map_or(true, |v| v != "0")) }
     #[cfg(target_family = "wasm")]
     {
-        let Some(w) = web_sys::window() else { return false };
-        let Some(s) = w.local_storage().ok().flatten() else { return false };
-        if w.location().search().is_ok_and(|q| q.contains("selfhost=1")) { let _ = s.set_item("quiet.selfhost", "1"); }
-        s.get_item("quiet.selfhost").ok().flatten().as_deref() == Some("1")
+        let Some(w) = web_sys::window() else { return true };
+        let Some(s) = w.local_storage().ok().flatten() else { return true };
+        let q = w.location().search().unwrap_or_default();
+        if q.contains("selfhost=0") { let _ = s.set_item("quiet.selfhost", "0"); }
+        if q.contains("selfhost=1") { let _ = s.remove_item("quiet.selfhost"); }
+        s.get_item("quiet.selfhost").ok().flatten().as_deref() != Some("0")
     }
 }
 
@@ -115,6 +162,10 @@ macro_rules! real {
 #[allow(dead_code)]
 impl Cloud {
     pub fn status(cx: &App) -> &CloudStatus { &cx.global::<Cloud>().status }
+
+    /// 设置 › 同步's page and folds (`ui::page::View`).
+    pub fn view(cx: &App) -> ui::page::View { cx.global::<Cloud>().view }
+    pub fn set_view(cx: &mut App, f: impl FnOnce(&mut ui::page::View)) { cx.update_global::<Cloud, _>(|c, _| f(&mut c.view)) }
 
     /// The folder's sync, if sync is on for it.
     pub fn folder<'a>(key: &str, cx: &'a App) -> Option<&'a FolderSync> { Self::status(cx).folders.iter().find(|f| f.key == key && f.library.is_some()) }
@@ -206,6 +257,48 @@ impl Cloud {
     pub fn forget_browser(_cx: &mut App) {
         #[cfg(target_family = "wasm")] web::sign_out(false, _cx);
     }
+    /// End-to-end encryption's pairings, devices and reminder.
+    pub fn e2ee(act: E2eeAct, cx: &mut App) {
+        if cx.global::<Cloud>().fake {
+            Self::set(cx, |s| match act {
+                E2eeAct::Allow(_) => s.e2ee.pairing = Some(Pairing::Allowing { digits: Some("4729".into()) }),
+                E2eeAct::ShowQr => s.e2ee.pairing = Some(Pairing::Showing { code: "quietmd://pair?p=demo&k=0123456789abcdef".into(), digits: None }),
+                E2eeAct::Answer(_) | E2eeAct::Cancel | E2eeAct::Retry => { s.e2ee.pairing = None; s.e2ee.joins.clear() }
+                E2eeAct::Remove(id) => s.e2ee.devices.retain(|d| d.id != id),
+                E2eeAct::Dismiss => s.e2ee.remind = false,
+                E2eeAct::Ignore(id) => s.e2ee.joins.retain(|j| j.id != id),
+                E2eeAct::Recover(_) | E2eeAct::RecoverPassword(_) => { s.e2ee.waiting = false; s.e2ee.pairing = None }
+                E2eeAct::JoinQr(_) => s.e2ee.pairing = Some(Pairing::Asking { digits: Some("4729".into()) }),
+            });
+            return
+        }
+        real!(cx, backend::e2ee(act, cx));
+    }
+    /// 恢复密码 on (or changed) or off (§6.4): Argon2id off the main thread (about a second); done when the task is.
+    pub fn set_recovery_password(password: Option<String>, cx: &mut App) -> Task<Result<(), String>> {
+        if cx.global::<Cloud>().fake { Self::set(cx, |s| s.e2ee.password = password.is_some()); return Task::ready(Ok(())) }
+        if cx.global::<Cloud>().off { return Task::ready(Err(String::new())) }
+        backend::set_recovery_password(password, cx)
+    }
+    /// 导出恢复码, once asked (each export makes a new code; the one before stops working): the words in a dialog to
+    /// copy, in the first window, when the service has made them.
+    pub fn export_recovery(cx: &mut App) {
+        let chinese = matches!(crate::settings::lang(), crate::settings::Lang::Zh | crate::settings::Lang::ZhTw);
+        let show = |words: String, cx: &mut App| if let Some(h) = cx.windows().into_iter().find_map(|w| w.downcast::<crate::app::Workspace>()) {
+            let _ = h.update(cx, |w, _, cx| { w.confirm = Some(crate::app::Confirm::Space(ui::space::Ask::Recovery { words })); cx.notify() });
+        };
+        if cx.global::<Cloud>().fake { return show(if chinese { "安 静 笔 记 云 端 加 密 恢 复 码 示 例 文 字 二 十 四 个 字 词 用 来 演 示" } else { "quiet notes cloud end to end recovery words sample shown here only for the panel twenty four words in all" }.into(), cx) }
+        if cx.global::<Cloud>().off { return }
+        let task = backend::new_recovery_words(chinese, cx);
+        cx.spawn(async move |cx| {
+            let r = task.await;
+            cx.update(|cx| match r {
+                Ok(words) => show(words, cx),
+                Err(e) => backend::failed(crate::localized_format!("没能导出恢复码：{}", "Couldn’t export a recovery code: {}", e), cx),
+            })
+        }).detach();
+    }
+
     /// Signs another device out (Settings › Sync's list of where the account is signed in).
     pub fn revoke_session(id: &str, cx: &mut App) {
         if cx.global::<Cloud>().fake { Self::set(cx, |s| s.devices.retain(|d| d.id != id)); return }
@@ -229,6 +322,11 @@ impl Cloud {
         if cx.global::<Cloud>().fake { return Self::set_folder(key, true, cx) }
         real!(cx, backend::set_folder(key, true, Some(library.to_string()), cx));
     }
+    /// 和云端那个分开: folder `key` goes up as a new cloud folder, the one it synced with left as it is.
+    pub fn separate(key: &str, cx: &mut App) {
+        if cx.global::<Cloud>().fake { return }
+        real!(cx, backend::separate(key, cx));
+    }
     /// Syncs now (one folder, or all).
     pub fn sync_now(key: Option<&str>, cx: &mut App) { real!(cx, backend::sync_now(key, cx)); }
     /// Pauses or resumes a first upload or download.
@@ -244,6 +342,22 @@ impl Cloud {
     pub fn load_space(cx: &mut App) { real!(cx, backend::load_space(cx)); }
     pub fn clear_history(library: &str, cx: &mut App) { real!(cx, backend::clear_history(library, cx)); }
     pub fn purge_library(library: &str, cx: &mut App) { real!(cx, backend::purge_library(library, cx)); }
+    /// 清除历史版本 by time or by file (docs/design/cloud-space.md).
+    pub fn clear_space(library: &str, what: fdl_core::remote::cloud::api::ClearHistory, cx: &mut App) { real!(cx, backend::clear_space(library, what, cx)); }
+    /// 云端空间's list of one folder (`all`: 查看全部, a page more each time it is asked again).
+    pub fn space_list(library: &str, list: fdl_core::remote::cloud::api::SpaceList, kind: Option<fdl_core::remote::cloud::api::SpaceType>, sort: fdl_core::remote::cloud::api::SpaceSort, all: bool, cx: &mut App) {
+        real!(cx, backend::space_list(library, list, kind, sort, all, cx));
+    }
+    pub fn close_space_list(cx: &mut App) { real!(cx, backend::close_space_list(cx)); }
+    /// What this device found unused in folder `key` (library `library`).
+    pub fn note_unused(library: &str, key: &str, files: Vec<(String, u64)>, cx: &mut App) { real!(cx, backend::note_unused(library, key, files, cx)); }
+    /// 从云端删除 a folder of the account by its library (one not on this device): restorable for 30 days.
+    pub fn remove_library(library: &str, cx: &mut App) { real!(cx, backend::remove_library(library, cx)); }
+    /// A deleted file brought back from its last version in the cloud, to where it was in the folder here.
+    pub fn restore_file(library: &str, path: &str, cx: &mut App) -> Task<anyhow::Result<()>> {
+        if cx.global::<Cloud>().fake || cx.global::<Cloud>().off { return Task::ready(Ok(())) }
+        backend::restore_file(library, path, cx)
+    }
     /// Removes the folder's library from the cloud (restorable for 30 days from the account page); the folder stays here.
     pub fn remove_from_cloud(key: &str, cx: &mut App) {
         if cx.global::<Cloud>().fake { return Self::set_folder(key, false, cx) }
@@ -255,6 +369,17 @@ impl Cloud {
     pub fn moved(key: &str, path: &std::path::Path, cx: &mut App) { real!(cx, backend::moved(key, path, cx)); }
     /// A window came forward: every synced library checks its head.
     pub fn focused(cx: &mut App) { real!(cx, backend::focused(cx)); }
+    /// Quiet saved `file`: a synced folder holding it pushes it at once (not after the watcher's quiet spell).
+    pub fn saved(file: &Path, cx: &mut App) { if cx.has_global::<Cloud>() { real!(cx, backend::saved(file, cx)); } }
+    /// `file` is synced and another device has its library open: the editor saves sooner (0.3 s, not 0.5).
+    pub fn watched(file: &Path, cx: &mut App) -> bool { cx.has_global::<Cloud>() && !cx.global::<Cloud>().fake && !cx.global::<Cloud>().off && backend::watched(file, cx) }
+
+    /// Whether `file` (on disk) has edits from another device waiting for a pick: the sidebar's dot.
+    pub fn has_conflict(file: &Path, cx: &App) -> bool { cx.try_global::<Cloud>().is_some_and(|c| c.conflicted.contains(file)) }
+    /// Whether any such file is under `dir` (a folder's row, a top-level folder's heading).
+    pub fn conflict_under(dir: &Path, cx: &App) -> bool { cx.try_global::<Cloud>().is_some_and(|c| c.conflicted.iter().any(|f| f.starts_with(dir))) }
+    /// Whether any file has (the sidebar asks each row only then).
+    pub fn any_conflict(cx: &App) -> bool { cx.try_global::<Cloud>().is_some_and(|c| !c.conflicted.is_empty()) }
 
     /// A file's conflict records (by its path in top-level folder `key`), oldest first.
     pub fn conflicts(key: &str, path: &str) -> Vec<(PathBuf, Conflict)> { backend::conflicts(key, path) }
@@ -270,6 +395,29 @@ impl Cloud {
         cx.background_spawn(async { Ok(vec![]) })
     }
     /// A version's contents, for previewing.
+    /// Folder `key`'s history (at `root` on disk); the desktop only for now.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn folder_history(key: &str, root: PathBuf, cx: &mut App) -> Task<anyhow::Result<fdl_core::history_ops::Hist>> {
+        if !cx.global::<Cloud>().fake && !cx.global::<Cloud>().off { return backend::folder_history(key, root, cx) }
+        let _ = (key, root);
+        cx.background_spawn(async { Err(anyhow::anyhow!("no history here")) })
+    }
+
+    /// Where the folders' Git mirrors are kept (Settings › Sync, `mirror_settings`); None signed out or made up.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn mirror_place(cx: &mut App) -> Option<fdl_core::mirror::Place> {
+        if cx.global::<Cloud>().fake || cx.global::<Cloud>().off { return None }
+        backend::mirror_place(cx)
+    }
+    /// The cloud commit folder `key` last synced to.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn synced_commit(key: &str, cx: &mut App) -> Option<String> { backend::synced_commit(key, cx) }
+    /// Push folder `key` (at `root`)'s Git mirror now; `force` overwrites a remote branch someone else moved.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn mirror_push(key: &str, root: PathBuf, force: bool, cx: &mut App) -> Task<anyhow::Result<fdl_core::mirror::Report>> {
+        backend::mirror_push(key, root, force, cx)
+    }
+
     pub fn version(key: &str, sha: &str, cx: &mut App) -> Task<anyhow::Result<Vec<u8>>> {
         if !cx.global::<Cloud>().fake && !cx.global::<Cloud>().off { return backend::version(key, sha, cx) }
         let _ = (key, sha);
@@ -350,7 +498,7 @@ fn fake_status(state: &str) -> CloudStatus {
     let folder = |key: &str, name: &str, state: SyncState, on: bool| FolderSync { key: key.into(), name: name.into(), library: on.then(|| format!("lib-{key}")), state, conflicts: 0 };
     let now = fdl_core::remote::cloud::now();
     let device = |id: &str, kind: &str, name: &str, version: &str, last_seen: u64, current: bool| fdl_core::remote::cloud::api::Session { id: id.into(), kind: kind.into(), device_name: name.into(), platform: String::new(), app_version: version.into(), created: last_seen, last_seen, current };
-    let elsewhere = vec![Library { id: "lib-x".into(), name: "Work".into(), format: 6, head: None, created: now, updated: now - 3_600_000, bytes: 120 << 20, files: 860 }];
+    let elsewhere = vec![Library { id: "lib-x".into(), name: "Work".into(), format: 6, head: None, created: now, updated: now - 3_600_000, bytes: 120 << 20, files: 860 , ..Default::default() }];
     match state {
         "signed-out" => CloudStatus::default(),
         "closed-beta" => CloudStatus { sign_in_error: Some(fdl_core::remote::cloud::api::CLOSED_BETA.into()), ..Default::default() },
@@ -366,20 +514,53 @@ fn fake_status(state: &str) -> CloudStatus {
             folder("k2", "Notes", SyncState::Attention(Reason::FirstChoice), true),
             folder("k3", "Archive", SyncState::Off, false),
         ], elsewhere, ..Default::default() },
+        "e2ee-several" => {
+            let mut s = fake_status("synced");
+            s.e2ee.joins = vec![fake_join("p1", 2), fake_join("p2", 1)];
+            s
+        }
+        "e2ee" | "e2ee-allowing" | "e2ee-qr" => {
+            let mut s = fake_status("synced");
+            s.e2ee.joins = vec![fake_join("p1", 2)];
+            s.e2ee.pairing = match state { "e2ee-allowing" => Some(Pairing::Allowing { digits: Some("4729".into()) }), "e2ee-qr" => Some(Pairing::Showing { code: "quietmd://pair?p=demo&k=0123456789abcdef".into(), digits: None }), _ => None };
+            if state == "e2ee" { s.e2ee.devices.truncate(1); s.e2ee.remind = true }
+            s
+        }
+        // the web client: waiting with its own request (a code for a phone), or for the account's first device
+        "e2ee-browser" | "e2ee-first" => {
+            let mut s = fake_status("synced");
+            s.e2ee = fdl_core::remote::cloud::status::E2ee { on: true, waiting: true, encrypted: vec!["lib-k1".into()], needs_app: state == "e2ee-first",
+                request: (state == "e2ee-browser").then(|| "p_3k9x2m7q".into()), pairing: (state == "e2ee-browser").then_some(Pairing::Asking { digits: None }), ..Default::default() };
+            s
+        }
+        "e2ee-waiting" | "e2ee-asking" => {
+            let mut s = fake_status("synced");
+            s.e2ee = fdl_core::remote::cloud::status::E2ee { on: true, waiting: true, encrypted: vec!["lib-k1".into()], pairing: Some(Pairing::Asking { digits: (state == "e2ee-asking").then(|| "4729".into()) }), ..Default::default() };
+            s
+        }
         "offline" => CloudStatus { account, usage, folders: vec![folder("k1", "Quiet.md", SyncState::Offline, true)], elsewhere: vec![], ..Default::default() },
         "full" => {
             // 管理空间 open: a folder whose deleted pages left their pictures behind, and one removed from the cloud
-            use fdl_core::remote::cloud::api::{Amount, Kept, Kinds, LibrarySpace, Sized, Space};
+            use fdl_core::remote::cloud::api::{Ages, Amount, Duplicates, Kept, Kinds, LibrarySpace, Sized, Space, SpaceFile, Types};
             let am = |mb: u64, files: u64| Amount { bytes: mb << 20, files };
             let notes = LibrarySpace { id: "lib-k1".into(), name: "Quiet.md".into(), deleted: None, current: am(1900, 1331),
                 kinds: Kinds { documents: am(1, 8), attachments: am(1897, 655), trash: am(2, 602), other: Amount { bytes: 40 << 10, files: 66 } },
                 history: am(148, 37),
                 largest: vec![Sized { path: ".assets/旅行视频.mov".into(), size: 210 << 20 }, Sized { path: ".assets/IMG_2041.HEIC".into(), size: 18 << 20 }, Sized { path: ".assets/扫描件.pdf".into(), size: 12 << 20 }],
-                largest_history: vec![Kept { path: ".assets/旧封面.png".into(), bytes: 96 << 20, versions: 1, deleted: true }, Kept { path: "周报.md".into(), bytes: 2 << 20, versions: 14, deleted: false }] };
+                largest_history: vec![Kept { path: ".assets/旧封面.png".into(), bytes: 96 << 20, versions: 1, deleted: true }, Kept { path: "周报.md".into(), bytes: 2 << 20, versions: 14, deleted: false }],
+                types: Types { known: true, documents: am(1, 8), pictures: am(1610, 540), files: am(287, 115), tables: Amount { bytes: 300 << 10, files: 3 }, internal: Amount { bytes: 40 << 10, files: 66 }, trash: am(2, 602) },
+                history_deleted: am(97, 3), history_internal: Amount { bytes: 12 << 10, files: 9 }, history_age: Ages { d7: 140 << 20, d30: 112 << 20, d90: 20 << 20 },
+                duplicates: Duplicates { groups: 2, files: 5, bytes: 24 << 20 } };
             let old = LibrarySpace { id: "lib-old".into(), name: "Old drafts".into(), deleted: Some(now - 2 * 86_400_000), current: am(3, 214), ..Default::default() };
             let usage = Usage { current: 1900 << 20, history: 148 << 20, quota: 2 << 30 };
+            let file = |path: &str, mb: f64, versions: u64, history: u64| SpaceFile { path: path.into(), size: (mb * 1048576.) as u64, sha: Some("s".into()), time: now - 3 * 86_400_000, versions, history_bytes: history, deleted: false, copies: 1, group: None };
+            let open = fdl_core::remote::cloud::status::SpaceOpen { library: "lib-k1".into(), total: 655,
+                items: vec![file(".assets/9a1c04e2-旅行视频.mov", 210., 1, 0), file(".assets/IMG_2041.HEIC", 18.4, 2, 16 << 20), file(".assets/files/7c21e9/扫描件.pdf", 12.3, 1, 0), file(".assets/6191bdf9-研究地图.png", 4.3, 3, 9 << 20)],
+                users: [(".assets/IMG_2041.HEIC".to_string(), vec!["旅行/京都.md".to_string()]), (".assets/files/7c21e9/扫描件.pdf".to_string(), vec!["合同.xml".to_string()]), (".assets/6191bdf9-研究地图.png".to_string(), vec!["研究地图.xml".to_string(), "周报.md".to_string()])].into(),
+                ..Default::default() };
+            let unused = [("lib-k1".to_string(), ("k1".to_string(), vec![("旧封面.png".to_string(), 6 << 20), ("截图 3.png".to_string(), 2 << 20)]))].into();
             CloudStatus { account, usage: Some(usage), folders: vec![folder("k1", "Quiet.md", SyncState::Attention(Reason::QuotaFull), true)], elsewhere: vec![],
-                space: Some(SpaceView { space: Some(Space { usage, libraries: vec![notes], deleted: vec![old] }), busy: None }), ..Default::default() }
+                space: Some(SpaceView { space: Some(Space { usage, libraries: vec![notes], deleted: vec![old] }), open: Some(open), unused, ..Default::default() }), ..Default::default() }
         }
         _ => CloudStatus { account, usage, folders: vec![
             folder("k1", "Quiet.md", SyncState::Synced { at: now - 120_000 }, true),
@@ -390,10 +571,13 @@ fn fake_status(state: &str) -> CloudStatus {
             device("d3", "web", "Chrome on macOS", "", now - 3 * 86_400_000, false),
         ],
             deleted: vec![fdl_core::remote::cloud::api::DeletedLibrary {
-                library: Library { id: "lib-old".into(), name: "Old drafts".into(), format: 6, head: None, created: now - 90 * 86_400_000, updated: now - 3 * 86_400_000, bytes: 3 << 20, files: 214 },
+                library: Library { id: "lib-old".into(), name: "Old drafts".into(), format: 6, head: None, created: now - 90 * 86_400_000, updated: now - 3 * 86_400_000, bytes: 3 << 20, files: 214 , ..Default::default() },
                 deleted: now - 2 * 86_400_000, purge_at: now + 28 * 86_400_000 }],
             export: Some(fdl_core::remote::cloud::api::Export { id: "x1".into(), status: "ready".into(), history: false, created: now - 600_000, ready: Some(now - 300_000), expires: Some(now + 86_400_000 - 300_000), bytes: 48 << 20, files: 2310, url: None }),
-            sign_ins: vec![fdl_core::remote::cloud::api::SignInMethod { provider: "google".into(), email: "han.meimei@example.com".into() }], ..Default::default() },
+            sign_ins: vec![fdl_core::remote::cloud::api::SignInMethod { provider: "google".into(), email: "han.meimei@example.com".into() }],
+            e2ee: fdl_core::remote::cloud::status::E2ee { on: true, encrypted: vec!["lib-k1".into()], recovery: true,
+                devices: vec![E2eeDevice { id: "e1".into(), name: "Han’s MacBook Pro".into(), here: true, via: String::new() }, E2eeDevice { id: "e2".into(), name: "Han’s iPhone".into(), here: false, via: "recovery".into() }], ..Default::default() },
+            ..Default::default() },
     }
 }
 
@@ -420,4 +604,13 @@ pub(crate) fn default_place(name: &str, cx: &App) -> PathBuf {
     }
     (1..).map(|n| docs.join(if n == 1 { clean.clone() } else { format!("{clean} ({n})") }))
         .find(|p| !p.exists() || std::fs::read_dir(p).is_ok_and(|mut d| d.next().is_none())).unwrap()
+}
+
+/// A toast saying what didn't work (an error the page can't show itself).
+pub fn failed(m: String, cx: &mut App) { backend::failed(m, cx) }
+
+/// A fake request to join, opened `minutes` ago.
+fn fake_join(id: &str, minutes: u64) -> fdl_core::remote::cloud::status::E2eeJoin {
+    let now = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+    fdl_core::remote::cloud::status::E2eeJoin { id: id.into(), since: now.saturating_sub(minutes * 60_000) }
 }

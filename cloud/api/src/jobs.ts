@@ -18,7 +18,7 @@
 
 import * as zlib from "node:zlib";
 import { P } from "../../shared/api";
-import { BadObject, decodeChunks, decodeCommit, decodeTree, stored } from "../../shared/objects";
+import { BadObject, decodeChunks, decodeCommit, decodeTree, isSealed, parseEnvelope, stored } from "../../shared/objects";
 import type { Account } from "./account";
 import { centralHeader, component, dataDescriptor, end, localHeader, versionName, wallClock } from "./zip";
 
@@ -45,6 +45,7 @@ export function jobTables(sql: SqlStorage) {
     CREATE TABLE IF NOT EXISTS gc_live (lib TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY (lib, path));
     CREATE TABLE IF NOT EXISTS gc_expired (lib TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY (lib, path));
     CREATE TABLE IF NOT EXISTS gc_libs (lib TEXT PRIMARY KEY, seq INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS gc_forget (lib TEXT NOT NULL, path TEXT NOT NULL, sha TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (lib, path, sha));
     CREATE TABLE IF NOT EXISTS ex_todo (id INTEGER PRIMARY KEY, a TEXT, b TEXT NOT NULL, prefix TEXT NOT NULL, hist INTEGER NOT NULL, time INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS ex_files (n INTEGER PRIMARY KEY, path TEXT NOT NULL, sha TEXT NOT NULL, size INTEGER NOT NULL, chunks TEXT,
       time INTEGER NOT NULL, crc INTEGER NOT NULL DEFAULT 0, off INTEGER NOT NULL DEFAULT 0);
@@ -73,21 +74,16 @@ async function gc(a: Account, user: string, s: any): Promise<Step> {
     }
     case "thin": {
       const part: string[] = s.libs.slice(s.i, s.i + 6);
-      const stmts: D1PreparedStatement[] = [];
       for (const id of part) {
-        const r = await env.LIBRARY.get(env.LIBRARY.idFromName(id)).thin(user, s.started, s.started - KEEP_DELETED);
+        // Thinning drops the history index's rows of the commits it removes too (versions.ts).
+        const r = await env.LIBRARY.get(env.LIBRARY.idFromName(id)).thin(id, user, s.started, s.started - KEEP_DELETED);
         if (r.head) a.sql.exec("INSERT OR IGNORE INTO gc_todo (sha) VALUES (?)", r.head);
         // The recent commits first, noting every path they have; then the older ones, which keep a
         // file only at a path some recent one has: one deleted before that is left out (KEEP_DELETED).
         const recent = new Set(r.recent);
         for (const c of r.retained) a.sql.exec("INSERT OR IGNORE INTO gc_hist (sha, lib, path, old) VALUES (?, ?, '', ?)", c, id, recent.has(c) ? 0 : 1);
         a.sql.exec("INSERT OR REPLACE INTO gc_libs (lib, seq) VALUES (?, ?)", id, r.seq);
-        for (let i = 0; i < r.removed.length; i += 90) {
-          const seqs = r.removed.slice(i, i + 90);
-          stmts.push(env.DB.prepare(`DELETE FROM file_versions WHERE library_id = ? AND seq IN (${inList(seqs.length)})`).bind(id, ...seqs));
-        }
       }
-      for (let i = 0; i < stmts.length; i += 50) await env.DB.batch(stmts.slice(i, i + 50));
       const i = s.i + part.length;
       return { state: i >= s.libs.length ? { ...s, i, phase: "mark", cur: 1 } : { ...s, i } };
     }
@@ -129,8 +125,9 @@ async function gc(a: Account, user: string, s: any): Promise<Step> {
       for (let k = 0; k < 5; k++) {
         // Nothing else runs on this object meanwhile, so an upload can't revive an object being removed.
         const n = await a.exclusive(async () => {
-          const rows = a.sql.exec("SELECT sha, kind, size, created FROM objects WHERE (epoch IS NULL OR epoch != ?) AND (created < ? OR (epoch IS NOT NULL AND created < ?)) LIMIT 1000", s.epoch, cutoff, released).toArray();
-          const keys = rows.filter((r) => r.kind === "blob").map((r) => blobKey(user, r.sha as string));
+          const rows = a.sql.exec("SELECT sha, kind, size, created, bytes IS NULL AS r2 FROM objects WHERE (epoch IS NULL OR epoch != ?) AND (created < ? OR (epoch IS NOT NULL AND created < ?)) LIMIT 1000", s.epoch, cutoff, released).toArray();
+          // A small blob kept in the account has nothing in R2.
+          const keys = rows.filter((r) => r.kind === "blob" && r.r2).map((r) => blobKey(user, r.sha as string));
           if (keys.length) { try { await env.OBJECTS.delete(keys); } catch (e) { console.error(e); return -1; } }
           for (let i = 0; i < rows.length; i += 90) {
             const part = rows.slice(i, i + 90).map((r) => r.sha as string);
@@ -146,7 +143,7 @@ async function gc(a: Account, user: string, s: any): Promise<Step> {
           // Let go of but too young to take this time: once more when it isn't.
           if (s.release && a.sql.exec("SELECT COUNT(*) AS n FROM objects WHERE epoch IS NOT NULL AND epoch != ? AND created >= ?", s.epoch, released).one().n)
             a.set("release_due", s.started + RELEASE_GRACE + 60_000);
-          await forgetExpired(a);
+          await forgetExpired(a, user);
           return finishGc(a, user, s);
         }
       }
@@ -181,6 +178,9 @@ function markOld(a: Account, sha: string, lib: string, path: string, epoch: numb
   leaf(sha);
   const b = r.bytes ? new Uint8Array(r.bytes as ArrayBuffer) : null;
   try {
+    // An encrypted object: what it names is in its refs; no paths, so its history ends only with
+    // the commits that reach it (cloud-e2ee.md §7).
+    if (b && isSealed(b)) { const refs = parseEnvelope(b).refs; for (const x of refs) push(x, ""); return 1 + refs.length; }
     if (r.kind === "commit" && b) { push(decodeCommit(b).tree, ""); return 2; }
     if (r.kind === "tree" && b) {
       const items = decodeTree(b);
@@ -193,6 +193,8 @@ function markOld(a: Account, sha: string, lib: string, path: string, epoch: numb
             continue;
           }
         }
+        // A version whose history was cleared by file (ops.clearHistory): kept only if something else reaches it.
+        if (it.kind !== "dir" && lib && a.sql.exec("SELECT 1 FROM gc_forget WHERE lib = ? AND path = ? AND sha = ?", lib, p, it.sha).toArray().length) continue;
         const [s, k] = stored(it);
         if (k === "blob") leaf(s); else push(s, p);
         if (it.chunks) leaf(it.sha);
@@ -205,12 +207,12 @@ function markOld(a: Account, sha: string, lib: string, path: string, epoch: numb
 }
 
 /** The index forgets the files whose space this run let go of: their history is over. */
-async function forgetExpired(a: Account) {
+async function forgetExpired(a: Account, user: string) {
   // Up to the head the run began from: a file made again at the path since keeps its new history.
-  const rows = a.sql.exec("SELECT e.lib, e.path, l.seq FROM gc_expired e JOIN gc_libs l ON l.lib = e.lib").toArray();
-  const del = a.x.DB.prepare("DELETE FROM file_versions WHERE library_id = ? AND path = ? AND seq <= ?");
-  const stmts = rows.map((r) => del.bind(r.lib, r.path, r.seq));
-  for (let i = 0; i < stmts.length; i += 50) await a.x.DB.batch(stmts.slice(i, i + 50));
+  const rows = a.sql.exec("SELECT e.lib, e.path, l.seq FROM gc_expired e JOIN gc_libs l ON l.lib = e.lib ORDER BY e.lib").toArray();
+  const by = new Map<string, { path: string; seq: number }[]>();
+  for (const r of rows) { const l = r.lib as string; if (!by.has(l)) by.set(l, []); by.get(l)!.push({ path: r.path as string, seq: r.seq as number }); }
+  for (const [lib, paths] of by) for (let i = 0; i < paths.length; i += 2000) await a.x.LIBRARY.get(a.x.LIBRARY.idFromName(lib)).expire(lib, user, paths.slice(i, i + 2000));
 }
 
 /** Marks one object and queues what it points at; returns the work it took. */
@@ -222,6 +224,7 @@ function mark(a: Account, sha: string, epoch: number, cur: number): number {
   const push = (s: string) => a.sql.exec("INSERT OR IGNORE INTO gc_todo (sha) VALUES (?)", s);
   const b = r.bytes ? new Uint8Array(r.bytes as ArrayBuffer) : null;
   try {
+    if (b && isSealed(b)) { const refs = parseEnvelope(b).refs; for (const x of refs) push(x); return 1 + refs.length; }
     if (r.kind === "commit" && b) { push(decodeCommit(b).tree); return 2; }
     if (r.kind === "tree" && b) {
       const items = decodeTree(b);
@@ -243,6 +246,8 @@ async function finishGc(a: Account, user: string, s: any): Promise<Step> {
     a.set("gc_epoch", s.epoch);
     a.set("gc_full", t);
     a.sql.exec(CLEAR_GC);
+    // Versions passed over since a day: swept by now (or still reached elsewhere, and kept).
+    a.sql.exec("DELETE FROM gc_forget WHERE at < ?", s.started - DAY);
   }
   await a.x.DB.prepare("UPDATE users SET gc_at = ? WHERE id = ?").bind(t, user).run();
   // Something let go of while this ran: once more, now; or once what was too young to take isn't.
@@ -253,6 +258,9 @@ async function finishGc(a: Account, user: string, s: any): Promise<Step> {
 // ---- Export (§5.5) ----
 
 class ExportFailed extends Error {}
+
+/** Only a device can read an encrypted library's commits: the export leaves them out (cloud-e2ee.md §9). */
+const sealedCommit = (a: Account, sha: string) => { const b = a.small(sha, "commit"); return !!b && isSealed(b); };
 
 /** Bytes waiting for a part to fill up, kept between steps. */
 class Carry {
@@ -285,6 +293,7 @@ class Carry {
 function commitOf(a: Account, sha: string) {
   const b = a.small(sha, "commit");
   if (!b) throw new ExportFailed(`commit ${sha} isn't stored`);
+
   return decodeCommit(b);
 }
 
@@ -324,9 +333,11 @@ async function exportStep(a: Account, user: string, s: any): Promise<Step> {
         const lib = env.LIBRARY.get(env.LIBRARY.idFromName(l.id));
         const commits = s.history ? await lib.commits(user) : [];
         const head = s.history ? commits[commits.length - 1]?.commit ?? null : (await lib.head()).commit;
+        if (head && sealedCommit(a, head)) continue;
         if (head) { const c = commitOf(a, head); todo(null, c.tree, l.name, 0, c.time); }
         let prev: string | null = null;
         for (const x of commits) {
+          if (sealedCommit(a, x.commit)) continue;   // after a library was encrypted
           const c = commitOf(a, x.commit);
           if (c.tree !== prev) todo(prev, c.tree, `${l.name} (history)`, 1, c.time);
           prev = c.tree;
@@ -427,6 +438,13 @@ async function exportStep(a: Account, user: string, s: any): Promise<Step> {
 /** Up to `want` bytes of a file from `off`; less at a chunk's end. */
 async function readRange(a: Account, user: string, f: { sha: string; size: number; chunks: string | null }, off: number, want: number): Promise<Uint8Array> {
   let key = blobKey(user, f.sha), at = off, len = want;
+  // A small file kept in the account.
+  const held = f.chunks ? null : a.small(f.sha, "blob");
+  if (held) {
+    const data = held.subarray(off, off + want);
+    if (!data.length) throw new ExportFailed(`${f.sha} is shorter than its tree says`);
+    return data;
+  }
   if (f.chunks) {
     const b = a.small(f.chunks, "chunks");
     if (!b) throw new ExportFailed(`chunk list ${f.chunks} isn't stored`);
@@ -450,6 +468,7 @@ async function dropLibrary(a: Account, user: string, id: string): Promise<boolea
   const env = a.x;
   await env.LIBRARY.get(env.LIBRARY.idFromName(id)).purge(user);
   for (let k = 0; k < 4; k++) {
+    // The history index's rows from before it moved into the library's Durable Object (versions.ts).
     const r = await env.DB.prepare("DELETE FROM file_versions WHERE rowid IN (SELECT rowid FROM file_versions WHERE library_id = ? LIMIT 5000)").bind(id).run();
     if ((r.meta.changes ?? 0) < 5000) {
       await env.DB.prepare("DELETE FROM libraries WHERE id = ? AND user_id = ?").bind(id, user).run();

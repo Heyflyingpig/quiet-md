@@ -1,6 +1,7 @@
 // The API end to end inside workerd (Miniflare): sign-in, libraries,
 // objects and the head, with the rules sync depends on.
 import { SELF, env, runInDurableObject } from "cloudflare:test";
+import { INLINE_BLOB } from "../api/src/account";
 import { describe, expect, it } from "vitest";
 import { P, encodeBatch, type Head, type Library, type SignedIn } from "../shared/api";
 import { encodeCommit, encodeTree, objectSha, type Item, type Kind } from "../shared/objects";
@@ -116,6 +117,24 @@ describe("api", () => {
     expect(await (await call(t, "POST", "/v1/objects/missing", { shas: [await objectSha("blob", a), await objectSha("tree", tree)] })).json()).toEqual({ missing: [] });
     const bad = encodeBatch([[await objectSha("blob", a), "blob", b]]);
     expect((await call(t, "POST", "/v1/objects/upload", bad)).status).toBe(400);
+  });
+
+  it("keeps small blobs in the account and bigger ones in R2, read back the same way", async () => {
+    const t = await signIn("inline@example.com");
+    const user = ((await (await call(t, "GET", "/v1/me")).json()) as any).user.id;
+    const small = enc.encode("a note"), big = new Uint8Array(INLINE_BLOB + 1).fill(120), edge = new Uint8Array(INLINE_BLOB).fill(121);
+    const [s, b, e] = [(await put(t, "blob", small)).sha, (await put(t, "blob", big)).sha, await objectSha("blob", edge)];
+    expect((await call(t, "POST", "/v1/objects/upload", encodeBatch([[e, "blob", edge]]))).status).toBe(200);
+    const inR2 = async (sha: string) => (await (env as any).OBJECTS.list({ prefix: `u/${user}/o/${sha}` })).objects.length;
+    expect([await inR2(s), await inR2(e), await inR2(b)]).toEqual([0, 0, 1]);
+    for (const [sha, bytes] of [[s, small], [e, edge], [b, big]] as const) {
+      for (const hint of [{}, { [P.headers.object]: "blob" }]) {
+        const r = await call(t, "GET", `/v1/objects/${sha}`, undefined, hint);
+        expect([r.status, r.headers.get(P.headers.object), new Uint8Array(await r.arrayBuffer()).length]).toEqual([200, "blob", bytes.length]);
+      }
+    }
+    const r = await call(t, "POST", "/v1/objects/batch", { shas: [s, b] });
+    expect(new TextDecoder().decode((await r.arrayBuffer()).slice(0, 60))).toContain(`${s} blob 6\na note`);
   });
 
   it("refuses uploads past the account's space", async () => {

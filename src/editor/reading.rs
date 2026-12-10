@@ -127,7 +127,8 @@ impl Editor {
     }
 
     pub(super) fn show_info(&mut self, cx: &mut Context<Self>) {
-        let info = InfoRow { hidden: false, created: self.info.created || !self.info.modified, ..self.info };
+        // nothing picked (`quiet props --info-row off`): back with the default, 修改时间
+        let info = InfoRow { hidden: false, modified: self.info.modified || !self.info.created, ..self.info };
         self.set_info(info, cx);
     }
 
@@ -143,16 +144,18 @@ impl Editor {
             .into_iter().flatten().collect()
     }
 
-    /// The 文档信息 row under the title: low-key caption text; a click opens 选择要展示的文档信息
-    /// (not in 阅读模式, which has no menus but the right-click one).
+    /// The 文档信息 row under the title, as Feishu's (measured 2026-12-10, `.doc-info-wrapper`):
+    /// 12px under the title and 8px over the header's own 22px, items 14px on a 22px line with 2px
+    /// above and below, their texts 20px apart (4px padding and 12px between); a click opens
+    /// 选择要展示的文档信息 (not in 阅读模式, which has no menus but the right-click one).
     pub(super) fn info_row_el(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let parts = self.info_parts();
         if parts.is_empty() { return None }
         let bounds = self.info_bounds.clone();
         let ro = self.read_only;
-        Some(div().pt(px(6.)).flex().child(
-            div().id("doc-info-row").relative().flex().items_center().gap(px(12.))
-                .text_size(px(12.)).line_height(px(20.)).text_color(Theme::text_caption())
+        Some(div().pt(px(12.)).pb(px(8.)).flex().child(
+            div().id("doc-info-row").relative().flex().items_center().gap(px(20.)).py(px(2.))
+                .text_size(px(14.)).line_height(px(22.)).text_color(Theme::text_caption())
                 .children(parts)
                 .child(canvas(move |b, _, _| bounds.set(Some(b)), |_, _, _, _| {}).absolute().inset_0())
                 .when(!ro, |d| d.cursor_pointer().on_mouse_down(MouseButton::Left, cx.listener(|e, _, _, cx| {

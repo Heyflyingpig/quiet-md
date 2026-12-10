@@ -17,6 +17,7 @@ mod shared_store;
 mod quick_note;
 mod assets;
 mod changelog;
+mod releases;
 mod guides;
 mod clipboard;
 mod cloud;
@@ -50,9 +51,15 @@ mod docinfo;
 mod copy_path;
 mod docmenu;
 mod editor;
+mod emoji_style;
 mod highlight;
 mod history;
+#[cfg(not(target_family = "wasm"))]
+mod history_folder;
+#[cfg(not(any(target_family = "wasm", target_os = "ios", target_os = "android")))]
+mod mirror_settings;
 mod folder_page;
+mod folder_table;
 mod masonry;
 mod html;
 mod input;
@@ -94,12 +101,15 @@ mod loading;
 mod local_folders;
 #[cfg(any(windows, target_os = "linux", test))]
 mod single_instance;
+mod tray;
 mod sidebar_drag;
 mod sidebar_drop;
 mod folder_card;
 mod folders;
 mod file_history;
 mod pin_drag;
+mod profile;
+mod profile_ui;
 mod settings;
 mod table;
 mod tabs;
@@ -114,9 +124,12 @@ mod url_session;
 mod ios_auth;
 #[cfg(target_os = "ios")]
 mod ios_apple;
+#[cfg(target_os = "ios")]
+mod ios_scan;
 #[cfg(target_os = "android")]
 mod android;
 mod gallery;
+mod home_shortcuts;
 mod shortcuts;
 #[allow(dead_code, unused_imports)]
 mod feishu_theme;
@@ -126,7 +139,6 @@ mod editor_theme;
 mod editor_ui;
 mod theme;
 mod transfer;
-mod timeline;
 mod trash;
 mod tree;
 mod entries;
@@ -147,7 +159,7 @@ use gpui::*;
 fn set_app_icon() {
     use objc::{class, msg_send, sel, sel_impl};
     use objc::runtime::Object;
-    let Some(png) = crate::assets::get("branding/app-icon.png") else { return };
+    let Some(png) = crate::assets::get("branding/app-icon-352.png") else { return };
     unsafe {
         // A bundle with its own icon keeps it (the preview's has a dev ribbon);
         // only a bare binary (`cargo run`) borrows the app icon.
@@ -176,11 +188,12 @@ pub(crate) fn main_window_options(scripted: bool, at: Option<Bounds<Pixels>>, cx
     // Scripted dev runs must not steal keyboard focus from whatever the
     // user is typing into.
     let (display_id, mut bounds) = match at { Some(at) => (None, at), None => quick_note::main_window_bounds(cx) };
+    let maximized = at.is_none() && quick_note::main_window_maximized(cx);
     // A half-point origin (an odd leftover height) makes AppKit grow the
     // window by a point when it aligns the frame to pixels.
     bounds.origin = bounds.origin.map(|v| v.round());
     WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_bounds: Some(if maximized { WindowBounds::Maximized(bounds) } else { WindowBounds::Windowed(bounds) }),
         // The frame is measured from that display's own top-left corner, so the
         // window has to be opened on it: anywhere else that number means
         // somewhere on another screen (#253).
@@ -197,6 +210,10 @@ pub(crate) fn main_window_options(scripted: bool, at: Option<Bounds<Pixels>>, cx
         // AppKit does not drag from the transparent title bar: the app marks its
         // own drag areas (ui::TitleBarExt) and moves the window itself.
         app_owns_titlebar_drag: true,
+        // GPUI caps a window at 30 frames a second in Low Power Mode by default, and scrolling
+        // stutters (#655). Frames are drawn only when something changes, so this costs nothing
+        // while idle; the cap for inactive windows and the one under thermal pressure stay.
+        low_power_frame_interval: None,
         focus: !scripted,
         ..Default::default()
     }
@@ -209,18 +226,6 @@ pub(crate) fn open_main_window(scripted: bool, at: Option<Bounds<Pixels>>, cx: &
         devtools::start(window, cx);
         selftest::start(window, cx);
         cx.new(|cx| app::Workspace::new(window, cx))
-    })
-    .expect("open window");
-}
-
-/// A main window that isn't shown, to take Markdown files from outside the library: each opens in a
-/// window of its own and this one closes, so opening a file from the Finder brings up that file
-/// alone (#523).
-pub(crate) fn open_main_window_for_files(scripted: bool, cx: &mut App) {
-    let options = devtools::parked(WindowOptions { show: false, focus: false, ..main_window_options(scripted, None, cx) }, cx);
-    // A script plays in the window that shows (`devtools::opened`, or this one once it does): this one may close unseen.
-    cx.open_window(options, |window, cx| {
-        cx.new(|cx| { let mut w = app::Workspace::new(window, cx); w.for_files = true; w })
     })
     .expect("open window");
 }
@@ -245,8 +250,8 @@ fn start(existed: bool, scripted: bool, opening: impl FnOnce() -> fdl_core::top_
     cloud::init(cx);
     usage::init(cx);
     devtools::before_windows();
-    // Started to open Markdown files: they may all be outside the library, each in a window of its own (#523).
-    if incoming.only_markdown() { open_main_window_for_files(scripted, cx) } else { open_main_window(scripted, None, cx) }
+    // Started to open files too: they come in its tabs once it has listed its folders (`Incoming::deliver`).
+    open_main_window(scripted, None, cx);
     // A synced library (or one used elsewhere) moves to real folders only once the user agrees.
     if let store::MigrationState::NeedsConsent(r) = store::Store::migration_state(&store::Store::active_dir()) && settings::migrate_ask_due()
         && let Some(ws) = cx.windows().into_iter().find_map(|w| w.downcast::<app::Workspace>()) {
@@ -277,6 +282,7 @@ pub(crate) fn init_app(cx: &mut App) {
     settings::apply_appearance(&settings::prefs().appearance);
     settings::sync_dark(cx);
     themes::load(&settings::prefs().theme_id(), false, || cx.text_system().all_font_names());
+    emoji_style::init(cx);
     settings::check_fonts(cx);
     cx.observe_global::<font_downloads::Changed>(settings::font_changed).detach();
 }
@@ -297,7 +303,10 @@ fn main() {
     // Windows and Linux start a copy for each file opened: the one running takes them (#436).
     #[cfg(any(windows, target_os = "linux"))]
     if !scripted {
-        if single_instance::hand_over(&incoming.handoff()) { return }
+        // Started with nothing (the Start menu, a second launch), it brings the running copy's window forward,
+        // which may be only an icon in the tray.
+        let handoff = incoming.handoff();
+        if single_instance::hand_over(&if handoff.is_empty() { vec![single_instance::SHOW.into()] } else { handoff }) { return }
         single_instance::listen();
     }
     // No single-instance guard: copies may share a library (builds tested
@@ -337,12 +346,13 @@ fn main() {
         if first { let _ = tops.add(&root); }
         tops
     });
-    let app = platform_application().with_assets(assets::Assets);
+    // Whether closing the last window quits is decided below (on_window_closed: macOS and the tray keep running).
+    let app = platform_application().with_assets(assets::Assets).with_quit_mode(gpui::QuitMode::Explicit);
     let urls = incoming.clone();
     app.on_open_urls(move |u| urls.push_urls(u));
     // macOS keeps running after ⌘W closes the last window (quick notes stay
     // available); clicking the Dock icon then brings the main window back.
-    // A file opened from the Finder may come with the reopen: a moment later it has its window (#523).
+    // A file opened from the Finder may come with the reopen: `Incoming::deliver` opens the window then.
     app.on_reopen(|cx| {
         cx.spawn(async |cx| {
             cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
@@ -353,14 +363,17 @@ fn main() {
         #[cfg(target_os = "macos")]
         set_app_icon();
         init_app(cx);
+        // The settings may have been read before the system could take the long-press items.
+        home_shortcuts::install();
         #[cfg(target_os = "android")]
         android::install_back();
         let quick_enabled = !scripted;
         start(existed, scripted, move || opening.join().unwrap_or_else(|e| std::panic::resume_unwind(e)), incoming, cx);
+        tray::init(cx);
         cx.on_window_closed(move |cx, _| {
-            if (!quick_enabled || !cfg!(target_os = "macos")) && cx.windows().is_empty() {
-                cx.quit();
-            }
+            if !cx.windows().is_empty() || quick_enabled && cfg!(target_os = "macos") { return }
+            // Windows and Linux: on in the tray, unless switched off or there is no tray (tray.rs).
+            if quick_enabled && tray::keeps_running() { tray::left_running(cx) } else { cx.quit() }
         })
         .detach();
         if !scripted {

@@ -465,8 +465,14 @@ impl Workspace {
             Confirm::Purge(id) => self.purge_doc(&id, cx),
             Confirm::EmptyTrash => self.empty_trash(cx),
             Confirm::EmptyTrashOf(key, _, _) => self.empty_trash_of(&key, cx),
-            Confirm::ClearHistory(lib, _, _) => crate::cloud::Cloud::clear_history(&lib, cx),
-            Confirm::PurgeLibrary(lib, _) => crate::cloud::Cloud::purge_library(&lib, cx),
+            Confirm::Space(a) => a.run(cx),
+            Confirm::HistoryOff => self.set_keeps_history(false, window, cx),
+            Confirm::ClearHistory(..) => self.clear_history(cx),
+            Confirm::Rollback(v) => crate::update::rollback(v, cx),
+            #[cfg(not(target_family = "wasm"))]
+            Confirm::RestoreFolder => self.restore_folder(window, cx),
+            #[cfg(target_family = "wasm")]
+            Confirm::RestoreFolder => {}
             Confirm::RemoveUnused(root, files) => self.remove_unused_assets(root, files, cx),
             Confirm::Refs { show, no_ask } => {
                 if no_ask {
@@ -597,17 +603,38 @@ impl Workspace {
                 crate::settings::tr("清空", "Empty"),
                 true,
             ),
-            Confirm::ClearHistory(_, name, bytes) => (
-                crate::localized_format!("清除「{}」的历史版本？", "Clear the version history of “{}”?", name),
-                crate::localized_format!("云端会只保留这个文件夹现在的文件，旧版本和删掉的文件（{}）会立即删除，无法找回；各设备上的文件不受影响。", "The cloud keeps only the folder’s files as they are now; older versions and deleted files ({}) are removed at once and can’t be restored. Files on your devices are not affected.", crate::cloud::ui::size(*bytes)),
-                crate::settings::tr("清除历史版本", "Clear History"),
+            Confirm::Space(a) => { let (t, b, ok, danger) = a.text(); (t, b, ok, danger) }
+            Confirm::HistoryOff => (
+                // a phone is no computer
+                if cfg!(mobile) { crate::settings::tr("不再在这台设备上保存历史版本？", "Stop keeping versions on this device?") } else { crate::settings::tr("不再保存本机历史版本？", "Stop keeping versions on this computer?") }.to_string(),
+                if cfg!(mobile) { crate::settings::tr("以后改文档时，这台设备不再记录旧版本。已经保存的版本会留着，可以在这里手动清除。云同步的历史版本照常保存，不受影响。",
+                    "From now on, this device won't keep earlier versions of your documents. The versions already kept stay, and you can clear them here. Cloud sync keeps its own history as before.") }
+                else { crate::settings::tr("以后改文档时，这台电脑不再记录旧版本。已经保存的版本会留着，可以在这里手动清除。云同步的历史版本照常保存，不受影响。",
+                    "From now on, this computer won't keep earlier versions of your documents. The versions already kept stay, and you can clear them here. Cloud sync keeps its own history as before.") }.to_string(),
+                crate::settings::tr("不再保存", "Stop keeping"),
+                false,
+            ),
+            Confirm::ClearHistory(n, bytes) => (
+                if cfg!(mobile) { crate::settings::tr("清除这台设备上的历史版本？", "Clear the versions on this device?") } else { crate::settings::tr("清除本机历史版本？", "Clear the versions on this computer?") }.to_string(),
+                format!("{} {}", crate::localized_count!(*n, "{} 个版本（{}）将被删除，无法恢复。", "The {} version ({}) will be deleted. This cannot be undone.", "The {} versions ({}) will be deleted. This cannot be undone.", *n, crate::docinfo::format_size(*bytes)),
+                    crate::settings::tr("文档本身和云同步的历史版本不变。", "Your documents and the cloud's history stay.")),
+                crate::settings::tr("清除", "Clear"),
                 true,
             ),
-            Confirm::PurgeLibrary(_, name) => (
-                crate::localized_format!("永久删除「{}」？", "Delete “{}” permanently?", name),
-                crate::settings::tr("云端的这个文件夹和它的历史版本会立即删除，无法找回；各设备上已有的文件不受影响。", "This folder and its version history are deleted from the cloud at once and can’t be restored. Files already on your devices are not affected.").to_string(),
-                crate::settings::tr("永久删除", "Delete Permanently"),
-                true,
+            Confirm::Rollback(v) => (
+                crate::localized_format!("回滚到 Quiet {}？", "Roll back to Quiet {}?", v),
+                format!("{} {} {}",
+                    crate::localized_format!("Quiet 会下载 {} 并重启进入这个版本，打开的文档会先保存。", "Quiet downloads {}, saves your open documents and restarts into it.", v),
+                    crate::settings::tr("文档、文件夹和设置都不会丢；这个版本之后才有的功能用不了，用它们记下的内容会留着。", "Your documents, folders and settings stay. Features added after it won't be there, but what you made with them stays."),
+                    crate::settings::tr("自动检查更新会关闭，免得马上又升回来；想再更新时，到「设置 › 关于」打开它。", "Automatic updates are turned off so it doesn't update straight back. To update again, turn them on in Settings › About.")),
+                crate::settings::tr("回滚并重启", "Roll back and restart"),
+                false,
+            ),
+            Confirm::RestoreFolder => (
+                crate::settings::tr("恢复到此版本？", "Restore this version?").to_string(),
+                crate::settings::tr("改过的文件会回到那时的样子，之后新建的文件会留着。这次恢复会记成一次新的改动，可以撤回。", "Changed files go back to how they were. Files made since stay. The restore is kept as a new change you can undo.").to_string(),
+                crate::settings::tr("恢复到此版本", "Restore this version"),
+                false,
             ),
             Confirm::Purge(_) => (crate::settings::text("确认彻底删除？").to_string(), crate::settings::text("彻底删除后，该页面及其子页面将无法恢复").to_string(), crate::settings::text("删除"), true),
             Confirm::RemoveUnused(_, files) => (

@@ -212,6 +212,17 @@ impl Session {
                 Some(Some(fdl_core::model::Cover { src: to.to_string_lossy().into_owned(), x: 0., y: 0. }))
             }
         };
+        // 属性 (front matter): what the panel under the title does, one change after another
+        let edits = props_edits(a)?;
+        if !edits.is_empty() {
+            let kind = self.docs[i].kind;
+            if !matches!(kind, "doc" | "md") { return Err(fail("bad_args", format!("{} is a {kind}: only documents have properties", it.path))); }
+            let d = &mut self.docs[i];
+            let was = d.doc.props.clone().unwrap_or_default();
+            let mut yaml = was.clone();
+            for e in &edits { yaml = e.apply(&yaml)?; }
+            if yaml != was { d.doc.props = Some(yaml); d.dirty = true; }
+        }
         let at = |k: &str| a.get(k).and_then(Value::as_f64).map(|f| (f as f32).clamp(-1., 1.));
         let (cx, cy) = (at("cover_x"), at("cover_y"));
         let kind = self.docs[i].kind;
@@ -230,12 +241,13 @@ impl Session {
         let e = self.entry_by_id(&it.id).cloned().ok_or_else(|| fail("not_found", it.path.clone()))?;
         let d = &self.docs[i];
         let m = &e.meta;
-        let w = width.unwrap_or(m.width);
+        let w = width.or(m.width).unwrap_or_default();
         let row = info.unwrap_or(m.info);
         Ok(json!({ "path": it.path, "icon": d.doc.icon, "cover": d.doc.cover.as_ref().map(|c| json!({ "src": c.src, "x": c.x, "y": c.y })),
             "width": match w { fdl_core::store::PageWidth::Standard => "standard", fdl_core::store::PageWidth::Wide => "wide", fdl_core::store::PageWidth::Full => "full" },
             "reading": reading.unwrap_or(m.reading), "refs": refs.unwrap_or(!m.refs_hidden), "outline": outline.unwrap_or(!m.catalogue_closed),
-            "info_row": if row.hidden { json!("off") } else { json!([row.created.then_some("created"), row.modified.then_some("modified")].into_iter().flatten().collect::<Vec<_>>()) } }))
+            "info_row": if row.hidden { json!("off") } else { json!([row.created.then_some("created"), row.modified.then_some("modified")].into_iter().flatten().collect::<Vec<_>>()) },
+            "properties": properties_json(d.doc.props.as_deref().unwrap_or_default()) }))
     }
 
     /// 转换为 Markdown / 转换为 Quiet 文档: what would be lost is listed first, and `force` goes ahead.
@@ -245,7 +257,7 @@ impl Session {
         if !matches!(it.kind, "doc" | "md") { return Err(fail("bad_args", format!("{} is a {}: only documents convert", it.path, it.kind))); }
         if (it.kind == "md") == markdown { return Ok(json!({ "path": it.path, "to": if markdown { "md" } else { "doc" }, "unchanged": true })); }
         let i = self.doc_arg(&json!({ "doc": it.id }))?;
-        let lost: Vec<fdl_core::markdown::Loss> = if markdown { fdl_core::markdown::losses(&self.docs[i].doc) } else if self.lib(&it.top)?.front_matter_of(&it.id).trim().is_empty() { vec![] } else { vec![fdl_core::markdown::Loss::FrontMatter] };
+        let lost: Vec<fdl_core::markdown::Loss> = if markdown { fdl_core::markdown::losses(&self.docs[i].doc) } else { vec![] };
         let names: Vec<String> = lost.iter().map(|l| snake(&format!("{l:?}"))).collect();
         if !names.is_empty() && !flag_of(a, "force") && !flag_of(a, "dry_run") {
             return Err(fail("confirm", format!("{} would lose: {}", it.path, names.join(", "))).hint("add --force to convert anyway (its text before is kept as a version)"));
@@ -253,6 +265,91 @@ impl Session {
         self.pending.push(Pending::Convert { id: it.id.clone(), markdown });
         Ok(json!({ "path": it.path, "to": if markdown { "md" } else { "doc" }, "loses": names }))
     }
+}
+
+/// One change to a page's 属性, as `quiet props` takes them.
+enum PropEdit { Yaml(String), Rename(String, String), Unset(String), Type(String, Kind), Set(String, String), Add(String, String), Remove(String, String) }
+
+use fdl_core::props::{self, Kind, Value as PV};
+
+/// The 属性 changes `a` asks for, in the order they apply: the YAML whole, renames, removals,
+/// types, values, list items added, list items removed.
+fn props_edits(a: &Value) -> R<Vec<PropEdit>> {
+    let strs = |k: &str| -> Vec<String> { match a.get(k) { Some(Value::Array(v)) => v.iter().filter_map(|x| x.as_str().map(String::from)).collect(), Some(Value::String(s)) => vec![s.clone()], _ => vec![] } };
+    let pair = |k: &str, s: &str| -> R<(String, String)> {
+        let (key, v) = s.split_once('=').ok_or_else(|| fail("bad_args", format!("--{k} {s:?}: write KEY=VALUE")))?;
+        let key = key.trim();
+        if key.is_empty() { return Err(fail("bad_args", format!("--{k} {s:?}: the property has no name"))) }
+        Ok((key.to_string(), v.to_string()))
+    };
+    let mut out = vec![];
+    if let Some(y) = a.get("yaml").and_then(Value::as_str) { out.push(PropEdit::Yaml(y.to_string())) }
+    for s in strs("rename") { let (k, v) = pair("rename", &s)?; out.push(PropEdit::Rename(k, v.trim().to_string())) }
+    for s in strs("unset") { out.push(PropEdit::Unset(s.trim().to_string())) }
+    for s in strs("type") {
+        let (k, t) = pair("type", &s)?;
+        let kind = match t.trim() { "text" => Kind::Text, "list" => Kind::List, "number" => Kind::Number, "checkbox" => Kind::Checkbox, "date" => Kind::Date, "datetime" => Kind::DateTime,
+            x => return Err(fail("bad_args", format!("--type {k}={x}: text, list, number, checkbox, date or datetime"))) };
+        out.push(PropEdit::Type(k, kind))
+    }
+    for s in strs("set") { let (k, v) = pair("set", &s)?; out.push(PropEdit::Set(k, v)) }
+    for s in strs("add") { let (k, v) = pair("add", &s)?; out.push(PropEdit::Add(k, v)) }
+    for s in strs("remove") { let (k, v) = pair("remove", &s)?; out.push(PropEdit::Remove(k, v)) }
+    Ok(out)
+}
+
+impl PropEdit {
+    fn apply(&self, yaml: &str) -> R<String> {
+        let missing = |k: &str| fail("not_found", format!("no property {k:?}"));
+        Ok(match self {
+            PropEdit::Yaml(y) => if props::is_empty(y) { String::new() } else if y.ends_with('\n') { y.clone() } else { format!("{y}\n") },
+            PropEdit::Rename(from, to) => {
+                if props::get(yaml, from).is_none() { return Err(missing(from)) }
+                if props::get(yaml, to).is_some() { return Err(fail("exists", format!("a property {to:?} is there already"))) }
+                props::rename(yaml, from, to)
+            }
+            PropEdit::Unset(k) => { if props::get(yaml, k).is_none() { return Err(missing(k)) } props::remove(yaml, k) }
+            PropEdit::Type(k, kind) => { let p = props::get(yaml, k).ok_or_else(|| missing(k))?; props::set(yaml, k, &p.value.convert(*kind)) }
+            PropEdit::Set(k, v) => {
+                // the type it has (a new one's: what the words look like, as YAML would read them)
+                let value = match props::get(yaml, k).and_then(|p| p.value.kind(k)) {
+                    Some(kind) => PV::typed(kind, v),
+                    None if props::LIST_KEYS.contains(&k.as_str()) => PV::typed(Kind::List, v),
+                    None => props::get(&format!("k: {}\n", v.trim()), "k").map(|p| p.value).filter(|v| !matches!(v, PV::Raw(_))).unwrap_or_else(|| PV::Text(v.trim().into())),
+                };
+                props::set(yaml, k, &value)
+            }
+            PropEdit::Add(k, v) => {
+                let mut items = props::get(yaml, k).map(|p| p.value.items()).unwrap_or_default();
+                items.extend(v.split(',').map(str::trim).filter(|t| !t.is_empty()).map(String::from));
+                props::set(yaml, k, &PV::List(items))
+            }
+            PropEdit::Remove(k, v) => {
+                let p = props::get(yaml, k).ok_or_else(|| missing(k))?;
+                let mut items = p.value.items();
+                let n = items.len();
+                items.retain(|i| i != v.trim());
+                if items.len() == n { return Err(fail("not_found", format!("{k} has no item {v:?}"))) }
+                props::set(yaml, k, &PV::List(items))
+            }
+        })
+    }
+}
+
+/// A page's 属性 for `quiet props`: name, type, value (a list's items, a checkbox's bool, a
+/// number as written; what the panel doesn't edit as `yaml`, its lines as they are).
+fn properties_json(yaml: &str) -> Value {
+    let mut seen = std::collections::HashSet::new();
+    Value::Array(props::parse(yaml).into_iter().filter(|p| seen.insert(p.key.clone())).map(|p| {
+        let ty = match p.value.kind(&p.key) { Some(Kind::Text) => "text", Some(Kind::List) => "list", Some(Kind::Number) => "number", Some(Kind::Checkbox) => "checkbox", Some(Kind::Date) => "date", Some(Kind::DateTime) => "datetime", None => "yaml" };
+        let value = match &p.value {
+            _ if ty == "list" => json!(p.value.items()),
+            PV::Checkbox(b) => json!(b),
+            PV::Raw(s) => json!(s),
+            v => json!(v.display()),
+        };
+        json!({ "name": p.key, "type": ty, "value": value })
+    }).collect())
 }
 
 fn flag_of(a: &Value, k: &str) -> bool { a.get(k).and_then(Value::as_bool).unwrap_or(false) }

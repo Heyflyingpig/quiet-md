@@ -19,7 +19,7 @@ use crate::fail::{Fail, R, fail};
 
 const PLATFORM: &str = "cli";
 
-fn err(e: Error) -> Fail {
+pub(crate) fn err(e: Error) -> Fail {
     match e {
         Error::Auth(m) if m == api::CLOSED_BETA => fail("closed_beta", m).hint("sign in with another Google account, or ask to join the beta"),
         Error::Auth(m) => fail("signed_out", format!("not signed in: {m}")).hint("`quiet sync login` signs in"),
@@ -86,10 +86,10 @@ fn deploy_err(e: Error) -> Fail {
 
 fn http(home: &Home) -> std::sync::Arc<dyn fdl_core::remote::Http + Send + Sync> { local::http_for(&home.base, None) }
 
-fn api(home: &Home) -> Api { home.api(http(home), PLATFORM) }
+pub(crate) fn api(home: &Home) -> Api { home.api(http(home), PLATFORM) }
 
 /// The session's run, or "sign in".
-fn run(home: &Home) -> R<Run<'_>> {
+pub(crate) fn run(home: &Home) -> R<Run<'_>> {
     let c = home.load();
     let (Some(token), Some(user)) = (home.token(), c.user) else { return Err(fail("signed_out", "not signed in to Quiet's cloud").hint("`quiet sync login` signs in")) };
     if c.expired { return Err(fail("signed_out", format!("the sign-in of {} ran out", user.email)).hint("`quiet sync login` signs in again")) }
@@ -102,7 +102,7 @@ fn noting(home: &Home, e: Error) -> Fail {
     err(e)
 }
 
-fn name_of(p: &Path) -> String { p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.display().to_string()) }
+pub(crate) fn name_of(p: &Path) -> String { p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.display().to_string()) }
 
 /// The top-level folder `spec` names: its name, path or key.
 fn top(spec: &str) -> R<TopFolderEntry> {
@@ -133,7 +133,7 @@ fn state_line(s: &SyncState) -> String {
     match s {
         SyncState::Off => "off".into(),
         SyncState::Synced { at } => format!("synced {}", ago(*at)),
-        SyncState::Syncing { phase, done, total, .. } => format!("{} {done}/{total}", match phase { Phase::Checking => "checking", Phase::Uploading | Phase::FirstUpload => "uploading", Phase::Downloading | Phase::FirstDownload => "downloading" }),
+        SyncState::Syncing { phase, done, total, .. } => format!("{} {done}/{total}", match phase { Phase::Checking => "checking", Phase::Uploading | Phase::FirstUpload => "uploading", Phase::Encrypting => "encrypting", Phase::Downloading | Phase::FirstDownload => "downloading" }),
         SyncState::Offline => "offline (edits stay here)".into(),
         SyncState::Paused { done, total } => format!("paused at {done}/{total}"),
         SyncState::Attention(r) => format!("needs you: {}", reason(r)),
@@ -146,6 +146,7 @@ fn reason(r: &Reason) -> String {
         Reason::TooLarge { files } => format!("{} file(s) over 1 GB not uploaded: {}", files.len(), files.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>().join(", ")),
         Reason::BadNames { files } => format!("{} file(s) with names this system can't use not downloaded: {}", files.len(), files.join(", ")),
         Reason::SignIn => "sign in again (`quiet sync login`)".into(),
+        Reason::Locked => "it is end-to-end encrypted: unlock it here (`quiet sync e2ee join` or `recover`)".into(),
         Reason::Upgrade => "update Quiet".into(),
         Reason::FirstChoice => "both this folder and the cloud have files: `quiet sync now FOLDER --merge` puts them together, or `quiet sync clone` downloads into a new folder".into(),
         Reason::LibraryGone => "its cloud copy was removed (restorable for 30 days at app.quiet.md/account)".into(),
@@ -163,7 +164,7 @@ fn ago(ms: u64) -> String {
 fn size(b: u64) -> String { if b >= 1 << 30 { format!("{:.1} GB", b as f64 / (1u64 << 30) as f64) } else { format!("{:.1} MB", b as f64 / (1u64 << 20) as f64) } }
 
 /// One sync of a linked folder, its progress on stderr; the status it leaves is kept for the app and `status`.
-fn sync_one(run: &Run, link: &Link, out: &mut String) -> R<SyncState> {
+pub(crate) fn sync_one(run: &Run, link: &Link, out: &mut String) -> R<SyncState> {
     let last = std::cell::Cell::new(0u64);
     let progress = |p: Phase, done: u64, total: u64, _: Option<(u64, u64)>| if total > 0 && done != last.get() { last.set(done); eprintln!("{} {done}/{total}", if p == Phase::FirstDownload { "downloading" } else { "uploading" }) };
     let r = local::sync_folder(run, link, &|| false, &progress);
@@ -225,6 +226,131 @@ fn code_err(e: Error) -> Fail {
         Error::Auth(m) if m == api::EMAIL_CODE_EXPIRED => fail("code_expired", "that code has expired or was used").hint("`quiet sync login --email ADDRESS` sends a new one"),
         Error::Auth(m) if m == api::EMAIL_CODE_WRONG => fail("code_wrong", "that code isn't right"),
         e => err(e),
+    }
+}
+
+/// `quiet sync e2ee …`: end-to-end encryption on this device (cloud-e2ee.md §6, §8).
+fn e2ee(home: &Home, a: &Args, out: &mut String) -> R<()> {
+    use fdl_core::remote::cloud::e2ee::account::{self as acc, DeviceKeys, Hold, Join, PairUi};
+    use fdl_core::remote::cloud::e2ee::recovery::RecoveryKey;
+    let json_out = a.has("json");
+    let run = run(home)?;
+    let api = api(home);
+    let e2 = |e: fdl_core::remote::cloud::e2ee::Error| fail("e2ee", e.0);
+    let me = run.device.clone();
+    struct Term;
+    impl PairUi for Term {
+        fn show(&self, code: &str) { eprintln!("On the other device, enter: {code}") }
+        fn confirm(&self, digits: &str) -> bool { ask(&format!("Both screens show {digits}? [y/N] ")).is_some_and(|s| s.eq_ignore_ascii_case("y")) }
+    }
+    let unlocked = || home.unlocked(&api).map_err(err)?.ok_or_else(|| fail("locked", "this device has no keys for end-to-end encryption").hint("`quiet sync e2ee setup` (the first device), `join` (pair with one that has them) or `recover`"));
+    let words_of = |rk: &RecoveryKey| rk.words(a.has("chinese")).join(" ");
+    match a.pos.get(1).map(String::as_str).unwrap_or("status") {
+        "status" => {
+            let has = home.device_keys().is_some();
+            let c = home.load();
+            let mut devices = vec![];
+            let mut epoch = 0;
+            if has { let u = unlocked()?; let u = u.lock().unwrap(); epoch = u.epoch(); devices = u.members.devices.values().filter(|d| d.revoked.is_none()).map(|d| json!({ "id": d.id, "name": u.device_name(&d.id).unwrap_or_default(), "this": d.id == me.id })).collect(); }
+            let folders: Vec<Value> = c.folders.iter().map(|l| json!({ "folder": name_of(&l.path), "encrypted": c.encrypted.contains(&l.library) })).collect();
+            if json_out { *out += &format!("{}
+", json!({ "keys": has, "epoch": epoch, "devices": devices, "folders": folders })); return Ok(()) }
+            *out += if has { "this device has the keys\n" } else { "this device has no keys (`quiet sync e2ee setup`, `join` or `recover`)\n" };
+            for d in &devices { *out += &format!("device\t{}{}\n", d["name"].as_str().unwrap_or(""), if d["this"] == true { "\t(this one)" } else { "" }); }
+            for f in &folders { *out += &format!("{}\t{}\n", f["folder"].as_str().unwrap_or(""), if f["encrypted"] == true { "end-to-end encrypted" } else { "not encrypted" }); }
+            Ok(())
+        }
+        "setup" => {
+            if home.device_keys().is_some() { return Err(fail("exists", "this device has its keys already")) }
+            let (u, rk) = acc::setup(&api, DeviceKeys::generate(&me.id), &me.name).map_err(|e| fail("e2ee", e.0).hint("another device set the keys up already? `quiet sync e2ee join` pairs with it"))?;
+            home.keep_unlocked(u);
+            let w = words_of(&rk);
+            *out += &if json_out { format!("{}\n", json!({ "recovery_key": w })) } else { format!("End-to-end encryption is set up. Your recovery key (write it down; it is shown once, and without it and your devices nothing can be read again):\n\n{w}\n") };
+            Ok(())
+        }
+        "recover" => {
+            let text = match a.get("words") { Some(w) => w.to_string(), None => ask("Recovery key: ").unwrap_or_default() };
+            let rk = RecoveryKey::parse(&text).map_err(e2)?;
+            let u = acc::recover(&api, &rk, DeviceKeys::generate(&me.id), &me.name).map_err(e2)?;
+            home.keep_unlocked(u);
+            *out += if json_out { "{\"recovered\":true}\n" } else { "this device has the keys again\n" };
+            Ok(())
+        }
+        // This device has the keys and lets another in: a code to type there.
+        "pair" => {
+            let u = unlocked()?;
+            let mut u = u.lock().unwrap();
+            let id = acc::hold(&api, &mut u, if a.has("qr") { Hold::Qr } else { Hold::Code }, &Term).map_err(e2)?;
+            home.note_trusted(&u);
+            *out += &if json_out { format!("{}\n", json!({ "added": id })) } else { format!("{} has the keys now\n", u.device_name(&id).unwrap_or(id)) };
+            Ok(())
+        }
+        // This device gets the keys from one that has them.
+        "join" => {
+            if home.device_keys().is_some() { return Err(fail("exists", "this device has its keys already")) }
+            let code = match a.pos.get(2) { Some(c) => c.clone(), None => ask("Code from the other device: ").unwrap_or_default() };
+            let how = if code.starts_with("quietmd://") { Join::Qr(code) } else { Join::Code(code) };
+            let u = acc::join(&api, DeviceKeys::generate(&me.id), &me.name, how, &Term).map_err(e2)?;
+            home.keep_unlocked(u);
+            *out += if json_out { "{\"joined\":true}\n" } else { "this device has the keys now\n" };
+            Ok(())
+        }
+        // 允许: a new device that asked to be let in (`request`, or the app waiting on a new computer); the
+        // oldest one, or the pairing id given; waits up to --wait seconds (default 0) for one to ask.
+        "allow" => {
+            let u = unlocked()?;
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(a.get("wait").and_then(|w| w.parse().ok()).unwrap_or(0));
+            let id = loop {
+                let open = acc::pending(&api).map_err(e2)?;
+                let pick = match a.pos.get(2) { Some(want) => open.into_iter().find(|i| i == want), None => open.into_iter().next() };
+                if let Some(id) = pick { break id }
+                if std::time::Instant::now() >= deadline { return Err(fail("not_found", "no device is asking to be let in").hint("on the new device, sign in (the app asks by itself) or run `quiet sync e2ee request`")) }
+                std::thread::sleep(std::time::Duration::from_secs(1));
+            };
+            let mut u = u.lock().unwrap();
+            let added = acc::allow(&api, &mut u, &id, &Term).map_err(e2)?;
+            home.note_trusted(&u);
+            *out += &if json_out { format!("{}\n", json!({ "added": added })) } else { format!("{} has the keys now\n", u.device_name(&added).unwrap_or(added)) };
+            Ok(())
+        }
+        // This device asks to be let in: a device that has the keys says 允许 (`allow`, or the app's notice).
+        "request" => {
+            if home.device_keys().is_some() { return Err(fail("exists", "this device has its keys already")) }
+            eprintln!("Waiting for another device to allow this one (Settings › Sync there, or `quiet sync e2ee allow`)…");
+            let u = acc::request(&api, DeviceKeys::generate(&me.id), &me.name, &Term).map_err(e2)?;
+            home.keep_unlocked(u);
+            *out += if json_out { "{\"joined\":true}\n" } else { "this device has the keys now\n" };
+            Ok(())
+        }
+        // A device off the list: what is written from now on it can't read.
+        "remove" => {
+            let spec = a.pos.get(2).ok_or_else(|| fail("usage", "missing a device (`quiet sync e2ee status` lists them)"))?;
+            let u = unlocked()?;
+            let mut u = u.lock().unwrap();
+            let hits: Vec<String> = u.members.devices.values().filter(|d| d.revoked.is_none() && (d.id.starts_with(spec.as_str()) || d.name == *spec)).map(|d| d.id.clone()).collect();
+            let [id] = hits.as_slice() else { return Err(fail("not_found", format!("no single device {spec:?}")).hint("`quiet sync e2ee status` lists them")) };
+            if *id == me.id { return Err(fail("usage", "that is this device")) }
+            u.revoke(&api, id).map_err(e2)?;
+            home.note_trusted(&u);
+            *out += if json_out { "{\"removed\":true}\n" } else { "removed; it can't read anything written from now on\n" };
+            Ok(())
+        }
+        // A new recovery code (导出恢复码): the one before stops working.
+        "recovery-code" => {
+            let w = home.new_recovery_words(&api, a.has("chinese")).map_err(err)?;
+            *out += &if json_out { format!("{}\n", json!({ "recovery_key": w })) } else { format!("Your new recovery key (write it down; it is shown once, and the one before no longer works):\n\n{w}\n") };
+            Ok(())
+        }
+        // A synced folder's cloud copy encrypted, its history with it; the service lets go of the plaintext.
+        "encrypt" => {
+            let t = top(a.pos.get(2).ok_or_else(|| fail("usage", "missing a folder"))?)?;
+            let link = home.load().link(&t.key).cloned().ok_or_else(|| fail("not_synced", format!("{} doesn't sync", name_of(&t.path))))?;
+            local::encrypt_folder(&run, &link, &name_of(&t.path), &|d, n| if !json_out { eprint!("\rcopying the history: {d}/{n}") }).map_err(|e| noting(home, e))?;
+            if !json_out { eprintln!(); }
+            *out += &if json_out { format!("{}\n", json!({ "folder": t.key, "encrypted": true })) } else { format!("{} is end-to-end encrypted in the cloud now\n", name_of(&t.path)) };
+            Ok(())
+        }
+        s => Err(fail("usage", format!("no `quiet sync e2ee {s}`")).hint("status, setup, recover, recovery-code, pair, join, allow, request, remove or encrypt")),
     }
 }
 
@@ -434,9 +560,13 @@ pub fn sync(a: &Args, out: &mut String) -> R<()> {
                 };
                 states.insert(k, json!(st));
             }
+            let keys: Vec<String> = states.keys().cloned().collect();
+            if !json_out { crate::history::mirror_after_sync(&home, &keys, &mut text); }
             *out += &if json_out { format!("{}\n", Value::Object(states)) } else { text };
             Ok(())
         }
+        "mirror" => crate::history::mirror(&home, a, out),
+        "e2ee" => e2ee(&home, a, out),
         "list-remote" | "ls" => {
             run(&home)?;
             let libs = api(&home).libraries().map_err(|e| noting(&home, e))?;
@@ -475,6 +605,40 @@ pub fn sync(a: &Args, out: &mut String) -> R<()> {
             for d in &ds {
                 *out += &format!("{}\t{}\t{}\t{}{}\n", &d.id[..8.min(d.id.len())], d.kind, d.device_name, fmt_time(d.last_seen), if d.current { "\t(this computer)" } else { "" });
             }
+            Ok(())
+        }
+        // What both devices changed, still to decide (the app's 设置 › 同步 › 待确认的改动), and a pick on it.
+        "conflicts" => {
+            let links: Vec<Link> = match a.pos.get(1) {
+                Some(spec) => { let t = top(spec)?; home.load().link(&t.key).cloned().into_iter().collect() }
+                None => home.load().folders.clone(),
+            };
+            let mut list = vec![];
+            for l in &links { for p in fdl_core::remote::cloud::conflict::pending(&home.data, &l.key, &l.path) { list.push((name_of(&l.path), p)) } }
+            if json_out {
+                let v: Vec<_> = list.iter().map(|(f, p)| json!({ "folder": f, "path": p.path, "device": p.device, "time": p.time, "places": p.places, "reverse": p.reverse, "outside": p.outside, "gone": p.gone })).collect();
+                *out += &format!("{}\n", serde_json::Value::Array(v));
+                return Ok(())
+            }
+            if list.is_empty() { *out += "nothing to review\n"; }
+            for (f, p) in &list {
+                let what = if p.gone { "\tdeleted or moved away (--keep theirs brings theirs back, --keep mine lets it go)" } else if p.reverse { "\ttook theirs (--keep theirs puts yours back)" } else { "" };
+                *out += &format!("{f}/{}\t{} {}\t{}{}{what}\n", p.path, if p.outside { "changed by" } else { "changed on" }, p.device, fmt_time(p.time), if p.places > 1 { format!("\t{} places", p.places) } else { String::new() });
+            }
+            Ok(())
+        }
+        "resolve" => {
+            use fdl_core::remote::cloud::conflict::{self, Pick};
+            let (link, rel) = doc(&home, arg(1, "a document")?)?;
+            let pick = match a.get("keep") {
+                Some("mine") => Pick::Mine, Some("theirs") => Pick::Theirs, Some("both") => Pick::Both,
+                _ => return Err(fail("usage", "--keep mine, theirs or both").hint("quiet sync resolve FOLDER/doc.xml --keep both")),
+            };
+            let records: Vec<_> = conflict::pending(&home.data, &link.key, &link.path).into_iter().filter(|p| p.path == rel).collect();
+            if records.is_empty() { return Err(fail("not_found", format!("{rel} has nothing to review")).hint("`quiet sync conflicts` lists what has")) }
+            for p in &records { conflict::settle(&link.path, &p.record, pick).map_err(err)? }
+            *out += &if json_out { format!("{}\n", json!({ "folder": name_of(&link.path), "path": rel, "settled": records.len() })) }
+                else { format!("{}/{rel}: kept {}{}\n", name_of(&link.path), match pick { Pick::Mine => "this device's", Pick::Theirs => "theirs", Pick::Both => "both" }, if records.len() > 1 { format!(" ({} records)", records.len()) } else { String::new() }) };
             Ok(())
         }
         "history" => {
@@ -523,13 +687,126 @@ pub fn sync(a: &Args, out: &mut String) -> R<()> {
             if json_out { *out += &format!("{}\n", json!({ "exported": done })); }
             Ok(())
         }
+        "space" => {
+            run(&home)?;
+            space(&home, a, json_out, out)
+        }
         x => Err(fail("usage", format!("unknown sync command {x:?}")).hint("`quiet help sync` lists them")),
     }
 }
 
 
+/// `quiet sync space …` (docs/design/cloud-space.md): the account's space and each folder's share; one folder's
+/// files, history or duplicates; clearing history (all, older than, deleted files', `.quiet/`'s, some files');
+/// deleting a library from the cloud (`remove`, 30 days to bring it back) or for good (`purge`).
+fn space(home: &Home, a: &Args, json_out: bool, out: &mut String) -> R<()> {
+    let ap = api(home);
+    let sp = ap.space().map_err(|e| noting(home, e))?;
+    let arg = |i: usize, what: &str| a.pos.get(i).map(String::as_str).ok_or_else(|| fail("usage", format!("missing {what}")).hint("`quiet help sync` shows how to call it"));
+    let find = |spec: &str, gone: bool| -> R<api::LibrarySpace> {
+        let pool = if gone { &sp.deleted } else { &sp.libraries };
+        let hits: Vec<&api::LibrarySpace> = pool.iter().filter(|l| l.id == spec || l.name.eq_ignore_ascii_case(spec)).collect();
+        match hits.len() {
+            1 => Ok(hits[0].clone()),
+            0 if gone => Err(fail("not_found", format!("no library {spec:?} removed from the cloud")).hint("`quiet sync space` lists them")),
+            0 => Err(fail("not_found", format!("no library {spec:?} in the cloud")).hint("`quiet sync space` lists them")),
+            _ => Err(fail("ambiguous", format!("several libraries are called {spec:?}")).hint("pass its id (`quiet sync space --json`)")),
+        }
+    };
+    match a.pos.get(1).map(String::as_str) {
+        None => {
+            if json_out { *out += &format!("{}\n", json!(sp)); return Ok(()) }
+            let u = sp.usage;
+            let used = u.current + u.history;
+            *out += &format!("{} of {} used ({} files, {} version history), {} left\n", size_b(used), size_b(u.quota), size_b(u.current), size_b(u.history), size_b(u.quota.saturating_sub(used)));
+            if u.quota > 0 && used >= u.quota { *out += "the cloud space is full: new edits stay on this computer until some is freed\n" }
+            else if u.quota > 0 && used * 5 >= u.quota * 4 { *out += "the cloud space is nearly full\n" }
+            for l in &sp.libraries {
+                *out += &format!("\n{}\t{}\n  files\t{} in {}\n", l.name, l.id, size_b(l.current.bytes), l.current.files);
+                let t = &l.types;
+                for (what, x) in [("documents", t.documents), ("pictures", t.pictures), ("attachments", t.files), ("tables", t.tables), ("trash", t.trash), ("index and settings", t.internal)] {
+                    if x.files > 0 { *out += &format!("    {what}\t{} in {}\n", size_b(x.bytes), x.files) }
+                }
+                *out += &format!("  version history\t{}\n", size_b(l.history.bytes));
+                if l.history_deleted.bytes > 0 { *out += &format!("    of deleted files\t{} (`quiet sync space clear {} --deleted`)\n", size_b(l.history_deleted.bytes), l.name) }
+                let ag = l.history_age;
+                for (d, b) in [(7, ag.d7), (30, ag.d30), (90, ag.d90)] { if b > 0 { *out += &format!("    older than {d} days\tabout {} (`--older-than {d}d`)\n", size_b(b)) } }
+                if l.duplicates.groups > 0 { *out += &format!("  duplicates\t{} files in {} groups, {} (stored once in the cloud)\n", l.duplicates.files, l.duplicates.groups, size_b(l.duplicates.bytes)) }
+            }
+            if !sp.deleted.is_empty() { *out += "\nremoved from the cloud (`quiet sync space purge LIBRARY` deletes one for good):\n" }
+            for l in &sp.deleted { *out += &format!("{}\t{}\t{}\tremoved {}\n", l.name, l.id, size_b(l.current.bytes + l.history.bytes), l.deleted.map(fmt_time).unwrap_or_default()) }
+            Ok(())
+        }
+        Some("clear") => {
+            let l = find(arg(2, "a library (`quiet sync space`)")?, false)?;
+            let mut what = api::ClearHistory { paths: a.all("path").to_vec(), deleted: a.has("deleted"), internal: a.has("internal"), ..Default::default() };
+            if let Some(o) = a.get("older-than") {
+                if !what.all() { return Err(fail("usage", "--older-than goes alone").hint("clear files' history in a second call")) }
+                what.before = Some(fdl_core::remote::cloud::now().saturating_sub(age(o)?));
+            }
+            let before = sp.libraries.iter().find(|x| x.id == l.id).map_or(0, |x| x.history.bytes);
+            let after = ap.clear(&l.id, &what).map_err(|e| noting(home, e))?;
+            let now = after.libraries.iter().find(|x| x.id == l.id).map_or(0, |x| x.history.bytes);
+            *out += &if json_out { format!("{}\n", json!({ "library": l.id, "cleared": what, "history_before": before, "history_after": now })) }
+                else { format!("cleared; {}'s version history is {} now (was {}); the space comes back within a few minutes\n", l.name, size_b(now), size_b(before)) };
+            Ok(())
+        }
+        Some("remove") => {
+            let l = find(arg(2, "a library (`quiet sync space`)")?, false)?;
+            if home.load().folders.iter().any(|f| f.library == l.id) { return Err(fail("synced_here", format!("{} syncs with a folder on this computer", l.name)).hint("`quiet sync off FOLDER` first")) }
+            ap.remove(&l.id).map_err(|e| noting(home, e))?;
+            *out += &if json_out { format!("{}\n", json!({ "removed": l.id })) } else { format!("{} is removed from the cloud; it can be brought back for 30 days\n", l.name) };
+            Ok(())
+        }
+        Some("purge") => {
+            let l = find(arg(2, "a library removed from the cloud (`quiet sync space`)")?, true)?;
+            ap.purge(&l.id).map_err(|e| noting(home, e))?;
+            *out += &if json_out { format!("{}\n", json!({ "purged": l.id })) } else { format!("{} is deleted for good\n", l.name) };
+            Ok(())
+        }
+        Some(spec) => {
+            let l = find(spec, false)?;
+            let list = if a.has("duplicates") { api::SpaceList::Duplicates } else if a.has("history") { api::SpaceList::History } else { api::SpaceList::Files };
+            let kind = match a.get("type") {
+                None | Some("all") => None,
+                Some(t) => Some([api::SpaceType::Documents, api::SpaceType::Pictures, api::SpaceType::Files, api::SpaceType::Tables].into_iter().find(|k| k.key() == t || (t == "attachments" && *k == api::SpaceType::Files))
+                    .ok_or_else(|| fail("bad_args", format!("no type {t:?}")).hint("pictures, attachments, documents or tables"))?),
+            };
+            let sort = match a.get("sort") {
+                None => api::SpaceSort::Size,
+                Some(t) => [api::SpaceSort::Size, api::SpaceSort::Name, api::SpaceSort::Time, api::SpaceSort::Versions].into_iter().find(|k| k.key() == t)
+                    .ok_or_else(|| fail("bad_args", format!("no sort {t:?}")).hint("size, name, time or versions"))?,
+            };
+            let num = |k: &str, d: u64| a.get(k).map_or(Ok(d), |v| v.parse::<u64>().map_err(|_| fail("bad_args", format!("--{k} takes a number"))));
+            let (limit, offset) = (num("limit", 20)?.clamp(1, 200), num("offset", 0)?);
+            let got = ap.space_files(&l.id, list, kind, sort, offset, limit).map_err(|e| noting(home, e))?;
+            if json_out { *out += &format!("{}\n", json!({ "library": l.id, "list": list, "total": got.total, "items": got.items })); return Ok(()) }
+            if got.items.is_empty() { *out += "nothing here\n" }
+            for it in &got.items {
+                let line = match list {
+                    api::SpaceList::Files => format!("{}\t{}\t{}", size_b(it.size), fmt_time(it.time), it.path),
+                    api::SpaceList::History => format!("{}\t{} versions\t{}{}", size_b(it.history_bytes), it.versions, it.path, if it.deleted { "\t(deleted)" } else { "" }),
+                    api::SpaceList::Duplicates => format!("{}\t{} copies\t{}", size_b(it.size), it.copies, it.path),
+                };
+                *out += &line; *out += "\n";
+            }
+            let shown = offset + got.items.len() as u64;
+            if shown < got.total { *out += &format!("{} of {}; --offset {shown} shows more\n", shown, got.total) }
+            Ok(())
+        }
+    }
+}
+
+/// `30d`, `12h`, `2w`, or days alone, in ms.
+fn age(s: &str) -> R<u64> {
+    let (n, unit) = s.find(|c: char| !c.is_ascii_digit()).map_or((s, "d"), |i| s.split_at(i));
+    let n: u64 = n.parse().map_err(|_| fail("bad_args", format!("--older-than {s:?}")).hint("like 30d, 12h or 2w"))?;
+    let h = match unit { "h" => 1, "d" => 24, "w" => 24 * 7, _ => return Err(fail("bad_args", format!("--older-than {s:?}")).hint("like 30d, 12h or 2w")) };
+    Ok(n * h * 3_600_000)
+}
+
 /// A time (ms since 1970) where the person is: `civil` puts it in the local zone itself.
-fn fmt_time(ms: u64) -> String {
+pub(crate) fn fmt_time(ms: u64) -> String {
     let (y, mo, d, h, mi) = fdl_core::time::civil(ms / 1000);
     format!("{y}-{mo:02}-{d:02} {h:02}:{mi:02}")
 }

@@ -107,17 +107,19 @@ impl Workspace {
         let emailing = self.email_login.is_some();
         let email = self.email_login_inline(col, window, cx);
         let keyboard = f32::from(insets.ime.bottom);
+        // the keyboard up: the hero folds to its title, or 返回 and the terms end up under the keyboard
+        let folded = email.is_some() && keyboard > 0.;
         let buttons = match email { Some(e) => e, None => buttons };
         let base = fdl_core::remote::cloud::local::web_base(&fdl_core::remote::cloud::local::api_base());
         let link = |id: &'static str, label: &'static str, url: String, cx: &mut Context<Self>| div().id(id).text_color(color::foreground()).cursor_pointer()
             .on_click(cx.listener(move |_, _, _, cx| { crate::editor::open_link(cx, &url); })).child(label);
         page.pt(px(top)).pb(px(bottom.max(16.).max(keyboard) + 8.)).px(px(24.)).flex().flex_col().items_center()
             .child(div().flex_1().min_h(px(24.)))
-            .child(img(crate::settings::about_icon()).size(px(88.)).flex_none())
-            .child(div().pt(px(20.)).text_size(px(34.)).line_height(px(41.)).font_weight(FontWeight::BOLD).text_color(color::foreground()).child("Quiet"))
-            .child(div().pt(px(8.)).max_w(px(col)).text_center().text_size(px(text(17.))).line_height(px(text(24.))).text_color(color::muted_foreground())
-                .child(tr("登录后，你在电脑上同步的文件夹都在这里，改动随写随存，回到电脑上接着写。", "Sign in and the folders you sync on your computer are here. What you write saves as you go and is waiting back on your computer.")))
-            .child(if phone { div().flex_1().min_h(px(32.)) } else { div().h(px(40.)).flex_none() })
+            .when(!folded, |d| d.child(img(crate::settings::about_icon()).size(px(88.)).flex_none()))
+            .child(div().when(!folded, |d| d.pt(px(20.))).text_size(px(34.)).line_height(px(41.)).font_weight(FontWeight::BOLD).text_color(color::foreground()).child("Quiet"))
+            .when(!folded, |d| d.child(div().pt(px(8.)).max_w(px(col)).text_center().text_size(px(text(17.))).line_height(px(text(24.))).text_color(color::muted_foreground())
+                .child(tr("登录后，你在电脑上同步的文件夹都在这里，改动随写随存，回到电脑上接着写。", "Sign in and the folders you sync on your computer are here. What you write saves as you go and is waiting back on your computer."))))
+            .child(if phone { div().flex_1().min_h(px(if folded { 16. } else { 32. })) } else { div().h(px(40.)).flex_none() })
             .when(signing, |d| d.child(div().pb(px(16.)).flex().items_center().gap(px(8.)).text_size(px(text(15.))).text_color(color::muted_foreground())
                 .child(Spinner::new(16.).id("sign-in-spin")).child(tr("请在弹出的页面中完成登录", "Finish signing in on the page that opened"))))
             .children(error.map(|e| div().pb(px(16.)).max_w(px(col)).text_center().text_size(px(text(15.))).line_height(px(text(20.))).text_color(color::destructive())
@@ -264,4 +266,21 @@ fn own_server(col: f32, cx: &mut Context<Workspace>) -> Div {
                 cx.notify();
             }))),
     }
+}
+
+/// 扫码 when this device is let into end-to-end encrypted sync (cloud-e2ee.md §6.3): the platform's own
+/// scanner (iOS: `ios_scan`'s camera screen; Android: Google's code scanner, QuietActivity.scanQr). The
+/// other device's `quietmd://pair?…` code comes back as a link does, as when the system camera opens it
+/// (`local_files::open_link`). Err: what to say instead (no camera here, or it isn't allowed).
+#[cfg(mobile)]
+pub fn scan_pair() -> Result<(), &'static str> {
+    #[cfg(target_os = "ios")]
+    return match crate::ios_scan::scan() {
+        crate::ios_scan::Scan::Started => Ok(()),
+        crate::ios_scan::Scan::Denied => Err(tr("Quiet 没有使用相机的权限，可以在系统设置里打开。", "Quiet isn’t allowed to use the camera. You can turn it on in Settings.")),
+        crate::ios_scan::Scan::Unavailable => Err(tr("这台设备上没有可用的相机。", "There’s no camera available on this device.")),
+    };
+    #[cfg(target_os = "android")]
+    return if crate::android::has_play_services() && crate::android::scan_qr() { Ok(()) }
+        else { Err(tr("这台设备不能在 Quiet 里扫码，可以用系统相机扫另一台设备上的二维码。", "This device can’t scan in Quiet. Scan the code on your other device with the system camera instead.")) };
 }

@@ -167,7 +167,17 @@ pub fn text_color(name: &str) -> Option<Hsla> {
 }
 
 pub fn bg_color(name: &str) -> Option<Hsla> {
-    crate::palette::bg_color(name).map(|c| crate::theme::mark(crate::theme::rgbaf(c.r, c.g, c.b, c.a)))
+    let c = crate::palette::bg_color(name)?;
+    if crate::theme::dark() {
+        // Feishu's own dark tokens, row for row (`theme::DARK_MARKS`): 浅灰 is its fainter neutral
+        let (hue, strong) = match name {
+            "light-gray" => ("gray-faint", false),
+            "medium-gray" => ("gray", false),
+            n => n.strip_prefix("light-").map(|h| (h, false)).unwrap_or((n.strip_prefix("medium-").unwrap_or(n), true)),
+        };
+        return crate::theme::dark_mark(hue, strong);
+    }
+    Some(crate::theme::rgbaf(c.r, c.g, c.b, c.a))
 }
 
 pub fn block_bg(name: &str) -> Option<Hsla> {

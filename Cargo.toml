@@ -1,6 +1,6 @@
 [package]
 name = "quiet_md"
-version = "0.2.4"
+version = "0.2.6"
 edition = "2024"
 description = "A fast, local-first rich text notes app for macOS and Windows, drawn with GPUI and compatible with Feishu DocxXML"
 license = "MIT"
@@ -37,7 +37,7 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 unicode-segmentation = "1.13.3"
 uuid = { version = "1.28.0", features = ["v4"] }
-image = { version = "0.25", default-features = false, features = ["png", "tiff"] }
+image = { version = "0.25", default-features = false, features = ["png", "tiff", "webp"] }
 raw-window-handle = "0.6"
 rustc-hash = "2.1"
 web-time = { version = "1", features = ["serde"] }
@@ -47,12 +47,14 @@ html5ever = "0.27"
 markup5ever_rcdom = "0.3"
 base64 = "0.22"
 # the board's 复制为 PNG rasterizes its SVG (the same resvg GPUI draws SVGs with)
-resvg = { version = "0.45", default-features = false, features = ["text", "system-fonts", "memmap-fonts"] }
+resvg = { version = "0.46", default-features = false, features = ["text", "system-fonts", "memmap-fonts"] }
 # the board's Xiaolai font is stored deflated (src/board/fonts.rs)
 miniz_oxide = "0.9"
 # 设置's font lists read what each installed family is (src/font_classes.rs)
 ttf-parser = "0.25"
 minisign-verify = "0.3.0"
+# 设置 › 同步 › 端到端加密's QR code for a phone to scan (src/cloud/ui/e2ee.rs): the bare encoder, no image crates
+qrcode = { version = "0.14", default-features = false }
 sha2 = "0.10.9"
 log = "0.4"
 sys-locale = "0.3.2"
@@ -71,6 +73,8 @@ pele-rs = { path = "vendor/pele-rs", default-features = false, features = ["flow
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 # Cloud sync watches synced folders.
 notify = { version = "=8.2.1", default-features = false, features = ["macos_fsevent"] }
+# The recovery password's strength (cloud-e2ee.md §6.4); the web client sets none.
+zxcvbn = { version = "3", default-features = false }
 
 [target.'cfg(not(any(target_family = "wasm", target_os = "android")))'.dependencies]
 gpui_platform = { path = "vendor/zed/crates/gpui_platform", features = ["font-kit", "wayland", "x11"] }
@@ -79,6 +83,8 @@ gpui_platform = { path = "vendor/zed/crates/gpui_platform", features = ["font-ki
 # shared library the Activity loads (packaging/android).
 [target.'cfg(target_os = "linux")'.dependencies]
 libloading = "0.8"
+# The tray icon (tray.rs): StatusNotifierItem over D-Bus, on the zbus GPUI already uses.
+ksni = { version = "0.3", default-features = false, features = ["async-io", "blocking"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 gpui_android = { path = "vendor/gpui_android" }
@@ -124,12 +130,16 @@ gpui_wgpu = { path = "vendor/zed/crates/gpui_wgpu" }
 gpui_wgpu = { path = "vendor/zed/crates/gpui_wgpu" }
 gpui_linux = { path = "vendor/zed/crates/gpui_linux" }
 
+# DirectWrite without a window, for the emoji style test (src/emoji_style.rs).
+[target.'cfg(target_os = "windows")'.dev-dependencies]
+gpui_windows = { path = "vendor/zed/crates/gpui_windows" }
+
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-registry = "0.5"
 # PDF and printing (printing.rs): WebView2, on the same `windows` as GPUI.
 webview2-com = "0.38"
 # Files opened while Quiet runs go to the running copy through a named pipe (single_instance.rs).
-windows = { version = "0.61", features = ["Networking_Connectivity", "Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_IO", "Win32_System_Memory", "Win32_System_Pipes", "Win32_UI_Controls_Dialogs", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.61", features = ["Networking_Connectivity", "Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_IO", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Pipes", "Win32_UI_Controls_Dialogs", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 # GPUI is vendored from the Zed repository: an upstream snapshot plus our
 # patch series, kept in sync by tools/vendor-sync (vendor/PATCHES.md).
@@ -153,6 +163,19 @@ codegen-units = 1
 strip = "symbols"
 debug = "line-tables-only"
 split-debuginfo = "packed"
+
+# scripts/check.py's quick tiers (--dev and the push check): the workspace at opt-level 1 and incremental, so a
+# change rebuilds in seconds; dependencies at full speed, so the CPU-heavy sync and fuzz tests stay quick.
+[profile.quick]
+inherits = "release"
+opt-level = 1
+incremental = true
+codegen-units = 256
+
+[profile.quick.package."*"]
+opt-level = 3
+codegen-units = 16
+incremental = false
 
 # The web demo (web/build.sh): small over fast, then wasm-opt -Oz.
 [profile.web]

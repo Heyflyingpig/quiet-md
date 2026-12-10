@@ -32,7 +32,7 @@ TINT = {"h": (37, 99, 235), "i": (22, 163, 74), "g": (234, 88, 12), "G": (234, 8
 NAME = {".": "arrow", "h": "hand", "i": "I-beam", "g": "grab", "G": "grabbing", "r": "resize", "x": "other"}
 
 # the 组件库's pages, in its list (src/gallery/mod.rs PAGES), and where the first one sits
-GALLERY = ["按钮", "输入", "选择控件", "标签", "菜单", "对话框", "卡片", "提示", "面板", "工具栏", "表格", "记录详情", "单元格编辑器", "编辑器工具条"]
+GALLERY = ["按钮", "输入", "选择控件", "标签", "菜单", "对话框", "卡片", "提示", "面板", "工具栏", "表格", "记录详情", "单元格编辑器", "编辑器工具条", "同步", "版本历史"]
 LIST_X, LIST_Y, LIST_DY = 31, 66, 36
 
 # (case, shot, x, y, what is there, the pointer it must show)

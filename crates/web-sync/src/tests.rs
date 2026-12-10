@@ -73,7 +73,7 @@ fn copies_of_nobody_known_go_when_someone_signs_in() {
     let web = |who: &str| Worker::new(&data, &root, BASE, Arc::new(Cookie { cloud: cloud.clone(), token: cloud.sign_in(who) }), "Chrome on macOS").unwrap();
     let mut a = web("a@example.com");
     a.boot().unwrap();
-    let lib = Library { id: "l_a".into(), name: "A's notes".into(), format: 6, head: None, created: 0, updated: 0, bytes: 0, files: 0 };
+    let lib = Library { id: "l_a".into(), name: "A's notes".into(), format: 6, head: None, created: 0, updated: 0, bytes: 0, files: 0 , ..Default::default() };
     let folder = a.open(&lib).unwrap().path;
     vfs::write(folder.join("note.xml"), doc(&["a's"])).unwrap();
     a.home.update(|c| c.user = None).unwrap();
@@ -497,4 +497,78 @@ fn a_folder_renamed_here_or_elsewhere_syncs_on_under_its_new_name() {
     let moves = s.web.follow_names(&stale);
     assert!(moves.is_empty());
     assert_eq!(api.libraries().unwrap().iter().find(|l| l.id == id).unwrap().name, "Later");
+}
+
+/// Under `opt-in`, an account with no device on its list has nothing encrypted: the browser says nothing.
+#[test]
+fn opt_in_with_no_keys_anywhere_says_nothing() {
+    let cloud = Arc::new(FakeCloud::new());
+    cloud.set_e2ee("opt-in");
+    let token = cloud.sign_in("o@example.com");
+    let mut web = Worker::new(&temp("optin-data"), &temp("optin-root"), BASE, Arc::new(Cookie { cloud: cloud.clone(), token }), "Chrome on macOS").unwrap();
+    web.boot().unwrap();
+    assert_eq!(web.keys().unwrap(), Unlock::Off);
+}
+
+/// End-to-end encrypted libraries in a browser (cloud-e2ee.md §6.3): not opened, their names
+/// unknown, until a device with the keys lets the browser in (允许, the four digits compared
+/// there); then named and synced like any other. Signing out takes the browser's keys too.
+#[test]
+fn a_browser_let_in_opens_the_encrypted_folders() {
+    use fdl_core::remote::cloud::e2ee::account::{self as acc, PairUi};
+    let cloud = Arc::new(FakeCloud::new());
+    cloud.set_e2ee("default");
+    let desk = Home::at(&temp("desk-home"), BASE);
+    sign_in(&desk, cloud.clone(), "fake:e@example.com", "macos").unwrap();
+    let dapi = desk.api(cloud.clone(), "macos");
+    let token = cloud.sign_in("e@example.com");
+    let mut web = Worker::new(&temp("web-data"), &temp("web-root"), BASE, Arc::new(Cookie { cloud: cloud.clone(), token }), "Chrome on macOS").unwrap();
+    web.boot().unwrap();
+    assert_eq!(web.keys().unwrap(), Unlock::NeedsApp, "a browser is never the account's first device with keys");
+    assert!(web.home.device_keys().is_none());
+    assert_eq!(desk.ensure_keys(&dapi, &Device { id: "mac".into(), name: "Mac".into() }).unwrap(), Keys::Ready);
+    let desk_root = temp("desk");
+    Dir(desk_root.clone()).write("note.xml", doc(&["只在这里-77d1"]).as_bytes()).unwrap();
+    let link = turn_on(&desk, &dapi, "k", &desk_root, "机密", None).unwrap();
+    desk_sync(&cloud, &desk, &link);
+    assert!(desk.is_encrypted(&link.library));
+
+    let (_, _, libs) = web.boot().unwrap();
+    let lib = libs.into_iter().find(|l| l.id == link.library).unwrap();
+    assert_eq!(lib.name, "", "no keys here: the name stays sealed");
+    assert!(matches!(web.open(&lib), Err(Error::Locked(_))), "not opened before the browser is let in");
+    let Unlock::Asking { pairing, digits: None } = web.keys().unwrap() else { panic!("asks") };
+
+    struct Yes(std::sync::Mutex<Option<String>>);
+    impl PairUi for Yes { fn show(&self, _: &str) {} fn confirm(&self, d: &str) -> bool { *self.0.lock().unwrap() = Some(d.into()); true } }
+    let (dh, dapi2, p2) = (Home::at(&desk.data, BASE), desk.api(cloud.clone(), "macos"), pairing.clone());
+    let holder = std::thread::spawn(move || {
+        while !dh.join_requests(&dapi2).contains(&p2) { std::thread::sleep(std::time::Duration::from_millis(20)) }
+        let ui = Yes(Default::default());
+        let u = dh.unlocked(&dapi2).unwrap().unwrap();
+        acc::allow(&dapi2, &mut u.lock().unwrap(), &p2, &ui).unwrap();
+        ui.0.into_inner().unwrap()
+    });
+    let mut shown = None;
+    loop {
+        match web.ask_step().unwrap() {
+            Unlock::Ready => break,
+            Unlock::Asking { digits, .. } => { if digits.is_some() { shown = digits } std::thread::sleep(std::time::Duration::from_millis(20)) }
+            Unlock::Off | Unlock::NeedsApp => panic!("{:?}", "not asking"),
+        }
+    }
+    assert_eq!(shown, holder.join().unwrap(), "the page showed the digits the Mac asked about");
+    assert_eq!(web.keys().unwrap(), Unlock::Ready, "kept");
+    let (_, libs) = web.account().unwrap();
+    assert_eq!(libs.iter().find(|l| l.id == link.library).unwrap().name, "机密");
+    let o = web.open_waiting(&libs).pop().expect("the one asked for before opens now");
+    let lib = libs.into_iter().find(|l| l.id == link.library).unwrap();
+    assert!(web.waiting().is_empty());
+    assert!(o.path.ends_with("机密"));
+    let s = web.sync(&lib.id, false, None, &|_| {});
+    assert!(matches!(s.state, SyncState::Synced { .. }), "{s:?}");
+    assert!(vfs::read_to_string(o.path.join("note.xml")).unwrap().contains("只在这里-77d1"));
+
+    web.forget_all().unwrap();
+    assert!(web.home.device_keys().is_none(), "signing out takes this browser's keys");
 }

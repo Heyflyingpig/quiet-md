@@ -16,6 +16,14 @@ pub struct CloudStatus {
     pub folders: Vec<FolderSync>,
     /// Libraries in the cloud with no folder on this device (offered for download).
     pub elsewhere: Vec<Library>,
+    /// Folders here not syncing yet that are one of the account's cloud folders (folder key → library,
+    /// [`super::local::pair`]): shown once, as the folder here, and left out of `elsewhere`.
+    #[serde(default)]
+    pub paired: std::collections::BTreeMap<String, String>,
+    /// Each folder's conflict records still to decide, on their files as they are now (folder key →
+    /// [`super::conflict::pending`]): 设置 › 同步 › 待确认的改动 lists them.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub pending: std::collections::BTreeMap<String, Vec<super::conflict::Pending>>,
     /// Where the account is signed in (signed in, desktop only; the web client links to the account page).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub devices: Vec<Session>,
@@ -43,6 +51,84 @@ pub struct CloudStatus {
     /// 管理空间, once asked for (desktop).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub space: Option<SpaceView>,
+    /// End-to-end encryption on this device (desktop; cloud-e2ee.md §6, §15).
+    #[serde(default, skip_serializing_if = "E2ee::is_off")]
+    pub e2ee: E2ee,
+}
+
+/// End-to-end encryption as 设置 › 同步 shows it (cloud-e2ee.md §15: one quiet 端到端加密 and a lock, no
+/// warnings, nothing to fill in, never the word 密钥). Off: nothing shown.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct E2ee {
+    pub on: bool,
+    /// This device doesn't have the account's keys yet: it waits for another's 允许 (`local::Keys::NeedsDevice`).
+    #[serde(default)]
+    pub waiting: bool,
+    /// The cloud folders encrypted end to end (library ids): a lock beside them.
+    #[serde(default)]
+    pub encrypted: Vec<String>,
+    /// The devices that can open them, this one first.
+    #[serde(default)]
+    pub devices: Vec<E2eeDevice>,
+    /// New devices asking to be let in (`local::Home::join_requests`): 允许… only while there is one.
+    #[serde(default)]
+    pub joins: Vec<E2eeJoin>,
+    /// A pairing under way, or how the last one ended.
+    #[serde(default)]
+    pub pairing: Option<Pairing>,
+    /// This device can show the recovery words (导出恢复码).
+    #[serde(default)]
+    pub recovery: bool,
+    /// Only this device can open the files and the system's sync holds no copy of the recovery key:
+    /// 导出恢复码 is suggested, once (until it is exported or waved away).
+    #[serde(default)]
+    pub remind: bool,
+    /// This device's own request to be let in, while it waits (a pairing id): a phone with the keys
+    /// scans `quietmd://allow?p=<id>` to answer it (the web client shows the code).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<String>,
+    /// The account has no device with the keys yet, and this one won't be the first (the web
+    /// client: its code comes from the server): Quiet on a computer or phone goes first.
+    #[serde(default)]
+    pub needs_app: bool,
+    /// The recovery password is on (设置 › 同步 › 端到端加密 › 高级, §6.4).
+    #[serde(default)]
+    pub password: bool,
+}
+
+impl E2ee {
+    pub fn is_off(&self) -> bool { !self.on }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct E2eeDevice {
+    pub id: String,
+    pub name: String,
+    pub here: bool,
+    /// How it came in when not let in by another device: `recovery`, `escrow` or `password` (shown, so a device
+    /// that came in another way stands out on the others).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub via: String,
+}
+
+/// A new device asking to be let in: its pairing, and when the service opened it (ms since 1970; the
+/// service's clock, not one the asking device names).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct E2eeJoin { pub id: String, pub since: u64 }
+
+/// A pairing (cloud-e2ee.md §6.3); `digits`: the four both screens show, once both sides have them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Pairing {
+    /// Letting in a new device that asked.
+    Allowing { digits: Option<String> },
+    /// This device asking to be let in.
+    Asking { digits: Option<String> },
+    /// Showing a QR code (`quietmd://pair?…`) for a new device to scan.
+    Showing { code: String, digits: Option<String> },
+    /// Done: the device let in (its name), or this one now in (empty).
+    Done(String),
+    /// Stopped, and why (said to the person).
+    Stopped(String),
 }
 
 /// Where the account's space goes: None while it is being asked; `busy`, the folder whose
@@ -53,6 +139,45 @@ pub struct SpaceView {
     pub space: Option<super::api::Space>,
     #[serde(default)]
     pub busy: Option<String>,
+    /// The folder whose list is open, and what it shows (docs/design/cloud-space.md).
+    #[serde(default)]
+    pub open: Option<SpaceOpen>,
+    /// What this device found unused in each of its folders (检查未使用资源): library id → the folder's key and the
+    /// files (named as in its asset folder) with their sizes. Not on the web.
+    #[serde(default)]
+    pub unused: std::collections::BTreeMap<String, (String, Vec<(String, u64)>)>,
+}
+
+/// One folder's list in 云端空间: which, of what kind and in what order; the rows asked so far and how many
+/// there are; whether every row is wanted (查看全部) or the first few; and, for a folder on this device, which
+/// documents use each listed file (path → their paths) and where the folder is (pictures show from there).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpaceOpen {
+    pub library: String,
+    #[serde(default)]
+    pub list: super::api::SpaceList,
+    #[serde(default)]
+    pub kind: Option<super::api::SpaceType>,
+    #[serde(default)]
+    pub sort: super::api::SpaceSort,
+    #[serde(default)]
+    pub items: Vec<super::api::SpaceFile>,
+    #[serde(default)]
+    pub total: u64,
+    #[serde(default)]
+    pub loading: bool,
+    #[serde(default)]
+    pub all: bool,
+    #[serde(default)]
+    pub users: std::collections::BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    pub root: Option<String>,
+    /// The listed files this device has (their paths).
+    #[serde(default)]
+    pub here: std::collections::BTreeSet<String>,
+    /// The service has no lists yet ([`super::api::unsupported`]): the folder says so instead.
+    #[serde(default)]
+    pub unsupported: bool,
 }
 
 /// The person's own server: its address and what it says of itself (once reached).
@@ -130,7 +255,7 @@ pub enum SyncState {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Phase { Checking, Uploading, Downloading, FirstUpload, FirstDownload }
+pub enum Phase { Checking, Uploading, Downloading, FirstUpload, FirstDownload, /** The folder's cloud copy being encrypted, by commits (cloud-e2ee.md §8). */ Encrypting }
 
 /// Why a folder needs the person, each with one sentence and one button in the interface.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -155,6 +280,9 @@ pub enum Reason {
     /// A phone or tablet holds only the cloud's folders: this one is only on this device (left by an
     /// older build): upload it, or take it off the list (its files stay in the Files app).
     LocalOnly,
+    /// An end-to-end encrypted folder this device has no keys for: pair it with a device that has
+    /// them, or enter the recovery key.
+    Locked,
     /// The folder can't be read or written here.
     Local { message: String },
     /// Anything else, with the service's words.

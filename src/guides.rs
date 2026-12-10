@@ -49,6 +49,14 @@ pub(crate) fn pristine(root: &Path) -> bool {
 /// a phone the Files app doesn't reach it, nor another app). An error leaves it where it was.
 /// `QUIET_REMOVED_DIR` (test runs) names another folder to put it in, the Trash left alone.
 pub(crate) fn put_away(root: &Path) -> std::io::Result<()> {
+    // A watch's handle on it would stop the move on Windows (`disk_watch::let_go`).
+    crate::disk_watch::let_go(root);
+    let moved = put_away_now(root);
+    crate::disk_watch::look_again();
+    moved
+}
+
+fn put_away_now(root: &Path) -> std::io::Result<()> {
     #[cfg(not(target_family = "wasm"))]
     if let Some(dir) = std::env::var_os("QUIET_REMOVED_DIR").filter(|d| !d.is_empty()) { return move_into(root, Path::new(&dir)) }
     #[cfg(target_os = "macos")]
@@ -377,6 +385,8 @@ mod tests {
             assert_eq!(name, crate::store::file_name_for(&e.title), "build.py names {} differently", e.title);
         }
         assert!(!root.join("docs").fs_exists() && !root.join("index.json").fs_exists());
+        // The folder's history starts in the background (its baseline): done before the folder goes.
+        fdl_core::objects::settle(&root);
         fdl_core::vfs::remove_dir_all(&root).unwrap();
     }
 

@@ -75,6 +75,7 @@ quiet sync deploy --wrangler
 - 服务器的密钥是唯一的入口。设备只在连接时用它换一次自己的登录，之后可以在 设置 › 同步 里单独移除某台设备。
 - 点「更换密钥」会换一把新密钥，已经连上的设备不受影响。
 - 默认只允许网页版 `https://app.quiet.md` 从浏览器访问你的服务器。
+- 端到端加密跟着设备走：自部署的服务器默认允许（`opt-in`），设备加密了的文件夹，服务器（和你的 Cloudflare 账号）只存密文。想关掉就给 Worker 设变量 `E2EE=off`，想让新文件夹默认加密就设 `E2EE=default`。
 - 所有设备都丢了、密钥也找不到：在 Cloudflare 给 Worker 设一个新的 `QUIET_KEY`，再在 D1 数据库 `quiet-sync` 的控制台里运行 `DELETE FROM selfhost WHERE k = 'key_hash'`，就能用新密钥重新连上。
 
 ## 删除

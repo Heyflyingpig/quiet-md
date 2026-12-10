@@ -483,6 +483,8 @@ pub(crate) struct LineLayoutCache {
     font_generation: Arc<AtomicUsize>,
     /// Records the generation represented by both frame caches.
     cached_font_generation: AtomicUsize,
+    /// quiet.md: emoji drawn from pictures (`BitmapEmoji`).
+    bitmap_emoji: super::SharedBitmapEmoji,
 }
 
 #[derive(Default)]
@@ -516,6 +518,7 @@ impl LineLayoutCache {
     pub fn new(
         platform_text_system: Arc<dyn PlatformTextSystem>,
         font_generation: Arc<AtomicUsize>,
+        bitmap_emoji: super::SharedBitmapEmoji,
     ) -> Self {
         let cached_font_generation = font_generation.load(Ordering::Acquire);
         Self {
@@ -524,6 +527,7 @@ impl LineLayoutCache {
             platform_text_system,
             font_generation,
             cached_font_generation: AtomicUsize::new(cached_font_generation),
+            bitmap_emoji,
         }
     }
 
@@ -792,9 +796,30 @@ impl LineLayoutCache {
             layout
         } else {
             let text = SharedString::from(text);
+            // quiet.md: covered emoji are shaped in the picture font and drawn as colour glyphs
+            let emoji = self.bitmap_emoji.read().clone();
+            let split = emoji.as_ref().and_then(|e| super::split_bitmap_emoji(&text, runs, e));
             let mut layout = self
                 .platform_text_system
-                .layout_line(&text, font_size, runs);
+                .layout_line(&text, font_size, split.as_deref().unwrap_or(runs));
+            if let Some(e) = emoji.filter(|_| split.is_some()) {
+                for run in layout.runs.iter_mut().filter(|r| r.font_id == e.font_id) {
+                    for g in run.glyphs.iter_mut() { g.is_emoji = true }
+                }
+                // the font advances 1em; Apple's optical size is wider below 30pt: what follows each
+                // picture moves along, in the order the glyphs stand
+                let extra = font_size * (super::bitmap_emoji_advance(font_size) - 1.);
+                if extra > px(0.) {
+                    let mut order: Vec<(Pixels, usize, usize)> = layout.runs.iter().enumerate().flat_map(|(r, run)| run.glyphs.iter().enumerate().map(move |(g, glyph)| (glyph.position.x, r, g))).collect();
+                    order.sort_by(|a, b| f32::from(a.0).total_cmp(&f32::from(b.0)));
+                    let mut shift = px(0.);
+                    for (_, r, g) in order {
+                        layout.runs[r].glyphs[g].position.x += shift;
+                        if layout.runs[r].font_id == e.font_id && (e.emoji.pictured)(layout.runs[r].glyphs[g].id) { shift += extra }
+                    }
+                    layout.width += shift;
+                }
+            }
 
             if let Some(force_width) = force_width {
                 apply_force_width_to_layout(&mut layout, force_width);

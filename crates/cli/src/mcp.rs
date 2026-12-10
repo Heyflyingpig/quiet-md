@@ -73,7 +73,7 @@ fn handle(msg: &Value, library: &[String]) -> Option<Value> {
     let params = msg.get("params").cloned().unwrap_or(json!({}));
     Some(match method {
         "initialize" => {
-            // The client is who writes: its commits in a folder's Git history carry its name.
+            // The client is who writes: a page open in Quiet whose save merges its change names it.
             let client = params.pointer("/clientInfo/name").and_then(Value::as_str).unwrap_or("");
             let mut actor = fdl_core::provenance::Actor::cli(fdl_core::provenance::ActorKind::Mcp);
             if actor.name.is_empty() { actor.name = pretty_client(client); }
