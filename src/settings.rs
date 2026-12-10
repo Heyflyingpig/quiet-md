@@ -2325,13 +2325,17 @@ impl Workspace {
             // The guides of this version beside the ones there are (a first launch's, maybe older).
             .child(group("group-guide", None, vec![row(tr("开始指南", "Getting started"), desc(tr("把这个版本的开始指南放进一个新文件夹，已有的指南和文档不变。", "Puts this version’s guide in a new folder; your existing guides and documents stay as they are.")),
                 button("import-guide", tr("导入最新的开始指南", "Import the latest guide")).on_click(cx.listener(|w, _, window, cx| w.import_guides(window, cx)))).into_any_element()]))
-            .child(group("group-repo", None, vec![row(tr("项目主页", "Project page"), Some(REPO.trim_start_matches("https://").into()),
-                button("open-repo", tr("打开", "Open")).on_click(|_, _, cx| { crate::editor::open_link(cx, REPO); })).into_any_element()]))
+            .child(group("group-repo", None, vec![
+                row(tr("官网", "Website"), Some(SITE.trim_start_matches("https://").into()),
+                    button("open-site", tr("打开", "Open")).on_click(|_, _, cx| { crate::editor::open_link(cx, SITE); })).into_any_element(),
+                row(tr("项目主页", "Project page"), Some(REPO.trim_start_matches("https://").into()),
+                    button("open-repo", tr("打开", "Open")).on_click(|_, _, cx| { crate::editor::open_link(cx, REPO); })).into_any_element()]))
             .into_any_element()
     }
 }
 
-/// 关于 › 项目主页: the source repository, opened in the 打开链接 browser.
+/// 关于 › 官网 and 项目主页: the website and the source repository, opened in the 打开链接 browser.
+const SITE: &str = "https://quiet.md";
 const REPO: &str = "https://github.com/s1dashu/quiet-md";
 
 /// The header's update button, only once a new version has downloaded and
