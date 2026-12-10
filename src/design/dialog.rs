@@ -10,11 +10,18 @@ use super::base::{element, under};
 use super::{color, geo, shadow};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 /// The veil over the window under a dialog (`black/10`; shadcn blurs what is under it as well,
 /// which GPUI cannot), filling its parent, the dialog centred. It takes the pointer: nothing under it
 /// lights up or answers a click (#472: the header's 搜索 under the search dialog opened it again).
-pub fn scrim() -> Div { div().absolute().inset_0().bg(color::overlay()).flex().items_center().justify_center().occlude() }
+/// A phone's keyboard up, the dialog is centred in what is left above it: its buttons stay in sight
+/// (用恢复码找回's 找回 sat under the keyboard).
+pub fn scrim() -> Div { div().absolute().inset_0().bg(color::overlay()).flex().items_center().justify_center().occlude().pb(px(f32::from_bits(KEYBOARD.load(Ordering::Relaxed)))) }
+
+/// The keyboard's height over the window's bottom edge (0 without one), as the window last laid out.
+static KEYBOARD: AtomicU32 = AtomicU32::new(0);
+pub fn set_keyboard(h: f32) { KEYBOARD.store(h.max(0.).to_bits(), Ordering::Relaxed) }
 
 /// The dialog card (`DialogContent`: `popover`, `rounded-xl`, p-6, gap-6 between header, body and
 /// footer, `sm:max-w-md`) on the popover's edge over a deeper drop. Title (text-sm, `leading-none`)

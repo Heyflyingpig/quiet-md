@@ -133,7 +133,7 @@ pub fn items(read_only: bool, caret: bool) -> &'static [Item] {
 }
 
 impl Item {
-    fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             Item::Cut => crate::settings::text("剪切"),
             Item::Copy => crate::settings::text("复制"),

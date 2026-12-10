@@ -2657,6 +2657,7 @@ impl Render for Workspace {
         let keyboard = f32::from(insets.ime.bottom);
         if keyboard > self.keyboard_inset + 0.5 && let Some(ed) = &self.editor { ed.update(cx, |e, cx| { e.autoscroll = true; cx.notify(); }); }
         self.keyboard_inset = keyboard;
+        crate::design::set_keyboard(keyboard);
         if self.widen_from.is_some_and(|w| (w - vw).abs() > 0.5) { self.widen_from = None; }
         // The web build's window is the page: never resized from here.
         // Opened by hand: no longer waiting to come back by itself.

@@ -43,7 +43,7 @@ pub use toast::{Toast, ToastTone};
 #[allow(unused_imports)]
 pub use control::{Checkbox, Radio, Segment, Segmented, Slider, Swatch, Switch};
 #[allow(unused_imports)]
-pub use dialog::{Dialog, DialogFocus, scrim};
+pub use dialog::{Dialog, DialogFocus, scrim, set_keyboard};
 #[allow(unused_imports)]
 pub use field::{Field, FieldSize, Label, Textarea};
 #[allow(unused_imports)]

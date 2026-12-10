@@ -5,6 +5,7 @@ use crate::editor::core::{next_word, prev_word};
 use crate::editor::text::{LayoutCache, RichTextElement, TextSpec};
 use crate::model::{Align, BlockId, RichText};
 use crate::theme::Theme;
+use gpui::prelude::FluentBuilder;
 use gpui::*;
 use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -131,6 +132,11 @@ pub struct TextField {
     scroll: Rc<Cell<Pixels>>,
     /// What ⌘Z / ⌘⇧Z go back and forth through.
     history: History,
+    /// Touch: the edit menu (粘贴, 全选…) hangs over the field, after a long press or a tap on the caret.
+    /// A phone's keyboard has no paste key, so without it nothing could be pasted in (a recovery code).
+    touch_menu: bool,
+    /// The field's window bounds, as last drawn: the touch menu hangs from them.
+    bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
 }
 
 /// The text and selection a field had before (or after) one step.
@@ -211,6 +217,8 @@ impl TextField {
             pointer_hidden: false,
             scroll: Rc::new(Cell::new(px(0.))),
             history: History::default(),
+            touch_menu: false,
+            bounds: Rc::new(Cell::new(None)),
         }
     }
 
@@ -349,6 +357,7 @@ impl TextField {
         }
         // a key's edit (Backspace, ⌘X, ⌘V…) ends a composition: its old range would outlive the text (#505)
         if record { self.marked = None; }
+        self.touch_menu = false;
         self.text.replace_range(range.clone(), &s);
         let o = range.start + s.len();
         self.sel = o..o;
@@ -558,6 +567,9 @@ impl TextField {
     fn shown(&self, o: usize) -> usize { if self.masked { o * 3 } else { o } }
 
     fn on_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // touch: a tap on the caret of the field being typed in shows the edit menu, another tap hides it
+        let on_caret = crate::design::touch() && self.focus.is_focused(window) && self.sel.is_empty() && ev.click_count == 1;
+        let menu = std::mem::take(&mut self.touch_menu);
         window.focus(&self.focus, cx);
         // A tap in a field brings a phone's keyboard back: Android shows it only when asked, and a
         // field focused all along (the keyboard put away, or the code field after 发送) never asked (#620).
@@ -571,7 +583,61 @@ impl TextField {
             return;
         }
         self.selecting = true;
+        if on_caret && i == self.cursor() { self.touch_menu = !menu; cx.notify(); }
         if ev.modifiers.shift { self.select_to(i, cx) } else { self.move_to(i, cx) }
+    }
+
+    /// Touch: a long press picks out the word under the finger (the caret, in an empty field or
+    /// past the text) and shows the edit menu over it.
+    fn on_long_press(&mut self, p: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        let i = self.index_for(p);
+        self.selecting = false;
+        if !self.masked && let Some(r) = self.text.split_word_bound_indices().map(|(s, w)| s..s + w.len()).find(|r| r.contains(&i) && !self.text[r.clone()].trim().is_empty()) { self.select_range(r, cx) }
+        self.touch_menu = true;
+        cx.notify();
+    }
+
+    /// What the touch menu offers: nothing to cut or copy at a caret or in a secret, nothing to pick
+    /// out in an empty field.
+    fn menu_items(&self) -> &'static [crate::editor::touch::Item] {
+        use crate::editor::touch::Item::*;
+        match (self.sel.is_empty(), self.text.is_empty(), self.masked) {
+            (true, true, _) => &[Paste],
+            (true, false, true) => &[Paste, SelectAll],
+            (true, false, false) => &[Paste, Select, SelectAll],
+            (false, _, true) => &[Paste, SelectAll],
+            (false, _, false) => &[Cut, Copy, Paste, SelectAll],
+        }
+    }
+
+    fn menu_act(&mut self, it: crate::editor::touch::Item, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::editor::touch::Item;
+        self.touch_menu = false;
+        match it {
+            Item::Cut => self.cut(&Cut, window, cx),
+            Item::Copy => self.copy(&Copy, window, cx),
+            Item::Paste => self.paste(&Paste, window, cx),
+            Item::Select => { let p = self.cursor(); if let Some(r) = self.text.split_word_bound_indices().map(|(s, w)| s..s + w.len()).find(|r| (r.contains(&p) || r.end == p) && !self.text[r.clone()].trim().is_empty()) { self.select_range(r, cx) } self.touch_menu = true }
+            Item::SelectAll => { self.select_all_text(cx); self.touch_menu = true }
+            Item::Delete | Item::Comment => {}
+        }
+        cx.notify();
+    }
+
+    /// The touch menu over the field, from its left edge, clear of the box drawn around it (under it
+    /// when there is no room above).
+    fn touch_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        use crate::design::{Button, ButtonSize, Toolbar};
+        let b = self.bounds.get()?;
+        let mut tb = Toolbar::new(("field-touch-menu", self.id.0 as usize)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        for &it in self.menu_items() {
+            tb = tb.child(Button::ghost(("field-touch-menu", it as usize)).sized(ButtonSize::Sm).label(it.label()).on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |f: &mut TextField, _: &MouseDownEvent, window, cx| { cx.stop_propagation(); f.menu_act(it, window, cx) }),
+            ));
+        }
+        Some(deferred(anchored().position(point(b.left(), b.top() - px(14.))).anchor(Anchor::BottomLeft).snap_to_window_with_margin(px(8.)).child(tb)).with_priority(2).into_any_element())
     }
 
     fn on_move(&mut self, ev: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -763,6 +829,8 @@ impl Render for TextField {
         let entity = cx.entity();
         let focus = self.focus.clone();
         let pointer_hidden = self.pointer_hidden;
+        let bounds = self.bounds.clone();
+        let menu = (crate::design::touch() && focused && self.touch_menu).then(|| self.touch_menu(cx)).flatten();
         div()
             .id(("text-field", self.id.0))
             .track_focus(&self.focus)
@@ -802,13 +870,25 @@ impl Render for TextField {
             .on_mouse_move(cx.listener(Self::on_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_up))
+            .when(menu.is_some(), |d| d.on_mouse_down_out(cx.listener(|f, _: &MouseDownEvent, _, cx| { f.touch_menu = false; cx.notify() })))
             .text_color(self.color)
             .child(el)
+            .children(menu)
             .child(
                 canvas(
                     |_, _, _| (),
-                    move |bounds, _, window, cx| {
-                        window.handle_input(&focus, ElementInputHandler::new(bounds, entity.clone()), cx);
+                    move |b, _, window, cx| {
+                        window.handle_input(&focus, ElementInputHandler::new(b, entity.clone()), cx);
+                        bounds.set(Some(b));
+                        if crate::design::touch() {
+                            let e = entity.clone();
+                            window.on_mouse_event(move |ev: &LongPressEvent, phase, window, cx| {
+                                if phase != DispatchPhase::Bubble || ev.phase != TouchPhase::Started || !b.contains(&ev.position) { return }
+                                e.update(cx, |f, cx| f.on_long_press(ev.position, window, cx));
+                                window.prevent_default();
+                                cx.stop_propagation();
+                            });
+                        }
                         if pointer_hidden {
                             crate::devtools::hide_cursor(cx);
                             let e = entity.clone();
