@@ -929,7 +929,7 @@ mod tests {
         let s = SharedStore::with_top_folders(tops);
         let entry = |key: &str, id: &str, created: u64, modified: u64, opened: u64| Entry {
             id: id.into(), meta: Meta { created, modified, opened, ..Default::default() }, title: id.into(), icon: None,
-            body: "".into(), reminders: vec![], links: vec![], note: None, top: key.into(), tags: vec![], aliases: vec![],
+            body: "".into(), props: None, reminders: vec![], links: vec![], note: None, top: key.into(), tags: vec![], aliases: vec![],
         };
         let rows = s.with_top_rows(vec![
             entry(&ka, "a1", 30, 100, 0), entry(&ka, "a2", 10, 200, 50), entry(&ka, "a3", 0, 0, 0),
