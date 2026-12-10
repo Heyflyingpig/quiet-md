@@ -154,12 +154,6 @@ Quiet을 함께 만들어 주신 모든 분께 감사드립니다. 이슈를 환
 
 [![기여자](https://raw.githubusercontent.com/s1dashu/quiet-md/contributors-assets/docs/images/contributors.svg?v=1)](https://github.com/s1dashu/quiet-md/graphs/contributors)
 
-## 커뮤니티
-
-WeChat 사용자는 아래 QR 코드를 스캔해 사용자 그룹에 참여할 수 있습니다. Discord 서버도 곧 열립니다.
-
-<img src="../../docs/images/wechat-group.webp" alt="WeChat 사용자 그룹" width="200">
-
 ## 최근 업데이트
 
 - **0.2.5**(12월 9일): 더 간단해진 설정 › 동기화, 한곳에서 찾고 해결하는 충돌, 누가 바꿨는지 보여 주는 버전 기록, 더 빠른 동기화.

@@ -177,12 +177,6 @@ Thanks to everyone who has helped build Quiet. Issues are welcome; for now we pr
 
 [![Contributors](https://raw.githubusercontent.com/s1dashu/quiet-md/contributors-assets/docs/images/contributors.svg?v=1)](https://github.com/s1dashu/quiet-md/graphs/contributors)
 
-## Community
-
-WeChat users can scan the code below to join our user group. A Discord server is coming soon.
-
-<img src="docs/images/wechat-group.webp" alt="WeChat user group" width="200">
-
 ## Recent updates
 
 - **0.2.5** (Dec 9): a simpler Settings › Sync, conflicts found and settled in one place, version history with who made each change, and faster sync.

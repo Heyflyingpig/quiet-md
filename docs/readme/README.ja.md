@@ -154,12 +154,6 @@ Quiet の開発に協力してくださったすべての方に感謝します�
 
 [![コントリビューター](https://raw.githubusercontent.com/s1dashu/quiet-md/contributors-assets/docs/images/contributors.svg?v=1)](https://github.com/s1dashu/quiet-md/graphs/contributors)
 
-## コミュニティ
-
-WeChat をお使いの方は、下の QR コードからユーザーグループに参加できます。Discord サーバーも近日公開予定です。
-
-<img src="../../docs/images/wechat-group.webp" alt="WeChat ユーザーグループ" width="200">
-
 ## 最近の更新
 
 - **0.2.5**（12 月 9 日）: 設定 › 同期がシンプルに。競合を一か所で見つけて解決でき、変更ごとに誰が行ったかがわかるバージョン履歴、より速い同期。

@@ -154,12 +154,6 @@
 
 [![Contributors](https://raw.githubusercontent.com/s1dashu/quiet-md/contributors-assets/docs/images/contributors.svg?v=1)](https://github.com/s1dashu/quiet-md/graphs/contributors)
 
-## 交流群
-
-微信用户可以扫描下方二维码，加入 Quiet 用户群。Discord 社区也即将上线。
-
-<img src="docs/images/wechat-group.webp" alt="微信用户群" width="200">
-
 ## 近期更新
 
 - **0.2.5**（12 月 9 日）：「设置 › 同步」更简单，冲突能集中找到和处理，版本历史写明是谁改的，同步更快。

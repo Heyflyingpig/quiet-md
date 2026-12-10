@@ -154,12 +154,6 @@
 
 [![Contributors](https://raw.githubusercontent.com/s1dashu/quiet-md/contributors-assets/docs/images/contributors.svg?v=1)](https://github.com/s1dashu/quiet-md/graphs/contributors)
 
-## 交流群
-
-微信使用者可以掃描下方 QR Code，加入 Quiet 使用者群組。Discord 社群也即將推出。
-
-<img src="../../docs/images/wechat-group.webp" alt="微信使用者群組" width="200">
-
 ## 近期更新
 
 - **0.2.5**（12 月 9 日）：「設定 › 同步」更簡單，衝突能集中找到和處理，版本紀錄寫明是誰改的，同步更快。

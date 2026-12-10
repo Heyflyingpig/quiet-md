@@ -154,12 +154,6 @@ Merci à toutes les personnes qui ont contribué à construire Quiet. Les issues
 
 [![Contributeurs](https://raw.githubusercontent.com/s1dashu/quiet-md/contributors-assets/docs/images/contributors.svg?v=1)](https://github.com/s1dashu/quiet-md/graphs/contributors)
 
-## Communauté
-
-Si vous utilisez WeChat, scannez le code ci-dessous pour rejoindre notre groupe d’utilisateurs. Un serveur Discord arrive bientôt.
-
-<img src="../../docs/images/wechat-group.webp" alt="Groupe d’utilisateurs WeChat" width="200">
-
 ## Dernières mises à jour
 
 - **0.2.5** (9 déc) : Réglages › Synchronisation simplifié, des conflits qu'on retrouve et règle au même endroit, un historique des versions qui dit qui a fait chaque modification, et une synchronisation plus rapide.
