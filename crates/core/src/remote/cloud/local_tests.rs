@@ -1280,7 +1280,7 @@ fn an_encrypted_folder_syncs_between_two_computers() {
     // The other computer joins the library; without the keys it can't read it.
     b.on(Some(&format!("+{}", lib.id)));
     assert!(b.home.is_encrypted(&lib.id), "joining an encrypted library marks it");
-    assert!(matches!(b.sync(), Err(Error::Auth(m)) if m == LOCKED));
+    assert!(matches!(b.sync(), Err(Error::Locked(m)) if m == LOCKED));
     let ub = recover(&b.api(), &rk, DeviceKeys::generate(&b.id), "PC").unwrap();
     b.home.set_device_keys(&ub.device).unwrap();
     b.home.keep_unlocked(ub);

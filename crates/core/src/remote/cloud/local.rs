@@ -306,7 +306,7 @@ impl Home {
     pub fn unlocked(&self, api: &Api) -> Result<Option<Arc<std::sync::Mutex<Unlocked>>>> {
         if let Some(u) = self.keys.0.lock().unwrap().clone() { return Ok(Some(u)) }
         let Some(dk) = self.device_keys() else { return Ok(None) };
-        let u = super::e2ee::account::unlock(api, dk, self.trusted().as_ref()).map_err(|e| Error::Auth(e.0))?;
+        let u = super::e2ee::account::unlock(api, dk, self.trusted().as_ref()).map_err(|e| Error::Locked(e.0))?;
         Ok(Some(self.keep_unlocked(u)))
     }
 
@@ -322,7 +322,7 @@ impl Home {
     pub fn refresh_keys(&self, api: &Api) -> Result<()> {
         let Some(u) = self.unlocked(api)? else { return Ok(()) };
         let mut u = u.lock().unwrap();
-        u.refresh(api).map_err(|e| Error::Auth(e.0))?;
+        u.refresh(api).map_err(|e| Error::Locked(e.0))?;
         self.set_trusted(&u.trusted());
         Ok(())
     }
@@ -332,9 +332,9 @@ impl Home {
 
     /// What a sync of encrypted `library` needs: its keys, read again once if this device's are behind (rotated since).
     pub fn vault(&self, api: &Api, library: &str) -> Result<Arc<super::e2ee::vault::Vault>> {
-        let u = self.unlocked(api)?.ok_or_else(|| Error::Auth(LOCKED.into()))?;
+        let u = self.unlocked(api)?.ok_or_else(|| Error::Locked(LOCKED.into()))?;
         let mut u = u.lock().unwrap();
-        let v = u.vault(api, library).or_else(|_| { u.refresh(api)?; self.set_trusted(&u.trusted()); u.vault(api, library) }).map_err(|e| Error::Auth(e.0))?;
+        let v = u.vault(api, library).or_else(|_| { u.refresh(api)?; self.set_trusted(&u.trusted()); u.vault(api, library) }).map_err(|e| Error::Locked(e.0))?;
         Ok(Arc::new(v))
     }
 
@@ -730,7 +730,7 @@ pub fn encrypt_new(home: &Home, api: &Api) -> bool {
 /// A new library named `name`: end-to-end encrypted when [`encrypt_new`] says so.
 pub fn create_library(home: &Home, api: &Api, name: &str) -> Result<Library> {
     if !encrypt_new(home, api) { return api.create(name) }
-    let u = home.unlocked(api)?.ok_or_else(|| Error::Auth(LOCKED.into()))?;
+    let u = home.unlocked(api)?.ok_or_else(|| Error::Locked(LOCKED.into()))?;
     let (l, _) = api.create_encrypted(&u.lock().unwrap(), name)?;
     home.update(|c| c.encrypted.insert(l.id.clone()))?;
     Ok(l)
@@ -744,7 +744,7 @@ pub fn create_library(home: &Home, api: &Api, name: &str) -> Result<Library> {
 /// the swap tried again. `progress(done, total)` by commits.
 pub fn encrypt_folder(run: &Run, link: &Link, name: &str, progress: &dyn Fn(u64, u64)) -> Result<()> {
     let api = run.api();
-    let u = run.home.unlocked(&api)?.ok_or_else(|| Error::Auth(LOCKED.into()))?;
+    let u = run.home.unlocked(&api)?.ok_or_else(|| Error::Locked(LOCKED.into()))?;
     let lib = &link.library;
     if run.home.is_encrypted(lib) { return Ok(()) }
     let s = Session { base: run.home.base.clone(), token: run.token.clone(), device_id: run.device.id.clone(), device_name: run.device.name.clone(), app: run.app.clone() };
@@ -753,7 +753,7 @@ pub fn encrypt_folder(run: &Run, link: &Link, name: &str, progress: &dyn Fn(u64,
         let u = u.lock().unwrap();
         // A migration cut short left its key: the same one, so what went up already is found again.
         let v = if super::e2ee::account::KeyService::library_keys(&api, lib).map_err(|e| Error::Other(e.0))?.is_empty() { u.new_library(&api, lib) } else { u.vault(&api, lib) };
-        let v = Arc::new(v.map_err(|e| Error::Auth(e.0))?);
+        let v = Arc::new(v.map_err(|e| Error::Locked(e.0))?);
         let keys = super::e2ee::account::KeyService::library_keys(&api, lib).map_err(|e| Error::Other(e.0))?;
         (v, keys)
     };
@@ -1042,6 +1042,7 @@ pub fn folder_state(prev: &SyncState, r: &Result<(Done, Outcome)>) -> SyncState 
             Error::Quota(_) => SyncState::Attention(Reason::QuotaFull),
             Error::Upgrade => SyncState::Attention(Reason::Upgrade),
             Error::Auth(_) => SyncState::Attention(Reason::SignIn),
+            Error::Locked(_) => SyncState::Attention(Reason::Locked),
             Error::NotFound(_) => SyncState::Attention(Reason::LibraryGone),
             Error::Local(m) => SyncState::Attention(Reason::Local { message: m.clone() }),
             Error::Other(m) => SyncState::Attention(Reason::Other { message: m.clone() }),
@@ -1059,7 +1060,7 @@ pub fn retry_at(e: &Error, failures: u32) -> Option<u64> {
         // The service's own trouble passes; a few tries before bothering the person.
         Error::Other(_) => Some(backoff(10_000)),
         Error::Quota(_) => Some(now() + 600_000),
-        Error::Auth(_) | Error::Upgrade | Error::NotFound(_) | Error::Local(_) => None,
+        Error::Auth(_) | Error::Locked(_) | Error::Upgrade | Error::NotFound(_) | Error::Local(_) => None,
     }
 }
 

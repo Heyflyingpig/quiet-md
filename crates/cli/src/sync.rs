@@ -93,6 +93,7 @@ fn reason(r: &Reason) -> String {
         Reason::TooLarge { files } => format!("{} file(s) over 1 GB not uploaded: {}", files.len(), files.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>().join(", ")),
         Reason::BadNames { files } => format!("{} file(s) with names this system can't use not downloaded: {}", files.len(), files.join(", ")),
         Reason::SignIn => "sign in again (`quiet sync login`)".into(),
+        Reason::Locked => "it is end-to-end encrypted: unlock it here (`quiet sync e2ee join` or `recover`)".into(),
         Reason::Upgrade => "update Quiet".into(),
         Reason::FirstChoice => "both this folder and the cloud have files: `quiet sync now FOLDER --merge` puts them together, or `quiet sync clone` downloads into a new folder".into(),
         Reason::LibraryGone => "its cloud copy was removed (restorable for 30 days at app.quiet.md/account)".into(),

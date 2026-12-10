@@ -158,6 +158,7 @@ pub fn error_text(e: &fdl_core::remote::Error) -> String {
         E::Quota(_) => tr("云端空间不够了。", "Your cloud storage is full."),
         E::Upgrade => tr("请更新 Quiet 后继续同步。", "Update Quiet to keep syncing."),
         E::Local(_) => tr("这台设备上的文件读写失败。", "Files on this device couldn’t be read or written."),
+        E::Locked(_) => tr("这个文件夹已端到端加密，先在这台设备上解锁。", "This folder is end-to-end encrypted. Unlock it on this device first."),
         E::Rejected | E::Other(_) => tr("云端出了点问题，稍后再试。", "Something went wrong in the cloud. Try again later."),
     }.to_string()
 }
@@ -228,6 +229,10 @@ pub fn reason(f: &FolderSync, r: &Reason, quota: Option<u64>) -> (String, Vec<Fi
                 [p] => crate::localized_format!("「{}」的名字在这台电脑上不能用，没有下载。在另一台电脑上给它改个名字就好。", "“{}” has a name this computer can’t use, so it wasn’t downloaded. Rename it on the other computer.", file_name(p)),
                 _ => crate::localized_count!(files.len(), "{} 个文件的名字在这台电脑上不能用，没有下载。在另一台电脑上给它们改个名字就好。", "{} file has a name this computer can’t use, so it wasn’t downloaded. Rename it on the other computer.", "{} files have names this computer can’t use, so they weren’t downloaded. Rename them on the other computer.", files.len()),
             },
+            vec![again()],
+        ),
+        Reason::Locked => (
+            tr("这个文件夹已端到端加密。和另一台设备配对，或输入恢复密钥，就能在这台设备上同步。", "This folder is end-to-end encrypted. Pair this device with another one, or enter your recovery key, to sync it here.").to_string(),
             vec![again()],
         ),
         Reason::SignIn => (

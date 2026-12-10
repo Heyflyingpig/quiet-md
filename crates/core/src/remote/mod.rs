@@ -55,6 +55,9 @@ pub enum Error {
     Upgrade,
     /// The folder on this device could not be read or written.
     Local(String),
+    /// An end-to-end encrypted folder this device can't open (no keys here yet, or no longer on the
+    /// device list): unlock it (pair, or the recovery key). Not a sign-in problem; nothing to retry.
+    Locked(String),
     Other(String),
 }
 
@@ -62,6 +65,7 @@ impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         match self {
             Error::Offline(m) => write!(f, "offline: {m}"),
+            Error::Locked(m) => write!(f, "end-to-end encrypted, locked here: {m}"),
             Error::Auth(m) => write!(f, "not signed in or not allowed: {m}"),
             Error::NotFound(m) => write!(f, "not found: {m}"),
             Error::Rejected => write!(f, "the branch moved: pull first"),
