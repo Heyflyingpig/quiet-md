@@ -122,9 +122,13 @@ fn recovery_words_round_trip_in_either_list() {
     let mut typo = en.clone();
     typo[4] = "notaword".into();
     assert_eq!(RecoveryKey::parse(&typo.join(" ")).err().unwrap().0, "word 5 isn't on the list");
-    let mut swapped = en.clone();
-    swapped.swap(0, 1);
-    if swapped != en { assert!(RecoveryKey::parse(&swapped.join(" ")).is_err()) }
+    // On fixed keys: the check is 8 bits, so a random key's swap passes it one time in 256 (it did on CI).
+    for i in 1..=16u8 {
+        let w = RecoveryKey::from_bytes([i; 32]).words(false);
+        let mut swapped = w.clone();
+        swapped.swap(0, 1);
+        if swapped != w { assert!(RecoveryKey::parse(&swapped.join(" ")).is_err(), "key {i}") }
+    }
     assert!(RecoveryKey::parse(&en[..23].join(" ")).is_err());
 }
 
