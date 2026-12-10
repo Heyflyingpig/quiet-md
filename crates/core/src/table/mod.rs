@@ -9,6 +9,7 @@ pub mod actions;
 pub mod calc;
 pub mod csv;
 pub mod field;
+pub mod fill;
 pub mod folder;
 pub mod formula;
 #[cfg(test)]

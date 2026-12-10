@@ -1161,7 +1161,7 @@ fn table_step(c: &mut Core, rng: &mut Rng) -> String {
         }
     }
     c.select_cells(s);
-    let what = match rng.below(18) {
+    let what = match rng.below(19) {
         16 => {
             // an inline equation in a cell, by each of the page's ways: `$…$` typed, inserted, the cell's words turned
             c.caret_in_cell(table, rng.below(nr), rng.below(nc));
@@ -1196,6 +1196,14 @@ fn table_step(c: &mut Core, rng: &mut Rng) -> String {
             c.select_cells(CellSel { table, anchor, head, kind: if cols { CellSelKind::Cols } else { CellSelKind::Rows } });
             c.table_move_selected(rng.below(if cols { nc } else { nr } + 1));
             "grip_move"
+        }
+        18 => {
+            // 填充柄: a range dragged by its corner to another slot, as a series or copied
+            let (a, b) = ((rng.below(nr), rng.below(nc)), (rng.below(nr), rng.below(nc)));
+            c.select_cells(CellSel { table, anchor: a, head: b, kind: CellSelKind::Range });
+            let mode = if rng.chance(50) { crate::table::fill::Fill::Series } else { crate::table::fill::Fill::Copy };
+            c.table_fill((rng.below(nr + 1), rng.below(nc + 1)), mode);
+            "fill"
         }
         15 => {
             // 自动换行 for some columns

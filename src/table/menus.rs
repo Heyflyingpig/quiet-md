@@ -220,6 +220,7 @@ pub(crate) fn popup(v: &TableView, base: &Base, t: &Table, view: &View, _window:
         Popup::NotePick { rec, field, new } => notes::pick_popup(v, *rec, *field, *new, cx),
         Popup::Panel(panel) => panels::render(v, base, t, view, panel, cx),
         Popup::More => more_menu(v, cx),
+        Popup::Fill => fill_menu(v, cx),
     };
     // hung from its button by the corner `hang` gave; at the pointer, by its top left
     Some(deferred(anchored().anchor(v.popup_corner.unwrap_or(Anchor::TopLeft)).position(*pos).snap_to_window_with_margin(px(8.)).child(el)).with_priority(5).into_any_element())
@@ -349,6 +350,27 @@ fn cell_menu(v: &TableView, t: &Table, view: &View, rec: RecId, cx: &Context<Tab
             notes::remove_records(v, ids, window, cx);
         })))
         .into_any_element()
+}
+
+/// After a 填充柄 drop: the other way of filling the same rows, in place of the one done.
+fn fill_menu(v: &TableView, cx: &Context<TableView>) -> AnyElement {
+    use fdl_core::table::fill::Fill;
+    let now = v.filled.as_ref().map(|f| f.mode);
+    let item = |id: &'static str, glyph: &'static str, name: &str, mode: Fill| menu_item(id, glyph, label(name), false).checked(now == Some(mode))
+        .on_click(cx.listener(move |v, _, window, cx| { v.close_popup(window, cx); refill(v, mode, cx); }));
+    shell("tb-fill-menu", crate::design::menu_w::SM, v.popup_room(), cx)
+        .child(item("tb-fill-copy", "copy", "复制单元格", Fill::Copy))
+        .child(item("tb-fill-series", "list-ordered", "填充序列", Fill::Series))
+        .into_any_element()
+}
+
+/// The last fill undone and done again the other way.
+fn refill(v: &mut TableView, mode: fdl_core::table::fill::Fill, cx: &mut Context<TableView>) {
+    let Some(f) = v.filled.take() else { return };
+    if f.mode == mode || v.state.read(cx).doc.rev != f.rev { v.filled = Some(f); return }
+    let tid = v.table;
+    let did = v.edit(cx, |d| { if f.did { d.undo(); } d.fill_series(tid, &f.src, &f.dst, &f.fields, f.up, mode) });
+    grid::filled(v, f.src, f.dst, f.fields, f.up, mode, did, cx);
 }
 
 fn more_menu(v: &TableView, cx: &Context<TableView>) -> AnyElement {

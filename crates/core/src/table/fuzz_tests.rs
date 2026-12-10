@@ -28,7 +28,7 @@ fn step(d: &mut Doc, r: &mut Rng) -> bool {
     let fids: Vec<FieldId> = t.fields.iter().map(|f| f.id).collect();
     let vids: Vec<ViewId> = t.views.iter().map(|v| v.id).collect();
     let some_recs = |r: &mut Rng| -> Vec<RecId> { (0..r.below(3) + 1).filter_map(|_| r.pick(&recs).copied()).collect() };
-    match r.below(23) {
+    match r.below(24) {
         0..=2 => {
             let (Some(rid), Some(fid)) = (r.pick(&recs).copied(), r.pick(&fids).copied()) else { return false };
             let f = t.field(fid).unwrap().clone();
@@ -92,6 +92,12 @@ fn step(d: &mut Doc, r: &mut Rng) -> bool {
         19 => { d.remove_table(tid); }
         20 => { d.rename_table(tid, r.pick(&["项目", "A b", "数据表"]).unwrap()); }
         21 => { if let Some(f) = r.pick(&fids) { d.set_unique(tid, *f, r.below(3) != 0); } }
+        22 => {
+            // 填充柄: a run of rows carried on over others, down or up, as a series or copied
+            let (src, dst) = (some_recs(r), some_recs(r));
+            let mode = if r.below(2) == 0 { crate::table::fill::Fill::Series } else { crate::table::fill::Fill::Copy };
+            d.fill_series(tid, &src, &dst, &fids[r.below(fids.len())..], r.below(2) == 0, mode);
+        }
         _ => { if r.below(2) == 0 { d.undo(); } else { d.redo(); } return true; }
     }
     false

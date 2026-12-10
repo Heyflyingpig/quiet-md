@@ -361,6 +361,19 @@ impl Doc {
         self.run(ops)
     }
 
+    /// 填充柄 (#599): the `src` rows' cells of `fields` carried on over `dst`, nearest first, below
+    /// them (`up`: above, going back): each column's run by `fill::series`, or repeated (`Fill::Copy`).
+    pub fn fill_series(&mut self, tid: TableId, src: &[RecId], dst: &[RecId], fields: &[FieldId], up: bool, mode: super::fill::Fill) -> bool {
+        let Some(t) = self.base.table(tid) else { return false };
+        if src.is_empty() || dst.is_empty() { return false; }
+        let mut cells = vec![];
+        for f in fields.iter().filter_map(|f| t.field(*f)).filter(|f| f.ty.copies()) {
+            let from: Vec<Value> = src.iter().filter_map(|r| t.record(*r)).map(|r| r.get(f.id).clone()).collect();
+            for (rid, v) in dst.iter().zip(super::fill::series(f, &from, dst.len(), up, mode)) { cells.push((*rid, f.id, v)); }
+        }
+        self.set_cells(tid, cells)
+    }
+
     /// 填充柄: repeat the `src` rows' cells of `fields` down (or up) over `dst`.
     pub fn fill(&mut self, tid: TableId, src: &[RecId], dst: &[RecId], fields: &[FieldId]) -> bool {
         let Some(t) = self.base.table(tid) else { return false };

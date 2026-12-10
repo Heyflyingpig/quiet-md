@@ -421,6 +421,23 @@ pub(crate) enum Drag {
     RowMove { ids: Vec<RecId>, to: usize, y0: f32, y: f32, off: f32, moved: bool },
     /// A scroll thumb dragged: `across` the bottom one; the pointer and the scroll where it was pressed, scroll per point.
     Thumb { across: bool, p0: f32, s0: f32, per: f32 },
+    /// 填充柄 (#599): the selection's corner dragged; `rect` the selection as `sel_rect` gave it, `to` the row
+    /// place (in `result.records`) the pointer is over: past the rect's bottom or above its top, those rows fill.
+    Fill { rect: (usize, usize, usize, usize), to: usize },
+}
+
+/// The last 填充柄 drop, while its range is still the selection: what its options button redoes.
+pub(crate) struct Filled {
+    pub src: Vec<RecId>,
+    pub dst: Vec<RecId>,
+    pub fields: Vec<FieldId>,
+    pub up: bool,
+    pub mode: fdl_core::table::fill::Fill,
+    /// It changed something (one undo step to take back before filling the other way).
+    pub did: bool,
+    /// The selection it left and the table's revision after it: anything done since, and the button goes.
+    pub sel: Sel,
+    pub rev: u64,
 }
 
 /// What floats over the view. One at a time, with at most one `Dropdown` on top of it.
@@ -437,6 +454,8 @@ pub(crate) enum Popup {
     Panel(panels::Panel),
     /// The 「…」 menu: export, copy as Markdown.
     More,
+    /// After a 填充柄 drop: 复制单元格 or 填充序列.
+    Fill,
 }
 
 /// A plain list of choices on top of a popup (a form's select boxes).
@@ -504,6 +523,7 @@ pub struct TableView {
     /// along a side whose way the rows or columns overflow, as last laid out.
     pub(crate) lanes: Cell<(f32, f32)>,
     pub(crate) drag: Option<Drag>,
+    pub(crate) filled: Option<Filled>,
     pub(crate) popup: Option<(Point<Pixels>, Popup)>,
     pub(crate) dropdown: Option<Dropdown>,
     pub(crate) rename: Option<Rename>,
@@ -595,7 +615,7 @@ impl TableView {
             state, focus: cx.focus_handle(), table, view, full, standalone, height: shown.height,
             result: Default::default(), tops: Default::default(), order: Default::default(), row_of: Default::default(), result_key: (u64::MAX, 0, 0, 0, 0),
             sel: None, rows_sel: HashSet::new(), col_sel: vec![], editing: None, input, aux, scroll: point(0., 0.),
-            body: Rc::new(Cell::new(Bounds::default())), lanes: Cell::new((0., 0.)), drag: None, popup: None, dropdown: None, rename: None,
+            body: Rc::new(Cell::new(Bounds::default())), lanes: Cell::new((0., 0.)), drag: None, filled: None, popup: None, dropdown: None, rename: None,
             expanded: None, record: Default::default(), notes: Default::default(), find: None, find_input,
             grip_hover: None, slide: Default::default(), fit_lines: HashMap::new(), anchors: Default::default(), popup_corner: None, popup_from: None, bar_thumbs: Default::default(), pages_ask: None, _refresh: refresh, _subs: subs,
         }

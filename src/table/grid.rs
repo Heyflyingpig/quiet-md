@@ -292,6 +292,12 @@ pub(crate) fn mouse_move(v: &mut TableView, ev: &MouseMoveEvent, window: &mut Wi
             if px_ > right - 12. { v.scroll.x += 16.; } else if px_ < left + 12. && px_ > left - 40. { v.scroll.x -= 16.; }
             v.clamp_scroll(&cols, row_px(view.opts.row_height));
         }
+        Drag::Fill { to, .. } => {
+            if let Some(cell) = v.hit_cell(ev.position, t, &cols) && let Some(p) = v.order.get(&cell.0) { *to = *p; }
+            let (top, bottom) = (f32::from(body.origin.y), f32::from(body.origin.y + body.size.height));
+            if py_ < top + 12. { v.scroll.y -= 16.; } else if py_ > bottom - 12. { v.scroll.y += 16.; }
+            v.clamp_scroll(&cols, row_px(view.opts.row_height));
+        }
         Drag::ColMove { x0, x, to, .. } => {
             *x = px_;
             if (px_ - *x0).abs() > 4. || to.is_some() {
@@ -344,6 +350,7 @@ fn mouse_up_inner(v: &mut TableView, window: &mut Window, cx: &mut Context<Table
     match drag {
         Drag::ColWidth { field, w, w0, .. } => if (w - w0).abs() >= 1. { v.edit_view(cx, |view| { view.opts.widths.insert(field, w.round()); }); },
         Drag::Select | Drag::Thumb { .. } => {}
+        Drag::Fill { rect, to } => fill_drop(v, rect, to, cx),
         Drag::ColMove { field, to: Some(to), x, off, .. } => {
             let order = {
                 let st = v.state.read(cx);
@@ -815,12 +822,16 @@ pub(crate) fn render(v: &TableView, base: &Base, t: &Table, view: &View, window:
             // the frame only while the grid has the keys (or a cell, menu or list of its own is open):
             // with the record panel, a note or another pane in front, no cell is about to take them
             .children(cursor_ring(v, &cols).filter(|_| v.focus.is_focused(window) || v.editing.is_some() || v.popup.is_some() || v.dropdown.is_some()))
+
             // scrolled sideways: the frozen columns cast a shadow over the ones passing under them, down to the
             // frame's foot (the lane under them is theirs: the thumb starts past them)
             .when(sx > 0.5, |d| d.child(div().absolute().top_0().bottom_0().left(px(cols.frozen_w)).right_0().overflow_hidden().child(caster().top_0().bottom(px(-ly)))))
             .children(col_edge(v, &cols))
             .children(col_grips(v, &cols, &fields, cx))
-            .children(edit_overlay(v, &cols, &fields)))
+            .children(edit_overlay(v, &cols, &fields))
+            // over the column edges' grips: the corner sits on one
+            .children(fill_frame(v, &cols))
+            .children(fill_handle(v, &cols, &fields, cx).filter(|_| v.focus.is_focused(window) || matches!(v.popup, Some((_, Popup::Fill))))))
             // the rest of that shadow, across the bottom lane (laid out by the frame, as one with the part above)
             .when(sx > 0.5 && ly > 0., |d| d.child(div().absolute().bottom_0().h(px(ly)).left(px(cols.frozen_w)).right_0().overflow_hidden().child(caster().bottom_0().h(px(header_h() + fh)))))
             .children(scrollbars(v, max_x, max_y, size(fw, header_h() + fh), (lx, ly), corner, cols.frozen_w, cx)))
@@ -934,6 +945,99 @@ fn cursor_ring(v: &TableView, cols: &Cols) -> Option<AnyElement> {
     let frame = div().absolute().left(px(left - w - cx0)).top(px(y0 - w - cy0)).w(px(cols.w[ac] + 2. * w - 1.)).h(px(v.row_h_at(ar) + 2. * w - 1.))
         .border(px(w)).border_color(ring());
     Some(div().absolute().left(px(cx0)).top(px(cy0)).right_0().bottom_0().overflow_hidden().child(frame).into_any_element())
+}
+
+/// The selection's box in the grid's frame (left, top, width, height), as `sel_rect`'s rows and
+/// columns span it: None while its corner rows are folded away.
+fn rect_box(v: &TableView, cols: &Cols, (r0, r1, c0, c1): (usize, usize, usize, usize)) -> Option<(f32, f32, f32, f32)> {
+    let row = |pos: usize| v.row_of.get(pos).copied().filter(|r| *r != usize::MAX);
+    let (top, bottom) = (row(r0)?, row(r1)?);
+    let x = |c: usize| cols.x[c] - if c >= cols.frozen { v.scroll.x } else { 0. };
+    let (l, r) = (x(c0), x(c1) + cols.w[c1]);
+    let (t, b) = (header_h() + v.tops[top] - v.scroll.y, header_h() + v.tops[bottom] + v.row_h_at(bottom) - v.scroll.y);
+    Some((l, t, r - l, b - t))
+}
+
+/// 填充柄 (#599): a small square on the selection's bottom right corner (Excel's, 飞书's), the
+/// crosshair over it; dragged down or up, the rows it reaches carry on the selection (`fill_drop`).
+/// After a drop, its options button beside it: 复制单元格 or 填充序列.
+fn fill_handle(v: &TableView, cols: &Cols, fields: &[&Field], cx: &Context<TableView>) -> Option<AnyElement> {
+    if v.editing.is_some() || !v.rows_sel.is_empty() || !v.col_sel.is_empty() { return None }
+    if v.drag.as_ref().is_some_and(|d| !matches!(d, Drag::Fill { .. })) { return None }
+    let rect = v.sel_rect(cols)?;
+    // nothing in it a fill could write (formulas, 自动编号 …)
+    if !(rect.2..=rect.3).any(|c| fields.get(c).is_some_and(|f| f.ty.copies())) { return None }
+    let (l, t, w, h) = rect_box(v, cols, rect)?;
+    let (x, y) = (l + w - 1., t + h - 1.);
+    let past = |c: usize| c >= cols.frozen && x < cols.frozen_w;
+    if past(rect.3) || y < header_h() { return None }
+    let size = 8.;
+    let knob = div().id("tb-fill").absolute().left(px(x - size / 2.)).top(px(y - size / 2.)).size(px(size)).rounded(px(1.))
+        .bg(ring()).border_1().border_color(Theme::bg_body()).cursor(CursorStyle::Crosshair)
+        .on_mouse_down(MouseButton::Left, cx.listener(move |v, _, window, cx| {
+            cx.stop_propagation();
+            window.prevent_default();
+            v.filled = None;
+            v.drag = Some(Drag::Fill { rect, to: rect.1 });
+            cx.notify();
+        }));
+    let st = v.state.read(cx);
+    let shown = v.filled.as_ref().filter(|f| Some(f.sel) == v.sel && f.rev == st.doc.rev && v.drag.is_none());
+    let opts = shown.map(|_| {
+        use crate::ui::TipExt;
+        div().id("tb-fill-opts").absolute().left(px(x + 6.)).top(px(y + 4.)).size(px(22.)).rounded(px(crate::design::geo().tool_r)).flex().items_center().justify_center()
+            .bg(Theme::bg_body()).shadow(crate::design::shadow::popover()).cursor_control().hover(|s| s.bg(Theme::fill_hover()))
+            .child(icon("copy", 13., Theme::icon())).tip(&crate::settings::label("填充选项"), None)
+            .child(v.anchor("tb-fill-opts"))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|v, _, _, cx| v.hang_popup("tb-fill-opts", crate::design::Align::Start, |v, pos| v.open_popup(pos, Popup::Fill, cx))))
+    });
+    Some(div().absolute().inset_0().child(knob).children(opts).into_any_element())
+}
+
+/// While the corner is dragged: a dashed frame round the selection and the rows it would fill.
+fn fill_frame(v: &TableView, cols: &Cols) -> Option<AnyElement> {
+    let Some(Drag::Fill { rect: (r0, r1, c0, c1), to }) = v.drag else { return None };
+    if to >= r0 && to <= r1 { return None }
+    let (l, t, w, h) = rect_box(v, cols, (r0.min(to), r1.max(to), c0, c1))?;
+    let frame = div().absolute().left(px(l - 1.)).top(px(t - 1.)).w(px(w + 1.)).h(px(h + 1.)).border(px(RING_W)).border_dashed().border_color(ring());
+    // cut under the header, as the ring is
+    Some(div().absolute().left_0().top(px(header_h() - 2.)).right_0().bottom_0().overflow_hidden().child(frame.top(px(t - 1. - header_h() + 2.))).into_any_element())
+}
+
+/// The corner let go over row place `to`: the rows past the selection (shown ones only, nearest
+/// first) carry on its columns, as a series where they have one (`Doc::fill_series`); the selection
+/// grows over them, and the options button offers the other way.
+fn fill_drop(v: &mut TableView, rect: (usize, usize, usize, usize), to: usize, cx: &mut Context<TableView>) {
+    let (r0, r1, c0, c1) = rect;
+    if to >= r0 && to <= r1 { return }
+    let up = to < r0;
+    let (src, dst, fields) = {
+        let st = v.state.read(cx);
+        let (Some(t), Some(view)) = (st.doc.base.table(v.table), st.doc.base.table(v.table).and_then(|t| t.view(v.view))) else { return };
+        let cols = v.cols(t, view);
+        let shown = |p: &usize| v.row_of.get(*p).is_some_and(|r| *r != usize::MAX);
+        let rid = |p: usize| t.records[v.result.records[p]].id;
+        let src: Vec<RecId> = (r0..=r1).filter(shown).map(rid).collect();
+        let dst: Vec<RecId> = if up { (to..r0).rev().filter(shown).map(rid).collect() } else { (r1 + 1..=to).filter(shown).map(rid).collect() };
+        (src, dst, cols.ids[c0..=c1].to_vec())
+    };
+    if src.is_empty() || dst.is_empty() { return }
+    let tid = v.table;
+    let mode = fdl_core::table::fill::Fill::Series;
+    let did = v.edit(cx, |d| d.fill_series(tid, &src, &dst, &fields, up, mode));
+    filled(v, src, dst, fields, up, mode, did, cx);
+}
+
+/// The selection over a fill's rows and its own, and the fill kept for its options button.
+pub(crate) fn filled(v: &mut TableView, src: Vec<RecId>, dst: Vec<RecId>, fields: Vec<FieldId>, up: bool, mode: fdl_core::table::fill::Fill, did: bool, cx: &mut Context<TableView>) {
+    let (Some(first), Some(last)) = (fields.first().copied(), fields.last().copied()) else { return };
+    let (top, bottom) = if up { (*dst.last().unwrap_or(&src[0]), *src.last().unwrap_or(&src[0])) } else { (src[0], *dst.last().unwrap_or(&src[0])) };
+    let sel = Sel { anchor: (top, first), head: (bottom, last) };
+    v.sel = Some(sel);
+    let rev = v.state.read(cx).doc.rev;
+    v.filled = Some(Filled { src, dst, fields, up, mode, did, sel, rev });
+    cx.notify();
 }
 
 /// A text cell being edited, in place: the cell itself, its width the column's, grown down over the

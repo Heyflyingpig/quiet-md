@@ -44,6 +44,7 @@ pub struct TableUi {
     pub quiet_caption: Option<BlockId>,
     /// The pointer is on the toolbar's delete button: what would go turns red.
     pub danger: bool,
+    pub filled: Option<Filled>,
     pub geo: Geo,
     /// Header rows pinned below the page top this frame, by table.
     pub stuck: Stuck,
@@ -65,6 +66,20 @@ pub enum Drag {
     /// once the pointer is more than 2px from `from`; a press that never
     /// moves selects just `line`.
     Move { table: BlockId, cols: bool, line: usize, a: usize, b: usize, from: Point<Pixels>, at: Point<Pixels>, started: bool, drop: Option<TableDrop> },
+    /// 填充柄 (#599): the selected range's corner dragged; `to` the slot the cells would carry on to
+    /// (down or up first, else right or left; None while the pointer is still over the range).
+    Fill { table: BlockId, to: Option<(usize, usize)> },
+}
+
+/// The last 填充柄 drop, while nothing has changed since: its options button fills the same cells the other way.
+#[derive(Clone, Copy)]
+pub struct Filled {
+    pub before: CellSel,
+    pub to: (usize, usize),
+    pub mode: fdl_core::table::fill::Fill,
+    pub generation: u64,
+    /// Its menu (复制单元格 / 填充序列) is open.
+    pub menu: bool,
 }
 
 /// Lines `a..=b` of `table` carried `off` along it with the pointer; `lo..hi` is where they are
@@ -91,7 +106,7 @@ pub struct TableDrop {
 impl Drag {
     pub fn table(&self) -> BlockId {
         match self {
-            Drag::Resize { table, .. } | Drag::Bars { table, .. } | Drag::Move { table, .. } => *table,
+            Drag::Resize { table, .. } | Drag::Bars { table, .. } | Drag::Move { table, .. } | Drag::Fill { table, .. } => *table,
         }
     }
 }
@@ -272,6 +287,12 @@ impl Editor {
                 s.head = head;
                 cx.notify();
             }
+        } else if let Some(Drag::Fill { table, .. }) = self.tables.drag {
+            let to = self.fill_target(table, p);
+            if let Some(Drag::Fill { to: t, .. }) = &mut self.tables.drag && *t != to {
+                *t = to;
+                cx.notify();
+            }
         } else if let Some(Drag::Move { from, at, started, .. }) = &mut self.tables.drag {
             *at = p;
             if !*started && ((p.x - from.x).abs() > px(2.) || (p.y - from.y).abs() > px(2.)) {
@@ -281,6 +302,41 @@ impl Editor {
             self.update_table_drop();
             cx.notify();
         }
+    }
+
+    /// Where a 填充柄 drag over `p` would fill to: the axis the pointer has gone further out along
+    /// (rows first on a tie), the far edge of the range kept on the other.
+    fn fill_target(&self, table: BlockId, p: Point<Pixels>) -> Option<(usize, usize)> {
+        let (_, g) = self.core.cell_range().filter(|(t, _)| *t == table)?;
+        let (r, c) = self.slot_at(table, p, true)?;
+        let dr = if r > g.bottom { r - g.bottom } else { g.top.saturating_sub(r) };
+        let dc = if c > g.right { c - g.right } else { g.left.saturating_sub(c) };
+        if dr == 0 && dc == 0 { return None }
+        Some(if dr >= dc { (r, g.right) } else { (g.bottom, c) })
+    }
+
+    /// The cells a 填充柄 drag to `to` would write, beside the range `g`.
+    pub(super) fn fill_region(g: CellRange, to: (usize, usize)) -> Option<CellRange> {
+        let (r, c) = to;
+        Some(if r > g.bottom { CellRange { top: g.bottom + 1, bottom: r, ..g } } else if r < g.top { CellRange { top: r, bottom: g.top - 1, ..g } }
+            else if c > g.right { CellRange { left: g.right + 1, right: c, ..g } } else if c < g.left { CellRange { left: c, right: g.left - 1, ..g } } else { return None })
+    }
+
+    /// Fill the selected cells to `to` (`Core::table_fill`), keeping what the options button needs.
+    fn table_fill(&mut self, to: (usize, usize), mode: fdl_core::table::fill::Fill, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(before) = self.core.cell_sel else { return };
+        if !self.core.table_fill(to, mode) { return }
+        self.changed(window, cx);
+        self.tables.filled = Some(Filled { before, to, mode, generation: self.core.generation, menu: false });
+    }
+
+    /// The options button's choice: the last fill undone and done again the other way.
+    pub(super) fn table_refill(&mut self, mode: fdl_core::table::fill::Fill, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(f) = self.tables.filled.take() else { return };
+        if f.mode == mode || f.generation != self.core.generation { return }
+        self.core.undo();
+        self.core.select_cells(f.before);
+        self.table_fill(f.to, mode, window, cx);
     }
 
     fn update_table_drop(&mut self) {
@@ -402,6 +458,7 @@ impl Editor {
                     self.changed(window, cx);
                 }
             }
+            Drag::Fill { to: Some(to), .. } => self.table_fill(to, fdl_core::table::fill::Fill::Series, window, cx),
             // A click on a selected segment selects just its line.
             Drag::Move { table, cols, line, .. } => {
                 let head = if cols { (0, line) } else { (line, 0) };
@@ -419,6 +476,7 @@ impl Editor {
         let el = match &self.tables.drag {
             Some(Drag::Resize { .. }) => layer(CursorStyle::ResizeLeftRight),
             Some(Drag::Move { started: true, .. }) => layer(CursorStyle::ClosedHand),
+            Some(Drag::Fill { .. }) => layer(CursorStyle::Crosshair),
             _ => return None,
         };
         Some(deferred(el).with_priority(4).into_any_element())
@@ -431,6 +489,39 @@ impl Editor {
         window.focus(&self.focus, cx);
         self.changed(window, cx);
     }
+}
+
+/// 填充柄: the small square on the selected range's bottom right corner (the crosshair over it),
+/// over the cells round it; after a drop, its options button beside it and, open, its menu.
+fn fill_knob(table: BlockId, filled: Option<Filled>, cx: &mut Context<Editor>) -> AnyElement {
+    use fdl_core::table::fill::Fill;
+    let size = 8.;
+    let knob = div().id(("table-fill", table.0)).absolute().right(px(-size / 2. - 0.5)).bottom(px(-size / 2. - 0.5)).size(px(size)).rounded(px(1.))
+        .bg(Theme::primary()).border_1().border_color(Theme::bg_body()).cursor(CursorStyle::Crosshair)
+        .on_mouse_down(MouseButton::Left, cx.listener(move |e, _, window, cx| {
+            cx.stop_propagation();
+            window.prevent_default();
+            e.tables.filled = None;
+            e.tables.drag = Some(Drag::Fill { table, to: None });
+            cx.notify();
+        }));
+    let opts = filled.map(|f| {
+        let item = |id: &'static str, glyph: &'static str, name: &str, mode: Fill| crate::design::MenuItem::new(id).icon(glyph.to_string()).label(crate::settings::label(name)).checked(f.mode == mode)
+            .on_click(cx.listener(move |e, _, window, cx| e.table_refill(mode, window, cx)));
+        div().absolute().right(px(-30.)).bottom(px(-28.)).size(px(22.))
+            .child(div().id(("table-fill-opts", table.0)).size_full().rounded(px(crate::design::geo().tool_r)).flex().items_center().justify_center()
+                .bg(Theme::bg_body()).shadow(crate::design::shadow::popover()).cursor_pointer().hover(|s| s.bg(Theme::fill_hover()))
+                .child(crate::ui::icon("copy", 13., Theme::icon())).tip(&crate::settings::label("填充选项"), None)
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(|e, _, _, cx| { if let Some(f) = &mut e.tables.filled { f.menu = !f.menu; } cx.notify(); })))
+            .when(f.menu, |d| d.child(deferred(anchored().anchor(Anchor::TopLeft).snap_to_window_with_margin(px(8.)).offset(point(px(0.), px(26.)))
+                .child(crate::design::Popover::new("table-fill-menu").occlude().w(px(crate::design::menu_w::SM)).py(px(4.))
+                    .on_mouse_down_out(cx.listener(|e, _, _, cx| { if let Some(f) = &mut e.tables.filled { f.menu = false; } cx.notify(); }))
+                    .child(item("table-fill-copy", "copy", "复制单元格", Fill::Copy))
+                    .child(item("table-fill-series", "list-ordered", "填充序列", Fill::Series)))).with_priority(6)))
+    });
+    // over the cells after this one, which paint later
+    deferred(div().absolute().inset_0().child(knob).children(opts)).with_priority(3).into_any_element()
 }
 
 /// Places a child of a row-bar segment `top` px below its top edge, or, for
@@ -554,6 +645,12 @@ impl R<'_> {
             Some(Drag::Move { table, cols, started: true, drop, .. }) if *table == id => Some((*cols, *drop)),
             _ => None,
         };
+        // 填充柄: the cells a drag of the range's corner would fill, framed dashed round them all
+        let filling = match (&ed.tables.drag, range) { (Some(Drag::Fill { table, to: Some(to) }), Some(g)) if *table == id => Editor::fill_region(g, *to), _ => None };
+        let corner = range.filter(|_| !ed.read_only && self.focused && !danger && moving.is_none() && sel.is_some_and(|s| s.kind == CellSelKind::Range))
+            .filter(|_| ed.tables.drag.as_ref().is_none_or(|d| matches!(d, Drag::Fill { .. })))
+            .map(|g| (g.bottom, g.right));
+        let filled = ed.tables.filled.filter(|f| f.before.table == id && f.generation == ed.core.generation && ed.tables.drag.is_none());
         let caret_in = !ed.core.in_block_mode() && ed.core.cell_of(ed.core.sel.head.block).is_some_and(|c| c.0 == id);
         // The whole table selected as a block (or inside a text range).
         let whole = self.selected.contains(&id)
@@ -636,7 +733,11 @@ impl R<'_> {
                     .when_some(carried, |d, (cols, off)| d.map(|d| if cols { d.left(off) } else { d.top(off) }).bg(bg.unwrap_or_else(Theme::bg_body)))
                     // 自动换行 off: one row a line, cut with an ellipsis; the cell being typed in wraps, so all of it can be edited
                     .child(self.blocks(&cell.blocks, Env { width: w - if crate::settings::feishu() { 17. } else { 21. }, nowrap, ..env }, cx))
-                    .when(selected && !danger, |d| d.child(div().absolute().inset_0().bg(Theme::selection())));
+                    .when(selected && !danger, |d| d.child(div().absolute().inset_0().bg(Theme::selection())))
+                    .when_some(filling.filter(|g| g.contains(r, c)), |d, g| d.child(div().absolute().inset_0().border_dashed().border_color(Theme::primary())
+                        .when(r == g.top, |d| d.border_t_2()).when(r + rs - 1 == g.bottom, |d| d.border_b_2())
+                        .when(c == g.left, |d| d.border_l_2()).when(c + cs - 1 == g.right, |d| d.border_r_2())))
+                    .when(corner == Some((r + rs - 1, c + cs - 1)), |d| d.child(fill_knob(id, filled, cx)));
             if carried.is_some() && sticky && r == 0 {
                 // (over the pinned header row, painted with it)
                 head_lifted.push(pin_el(el.into_any_element(), false));
