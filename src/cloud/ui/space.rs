@@ -32,6 +32,8 @@ pub enum Ask {
     Unsync { key: String, name: String },
     /// Take device `id` (named `name`) off the ones that can open the end-to-end encrypted folders.
     RemoveDevice { id: String, name: String },
+    /// 导出恢复码, asked first: each export makes a new code, and the one exported before stops working.
+    NewRecovery,
     /// 导出恢复码: the words shown, 拷贝 puts them on the clipboard (and the reminder goes).
     Recovery { words: String },
 }
@@ -45,6 +47,10 @@ impl Ask {
                 crate::localized_format!("移除「{}」？", "Remove “{}”?", if name.is_empty() { tr("这台设备", "this device") } else { name }),
                 tr("它不能再打开同步的文件夹，以后的改动它也看不到。要再用它，重新登录并在这里允许。", "It can no longer open your synced folders, and won’t see changes from now on. To use it again, sign in there and allow it here.").to_string(),
                 tr("移除", "Remove"), true),
+            Ask::NewRecovery => (
+                tr("导出新的恢复码？", "Export a new recovery code?").to_string(),
+                tr("每次导出都会生成一份新的恢复码，之前导出的那份会失效。", "Each export makes a new recovery code, and the one you exported before stops working.").to_string(),
+                tr("导出", "Export"), false),
             Ask::Recovery { words } => (
                 tr("恢复码", "Recovery code").to_string(),
                 format!("{words}\n\n{}", tr("所有设备都丢了时，在新设备上用它找回云端的文件。抄下来放在安全的地方，不要给别人看。", "If you ever lose every device, use it on a new one to get your files back from the cloud. Write it down, keep it somewhere safe, and don’t show it to anyone.")),
@@ -106,6 +112,7 @@ impl Ask {
             Ask::Separate { key, .. } => Cloud::separate(&key, cx),
             Ask::Unsync { key, .. } => Cloud::set_folder(&key, false, cx),
             Ask::RemoveDevice { id, .. } => Cloud::e2ee(crate::cloud::E2eeAct::Remove(id), cx),
+            Ask::NewRecovery => Cloud::export_recovery(cx),
             Ask::Recovery { words } => { cx.write_to_clipboard(ClipboardItem::new_string(words)); Cloud::e2ee(crate::cloud::E2eeAct::Dismiss, cx) }
         }
     }

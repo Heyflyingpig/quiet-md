@@ -2180,4 +2180,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("手机上显示的也是这四位数吗？", "Le téléphone affiche-t-il les mêmes quatre chiffres ?"),
     ("在手机上登录 Quiet，扫这个码。", "Connectez-vous à Quiet sur votre téléphone et scannez ce code."),
     ("扫码加入", "Scanner pour rejoindre"),
+    ("导出新的恢复码？", "Exporter un nouveau code de récupération ?"),
+    ("每次导出都会生成一份新的恢复码，之前导出的那份会失效。", "Chaque export crée un nouveau code de récupération, et celui exporté auparavant cesse de fonctionner."),
+    ("没能导出恢复码：{}", "Impossible d’exporter le code de récupération : {}"),
 ];

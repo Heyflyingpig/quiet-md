@@ -2179,4 +2179,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("手机上显示的也是这四位数吗？", "Telefon da aynı dört rakamı gösteriyor mu?"),
     ("在手机上登录 Quiet，扫这个码。", "Telefonunuzda Quiet’e giriş yapın ve bu kodu tarayın."),
     ("扫码加入", "Tarayarak katıl"),
+    ("导出新的恢复码？", "Yeni bir kurtarma kodu dışa aktarılsın mı?"),
+    ("每次导出都会生成一份新的恢复码，之前导出的那份会失效。", "Her dışa aktarma yeni bir kurtarma kodu oluşturur; daha önce dışa aktardığınız artık çalışmaz."),
+    ("没能导出恢复码：{}", "Kurtarma kodu dışa aktarılamadı: {}"),
 ];

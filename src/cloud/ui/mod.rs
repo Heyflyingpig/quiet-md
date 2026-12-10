@@ -347,7 +347,7 @@ impl Workspace {
             Act::Ask(a) => self.confirm = Some(crate::app::Confirm::Space(a)),
             Act::E2ee(a) => Cloud::e2ee(a, cx),
             Act::ScanPair => crate::cloud::scan_pair(cx),
-            Act::Recovery => if let Some(words) = Cloud::recovery_words(cx) { self.confirm = Some(crate::app::Confirm::Space(space::Ask::Recovery { words })) },
+            Act::Recovery => self.confirm = Some(crate::app::Confirm::Space(space::Ask::NewRecovery)),
             Act::Menu { id, at, items, danger } => {
                 if self.pref_menu.as_ref().is_some_and(|m| m.id() == &id) { self.pref_menu = None } else {
                     self.pref_anchors.borrow_mut().insert(id.clone(), at);

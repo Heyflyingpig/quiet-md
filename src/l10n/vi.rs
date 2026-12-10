@@ -2167,4 +2167,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("手机上显示的也是这四位数吗？", "Điện thoại có hiện cùng bốn chữ số này không?"),
     ("在手机上登录 Quiet，扫这个码。", "Đăng nhập Quiet trên điện thoại và quét mã này."),
     ("扫码加入", "Quét mã để tham gia"),
+    ("导出新的恢复码？", "Xuất mã khôi phục mới?"),
+    ("每次导出都会生成一份新的恢复码，之前导出的那份会失效。", "Mỗi lần xuất sẽ tạo một mã khôi phục mới, và mã bạn xuất trước đó sẽ không còn dùng được."),
+    ("没能导出恢复码：{}", "Không thể xuất mã khôi phục: {}"),
 ];

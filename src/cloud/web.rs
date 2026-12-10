@@ -1106,4 +1106,5 @@ pub fn version_at(key: &str, commit: &str, path: &str, cx: &mut App) -> Task<any
 
 /// End-to-end encryption isn't on the web client yet (cloud-e2ee.md, 网页端): nothing to do.
 pub fn e2ee(_act: super::E2eeAct, _cx: &mut App) {}
-pub fn recovery_words(_chinese: bool, _cx: &mut App) -> Option<String> { None }
+pub fn new_recovery_words(_chinese: bool, _cx: &mut App) -> Task<Result<String, String>> { Task::ready(Err(String::new())) }
+pub fn failed(_m: String, _cx: &mut App) {}

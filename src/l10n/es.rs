@@ -2176,4 +2176,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("手机上显示的也是这四位数吗？", "¿El teléfono muestra los mismos cuatro dígitos?"),
     ("在手机上登录 Quiet，扫这个码。", "Inicia sesión en Quiet en tu teléfono y escanea este código."),
     ("扫码加入", "Escanear para unirse"),
+    ("导出新的恢复码？", "¿Exportar un código de recuperación nuevo?"),
+    ("每次导出都会生成一份新的恢复码，之前导出的那份会失效。", "Cada exportación crea un código de recuperación nuevo, y el que exportaste antes deja de funcionar."),
+    ("没能导出恢复码：{}", "No se pudo exportar el código de recuperación: {}"),
 ];

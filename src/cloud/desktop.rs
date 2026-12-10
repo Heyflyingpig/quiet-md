@@ -445,14 +445,20 @@ pub fn e2ee(act: super::E2eeAct, cx: &mut App) {
     changed(cx)
 }
 
-/// A new recovery code (导出恢复码), Chinese words when the interface is: made now, the one before stops
-/// working (no device keeps one, cloud-e2ee.md §6.2). A few requests to the service.
-pub fn recovery_words(chinese: bool, cx: &mut App) -> Option<String> {
-    let rt = the(cx)?;
-    let mut api = rt.home.api(rt.http.clone(), local::platform());
-    api.token = rt.token.clone();
-    rt.home.new_recovery_words(&api, chinese).map_err(|e| runtime::log(&format!("cloud: a new recovery code: {e}"))).ok()
+/// A new recovery code (导出恢复码), Chinese words when the interface is: made now, off the main thread (a few
+/// requests to the service), the one before stops working (no device keeps one, cloud-e2ee.md §6.2).
+pub fn new_recovery_words(chinese: bool, cx: &mut App) -> Task<Result<String, String>> {
+    let Some(rt) = the(cx) else { return Task::ready(Err(String::new())) };
+    let (home, http, token) = (rt.home.clone(), rt.http.clone(), rt.token.clone());
+    cx.background_spawn(async move {
+        let mut api = home.api(http, local::platform());
+        api.token = token;
+        home.new_recovery_words(&api, chinese).map_err(|e| { runtime::log(&format!("cloud: a new recovery code: {e}")); e.to_string() })
+    })
 }
+
+/// A toast in the first window (an error the page can't show itself).
+pub fn failed(m: String, cx: &mut App) { toast(cx, crate::design::ToastTone::Error, m) }
 
 /// Signs another device out (a session id from `GET /v1/sessions`); the list is asked for again after.
 pub fn revoke_session(id: &str, cx: &mut App) {

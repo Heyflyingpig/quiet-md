@@ -245,12 +245,23 @@ impl Cloud {
         }
         real!(cx, backend::e2ee(act, cx));
     }
-    /// The recovery words (导出恢复码), Chinese ones when the interface is in Chinese.
-    pub fn recovery_words(cx: &mut App) -> Option<String> {
+    /// 导出恢复码, once asked (each export makes a new code; the one before stops working): the words in a dialog to
+    /// copy, in the first window, when the service has made them.
+    pub fn export_recovery(cx: &mut App) {
         let chinese = matches!(crate::settings::lang(), crate::settings::Lang::Zh | crate::settings::Lang::ZhTw);
-        if cx.global::<Cloud>().fake { return Some(if chinese { "安 静 笔 记 云 端 加 密 恢 复 码 示 例 文 字 二 十 四 个 字 词 用 来 演 示" } else { "quiet notes cloud end to end recovery words sample shown here only for the panel twenty four words in all" }.into()) }
-        if cx.global::<Cloud>().off { return None }
-        backend::recovery_words(chinese, cx)
+        let show = |words: String, cx: &mut App| if let Some(h) = cx.windows().into_iter().find_map(|w| w.downcast::<crate::app::Workspace>()) {
+            let _ = h.update(cx, |w, _, cx| { w.confirm = Some(crate::app::Confirm::Space(ui::space::Ask::Recovery { words })); cx.notify() });
+        };
+        if cx.global::<Cloud>().fake { return show(if chinese { "安 静 笔 记 云 端 加 密 恢 复 码 示 例 文 字 二 十 四 个 字 词 用 来 演 示" } else { "quiet notes cloud end to end recovery words sample shown here only for the panel twenty four words in all" }.into(), cx) }
+        if cx.global::<Cloud>().off { return }
+        let task = backend::new_recovery_words(chinese, cx);
+        cx.spawn(async move |cx| {
+            let r = task.await;
+            cx.update(|cx| match r {
+                Ok(words) => show(words, cx),
+                Err(e) => backend::failed(crate::localized_format!("没能导出恢复码：{}", "Couldn’t export a recovery code: {}", e), cx),
+            })
+        }).detach();
     }
 
     /// Signs another device out (Settings › Sync's list of where the account is signed in).

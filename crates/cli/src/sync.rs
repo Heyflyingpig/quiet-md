@@ -265,7 +265,6 @@ fn e2ee(home: &Home, a: &Args, out: &mut String) -> R<()> {
             if home.device_keys().is_some() { return Err(fail("exists", "this device has its keys already")) }
             eprintln!("Waiting for another device to allow this one (Settings › Sync there, or `quiet sync e2ee allow`)…");
             let u = acc::request(&api, DeviceKeys::generate(&me.id), &me.name, &Term).map_err(e2)?;
-            home.set_device_keys(&u.device).map_err(err)?;
             home.keep_unlocked(u);
             *out += if json_out { "{\"joined\":true}\n" } else { "this device has the keys now\n" };
             Ok(())
