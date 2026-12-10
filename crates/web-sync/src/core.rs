@@ -172,9 +172,13 @@ impl Worker {
     pub fn keys(&mut self) -> Result<Unlock> {
         if let Some((a, d)) = &self.asking { return Ok(Unlock::Asking { pairing: a.id().to_string(), digits: d.clone() }) }
         let api = self.api();
-        // Never set up here: with no device on the account's list, the apps go first.
-        if self.home.device_keys().is_none() && self.home.e2ee_mode(&api) != "off"
-            && fdl_core::remote::cloud::e2ee::account::KeyService::key_log(&api, 0).map_err(|e| Error::Locked(e.0))?.is_empty() { return Ok(Unlock::NeedsApp) }
+        // Never set up here: with no device on the account's list, the apps go first (under `default`;
+        // under `opt-in` such an account simply has nothing encrypted, and nothing is said).
+        let mode = self.home.e2ee_mode(&api);
+        if self.home.device_keys().is_none() && mode != "off"
+            && fdl_core::remote::cloud::e2ee::account::KeyService::key_log(&api, 0).map_err(|e| Error::Locked(e.0))?.is_empty() {
+            return Ok(if mode == "default" { Unlock::NeedsApp } else { Unlock::Off })
+        }
         match self.home.ensure_keys(&api, &self.device)? {
             Keys::Off => Ok(Unlock::Off),
             Keys::Ready => Ok(Unlock::Ready),

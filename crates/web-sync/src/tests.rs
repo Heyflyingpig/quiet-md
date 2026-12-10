@@ -456,6 +456,17 @@ fn a_folder_renamed_here_or_elsewhere_syncs_on_under_its_new_name() {
     assert_eq!(api.libraries().unwrap().iter().find(|l| l.id == id).unwrap().name, "Later");
 }
 
+/// Under `opt-in`, an account with no device on its list has nothing encrypted: the browser says nothing.
+#[test]
+fn opt_in_with_no_keys_anywhere_says_nothing() {
+    let cloud = Arc::new(FakeCloud::new());
+    cloud.set_e2ee("opt-in");
+    let token = cloud.sign_in("o@example.com");
+    let mut web = Worker::new(&temp("optin-data"), &temp("optin-root"), BASE, Arc::new(Cookie { cloud: cloud.clone(), token }), "Chrome on macOS").unwrap();
+    web.boot().unwrap();
+    assert_eq!(web.keys().unwrap(), Unlock::Off);
+}
+
 /// End-to-end encrypted libraries in a browser (cloud-e2ee.md §6.3): not opened, their names
 /// unknown, until a device with the keys lets the browser in (允许, the four digits compared
 /// there); then named and synced like any other. Signing out takes the browser's keys too.
