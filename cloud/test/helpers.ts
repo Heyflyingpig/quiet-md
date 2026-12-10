@@ -89,6 +89,27 @@ export async function drain(user: string, done: (jobs: { name: string; due: numb
   throw new Error(`jobs didn't finish: ${JSON.stringify(await stub.jobs())}`);
 }
 
+/** Makes the account's objects `ms` older, as if that time had passed, and a collection waiting on time
+ *  (the daily one, or released objects too young to take, `release_due`) due at once. Its own alarm may
+ *  already have run one meanwhile (due at once after a release or a drop), which found them too young
+ *  and cleared the account's `dirty`: as the time passing would, a full one runs (weekly, past GRACE). */
+export async function age(user: string, ms: number) {
+  // One under way finishes first: it may be past the point where it would have taken them.
+  const stub = accountStub(user);
+  for (let i = 0; i < 2000; i++) {
+    const gc = (await stub.jobs()).find((j) => j.name === "gc");
+    if (!gc || gc.state.phase === "start") break;
+    await runDurableObjectAlarm(stub as any);
+  }
+  await inDO(stub, (o: any) => {
+    o.sql.exec("UPDATE objects SET created = created - ?", ms);
+    if (o.get("release_due") !== null) o.set("release_due", Date.now() - 1);
+    // A run that found them too young cleared `dirty`; the next would skip until the weekly full one.
+    o.set("dirty", 1);
+    o.sql.exec("UPDATE jobs SET due = ? WHERE name = 'gc' AND json_extract(state, '$.phase') = 'start'", Date.now());
+  });
+}
+
 export const noJob = (name: string) => (jobs: { name: string }[]) => !jobs.some((j) => j.name === name);
 /** The daily collection has run and is booked for tomorrow again. */
 export const gcDone = (jobs: { name: string; due: number; state: any }[]) => {

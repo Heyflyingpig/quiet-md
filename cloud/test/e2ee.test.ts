@@ -9,7 +9,7 @@ import { P, decodeFramed, encodeBatch, encodeFramed, type Changes } from "../sha
 const encodeBatchOf = (o: [string, Kind, Uint8Array][]) => encodeBatch(o);
 import { acceptable, introducedRefs, parseEnvelope, type Kind } from "../shared/objects";
 import vectors from "../shared/e2ee-library.json";
-import { DAY, E, accountStub, call, commit, drain, gcDone, inDO, libraryStub, move, newLibrary, signIn, userOf } from "./helpers";
+import { DAY, E, accountStub, call, commit, age, drain, gcDone, inDO, libraryStub, move, newLibrary, signIn, userOf } from "./helpers";
 
 const V2 = { [P.headers.protocol]: "2" };
 const call2 = (t: string, method: string, path: string, body?: unknown) => call(t, method, path, body, V2);
@@ -125,7 +125,7 @@ describe("encrypted libraries", () => {
     expect(r.status).toBe(400);
 
     // Garbage collection keeps what the head reaches (c1's version of the file is history, kept).
-    await inDO(accountStub(user), (o) => o.sql.exec("UPDATE objects SET created = created - ?", 8 * DAY));
+    await age(user, 8 * DAY);
     await accountStub(user).scheduleGc(user, 0, true);
     await drain(user, gcDone);
     const missing = (await (await call(t, "POST", "/v1/objects/missing", { shas: [...objs(c1), ...objs(c2)].map(([s]) => s) })).json()) as any;
@@ -239,7 +239,7 @@ describe("encrypted libraries", () => {
     // Once is enough.
     expect((await call2(t, "POST", `/v1/libraries/${lib}/encrypt`, { ...body, expect: c2.commit })).status).toBe(400);
     // The collection lets go of the plaintext, released (no week's grace).
-    await inDO(accountStub(user), (o) => o.sql.exec("UPDATE objects SET created = created - ?", 20 * 60_000));
+    await age(user, 20 * 60_000);
     await drain(user, gcDone);
     const missing = ((await (await call2(t, "POST", "/v1/objects/missing", { shas: [p1, p2] })).json()) as any).missing;
     expect(missing.sort()).toEqual([p1, p2].sort());
