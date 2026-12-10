@@ -160,14 +160,20 @@ fn has_tag(tags: &[String], t: &str) -> bool {
     tags.iter().any(|g| { let g = g.to_lowercase(); g == t || g.strip_prefix(t).is_some_and(|r| r.starts_with('/')) })
 }
 
-/// `word` as a 属性 filter, if it is one: a name the panel can write (letters
-/// and digits of any script, `_`, `-`, a dot), a `:`, and a value that is not
-/// a URL's `//rest` — `tags:work/a` and `状态:在读` are filters, `https://a.b`
-/// is text as it was.
+thread_local! {
+    /// The 属性 names the library's pages use, lowercased and sorted (`SearchCache::sync`).
+    /// Those of the search last run (`SearchCache::rows`; the search runs on the main thread).
+    static PROP_KEYS: std::cell::RefCell<std::rc::Rc<Vec<String>>> = std::cell::RefCell::new(Default::default());
+}
+
+/// `word` as a 属性 filter, if it is one: a name some page in the library uses
+/// as a 属性 (whatever its case), a `:`, and a value that is not a URL's
+/// `//rest` — `tags:work/a` and `状态:在读` are filters, while `https://a.b`,
+/// `10:30` or `TODO:fix` (no page has a `10` or `todo` property) are text as they were.
 fn prop_filter(word: &str) -> Option<(&str, &str)> {
     let (key, value) = word.split_once(':')?;
-    let key_ok = !key.is_empty() && key.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'));
-    (key_ok && !value.is_empty() && !value.starts_with("//")).then_some((key, value))
+    if key.is_empty() || value.is_empty() || value.starts_with("//") { return None }
+    PROP_KEYS.with(|k| k.borrow().binary_search(&key.to_lowercase()).is_ok()).then_some((key, value))
 }
 
 /// The 属性 filters of `q`, each key and value lowercased once. A `tag:` word is
@@ -413,6 +419,8 @@ pub(crate) struct SearchCache {
     pub(crate) options: SearchOptions,
     /// Advances of printable ASCII in the summary font (界面字体), for [`min_width`].
     ascii: Option<(&'static str, [f32; 128])>,
+    /// The 属性 names its pages use, lowercased and sorted: handed to `PROP_KEYS` for its queries.
+    prop_keys: std::rc::Rc<Vec<String>>,
 }
 
 struct Hits {
@@ -445,12 +453,17 @@ impl SearchCache {
                 _ => Folded::new(e),
             })
             .collect();
+        let mut keys: Vec<String> = self.docs.iter().flat_map(|d| d.props.iter().map(|(k, _)| k.clone())).collect();
+        keys.sort_unstable();
+        keys.dedup();
+        self.prop_keys = keys.into();
         self.generation += 1;
     }
 
     /// The hits for `q` (not empty; lowercase unless 区分大小写) among `entries`, but `twins`.
     fn rows(&mut self, entries: &[Entry], q: &str, twins: Vec<bool>) -> &mut Hits {
         self.sync(entries);
+        PROP_KEYS.with(|k| *k.borrow_mut() = self.prop_keys.clone());
         let o = self.options;
         if !matches!(&self.hits, Some(h) if h.generation == self.generation && h.q == q && h.options == o && h.twins == twins) {
             // `key:value` words narrow by 属性; `terms` leaves them out of the text.
@@ -1390,6 +1403,9 @@ mod tests {
         assert_eq!(rows(&mut cache, "tags:nothing"), Vec::<usize>::new());
         // A key that is not a property narrows to nothing, without looking in the text.
         assert_eq!(rows(&mut cache, "tag:life"), Vec::<usize>::new());
+        // A key no page uses is text as it was: a time, a TODO.
+        assert_eq!(terms("at 10:30 TODO:fix"), ["at", "10:30", "TODO:fix"]);
+        assert_eq!(rows(&mut cache, "10:30"), Vec::<usize>::new());
         // A URL is text as it was, not a property.
         assert_eq!(terms("see https://a.b/x now"), ["see", "https://a.b/x", "now"]);
         assert_eq!(rows(&mut cache, "https://a.b"), Vec::<usize>::new());
