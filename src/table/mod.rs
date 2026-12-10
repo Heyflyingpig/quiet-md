@@ -94,7 +94,7 @@ impl BaseState {
     /// A page preview can show the file without joining its writable views.
     pub fn open_read_only(path: PathBuf, cx: &mut App) -> Entity<Self> {
         cx.new(|_| {
-            let mut s = Self { doc: Doc::default(), path, error: None, stamp: None, save: None, read_only: true };
+            let mut s = Self { doc: Doc::default(), path, error: None, stamp: None, save: None, read_only: true, folder: None };
             s.read();
             s
         })
