@@ -100,10 +100,17 @@ fn set(state: State, cx: &mut App) {
 /// forward never waits on the background's interval.
 const EVERY: Duration = Duration::from_secs(3600);
 const EVERY_BEHIND: Duration = Duration::from_secs(6 * 3600);
-fn every(front: bool) -> Duration { if front { EVERY } else { EVERY_BEHIND } }
+fn every(front: bool) -> Duration { scaled(if front { EVERY } else { EVERY_BEHIND }) }
 /// A window coming forward looks again once the last look is this old.
 const STALE: Duration = EVERY;
 const LOOK_EVERY: Duration = Duration::from_secs(300);
+/// For a test against a local server (`QUIET_MD_UPDATE_URL`): `QUIET_MD_UPDATE_EVERY=60` makes the
+/// hour 60s, the background's 6h 6 minutes, a look every 5s; read once.
+fn scaled(d: Duration) -> Duration {
+    static SECS: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    let secs = *SECS.get_or_init(|| override_url().and(std::env::var("QUIET_MD_UPDATE_EVERY").ok()?.parse().ok()).filter(|n| *n > 0));
+    secs.map_or(d, |n| d.mul_f64(n as f64 / 3600.))
+}
 
 /// The wait before trying again after `failures` failed checks or downloads
 /// in a row: 10 minutes, then 30, then the usual hour.
@@ -131,7 +138,7 @@ pub fn init(cx: &mut App) {
             let woke = woke(wall.elapsed().ok());
             wall = web_time::SystemTime::now();
             cx.update(|cx| if crate::settings::prefs().auto_update && (due(cx) || woke && !cx.global::<Updater>().busy) { check(false, cx) });
-            cx.background_executor().timer(LOOK_EVERY).await;
+            cx.background_executor().timer(scaled(LOOK_EVERY)).await;
         }
     }).detach();
     #[cfg(target_os = "macos")]
@@ -150,7 +157,7 @@ pub fn init(cx: &mut App) {
 fn woke(wall: Option<Duration>) -> bool { wall.is_some_and(|d| d > LOOK_EVERY + Duration::from_secs(120)) }
 
 /// A window coming forward looks again: only once the last look is `STALE`.
-fn stale(since_last: Option<Duration>) -> bool { since_last.is_some_and(|d| d >= STALE) }
+fn stale(since_last: Option<Duration>) -> bool { since_last.is_some_and(|d| d >= scaled(STALE)) }
 
 /// The ready toast (`offer`): once per version, never over a required update's banner.
 fn toast_due(offered: &str, version: &str, forced: bool) -> bool { offered != version && !forced }
@@ -311,6 +318,81 @@ fn offer(m: &Manifest, cx: &mut App) {
     let t = crate::design::Toast::new(crate::ui::ToastKind::Info, crate::localized_format!("Quiet {} 已准备好，重启即可更新", "Quiet {} is ready. Restart to update", m.version))
         .action(tr("立即重启", "Restart now"), |_, cx| install(cx)).cancel(tr("稍后", "Later"), |_, _| {}).lasting();
     let _ = w.update(cx, |ws, _, cx| ws.show_toast_with(t, cx));
+}
+
+// ---- 回滚 (设置 › 更新日志)
+
+/// A rollback under way: the version coming down, and the last one's error.
+#[derive(Clone, Default)]
+pub struct RollbackState { pub version: Option<String>, pub error: Option<String> }
+impl Global for RollbackState {}
+
+pub fn rollback_state(cx: &App) -> RollbackState { cx.try_global::<RollbackState>().cloned().unwrap_or_default() }
+
+/// This copy can put another version in its place (an installed, release-signed build): else
+/// 更新日志 offers the version's download page instead.
+pub fn can_replace_itself() -> bool { supported() }
+
+/// Where `version`'s packages are: `v<version>/` beside `latest/` (a test server's too).
+fn release_base(version: &str) -> String {
+    let base = override_url().map(|u| u.trim_end_matches('/').trim_end_matches("/latest").to_string()).unwrap_or_else(|| PACKAGES.trim_end_matches('/').to_string());
+    format!("{base}/v{version}")
+}
+
+/// `version`'s manifest made from what `v<version>/` holds: the package's size (a HEAD request)
+/// and its `.minisig`, then validated as an update's.
+fn release_manifest(version: &str) -> Result<Manifest, String> {
+    let platform = platform().ok_or("platform")?;
+    let url = format!("{}/{}", release_base(version), package_name(version, platform));
+    let head = String::from_utf8_lossy(&curl(&["-I", "--max-time", "20", &url])?).into_owned();
+    let size = head.lines().rev().find_map(|l| l.split_once(':').filter(|(k, _)| k.trim().eq_ignore_ascii_case("content-length")).and_then(|(_, v)| v.trim().parse::<u64>().ok())).unwrap_or(0);
+    let signature = String::from_utf8(curl(&["--max-time", "20", &format!("{url}.minisig")])?).map_err(|e| e.to_string())?;
+    let m = Manifest { version: version.to_string(), url, size, signature };
+    validate(&m, platform, override_url().is_some())?;
+    Ok(m)
+}
+
+/// 回滚到此版本, once confirmed: `version`'s package from download.quiet.md, checked as an
+/// update is (size, signature under its own name, on macOS the team), then installed as one
+/// (the bundle swapped, the installer run, the AppImage replaced) and Quiet restarted. 自动检查更新
+/// goes off first, so the older copy does not update itself straight back (it reads the same
+/// switch); 关于 turns it on again. A failure says why on the page and changes nothing.
+pub fn rollback(version: String, cx: &mut App) {
+    if rollback_state(cx).version.is_some() || cx.global::<Updater>().busy { return }
+    cx.set_global(RollbackState { version: Some(version.clone()), error: None });
+    cx.refresh_windows();
+    let task = cx.background_executor().spawn({ let v = version.clone(); async move { release_manifest(&v).and_then(|m| fetch_package(&m)) } });
+    cx.spawn(async move |cx| {
+        let result = task.await;
+        cx.update(|cx| {
+            let path = match result {
+                Ok(p) => p,
+                Err(e) => { crate::logging::write(&format!("rollback to {version}: {e}")); cx.set_global(RollbackState { version: None, error: Some(e) }); cx.refresh_windows(); return }
+            };
+            drop_newer(&updates_dir(), &version);
+            let mut p = crate::settings::prefs();
+            let was = std::mem::replace(&mut p.auto_update, false);
+            if let Err(e) = crate::settings::save(&p) { cx.set_global(RollbackState { version: None, error: Some(e.to_string()) }); cx.refresh_windows(); return }
+            match start_installer(&path) {
+                Ok(()) => { crate::logging::write(&format!("rolling back to {version}")); cx.defer(crate::app::quit); }
+                Err(e) => {
+                    p.auto_update = was;
+                    let _ = crate::settings::save(&p);
+                    cx.set_global(RollbackState { version: None, error: Some(e) });
+                    cx.refresh_windows();
+                }
+            }
+        });
+    }).detach();
+}
+
+/// Before going back to `version`: packages staged for later versions go (this one's among
+/// them), else the older copy would find one at launch and offer it straight away.
+fn drop_newer(root: &Path, version: &str) {
+    for e in std::fs::read_dir(root).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name.split('.').all(|p| p.parse::<u64>().is_ok()) && newer(&name, version) { let _ = std::fs::remove_dir_all(e.path()); }
+    }
 }
 
 fn install_failed(e: &str, cx: &mut App) {
@@ -1124,7 +1206,7 @@ fn start_installer(_: &Path) -> Result<(), String> { Err("unsupported".into()) }
 
 #[cfg(test)]
 mod tests {
-    use super::{backoff, every, stale, toast_due, woke, EVERY, LOOK_EVERY, download_verified, newer, newest_staged, offers, part_name, policy_comment, required_version, signed, stage_package, tidy_in, uncached, validate, verified, verify_policy, Manifest, Policy};
+    use super::{backoff, drop_newer, every, stale, toast_due, woke, EVERY, LOOK_EVERY, download_verified, newer, newest_staged, offers, part_name, policy_comment, required_version, signed, stage_package, tidy_in, uncached, validate, verified, verify_policy, Manifest, Policy};
     use std::time::Duration;
 
     #[test]
@@ -1307,6 +1389,17 @@ FuE4L1zQnqL1nA/5xffpEtZyK2ca882Q1joA5X11poZ1xezdAlEMfn/36MJc5C60clQFec4vQf66MoxP
         assert!(!woke(None));
         assert!(!woke(Some(LOOK_EVERY + Duration::from_secs(5))));
         assert!(woke(Some(Duration::from_secs(3 * 3600))));
+    }
+
+    #[test]
+    fn going_back_drops_the_later_packages() {
+        let root = std::env::temp_dir().join(format!("quiet-drop-newer-{}", std::process::id()));
+        for v in ["0.2.4", "0.2.5", "0.2.6", "notes"] { std::fs::create_dir_all(root.join(v)).unwrap(); }
+        drop_newer(&root, "0.2.4");
+        let mut left: Vec<String> = std::fs::read_dir(&root).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        left.sort();
+        assert_eq!(left, ["0.2.4", "notes"]);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

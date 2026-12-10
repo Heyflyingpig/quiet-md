@@ -17,6 +17,7 @@ mod shared_store;
 mod quick_note;
 mod assets;
 mod changelog;
+mod releases;
 mod guides;
 mod clipboard;
 mod cloud;

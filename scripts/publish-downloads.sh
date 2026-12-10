@@ -1,6 +1,7 @@
 #!/bin/bash
 # Upload release packages to the download.quiet.md R2 bucket: an immutable copy under v<version>/ and the
-# fixed latest/ link the site and README point at. Pass any of the packages (Android's APK too), e.g. a Mac's DMG and ZIP and the installer:
+# fixed latest/ link the site and README point at; v<version>/ (the package and its .minisig) is also what Settings › Changelog's
+# rollback downloads, so release folders stay. Pass any of the packages (Android's APK too), e.g. a Mac's DMG and ZIP and the installer:
 #   scripts/publish-downloads.sh dist-release.XXXX/quiet-md-0.1.2-macos-arm64.{dmg,zip} dist/windows/signed/quiet-md-0.1.2-windows-x64-setup.exe
 # On macOS the DMG is the download (latest/quiet-md-macos-<arch>.dmg) and the ZIP the updater's package: only the
 # ZIP writes latest/update-macos-*.json, so publish both (the ZIP's latest/ link stays for older links).
@@ -18,7 +19,7 @@
 set -euo pipefail
 export PYTHONIOENCODING=utf-8
 cd "$(dirname "$0")/.."
-[ $# -ge 1 ] || { sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
+[ $# -ge 1 ] || { sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
 bucket=quiet-md-downloads
 host=https://download.quiet.md
 wrangler=${WRANGLER:-npx -y wrangler@4}

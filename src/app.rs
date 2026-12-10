@@ -394,6 +394,8 @@ pub enum Confirm {
     ClearHistory(usize, u64),
     /// The web's 新建文件夹 (its 添加文件夹…): the name typed.
     NewFolder(Entity<crate::input::TextField>),
+    /// 设置 › 更新日志's 回滚到此版本: the version.
+    Rollback(String),
 }
 
 /// What a sidebar drop would import: files and folders from the Finder.

@@ -13,6 +13,20 @@ From 0.2.2 on, a newer version downloads in the background as soon as the check 
 - The automatic check skips metered connections (Low Data Mode or an expensive network on macOS, a metered profile on Windows, NetworkManager's Metered on Linux) and offline ones, without counting a failure.
 - With automatic updates off, Settings › About › Check Now does the same once: it downloads quietly (the About row shows the progress) and then shows the pill.
 
+## Changelog and rolling back
+
+Settings › Changelog (更新日志, beside About) lists every version up to the running one, newest first: the version, its date, a muted *Current* badge, then its notes. The current version stands open; the others fold to one line and open on a click. The notes are compiled in from `assets/releases/<version>.md`, so the page reads offline: the front matter gives `version`, `date` and `format` (the library layout, `store::FORMAT`, that version writes), then a `## 中文` and an `## English` half; a Chinese interface reads the first, every other language the second. A release writes its file with `scripts/release-notes.py <version>` from `dist/notes-<version>.md`, on the release branch before the packages are built, and the file goes to main with the README changes. A test fails while the running version has no notes or its notes give another layout than `store::FORMAT`.
+
+Above the list, *Roll back* offers the two releases before the running one, and only those. Rolling back:
+
+- is off, with the reason under the version, when that version's layout is older than the library's (`.quiet/format.json`, the newest among the top-level folders): it would misread the library (an empty library, pins lost) or write over it. A version whose layout isn't known isn't offered either;
+- asks first, saying which version it goes to, that documents, folders and settings stay (features added since won't be there; what was made with them stays), and that automatic updates go off;
+- downloads `download.quiet.md/v<version>/<package>` (the size from a HEAD request, the signature from `<package>.minisig`) and checks it as an update is: the size, the minisign signature under the package's own name, on macOS the team;
+- turns automatic updates off, so the older copy (which reads the same switch) doesn't update straight back, and deletes packages staged for later versions, so it doesn't offer one at launch; About turns updates on again;
+- then installs as an update does: macOS swaps the bundle, Windows runs that version's installer silently (Inno Setup installs an older version over a newer one), Linux replaces the AppImage, and Quiet restarts. A failure says why on the page and leaves updates as they were.
+
+A copy that can't replace itself (a development build, a distribution's package, the web, iOS) shows *Download this version*, opening the release's page, instead. The release folders must keep their packages and `.minisig` files for as long as their version can be rolled back to.
+
 ## Fonts
 
 Xiaolai, the board's CJK handwriting font, and the downloadable document fonts are fetched from `fonts/` on download.quiet.md when first needed. See [Downloadable fonts](FONTS.md). Publishing packages uploads them first.

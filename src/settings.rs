@@ -609,7 +609,7 @@ pub(crate) fn watch_themes(cx: &mut Context<Workspace>) {
 // ---- the view
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Page { #[default] General, Appearance, Editing, Shortcuts, Sync, Privacy, Agents, About }
+pub enum Page { #[default] General, Appearance, Editing, Shortcuts, Sync, Privacy, Agents, Changelog, About }
 
 impl Page {
     fn title(self) -> &'static str {
@@ -621,6 +621,7 @@ impl Page {
             Page::Sync => tr("同步", "Sync"),
             Page::Privacy => tr("网络与隐私", "Network & Privacy"),
             Page::Agents => tr("Agent", "Agent"),
+            Page::Changelog => tr("更新日志", "Changelog"),
             Page::About => tr("关于", "About"),
         }
     }
@@ -633,14 +634,16 @@ impl Page {
             Page::Sync => "cloud",
             Page::Privacy => "lock",
             Page::Agents => "code",
+            Page::Changelog => "list",
             Page::About => "info",
         }
     }
 }
 
-/// The sidebar list, one evenly spaced run (nine rows need no unlabelled
-/// groups); `None` is 回收站 (its own view, shown with this sidebar).
-const NAV: [Option<Page>; 9] = [Some(Page::General), Some(Page::Appearance), Some(Page::Editing), Some(Page::Agents), Some(Page::Shortcuts), Some(Page::Sync), Some(Page::Privacy), None, Some(Page::About)];
+/// The sidebar list, one evenly spaced run (ten rows need no unlabelled
+/// groups); `None` is 回收站 (its own view, shown with this sidebar). 更新日志
+/// sits by 关于, which says where updates stand.
+const NAV: [Option<Page>; 10] = [Some(Page::General), Some(Page::Appearance), Some(Page::Editing), Some(Page::Agents), Some(Page::Shortcuts), Some(Page::Sync), Some(Page::Privacy), None, Some(Page::Changelog), Some(Page::About)];
 
 // ---- controls (switch on the accent, 30pt buttons, grouped rows)
 
@@ -1840,7 +1843,7 @@ impl Workspace {
         let mut main = vec![item(Some(Page::General), cx), item(Some(Page::Appearance), cx), item(Some(Page::Editing), cx)];
         // iOS: the account (space, sign out) has its page here too, besides the sidebar's account row.
         if crate::cloud::sync_first() { main.push(item(Some(Page::Sync), cx)); }
-        let more = vec![item(None, cx), item(Some(Page::About), cx)];
+        let more = vec![item(None, cx), item(Some(Page::Changelog), cx), item(Some(Page::About), cx)];
         div().flex_1().min_w_0().h_full().flex().flex_col().bg(Theme::bg_body()).text_color(Theme::text()).font_family(theme::ui_family())
             .child(div().h(px(crate::app::HEADER_H)).flex_none().flex().items_center().title_bar()
                 .when(self.tabs.corner.get(), |d| d.pl(px(theme::traffic_lights_w())).child(self.header_navigation(cx))))
@@ -1867,6 +1870,7 @@ impl Workspace {
             Page::Shortcuts => self.shortcut_settings(cx),
             Page::Sync => self.sync_page(cx),
             Page::Agents => crate::agent_connect::page(cx),
+            Page::Changelog => self.changelog_page(cx),
             Page::About => self.about_page(cx),
         };
         // A phone's bar takes the page's title over as it scrolls under it, with a hairline below, as
