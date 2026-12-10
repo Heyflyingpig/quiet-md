@@ -281,6 +281,7 @@ pub fn open(i: Input, cx: &mut App) {
 /// The clipboard's text, once, when Quiet comes back to the front while Cloudflare's token page is out:
 /// a token there deploys (where a domain is wanted and none is typed yet, it waits in the token box).
 /// Stops when the setup moves on. Polls the active window, so nothing in the app's own focus handling changes.
+#[cfg(not(target_family = "wasm"))]
 pub fn watch(cx: &mut App) {
     cx.spawn(async move |cx| {
         let mut front = true;
