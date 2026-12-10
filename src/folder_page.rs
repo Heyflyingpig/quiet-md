@@ -623,7 +623,8 @@ impl Default for FolderPage {
             // Manual: the sidebar's order (`Meta::place`), so both lists read the same.
             sort: PageSort::Manual,
             sort_dir: SortDir::Desc,
-            folders_first: false,
+            // 文件夹优先 by default, as Windows lists them; `load_page_view` reads what was saved.
+            folders_first: true,
             overrides: Default::default(),
             saved_sorts: Default::default(),
             sort_sub: false,
@@ -1232,7 +1233,7 @@ impl Workspace {
         self.folder_page.grid = !s.page_list;
         self.folder_page.phone_list = s.page_phone_list;
         self.folder_page.hidden_cols = COLS.into_iter().filter(|c| s.page_hidden_cols.iter().any(|k| k == c.key())).collect();
-        self.folder_page.folders_first = s.page_folders_first;
+        self.folder_page.folders_first = s.page_folders_first.unwrap_or(true);
         // Never set: 手动排序, the sidebar's own order; one picked stays as it was saved.
         self.folder_page.sort = s.page_sort.as_deref().map(PageSort::of).unwrap_or(PageSort::Manual);
         release_visits(None);
@@ -1246,7 +1247,7 @@ impl Workspace {
 
     pub(crate) fn save_page_view(&mut self) {
         let mut s = self.store.settings();
-        s.page_folders_first = self.folder_page.folders_first;
+        s.page_folders_first = Some(self.folder_page.folders_first);
         s.page_phone_list = self.folder_page.phone_list;
         s.page_hidden_cols = self.folder_page.hidden_cols.iter().map(|c| c.key().to_string()).collect();
         (s.page_list, s.page_sort) = (!self.folder_page.grid, Some(self.folder_page.sort.key().to_string()));
@@ -1760,6 +1761,8 @@ mod sort_tests {
         let mut fp = FolderPage::default();
         fp.sort = PageSort::Title;
         fp.sort_dir = SortDir::Desc;
+        // These read the orders themselves, so they leave 文件夹优先 off whatever the default is.
+        fp.folders_first = false;
         fp.set_override("a", Some(SortSpec { field: PageSort::Created, dir: SortDir::Asc }));
         fp.set_override("b", Some(SortSpec { field: PageSort::Kind, dir: SortDir::Desc }));
         (entries, fp)

@@ -326,8 +326,10 @@ pub struct Settings {
     /// 升序 / 降序 for `page_sort`; absent in settings from before it existed.
     #[serde(default, rename = "home_sort_dir", skip_serializing_if = "Option::is_none")]
     pub page_sort_dir: Option<String>,
-    #[serde(default, rename = "home_folders_first")]
-    pub page_folders_first: bool,
+    /// 文件夹优先: folders above files, each group in the order chosen. Never set: on (Windows'
+    /// way); a library that turned it off says so and stays off.
+    #[serde(default, rename = "home_folders_first", skip_serializing_if = "Option::is_none")]
+    pub page_folders_first: Option<bool>,
     #[serde(default, rename = "home_manual_initialized")]
     pub manual_initialized: bool,
     /// 文件夹级排序: a folder's own 排序方式和方向, by folder id; a folder set here — and
