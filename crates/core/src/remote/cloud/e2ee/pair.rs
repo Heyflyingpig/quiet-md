@@ -7,6 +7,10 @@
 //! - Typed code (`7-tiger-ocean-lamp`): SPAKE2 over the code; the service gets one online
 //!   guess per pairing, and a pairing takes one attempt.
 //!
+//! - Allow (`Request` / `Answer`): the new device asks, a device with the keys taps 允许. No
+//!   secret is shared, so the four digits are what keeps the service out: the newcomer first
+//!   commits to its key (a hash), so a service in between can't try keys until the digits match.
+//!
 //! Either way the newcomer then sends an ML-KEM-768 key and the holder encapsulates to it,
 //! the final key mixing both, so a pairing recorded today stays shut against a quantum
 //! computer later; and both screens show the same four digits to compare.
@@ -77,6 +81,56 @@ fn qr_key(pairing: &str, eph: &StaticSecret, theirs: &[u8; 32], shown: &[u8; 32]
     let dh = eph.diffie_hellman(&PublicKey::from(*theirs));
     let info = [b"quiet/e2ee/1/pair qr ".as_slice(), pairing.as_bytes(), shown, scanned].concat();
     hkdf::<32>(dh.as_bytes(), secret, &info)
+}
+
+/// The new device asking to be let in (`Allow`): its commitment goes first, its key after the holder's.
+pub struct Request { pairing: String, eph: StaticSecret }
+
+impl Request {
+    pub fn new(pairing: &str) -> (Request, Vec<u8>) {
+        let eph = StaticSecret::from(random::<32>());
+        let commit = commitment(pairing, PublicKey::from(&eph).as_bytes());
+        (Request { pairing: pairing.into(), eph }, commit)
+    }
+    /// The holder's key → this device's key to reveal, and the base key.
+    pub fn reveal(self, holder: &[u8]) -> Result<(Vec<u8>, Base)> {
+        let h: [u8; 32] = holder.try_into().map_err(|_| Error("a pairing key of the wrong size".into()))?;
+        let mine = *PublicKey::from(&self.eph).as_bytes();
+        let key = allow_key(&self.pairing, &self.eph, &h, &mine, &h);
+        Ok((mine.to_vec(), Base { key, transcript: [mine, h].concat() }))
+    }
+}
+
+/// A device with the keys answering a [`Request`].
+pub struct Answer { pairing: String, eph: StaticSecret, commit: Vec<u8> }
+
+impl Answer {
+    /// The newcomer's commitment → the key to send back.
+    pub fn new(pairing: &str, commit: &[u8]) -> Result<(Answer, Vec<u8>)> {
+        if commit.len() != 32 { return fail("a pairing request of the wrong size") }
+        let eph = StaticSecret::from(random::<32>());
+        let mine = PublicKey::from(&eph).as_bytes().to_vec();
+        Ok((Answer { pairing: pairing.into(), eph, commit: commit.to_vec() }, mine))
+    }
+    /// The newcomer's revealed key, checked against its commitment → the base key.
+    pub fn finish(self, revealed: &[u8]) -> Result<Base> {
+        let n: [u8; 32] = revealed.try_into().map_err(|_| Error("a pairing key of the wrong size".into()))?;
+        if !same(&commitment(&self.pairing, &n), &self.commit) { return fail("the other device's key isn't the one it committed to") }
+        let mine = *PublicKey::from(&self.eph).as_bytes();
+        let key = allow_key(&self.pairing, &self.eph, &n, &n, &mine);
+        Ok(Base { key, transcript: [n, mine].concat() })
+    }
+}
+
+fn commitment(pairing: &str, key: &[u8; 32]) -> Vec<u8> {
+    use sha2::Digest;
+    sha2::Sha256::new().chain_update(b"quiet/e2ee/1/pair allow commit ").chain_update(pairing.as_bytes()).chain_update(key).finalize().to_vec()
+}
+
+fn allow_key(pairing: &str, eph: &StaticSecret, theirs: &[u8; 32], newcomer: &[u8; 32], holder: &[u8; 32]) -> Secret {
+    let dh = eph.diffie_hellman(&PublicKey::from(*theirs));
+    let info = [b"quiet/e2ee/1/pair allow ".as_slice(), pairing.as_bytes(), newcomer, holder].concat();
+    hkdf::<32>(dh.as_bytes(), b"", &info)
 }
 
 /// The words a typed code is made of: three from BIP39's English list (33 bits) after the pairing's short number.
@@ -181,6 +235,9 @@ pub struct Welcome {
     pub log_hash: String,
     pub genesis_signer: String,
     pub add_device: super::log::Record,
+    /// The recovery key, when the holder has it (every device can then show it, §6.2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery: Option<String>,
 }
 
 impl Welcome {

@@ -169,6 +169,7 @@ pub fn state_line(f: &FolderSync) -> String {
         SyncState::Off => tr("只在这台电脑上", "Only on this computer").to_string(),
         SyncState::Synced { at } => crate::localized_format!("已同步 · {}", "Synced · {}", ago(*at)),
         SyncState::Syncing { phase: Phase::Checking, .. } => tr("正在检查…", "Checking…").to_string(),
+        SyncState::Syncing { phase: Phase::Encrypting, done, total, .. } => crate::localized_format!("正在加密… {}%", "Encrypting… {}%", (*done * 100 / (*total).max(1)).min(99)),
         // Changes seen, how many not yet counted: no "0 of 0".
         SyncState::Syncing { phase: Phase::Uploading | Phase::FirstUpload, total: 0, bytes: None, .. } => tr("正在上传…", "Uploading…").to_string(),
         SyncState::Syncing { phase, done, total, bytes } => {
@@ -193,6 +194,7 @@ pub fn state_line(f: &FolderSync) -> String {
 /// The share of a first upload or download done, while one runs (None otherwise).
 pub fn progress(state: &SyncState) -> Option<f32> {
     match state {
+        SyncState::Syncing { phase: Phase::Encrypting, done, total, .. } => Some(*done as f32 / (*total).max(1) as f32),
         SyncState::Syncing { phase: Phase::FirstUpload | Phase::FirstDownload, done, total, bytes } => Some(match bytes { Some((a, b)) => *a as f32 / (*b).max(1) as f32, None => *done as f32 / (*total).max(1) as f32 }),
         SyncState::Paused { done, total } => Some(*done as f32 / (*total).max(1) as f32),
         _ => None,

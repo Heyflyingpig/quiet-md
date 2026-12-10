@@ -597,6 +597,9 @@ pub struct Status {
     pub min_app: Option<String>,
     #[serde(default)]
     pub message: Option<String>,
+    /// End-to-end encryption on this service (cloud-e2ee.md §11): `off` (older services say nothing), `opt-in`, `default`.
+    #[serde(default)]
+    pub e2ee: Option<String>,
 }
 
 /// A message on `GET /v1/libraries/:id/live` (a WebSocket).

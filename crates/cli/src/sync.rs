@@ -80,7 +80,7 @@ fn state_line(s: &SyncState) -> String {
     match s {
         SyncState::Off => "off".into(),
         SyncState::Synced { at } => format!("synced {}", ago(*at)),
-        SyncState::Syncing { phase, done, total, .. } => format!("{} {done}/{total}", match phase { Phase::Checking => "checking", Phase::Uploading | Phase::FirstUpload => "uploading", Phase::Downloading | Phase::FirstDownload => "downloading" }),
+        SyncState::Syncing { phase, done, total, .. } => format!("{} {done}/{total}", match phase { Phase::Checking => "checking", Phase::Uploading | Phase::FirstUpload => "uploading", Phase::Encrypting => "encrypting", Phase::Downloading | Phase::FirstDownload => "downloading" }),
         SyncState::Offline => "offline (edits stay here)".into(),
         SyncState::Paused { done, total } => format!("paused at {done}/{total}"),
         SyncState::Attention(r) => format!("needs you: {}", reason(r)),

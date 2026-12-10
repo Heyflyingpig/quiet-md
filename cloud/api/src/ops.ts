@@ -248,7 +248,8 @@ export function exportDay(t: number, day: string | null, zone: string | null): s
 }
 
 export function status(env: Env): Status {
-  return { ok: true, protocol: P.protocol, min_protocol: 1, min_app: env.MIN_APP ?? null, message: null };
+  const e2ee = env.E2EE === "opt-in" || env.E2EE === "default" ? env.E2EE : "off";
+  return { ok: true, protocol: P.protocol, min_protocol: 1, min_app: env.MIN_APP ?? null, message: null, e2ee };
 }
 
 /**

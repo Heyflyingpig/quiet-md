@@ -26,6 +26,8 @@ pub struct FakeCloud {
 
 #[derive(Default)]
 struct Inner {
+    /// What `/v1/status` says of end-to-end encryption (None: an older service, says nothing).
+    e2ee: Option<String>,
     /// Session token → user id.
     sessions: HashMap<String, String>,
     users: BTreeMap<String, User>,
@@ -64,6 +66,9 @@ struct Lib {
 
 impl FakeCloud {
     pub fn new() -> Self { let f = FakeCloud::default(); f.inner.lock().unwrap().quota = api::QUOTA_BYTES; f }
+
+    /// The service's end-to-end encryption mode (`opt-in`, `default`).
+    pub fn set_e2ee(&self, mode: &str) { self.inner.lock().unwrap().e2ee = Some(mode.into()) }
 
     /// Every request fails as offline until set back.
     pub fn set_offline(&self, offline: bool) { self.inner.lock().unwrap().offline = offline }
@@ -236,7 +241,7 @@ impl Inner {
         let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
         let m = req.method.as_str();
         if parts == ["v1", "status"] {
-            return ok(&api::Status { ok: true, protocol: api::PROTOCOL, min_protocol: 1, min_app: None, message: None });
+            return ok(&api::Status { ok: true, protocol: api::PROTOCOL, min_protocol: 1, min_app: None, message: None, e2ee: self.e2ee.clone() });
         }
         match header(req, api::H_PROTOCOL).and_then(|v| v.parse::<u32>().ok()) {
             Some(p) if p >= 1 => {}

@@ -190,7 +190,7 @@ export interface Export {
 export interface Exports { exports: Export[] }
 export interface Shas { shas: string[] }
 export interface Missing { missing: string[] }
-export interface Status { ok: boolean; protocol: number; min_protocol: number; min_app: string | null; message: string | null }
+export interface Status { ok: boolean; protocol: number; min_protocol: number; min_app: string | null; message: string | null; /** End-to-end encryption here (cloud-e2ee.md §11): "default" makes new folders encrypted and moves the old ones over. */ e2ee: "off" | "opt-in" | "default" }
 export type Live = { type: "head"; commit: string | null; seq: number } | { type: "ping" } | { type: "pong" } | { type: "peers"; devices: number };
 /**
  * A device that opens the live feed with `?caps=changes` gets another device's

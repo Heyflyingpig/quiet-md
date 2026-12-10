@@ -140,7 +140,7 @@ pub enum SyncState {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Phase { Checking, Uploading, Downloading, FirstUpload, FirstDownload }
+pub enum Phase { Checking, Uploading, Downloading, FirstUpload, FirstDownload, /** The folder's cloud copy being encrypted, by commits (cloud-e2ee.md §8). */ Encrypting }
 
 /// Why a folder needs the person, each with one sentence and one button in the interface.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

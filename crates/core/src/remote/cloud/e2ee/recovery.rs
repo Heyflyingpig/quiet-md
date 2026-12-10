@@ -10,11 +10,13 @@ use bip39::{Language, Mnemonic};
 use zeroize::Zeroizing;
 
 /// The recovery key: 32 bytes.
+#[derive(Clone)]
 pub struct RecoveryKey(Secret);
 
 impl RecoveryKey {
     pub fn generate() -> RecoveryKey { RecoveryKey(super::secret()) }
     pub fn from_bytes(b: [u8; 32]) -> RecoveryKey { RecoveryKey(Zeroizing::new(b)) }
+    pub fn bytes(&self) -> &[u8; 32] { &self.0 }
 
     /// The 24 words, English by default (§15 1: Chinese on request).
     pub fn words(&self, chinese: bool) -> Vec<String> {

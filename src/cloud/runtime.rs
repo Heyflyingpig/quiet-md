@@ -227,6 +227,9 @@ impl Runtime {
             let me = api.me();
             if matches!(me, Err(Error::Auth(_))) { let _ = tx.send(Event::Expired); return }
             if let Some(url) = home.load().user.and_then(|u| u.picture) { fetch_avatar(&home, &*api.http, &url) }
+            // End-to-end encryption's keys, with nothing asked (cloud-e2ee.md §6.1, §6.2): set up, or
+            // brought back from the system's own sync; a device that still needs another's 允许 waits for it.
+            if let Ok(d) = home.device() && let Err(e) = home.ensure_keys(&api, &d) { log(&format!("cloud: end-to-end keys: {e}")) }
             let (usage, sign_ins) = me.ok().map(|m| (m.usage, m.sign_ins)).unzip();
             let libraries = api.libraries().map_err(|e| log(&format!("cloud: the account's folders: {e}"))).ok();
             let _ = tx.send(Event::Account { token: api.token.clone(), usage, sign_ins, libraries, sessions: api.sessions().ok(), deleted: api.deleted().ok(), export: api.exports().ok().map(|e| e.into_iter().next()) });
@@ -483,6 +486,13 @@ fn sync_loop(ctx: Ctx, link: Link, rx: Receiver<Cmd>, busy: Arc<AtomicBool>, pau
                 }
                 log(&format!("cloud: {} didn't sync: {e}", link.path.display()));
             }
+        }
+        // Under the service's `default`, a plaintext folder is encrypted once it is in step, silently
+        // (cloud-e2ee.md §8): 正在加密… N% meanwhile; a failure is tried again later, never shown.
+        if matches!(r, Ok((Done::Synced, _))) && !paused.load(Ordering::SeqCst) && local::migration_due(&ctx.home, &ctx.run().api(), &link) {
+            let name = link.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let m = local::encrypt_folder(&ctx.run(), &link, &name, &|done, total| report(SyncState::Syncing { phase: Phase::Encrypting, done, total, bytes: None }));
+            if let Err(e) = m { log(&format!("cloud: {} not encrypted yet: {e}", link.path.display())); retry = Some(Instant::now() + Duration::from_secs(600)); }
         }
         let next = local::folder_state(&state, &r);
         // The service's own trouble: say so only once it keeps on.

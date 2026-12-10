@@ -89,6 +89,8 @@ pub struct Unlocked {
     pub members: Members,
     records: Vec<Record>,
     arks: BTreeMap<u32, Secret>,
+    /// The recovery key, when this device has it (set up here, recovered with it, or handed it when paired).
+    pub recovery: Option<RecoveryKey>,
 }
 
 fn now_ms() -> u64 { crate::remote::cloud::now() }
@@ -123,7 +125,7 @@ pub fn setup(svc: &dyn KeyService, device: DeviceKeys, name: &str) -> Result<(Un
     svc.put_key_boxes(&[seal_box(&device.public(), 1, &ark), seal_box(&rk.recipient().public(), 1, &ark)], &[])?;
     for (i, r) in records.iter().enumerate() { svc.append_key(i as u64 + 1, &serde_json::to_string(r).expect("a record encodes"))? }
     let arks = BTreeMap::from([(1, ark)]);
-    Ok((Unlocked { device, members, records, arks }, rk))
+    Ok((Unlocked { device, members, records, arks, recovery: Some(rk.clone()) }, rk))
 }
 
 fn add_device(d: &DeviceKeys, name: &str, ark: &[u8; 32]) -> Action {
@@ -158,7 +160,7 @@ pub fn unlock(svc: &dyn KeyService, device: DeviceKeys, trusted: Option<&(u64, S
     }
     let arks = open_boxes(svc, &device.xwing, &members)?;
     if !arks.contains_key(&members.epoch) { return fail("this device hasn't been given the newest key yet: open Quiet on another device") }
-    Ok(Unlocked { device, members, records, arks })
+    Ok(Unlocked { device, members, records, arks, recovery: None })
 }
 
 /// The 24 words on a new (or reinstalled) device: the root keys from the recovery boxes, and this
@@ -170,7 +172,7 @@ pub fn recover(svc: &dyn KeyService, rk: &RecoveryKey, device: DeviceKeys, name:
     if members.recovery.as_ref().map(|r| r.sign.as_str()) != Some(hex(signer.verifying_key().as_bytes()).as_str()) { return fail("that isn't this account's recovery key") }
     let arks = open_boxes(svc, &rk.recipient(), &members)?;
     if !arks.contains_key(&members.epoch) { return fail("the recovery key hasn't been given the newest key") }
-    let mut u = Unlocked { device, members, records, arks };
+    let mut u = Unlocked { device, members, records, arks, recovery: Some(rk.clone()) };
     if u.members.devices.contains_key(&u.device.id) { u.device.id = format!("{}-{}", u.device.id, hex(&super::random::<4>())) }
     let ark = u.arks[&u.members.epoch].clone();
     let boxes: Vec<KeyBox> = u.arks.iter().map(|(e, k)| seal_box(&u.device.public(), *e, k)).collect();
@@ -360,6 +362,17 @@ pub fn hold(svc: &dyn KeyService, u: &mut Unlocked, how: Hold, ui: &dyn PairUi) 
                 t.finish(&theirs)?
             }
         };
+        welcome_in(svc, u, &mut mb, base, ui)
+    })();
+    // On success the newcomer closes the mailbox once it has read the welcome; else it goes now.
+    if out.is_err() { let _ = svc.pair_close(&id); }
+    out
+}
+
+#[cfg(not(target_family = "wasm"))]
+/// The holder's side once both have the base key: the ML-KEM step, the digits, the newcomer on the log, the keys sent.
+fn welcome_in(svc: &dyn KeyService, u: &mut Unlocked, mb: &mut Mailbox, base: super::pair::Base, ui: &dyn PairUi) -> Result<String> {
+    {
         let kem = mb.wait("kem", ui)?;
         let (ch, reply) = base.holder(&kem)?;
         mb.post("reply", &reply)?;
@@ -379,12 +392,51 @@ pub fn hold(svc: &dyn KeyService, u: &mut Unlocked, how: Hold, ui: &dyn PairUi) 
             log_hash: u.members.last.1.clone(),
             genesis_signer: u.records[0].body()?.signer,
             add_device: u.records.last().expect("just appended").clone(),
+            recovery: u.recovery.as_ref().map(|r| b64::enc(r.bytes())),
         };
         mb.post("welcome", &ch.seal(&w.encode()))?;
         Ok(j.id)
+    }
+}
+
+/// The new devices asking to be let in (`request`), to show 允许 for.
+pub fn pending(svc: &dyn KeyService) -> Result<Vec<String>> {
+    let mut out = vec![];
+    for id in svc.pair_list()? {
+        if svc.pair_read(&id, 0)?.iter().any(|(_, b)| b.starts_with("n:commit:")) { out.push(id) }
+    }
+    Ok(out)
+}
+
+#[cfg(not(target_family = "wasm"))]
+/// On a device with the keys: lets in the new device asking in pairing `id`, once both screens' digits match.
+pub fn allow(svc: &dyn KeyService, u: &mut Unlocked, id: &str, ui: &dyn PairUi) -> Result<String> {
+    let mut mb = Mailbox { svc, id: id.into(), after: 0, mine: "h:" };
+    let out = (|| {
+        let commit = mb.wait("commit", ui)?;
+        let (ans, mine) = super::pair::Answer::new(id, &commit)?;
+        mb.post("key", &mine)?;
+        let base = ans.finish(&mb.wait("reveal", ui)?)?;
+        welcome_in(svc, u, &mut mb, base, ui)
     })();
-    // On success the newcomer closes the mailbox once it has read the welcome; else it goes now.
-    if out.is_err() { let _ = svc.pair_close(&id); }
+    if out.is_err() { let _ = svc.pair_close(id); }
+    out
+}
+
+#[cfg(not(target_family = "wasm"))]
+/// On the new device: asks the account's devices to let it in (they show 允许 and four digits) and
+/// waits until one does.
+pub fn request(svc: &dyn KeyService, device: DeviceKeys, name: &str, ui: &dyn PairUi) -> Result<Unlocked> {
+    let id = svc.pair_open()?;
+    let mut mb = Mailbox { svc, id: id.clone(), after: 0, mine: "n:" };
+    let out = (|| {
+        let (req, commit) = super::pair::Request::new(&id);
+        mb.post("commit", &commit)?;
+        let (mine, base) = req.reveal(&mb.wait("key", ui)?)?;
+        mb.post("reveal", &mine)?;
+        welcome_out(svc, device, name, &mut mb, base, ui)
+    })();
+    let _ = svc.pair_close(&id);
     out
 }
 
@@ -404,7 +456,8 @@ pub fn join(svc: &dyn KeyService, device: DeviceKeys, name: &str, how: Join, ui:
             base = b;
         }
         Join::Code(code) => {
-            id = svc.pair_list()?.into_iter().next().ok_or_else(|| Error("no pairing is open: show a code on the other device first".into()))?;
+            let asking = pending(svc)?;
+            id = svc.pair_list()?.into_iter().find(|p| !asking.contains(p)).ok_or_else(|| Error("no pairing is open: show a code on the other device first".into()))?;
             mb = Mailbox { svc, id: id.clone(), after: 0, mine: "n:" };
             let (t, msg) = Typed::start(&id, &normalise_code(&code));
             mb.post("spake", &msg)?;
@@ -412,6 +465,13 @@ pub fn join(svc: &dyn KeyService, device: DeviceKeys, name: &str, how: Join, ui:
             base = t.finish(&theirs)?;
         }
     }
+    welcome_out(svc, device, name, &mut mb, base, ui)
+}
+
+#[cfg(not(target_family = "wasm"))]
+/// The newcomer's side once both have the base key: the ML-KEM step, the digits, the keys taken and checked.
+fn welcome_out(svc: &dyn KeyService, device: DeviceKeys, name: &str, mb: &mut Mailbox, base: super::pair::Base, ui: &dyn PairUi) -> Result<Unlocked> {
+    let id = mb.id.clone();
     let (kem, nc) = base.newcomer();
     mb.post("kem", &kem)?;
     let ch = nc.finish(&mb.wait("reply", ui)?)?;
@@ -431,5 +491,8 @@ pub fn join(svc: &dyn KeyService, device: DeviceKeys, name: &str, how: Join, ui:
         arks.insert(*e, k);
     }
     if !arks.contains_key(&members.epoch) { return fail("the other device didn't share the newest key") }
-    Ok(Unlocked { device, members, records, arks })
+    // The recovery key, taken only if it is the account's.
+    let recovery = w.recovery.as_deref().and_then(|r| b64::dec(r).ok()).and_then(|b| <[u8; 32]>::try_from(b.as_slice()).ok()).map(RecoveryKey::from_bytes)
+        .filter(|rk| members.recovery.as_ref().is_some_and(|r| r.sign == hex(rk.signer().verifying_key().as_bytes())));
+    Ok(Unlocked { device, members, records, arks, recovery })
 }

@@ -142,6 +142,8 @@ pub struct Home {
     pub ahead: super::Ahead,
     /// The account's keys once unlocked on this device (cloud-e2ee.md §6), for as long as the app runs.
     keys: KeyCache,
+    /// The service's `/v1/status` e2ee mode, read once.
+    mode: Arc<std::sync::OnceLock<String>>,
 }
 
 /// [`Home::unlocked`]'s keys, kept between syncs.
@@ -150,6 +152,51 @@ pub struct KeyCache(Arc<std::sync::Mutex<Option<Arc<std::sync::Mutex<Unlocked>>>
 impl std::fmt::Debug for KeyCache { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("KeyCache") } }
 
 use super::e2ee::account::{DeviceKeys, Unlocked};
+use super::e2ee::recovery::RecoveryKey;
+
+/// Where this device stands on end-to-end encryption ([`Home::ensure_keys`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Keys { Off, Ready, NeedsDevice }
+
+/// The system's own end-to-end encrypted sync, holding the recovery key so a new device on the same
+/// Apple ID or Google account gets it with nothing asked (cloud-e2ee.md §6.2): iCloud Keychain's
+/// synchronizable items on iOS (built in here), Google Block Store on Android (set by the app).
+pub trait Escrow: Send + Sync {
+    fn get(&self, service: &str) -> Option<String>;
+    fn put(&self, service: &str, text: &str) -> bool;
+}
+
+static ESCROW: std::sync::OnceLock<Box<dyn Escrow>> = std::sync::OnceLock::new();
+
+/// The platform's [`Escrow`] (the Android app sets Block Store's at start).
+pub fn set_escrow(e: Box<dyn Escrow>) { let _ = ESCROW.set(e); }
+
+fn escrow() -> Option<&'static dyn Escrow> {
+    #[cfg(target_os = "ios")]
+    { let _ = ESCROW.set(Box::new(ICloudKeychain)); }
+    if cfg!(test) || std::env::var_os("QUIET_MD_HOME").is_some() || std::env::var_os("QUIET_CLOUD_HOME").is_some() { return ESCROW.get().map(|b| &**b).filter(|_| cfg!(test)) }
+    ESCROW.get().map(|b| &**b)
+}
+
+/// iCloud Keychain: a synchronizable item, end-to-end encrypted by Apple, in the app's own access group.
+#[cfg(target_os = "ios")]
+struct ICloudKeychain;
+#[cfg(target_os = "ios")]
+impl ICloudKeychain {
+    fn entry(service: &str) -> Option<keyring_core::Entry> {
+        static STORE: std::sync::OnceLock<Option<Arc<keyring_core::CredentialStore>>> = std::sync::OnceLock::new();
+        let store = STORE.get_or_init(|| {
+            let c = std::collections::HashMap::from([("cloud-sync", "true")]);
+            apple_native_keyring_store::protected::Store::new_with_configuration(&c).ok().map(|s| s as Arc<keyring_core::CredentialStore>)
+        });
+        keyring_core::Entry::new_in_store(store.as_ref()?, KEYCHAIN_SERVICE, &format!("{}/e2ee-recovery", host(service))).ok()
+    }
+}
+#[cfg(target_os = "ios")]
+impl Escrow for ICloudKeychain {
+    fn get(&self, service: &str) -> Option<String> { Self::entry(service)?.get_password().ok().filter(|t| !t.is_empty()) }
+    fn put(&self, service: &str, text: &str) -> bool { Self::entry(service).is_some_and(|e| e.set_password(text).is_ok()) }
+}
 
 impl Home {
     /// This computer's, for the service `QUIET_CLOUD_API` names: `QUIET_CLOUD_HOME`
@@ -157,13 +204,13 @@ impl Home {
     pub fn new() -> Home {
         let base = api_base();
         match std::env::var_os("QUIET_CLOUD_HOME").filter(|v| !v.is_empty()) {
-            Some(d) => Home { data: PathBuf::from(d), base, keychain: false, ahead: Default::default(), keys: Default::default() },
-            None => Home { data: crate::store::local_data_dir(), base, keychain: !cfg!(test) && std::env::var_os("QUIET_MD_HOME").is_none(), ahead: Default::default(), keys: Default::default() },
+            Some(d) => Home { data: PathBuf::from(d), base, keychain: false, ahead: Default::default(), keys: Default::default(), mode: Default::default() },
+            None => Home { data: crate::store::local_data_dir(), base, keychain: !cfg!(test) && std::env::var_os("QUIET_MD_HOME").is_none(), ahead: Default::default(), keys: Default::default(), mode: Default::default() },
         }
     }
 
     /// A home in `data` for `base`, the token kept in a file (tests).
-    pub fn at(data: &Path, base: &str) -> Home { Home { data: data.into(), base: base.into(), keychain: false, ahead: Default::default(), keys: Default::default() } }
+    pub fn at(data: &Path, base: &str) -> Home { Home { data: data.into(), base: base.into(), keychain: false, ahead: Default::default(), keys: Default::default(), mode: Default::default() } }
 
     pub fn dir(&self) -> PathBuf { self.data.join("cloud").join(host(&self.base)) }
     /// Whether secrets go to the system keychain (not under `QUIET_CLOUD_HOME`, in tests or scripted runs).
@@ -266,6 +313,7 @@ impl Home {
 
     fn device_keys_file(&self) -> PathBuf { self.dir().join("e2ee").join("device") }
     fn trusted_file(&self) -> PathBuf { self.dir().join("e2ee").join("log.json") }
+    fn recovery_file(&self) -> PathBuf { self.dir().join("e2ee").join("recovery") }
     fn floor_file(&self, library: &str) -> PathBuf { self.dir().join("e2ee").join("floors").join(format!("{library}.json")) }
 
     /// This device's own keys for end-to-end encryption, if it has any: in the Keychain or
@@ -287,9 +335,39 @@ impl Home {
         Ok(())
     }
 
+    /// The recovery key as this device keeps it (never synced: the escrow copy is apart, §6.2).
+    pub fn recovery_key(&self) -> Option<RecoveryKey> {
+        let text = self.entry_for(&format!("{}/e2ee-recovery", host(&self.base))).and_then(|e| e.get_password().ok()).filter(|t| !t.is_empty())
+            .or_else(|| crate::vfs::read_to_string(self.recovery_file()).ok())?;
+        let b: [u8; 32] = super::e2ee::unhex(text.trim()).ok()?.try_into().ok()?;
+        Some(RecoveryKey::from_bytes(b))
+    }
+
+    /// Keeps the recovery key here, and in the system's end-to-end encrypted sync where there is one.
+    fn set_recovery_key(&self, rk: &RecoveryKey) {
+        let text = zeroize::Zeroizing::new(super::e2ee::hex(rk.bytes()));
+        let kept = self.entry_for(&format!("{}/e2ee-recovery", host(&self.base))).is_some_and(|e| e.set_password(&text).is_ok());
+        if !kept {
+            let p = self.recovery_file();
+            if let Some(d) = p.parent() && crate::vfs::create_dir_all(d).is_ok() && crate::store::write_atomic(&p, text.as_bytes()).is_ok() {
+                #[cfg(unix)]
+                { use std::os::unix::fs::PermissionsExt; let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)); }
+            }
+        }
+        if let Some(e) = escrow() { e.put(&self.base, &text); }
+    }
+
+    /// The 24 words of the recovery key, for 导出恢复码 (`None`: this device doesn't have it).
+    pub fn recovery_words(&self, chinese: bool) -> Option<String> { self.recovery_key().map(|rk| rk.words(chinese).join(" ")) }
+
+    /// Whether a copy of the recovery key is in the system's end-to-end encrypted sync (no reminder needed then).
+    pub fn escrowed(&self) -> bool { escrow().is_some_and(|e| e.get(&self.base).is_some()) }
+
     /// Forgets this device's keys (and what it unlocked): it must pair again or use the recovery key.
     pub fn forget_device_keys(&self) {
         if let Some(e) = self.entry_for(&format!("{}/e2ee", host(&self.base))) { let _ = e.delete_credential(); }
+        if let Some(e) = self.entry_for(&format!("{}/e2ee-recovery", host(&self.base))) { let _ = e.delete_credential(); }
+        let _ = crate::vfs::remove_file(self.recovery_file());
         let _ = crate::vfs::remove_file(self.device_keys_file());
         let _ = crate::vfs::remove_file(self.trusted_file());
         *self.keys.0.lock().unwrap() = None;
@@ -306,13 +384,15 @@ impl Home {
     pub fn unlocked(&self, api: &Api) -> Result<Option<Arc<std::sync::Mutex<Unlocked>>>> {
         if let Some(u) = self.keys.0.lock().unwrap().clone() { return Ok(Some(u)) }
         let Some(dk) = self.device_keys() else { return Ok(None) };
-        let u = super::e2ee::account::unlock(api, dk, self.trusted().as_ref()).map_err(|e| Error::Locked(e.0))?;
+        let mut u = super::e2ee::account::unlock(api, dk, self.trusted().as_ref()).map_err(|e| Error::Locked(e.0))?;
+        u.recovery = self.recovery_key();
         Ok(Some(self.keep_unlocked(u)))
     }
 
     /// Keeps keys just set up, recovered or paired (and the device's own keys with them).
     pub fn keep_unlocked(&self, u: Unlocked) -> Arc<std::sync::Mutex<Unlocked>> {
         self.set_trusted(&u.trusted());
+        if let Some(rk) = &u.recovery && self.recovery_key().is_none_or(|k| k.bytes() != rk.bytes()) { self.set_recovery_key(rk) }
         let u = Arc::new(std::sync::Mutex::new(u));
         *self.keys.0.lock().unwrap() = Some(u.clone());
         u
@@ -345,6 +425,49 @@ impl Home {
     }
 
     pub fn is_encrypted(&self, library: &str) -> bool { self.load().encrypted.contains(library) }
+
+    /// End-to-end encryption here: `QUIET_E2EE=1` / `0` on this device, else what the service says
+    /// (`off`, `opt-in`, `default`; read once per run).
+    pub fn e2ee_mode(&self, api: &Api) -> String {
+        match std::env::var("QUIET_E2EE").as_deref() { Ok("1") => return "default".into(), Ok("0") => return "off".into(), _ => {} }
+        if let Some(m) = self.mode.get() { return m.clone() }
+        match api.status() {
+            Ok(s) => self.mode.get_or_init(|| s.e2ee.unwrap_or_else(|| "off".into())).clone(),
+            Err(_) => "off".into(),
+        }
+    }
+
+    /// Makes sure this device has the account's keys, with nothing asked of the person (§6.1, §6.2):
+    /// unlocked from what it keeps; else the recovery key from the system's end-to-end encrypted
+    /// sync (a new iPhone on the same Apple ID); else, the account having none yet, set up here. What's
+    /// left ([`Keys::NeedsDevice`]) is an existing device's 允许 or a scan ([`super::e2ee::account::request`]).
+    pub fn ensure_keys(&self, api: &Api, device: &Device) -> Result<Keys> {
+        use super::e2ee::account as acc;
+        if self.e2ee_mode(api) == "off" { return Ok(Keys::Off) }
+        if self.device_keys().is_some() { return self.unlocked(api).map(|_| Keys::Ready) }
+        let err = |e: super::e2ee::Error| Error::Locked(e.0);
+        if let Some(text) = escrow().and_then(|e| e.get(&self.base)) && let Some(rk) = super::e2ee::unhex(text.trim()).ok().and_then(|b| <[u8; 32]>::try_from(b).ok()).map(RecoveryKey::from_bytes)
+            && let Ok(u) = acc::recover(api, &rk, DeviceKeys::generate(&device.id), &device.name) {
+            self.set_device_keys(&u.device)?;
+            self.keep_unlocked(u);
+            return Ok(Keys::Ready)
+        }
+        if super::e2ee::account::KeyService::key_log(api, 0).map_err(err)?.is_empty() {
+            match acc::setup(api, DeviceKeys::generate(&device.id), &device.name) {
+                Ok((u, _)) => { self.set_device_keys(&u.device)?; self.keep_unlocked(u); return Ok(Keys::Ready) }
+                // Another device set the account up at the same moment: it lets this one in.
+                Err(e) if !super::e2ee::account::KeyService::key_log(api, 0).map_err(err)?.is_empty() => { let _ = e; }
+                Err(e) => return Err(err(e)),
+            }
+        }
+        Ok(Keys::NeedsDevice)
+    }
+
+    /// New devices asking to be let in, for 允许 (§6.3).
+    pub fn join_requests(&self, api: &Api) -> Vec<String> {
+        if self.device_keys().is_none() { return vec![] }
+        super::e2ee::account::pending(api).unwrap_or_default()
+    }
 
     /// The account calls with this home's session.
     pub fn api(&self, http: Arc<dyn Http + Send + Sync>, platform: &str) -> Api { Api { http, base: self.base.clone(), token: self.token(), app: app_header(platform) } }
@@ -642,7 +765,7 @@ impl Run<'_> {
         // here besides; none (a computer, a phone): the next batch is fetched while one is written.
         Ok(if self.home.ahead.bytes() > 0 { c.with_ahead(self.home.ahead.clone()) } else { c })
     }
-    fn api(&self) -> Api { Api { http: self.http.clone(), base: self.home.base.clone(), token: Some(self.token.clone()), app: self.app.clone() } }
+    pub fn api(&self) -> Api { Api { http: self.http.clone(), base: self.home.base.clone(), token: Some(self.token.clone()), app: self.app.clone() } }
 }
 
 /// The folder as a first upload's batch sees it: the files not yet let in
@@ -722,9 +845,17 @@ pub fn sync_in(run: &Run, link: &Link, folder: &dyn Folder, assume: bool, paused
 /// Whether `e` says the library is end-to-end encrypted (read without keys, or a plaintext push refused).
 fn encrypted_now(e: &Error) -> bool { matches!(e, Error::Other(m) if m.contains("end-to-end encrypted")) }
 
-/// Whether new libraries are made end-to-end encrypted here: the client flag (`QUIET_E2EE=1`, cloud-e2ee.md §11) and the account's keys on this device.
+/// Whether new libraries are made end-to-end encrypted here (cloud-e2ee.md §11): the service's
+/// `default` (or `QUIET_E2EE=1`), and the account's keys on this device (set up now if it has none).
 pub fn encrypt_new(home: &Home, api: &Api) -> bool {
-    std::env::var("QUIET_E2EE").is_ok_and(|v| v == "1") && home.unlocked(api).ok().flatten().is_some()
+    home.e2ee_mode(api) == "default" && home.device().ok().is_some_and(|d| home.ensure_keys(api, &d).is_ok_and(|k| k == Keys::Ready))
+}
+
+/// Whether folder `link`'s plaintext library is due to be encrypted, silently (§8): the service's
+/// `default`, the keys here, the library still plaintext.
+pub fn migration_due(home: &Home, api: &Api, link: &Link) -> bool {
+    if home.is_encrypted(&link.library) || home.e2ee_mode(api) != "default" || home.unlocked(api).ok().flatten().is_none() { return false }
+    api.libraries().ok().and_then(|ls| ls.into_iter().find(|l| l.id == link.library)).is_some_and(|l| !l.encrypted())
 }
 
 /// A new library named `name`: end-to-end encrypted when [`encrypt_new`] says so.
