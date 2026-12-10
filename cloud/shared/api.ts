@@ -137,7 +137,8 @@ export interface PairBoxes { pairings: PairBox[] }
 export interface PairMessage { n: number; body: string }
 export interface PairMessages { messages: PairMessage[] }
 /** `POST /v1/libraries/:id/encrypt`: a plaintext library's head swapped for its encrypted copy (§8). */
-export interface EncryptLibrary { expect: string | null; commit: string; meta: string; keys: LibraryKey[] }
+/** `POST /v1/libraries/:id/encrypt`: the history copied encrypted (`commits`, oldest first, each with its original's `times`), the head swapped in one step. */
+export interface EncryptLibrary { expect: string | null; commits?: string[]; commit?: string; times?: number[]; meta: string; keys: LibraryKey[] }
 export interface RenameLibrary { name?: string; meta?: string }
 export interface Libraries { libraries: Library[] }
 export interface Head { commit: string | null; seq: number }

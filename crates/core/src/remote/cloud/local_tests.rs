@@ -1267,7 +1267,6 @@ fn an_encrypted_folder_syncs_between_two_computers() {
     let (a, b) = (Pc::new(&cloud, "Mac"), Pc::new(&cloud, "PC"));
     assert!(a.home.unlocked(&a.api()).unwrap().is_none(), "no keys before they are set up");
     let (u, rk) = setup(&a.api(), DeviceKeys::generate(&a.id), "Mac").unwrap();
-    a.home.set_device_keys(&u.device).unwrap();
     let u = a.home.keep_unlocked(u);
     let (lib, _) = a.api().create_encrypted(&u.lock().unwrap(), "机密笔记").unwrap();
     a.home.update(|c| c.encrypted.insert(lib.id.clone())).unwrap();
@@ -1282,7 +1281,6 @@ fn an_encrypted_folder_syncs_between_two_computers() {
     assert!(b.home.is_encrypted(&lib.id), "joining an encrypted library marks it");
     assert!(matches!(b.sync(), Err(Error::Locked(m)) if m == LOCKED));
     let ub = recover(&b.api(), &rk, DeviceKeys::generate(&b.id), "PC").unwrap();
-    b.home.set_device_keys(&ub.device).unwrap();
     b.home.keep_unlocked(ub);
     assert!(synced(&b.state()), "{:?}", b.state());
     assert_eq!(a.files(), b.files());
@@ -1319,10 +1317,8 @@ fn a_plaintext_folder_is_encrypted_and_the_other_computer_goes_on() {
     b.on(Some(&format!("+{lib}")));
     assert!(synced(&b.state()));
     let (u, rk) = setup(&a.api(), DeviceKeys::generate(&a.id), "Mac").unwrap();
-    a.home.set_device_keys(&u.device).unwrap();
     a.home.keep_unlocked(u);
     let ub = recover(&b.api(), &rk, DeviceKeys::generate(&b.id), "PC").unwrap();
-    b.home.set_device_keys(&ub.device).unwrap();
     b.home.keep_unlocked(ub);
 
     let before = a.api().log(&lib, 100).unwrap().commits.len();
@@ -1348,17 +1344,19 @@ fn a_plaintext_folder_is_encrypted_and_the_other_computer_goes_on() {
     assert_eq!(a.files()["计划/b.md"], "from PC");
 }
 
-/// iCloud Keychain / Block Store as the tests see them: one copy per service address.
+/// iCloud Keychain / Block Store as the tests see them: one copy per service address and account.
 struct MapEscrow(std::sync::Mutex<BTreeMap<String, String>>);
 impl Escrow for MapEscrow {
-    fn get(&self, service: &str) -> Option<String> { self.0.lock().unwrap().get(service).cloned() }
-    fn put(&self, service: &str, text: &str) -> bool { self.0.lock().unwrap().insert(service.into(), text.into()); true }
+    fn get(&self, service: &str, account: &str) -> Option<String> { self.0.lock().unwrap().get(&format!("{service} {account}")).cloned() }
+    fn put(&self, service: &str, account: &str, text: &str) -> bool { self.0.lock().unwrap().insert(format!("{service} {account}"), text.into()); true }
 }
 
 /// Nothing asked of the person (cloud-e2ee.md §6.1–6.3, user 2026-12-10): with the service at
 /// `default`, the first computer sets the keys up by itself and its new folder is encrypted; a
-/// second device on the same Apple ID gets them from the system's sync; a third without it asks,
-/// and a tap of 允许 (with the four digits) on the first lets it in, the recovery words coming along.
+/// second device on the same Apple ID gets them from the system's sync (through the escrow key,
+/// which the others then see it came by); a third without it asks, and a tap of 允许 (with the four
+/// digits) on the first lets it in. No device keeps a recovery key; 导出恢复码 makes a new one,
+/// and the one before stops working.
 #[test]
 fn keys_come_with_nothing_asked() {
     use crate::remote::cloud::e2ee::account::{self as acc, PairUi};
@@ -1380,7 +1378,9 @@ fn keys_come_with_nothing_asked() {
     assert!(synced(&a.state()), "{:?}", a.state());
     assert!(a.home.escrowed());
 
-    assert_eq!(b.home.ensure_keys(&b.api(), &dev(&b)).unwrap(), Keys::Ready, "the system's sync brought the recovery key");
+    assert_eq!(b.home.ensure_keys(&b.api(), &dev(&b)).unwrap(), Keys::Ready, "the system's sync brought the escrow key");
+    a.home.refresh_keys(&a.api()).unwrap();
+    assert_eq!(a.home.unlocked(&a.api()).unwrap().unwrap().lock().unwrap().members.devices[&b.id].via, "escrow", "the others see how it came in");
     b.on(Some(&format!("+{lib}")));
     assert!(synced(&b.state()), "{:?}", b.state());
     assert_eq!(b.files()["计划.md"], "只给自己看-91ac");
@@ -1403,9 +1403,14 @@ fn keys_come_with_nothing_asked() {
     let uc = asking.join().unwrap().unwrap();
     assert_eq!(added, c.id);
     assert_eq!(*aui.0.lock().unwrap(), *cui.0.lock().unwrap(), "both screens showed the same digits");
-    c.home.set_device_keys(&uc.device).unwrap();
     c.home.keep_unlocked(uc);
-    assert_eq!(c.home.recovery_words(false), a.home.recovery_words(false), "the recovery words came along");
+    // 导出恢复码: a new code each time, the one before refused.
+    let first = a.home.new_recovery_words(&a.api(), false).unwrap();
+    let second = c.home.new_recovery_words(&c.api(), true).unwrap();
+    assert_ne!(first, second);
+    let d = at("Spare", "https://escrow-d.fake.test");
+    assert!(acc::recover(&d.api(), &crate::remote::cloud::e2ee::recovery::RecoveryKey::parse(&first).unwrap(), acc::DeviceKeys::generate("id-Spare"), "Spare").is_err(), "the code before stops working");
+    assert!(acc::recover(&d.api(), &crate::remote::cloud::e2ee::recovery::RecoveryKey::parse(&second).unwrap(), acc::DeviceKeys::generate("id-Spare"), "Spare").is_ok());
     c.on(Some(&format!("+{lib}")));
     assert!(synced(&c.state()), "{:?}", c.state());
     assert_eq!(c.files()["计划.md"], "只给自己看-91ac");
@@ -1428,4 +1433,51 @@ fn a_plaintext_folder_is_due_for_encryption_under_default() {
     encrypt_folder(&a.run(), &a.link(), "Notes", &|_, _| {}).unwrap();
     assert!(!migration_due(&a.home, &a.api(), &a.link()));
     assert!(synced(&a.state()));
+}
+
+/// Once this device has the account's keys, the service can't turn end-to-end encryption off
+/// (cloud-sec-review 2026-12-10, finding 3): it says `off`, or nothing, and a folder joined to a
+/// plaintext library (an empty one, here) is still encrypted before any of it goes up.
+#[test]
+fn a_device_with_keys_never_uploads_plaintext() {
+    let cloud = Arc::new(FakeCloud::new());
+    cloud.set_e2ee("default");
+    let a = Pc::new(&cloud, "Mac");
+    assert_eq!(a.home.ensure_keys(&a.api(), &Device { id: a.id.clone(), name: a.name.clone() }).unwrap(), Keys::Ready);
+    cloud.set_e2ee("off");
+    let a = Pc { home: Home::at(&a.home.data, BASE), ..a };
+    assert_eq!(a.home.e2ee_mode(&a.api()), "default", "the keys keep it on");
+    let lib = a.api().create("看起来是明文的空库").unwrap();
+    a.write("秘密.md", "不该明文上传-5d2e");
+    a.on(Some(&format!("+{}", lib.id)));
+    assert!(synced(&a.state()), "{:?}", a.state());
+    assert!(a.home.is_encrypted(&lib.id));
+    assert!(a.api().libraries().unwrap().into_iter().find(|l| l.id == lib.id).unwrap().encrypted());
+    let stored = cloud.stored();
+    for s in ["不该明文上传-5d2e", "秘密"] { assert!(!stored.windows(s.len()).any(|w| w == s.as_bytes()), "{s} is on the service") }
+}
+
+/// Keys kept without the log entry they were checked against (a reinstall that kept the Keychain):
+/// not trusted to unlock (finding 4); the device is let in again like a new one.
+#[test]
+fn keys_without_their_anchor_dont_unlock() {
+    let cloud = Arc::new(FakeCloud::new());
+    cloud.set_e2ee("default");
+    let a = Pc::new(&cloud, "Mac");
+    let dev = Device { id: a.id.clone(), name: a.name.clone() };
+    assert_eq!(a.home.ensure_keys(&a.api(), &dev).unwrap(), Keys::Ready);
+    let dk = a.home.device_keys().unwrap();
+    // The anchor gone, the keys still there.
+    a.home.keep(&KeptKeys { device: dk.encode().to_string(), trusted: None }).unwrap();
+    let a = Pc { home: Home::at(&a.home.data, BASE), ..a };
+    assert!(matches!(a.home.unlocked(&a.api()), Err(Error::Locked(m)) if m == LOST));
+    // Let in again (restored from the escrow, where a test before put one, or waiting for 允许), never set up anew or unlocked with the old keys.
+    let k = a.home.ensure_keys(&a.api(), &dev).unwrap();
+    assert!(k == Keys::NeedsDevice || k == Keys::Ready, "{k:?}");
+    assert!(a.home.device_keys().is_none_or(|n| n.sign_hex() != dk.sign_hex()), "the old keys aren't used");
+    assert_eq!(cloud_log_genesis_count(&a), 1, "not set up a second time");
+}
+
+fn cloud_log_genesis_count(pc: &Pc) -> usize {
+    crate::remote::cloud::e2ee::account::KeyService::key_log(&pc.api(), 0).unwrap().iter().filter(|(_, b)| b.contains("genesis")).count()
 }

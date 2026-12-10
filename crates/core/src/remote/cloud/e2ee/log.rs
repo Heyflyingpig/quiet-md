@@ -3,6 +3,13 @@
 //! previous one's hash. The service stores it and checks only that an append follows the
 //! last entry; every device checks the signatures and remembers the last entry it has
 //! seen, so the service can neither forge an entry nor roll the list back or fork it.
+//!
+//! A key held off the devices (the recovery key, the escrow key) comes onto the log only with its
+//! own signature over the entry that names it (`cosig`), bound to the chain by `prev`: a log the
+//! service forged can't carry the real key, so recovering with it never trusts a forged
+//! beginning (cloud-sec-review 2026-12-10, finding 2). The escrow key, the copy in the system's
+//! end-to-end encrypted sync (iCloud Keychain, Block Store), is a recipient of the root keys and
+//! may sign only its own device's `AddDevice`; it is turned off whenever a device is removed.
 
 use super::{Error, Result, b64, fail, hex, xwing};
 use ed25519_dalek::{Signer, SigningKey, Verifier, VerifyingKey};
@@ -15,6 +22,9 @@ use std::collections::BTreeMap;
 pub struct Record {
     pub body: String,
     pub sig: String,
+    /// The new recovery or escrow key's signature over the same body (`Recipient`, see the module doc).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cosig: Option<String>,
 }
 
 /// What an entry says. Field order is the encoding's: keep it.
@@ -43,7 +53,8 @@ pub enum Action {
     /// The keys moved to `epoch` (one more than before); `check` is the new root key's
     /// [`ark_check`]: the service can seal any key to a device, only the real one matches.
     Rotate { epoch: u32, check: String },
-    /// The recovery key or the password changed (or the password was turned off: `xwing` empty).
+    /// The recovery key, the escrow key or the password changed (or was turned off: `xwing` empty).
+    /// A new recovery or escrow key co-signs the entry ([`Record::cosig`]).
     Recipient { recipient: Recipient },
     /// A device saw `library` at `commit` (height `n`): §5.4's check against a frozen or forked service.
     Seen { library: String, commit: String, n: u64 },
@@ -51,9 +62,9 @@ pub enum Action {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Recipient {
-    /// `recovery` or `password`.
+    /// `recovery`, `escrow` or `password`.
     pub kind: String,
-    /// The recovery key's Ed25519 key in hex (empty for the password, which signs nothing).
+    /// The recovery or escrow key's Ed25519 key in hex (empty for the password, which signs nothing, and when turned off).
     pub sign: String,
     /// The X-Wing public key, base64; empty when turned off.
     pub xwing: String,
@@ -63,7 +74,13 @@ impl Record {
     pub fn sign(body: &Body, key: &SigningKey) -> Record {
         let text = serde_json::to_string(body).expect("a log entry encodes");
         let sig = key.sign(&signed(&text));
-        Record { body: text, sig: b64::enc(&sig.to_bytes()) }
+        Record { body: text, sig: b64::enc(&sig.to_bytes()), cosig: None }
+    }
+
+    /// Adds the co-signature of the key a `Recipient` entry brings in.
+    pub fn cosign(mut self, key: &SigningKey) -> Record {
+        self.cosig = Some(b64::enc(&key.sign(&cosigned(&self.body)).to_bytes()));
+        self
     }
 
     /// SHA-256 over the body and the signature: what the next entry names as `prev`.
@@ -94,6 +111,12 @@ impl Members {
 }
 
 fn signed(text: &str) -> Vec<u8> { [b"QX1 device log\0".as_slice(), text.as_bytes()].concat() }
+fn cosigned(text: &str) -> Vec<u8> { [b"QX1 device log cosign\0".as_slice(), text.as_bytes()].concat() }
+
+fn check_sig(hex_key: &str, msg: &[u8], sig_b64: &str) -> Result<()> {
+    let sig: [u8; 64] = b64::dec(sig_b64)?.try_into().map_err(|_| Error("a signature of the wrong size".into()))?;
+    key(hex_key)?.verify(msg, &ed25519_dalek::Signature::from_bytes(&sig)).map_err(|_| Error("a bad signature".into()))
+}
 
 fn key(hex_key: &str) -> Result<VerifyingKey> {
     let b: [u8; 32] = super::unhex(hex_key)?.try_into().map_err(|_| Error("a signing key of the wrong size".into()))?;
@@ -110,6 +133,9 @@ pub struct Device {
     pub added: u64,
     /// The entry that revoked it.
     pub revoked: Option<u64>,
+    /// Who let it in: `device` (paired), `recovery` (the recovery code) or `escrow` (restored from
+    /// the system's sync): the other devices show the last two.
+    pub via: &'static str,
 }
 
 /// Who the log says holds the keys, after reading it to the end.
@@ -117,7 +143,11 @@ pub struct Device {
 pub struct Members {
     pub devices: BTreeMap<String, Device>,
     pub recovery: Option<Recipient>,
+    pub escrow: Option<Recipient>,
     pub password: Option<Recipient>,
+    /// The entry that brought the current recovery key in, and who signed it (a device's key, or
+    /// the recovery key itself at the genesis): a removed device that saw the code turns it off.
+    pub recovery_by: String,
     pub epoch: u32,
     /// Each epoch's root key check ([`ark_check`]), as the log's signers said it.
     pub checks: BTreeMap<u32, String>,
@@ -127,9 +157,17 @@ pub struct Members {
 }
 
 impl Members {
-    /// The signing keys allowed to sign the next entry: devices not revoked, and the recovery key.
-    fn may_sign(&self, signer: &str) -> bool {
-        self.devices.values().any(|d| d.revoked.is_none() && d.sign == signer) || self.recovery.as_ref().is_some_and(|r| r.sign == signer)
+    /// The signing keys allowed to sign the next entry: devices not revoked and the recovery key
+    /// for anything, the escrow key only for a device's `AddDevice`.
+    fn may_sign(&self, signer: &str, action: &Action) -> bool {
+        let on = |r: &Option<Recipient>| r.as_ref().is_some_and(|r| !r.sign.is_empty() && r.sign == signer);
+        self.devices.values().any(|d| d.revoked.is_none() && d.sign == signer) || on(&self.recovery) || (on(&self.escrow) && matches!(action, Action::AddDevice { .. }))
+    }
+
+    /// What kind of key `signer` is: `recovery`, `escrow`, or a device's (`device`).
+    fn via(&self, signer: &str) -> &'static str {
+        let is = |r: &Option<Recipient>| r.as_ref().is_some_and(|r| !r.sign.is_empty() && r.sign == signer);
+        if is(&self.recovery) { "recovery" } else if is(&self.escrow) { "escrow" } else { "device" }
     }
 
     /// The device a signing key belongs to, if it was on the log and not yet revoked by entry `seq`.
@@ -142,7 +180,8 @@ impl Members {
         let mut out: Vec<(String, xwing::Public)> = vec![];
         let mut add = |name: String, key: &str| { if let Ok(k) = b64::dec(key).and_then(|b| xwing::Public::from_bytes(&b)) { out.push((name, k)) } };
         for d in self.devices.values().filter(|d| d.revoked.is_none()) { add(format!("device:{}", d.id), &d.xwing) }
-        if let Some(r) = &self.recovery { add("recovery".into(), &r.xwing) }
+        if let Some(r) = self.recovery.as_ref().filter(|r| !r.xwing.is_empty()) { add("recovery".into(), &r.xwing) }
+        if let Some(r) = self.escrow.as_ref().filter(|r| !r.xwing.is_empty()) { add("escrow".into(), &r.xwing) }
         if let Some(p) = self.password.as_ref().filter(|p| !p.xwing.is_empty()) { add("password".into(), &p.xwing) }
         out
     }
@@ -166,18 +205,20 @@ pub fn verify(records: &[Record], genesis_signer: Option<&str>, trusted: Option<
                 if recovery.kind != "recovery" || recovery.sign != b.signer { return fail("the genesis isn't signed by the recovery key") }
                 if genesis_signer.is_some_and(|g| g != b.signer) { return fail("the genesis isn't this recovery key's") }
                 m.recovery = Some(recovery.clone());
+                m.recovery_by = b.signer.clone();
                 m.epoch = 1;
                 m.checks.insert(1, check.clone());
             }
             (Action::Genesis { .. }, _) => return fail("a second genesis"),
             (_, 0) => return fail("the device log doesn't start with a genesis"),
             (a, _) => {
-                if !m.may_sign(&b.signer) { return fail(&format!("entry {i} is signed by a key not on the log")) }
+                if !m.may_sign(&b.signer, a) { return fail(&format!("entry {i} is signed by a key not on the log, or one that may not sign it")) }
+                let via = m.via(&b.signer);
                 match a {
                     Action::AddDevice { device, sign, xwing, name } => {
                         if m.devices.contains_key(device) { return fail("a device added twice") }
                         key(sign)?;
-                        m.devices.insert(device.clone(), Device { id: device.clone(), sign: sign.clone(), xwing: xwing.clone(), name: name.clone(), added: b.seq, revoked: None });
+                        m.devices.insert(device.clone(), Device { id: device.clone(), sign: sign.clone(), xwing: xwing.clone(), name: name.clone(), added: b.seq, revoked: None, via });
                     }
                     Action::Revoke { device } => match m.devices.get_mut(device) {
                         Some(d) if d.revoked.is_none() => d.revoked = Some(b.seq),
@@ -188,11 +229,20 @@ pub fn verify(records: &[Record], genesis_signer: Option<&str>, trusted: Option<
                         m.epoch = *epoch;
                         m.checks.insert(*epoch, check.clone());
                     }
-                    Action::Recipient { recipient } => match recipient.kind.as_str() {
-                        "recovery" => { key(&recipient.sign)?; m.recovery = Some(recipient.clone()) }
-                        "password" => m.password = Some(recipient.clone()),
-                        _ => return fail("an unknown recipient"),
-                    },
+                    Action::Recipient { recipient } => {
+                        // A key coming in signs for itself; turning one off (all empty) needs no second signature.
+                        let off = recipient.sign.is_empty() && recipient.xwing.is_empty();
+                        if recipient.kind != "password" && !off {
+                            let cosig = r.cosig.as_deref().ok_or_else(|| Error(format!("entry {i} brings in a {} key without its signature", recipient.kind)))?;
+                            check_sig(&recipient.sign, &cosigned(&r.body), cosig).map_err(|_| Error(format!("entry {i}'s {} key didn't sign it", recipient.kind)))?;
+                        }
+                        match recipient.kind.as_str() {
+                            "recovery" => { m.recovery = Some(recipient.clone()); m.recovery_by = b.signer.clone() }
+                            "escrow" => m.escrow = Some(recipient.clone()),
+                            "password" => m.password = Some(recipient.clone()),
+                            _ => return fail("an unknown recipient"),
+                        }
+                    }
                     Action::Seen { library, commit, n } => m.seen.push((library.clone(), commit.clone(), *n, b.signer.clone())),
                     Action::Genesis { .. } => unreachable!(),
                 }

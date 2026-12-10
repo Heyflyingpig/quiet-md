@@ -49,7 +49,7 @@ pub fn look(home: &Home, api: &Api) -> Option<Look> {
         Ok(Keys::NeedsDevice) => Some(Look { on: true, waiting: true, reminded, ..Default::default() }),
         Ok(Keys::Ready) => {
             let devices = home.unlocked(api).ok().flatten().map(|u| devices(&u.lock().unwrap_or_else(|e| e.into_inner()))).unwrap_or_default();
-            Some(Look { on: true, waiting: false, devices, recovery: home.recovery_words(false).is_some(), escrowed: home.escrowed(), reminded, joins: home.join_requests(api) })
+            Some(Look { on: true, waiting: false, devices, recovery: true, escrowed: home.escrowed(), reminded, joins: home.join_requests(api) })
         }
         Err(e) => { log(&format!("cloud: end-to-end keys: {e}")); None }
     }
@@ -67,7 +67,8 @@ fn devices(u: &Unlocked) -> Vec<E2eeDevice> {
 /// the copy the folders' syncs share stays free meanwhile (it is replaced by this one once the pairing is done).
 fn fresh(home: &Home, api: &Api) -> Result<Unlocked, String> {
     let dk = home.device_keys().ok_or_else(|| "this device doesn't have the keys".to_string())?;
-    acc::unlock(api, dk, home.trusted().as_ref()).map_err(|e| e.0)
+    let t = home.trusted().ok_or_else(|| "this device lost track of the device list".to_string())?;
+    acc::unlock(api, dk, &t).map_err(|e| e.0)
 }
 
 /// What a pairing that stopped says to the person (the core's reasons are for logs).
@@ -258,7 +259,6 @@ impl State {
                 Start::Ask | Start::Join(_) => {
                     let dk = DeviceKeys::generate(&w.device.id);
                     let u = match what { Start::Join(uri) => acc::join(&api, dk, &w.device.name, Join::Qr(uri), &ui), _ => acc::request(&api, dk, &w.device.name, &ui) }.map_err(|e| e.0)?;
-                    w.home.set_device_keys(&u.device).map_err(|e| e.to_string())?;
                     w.home.keep_unlocked(u);
                     Ok(String::new())
                 }
@@ -289,12 +289,12 @@ impl State {
     }
 }
 
-/// Takes `device` off the devices that can open the files (from another device: never this one); `libraries`,
-/// the encrypted ones, get new keys it never sees. Then the account is looked at again.
-pub fn revoke(w: With, device: String, libraries: Vec<String>) {
+/// Takes `device` off the devices that can open the files (from another device: never this one); every
+/// encrypted library of the account gets new keys it never sees. Then the account is looked at again.
+pub fn revoke(w: With, device: String) {
     background("cloud-e2ee-revoke", move || {
         let api = w.api();
-        let r = fresh(&w.home, &api).and_then(|mut u| { u.revoke(&api, &device, &libraries).map_err(|e| e.0)?; w.home.keep_unlocked(u); Ok(()) });
+        let r = fresh(&w.home, &api).and_then(|mut u| { u.revoke(&api, &device).map_err(|e| e.0)?; w.home.keep_unlocked(u); Ok(()) });
         match r {
             Ok(()) => if let Some(l) = look(&w.home, &api) { let _ = w.tx.send(Event::E2ee(News::Look(l))); },
             Err(e) => { log(&format!("cloud: removing a device: {e}")); let _ = w.tx.send(Event::Failed(crate::localized_format!("没能移除这台设备：{}", "Couldn’t remove the device: {}", e))); }

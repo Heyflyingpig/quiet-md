@@ -248,9 +248,6 @@ pub struct Welcome {
     pub log_hash: String,
     pub genesis_signer: String,
     pub add_device: super::log::Record,
-    /// The recovery key, when the holder has it (every device can then show it, §6.2).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub recovery: Option<String>,
 }
 
 impl Welcome {

@@ -187,7 +187,7 @@ fn the_device_log_checks_every_link_and_signature() {
     broken.remove(2);
     assert!(verify(&broken, None, None).is_err());
     let mut forged = log.clone();
-    forged[3] = Record { body: forged[3].body.replace("\"b\"", "\"a\""), sig: forged[3].sig.clone() };
+    forged[3] = Record { body: forged[3].body.replace("\"b\"", "\"a\""), sig: forged[3].sig.clone(), cosig: None };
     assert!(verify(&forged, None, None).is_err());
     assert!(verify(&log, Some(&hex(SigningKey::from_bytes(&random()).verifying_key().as_bytes())), None).is_err());
     let mut skip = log[..4].to_vec();
@@ -198,6 +198,58 @@ fn the_device_log_checks_every_link_and_signature() {
     let x = SigningKey::from_bytes(&random());
     outsider.push(Record::sign(&body(5, &log[4].hash(), &x, Action::Revoke { device: "a".into() }), &x));
     assert!(verify(&outsider, None, None).is_err());
+}
+
+/// A key held off the devices comes onto the log only with its own signature on the entry (cloud-
+/// sec-review 2026-12-10, finding 2): the service forging a log that starts with a recovery key of
+/// its own and then names the real one gets nowhere, and the escrow key signs nothing but its own
+/// device's AddDevice.
+#[test]
+fn a_held_key_comes_onto_the_log_only_by_its_own_signature() {
+    let held = |k: &RecoveryKey, kind: &str| Recipient { kind: kind.into(), sign: hex(k.signer().verifying_key().as_bytes()), xwing: b64::enc(&k.recipient().public().to_bytes()) };
+    let real = RecoveryKey::generate();
+    // The service's own log: its genesis, then the real key named, signed only by the service's key.
+    let mine = RecoveryKey::generate();
+    let ms = mine.signer();
+    let mut forged = vec![Record::sign(&body(0, "", &ms, Action::Genesis { recovery: held(&mine, "recovery"), check: "c".into() }), &ms)];
+    forged.push(Record::sign(&body(1, &forged[0].hash(), &ms, Action::Recipient { recipient: held(&real, "recovery") }), &ms));
+    assert!(verify(&forged, None, None).is_err(), "the real key never signed it");
+    // Its signature lifted from another log doesn't fit: it covers that log's entry (its seq, its prev).
+    let elsewhere = Record::sign(&body(1, "other", &ms, Action::Recipient { recipient: held(&real, "recovery") }), &ms).cosign(&real.signer());
+    forged[1].cosig = elsewhere.cosig.clone();
+    assert!(verify(&forged, None, None).is_err());
+    // The honest way: the key brought in signs for itself.
+    forged[1] = Record::sign(&body(1, &forged[0].hash(), &ms, Action::Recipient { recipient: held(&real, "recovery") }), &ms).cosign(&real.signer());
+    let m = verify(&forged, None, None).unwrap();
+    assert_eq!(m.recovery.unwrap().sign, held(&real, "recovery").sign);
+
+    // The escrow key: on the log with its signature, may add a device, nothing else.
+    let rk = RecoveryKey::generate();
+    let rs = rk.signer();
+    let mut log = vec![Record::sign(&body(0, "", &rs, Action::Genesis { recovery: held(&rk, "recovery"), check: "c".into() }), &rs)];
+    let (a, add_a) = device("a");
+    log.push(Record::sign(&body(1, &log[0].hash(), &rs, add_a), &rs));
+    let esc = RecoveryKey::generate();
+    log.push(Record::sign(&body(2, &log[1].hash(), &a, Action::Recipient { recipient: held(&esc, "escrow") }), &a).cosign(&esc.signer()));
+    let (_, add_b) = device("b");
+    let mut ok = log.clone();
+    ok.push(Record::sign(&body(3, &log[2].hash(), &esc.signer(), add_b), &esc.signer()));
+    let m = verify(&ok, None, None).unwrap();
+    assert_eq!(m.devices["b"].via, "escrow");
+    assert_eq!(m.devices["a"].via, "recovery");
+    assert_eq!(m.recipients().len(), 4, "a, b, the recovery key, the escrow key");
+    for action in [Action::Revoke { device: "a".into() }, Action::Rotate { epoch: 2, check: "h".into() }, Action::Recipient { recipient: held(&RecoveryKey::generate(), "recovery") }] {
+        let mut bad = log.clone();
+        bad.push(Record::sign(&body(3, &log[2].hash(), &esc.signer(), action), &esc.signer()).cosign(&esc.signer()));
+        assert!(verify(&bad, None, None).is_err(), "the escrow key may only add a device");
+    }
+    // Turned off (no second signature needed): it signs nothing more and gets no new epoch.
+    let mut off = log.clone();
+    off.push(Record::sign(&body(3, &log[2].hash(), &a, Action::Recipient { recipient: Recipient { kind: "escrow".into(), sign: String::new(), xwing: String::new() } }), &a));
+    assert_eq!(verify(&off, None, None).unwrap().recipients().len(), 2);
+    let (_, add_c) = device("c");
+    off.push(Record::sign(&body(4, &off[3].hash(), &esc.signer(), add_c), &esc.signer()));
+    assert!(verify(&off, None, None).is_err());
 }
 
 fn finish_pairing(holder_base: Base, newcomer_base: Base) -> (Channel, Channel) {

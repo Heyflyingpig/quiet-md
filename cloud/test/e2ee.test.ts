@@ -223,9 +223,13 @@ describe("encrypted libraries", () => {
     r = await call2(t, "POST", `/v1/libraries/${lib}/encrypt`, body);
     expect(r.status).toBe(200);
     expect(await r.json()).toEqual({ commit: c2.commit, seq: 4 });
-    const l = (await (await call2(t, "GET", `/v1/libraries/${lib}`)).json()) as any;
+    let l = (await (await call2(t, "GET", `/v1/libraries/${lib}`)).json()) as any;
     expect(l).toMatchObject({ name: "", enc: "x1", meta: "bWV0YQ==", head: c2.commit });
+    // D1's plaintext version rows go after the answer; the time they went is set then.
+    for (let i = 0; i < 50 && !l.plaintext_purged; i++) { await new Promise((r) => setTimeout(r, 20)); l = (await (await call2(t, "GET", `/v1/libraries/${lib}`)).json()) as any; }
     expect(l.plaintext_purged).toBeGreaterThan(0);
+    expect((await E.DB.prepare("SELECT COUNT(*) AS n FROM file_versions WHERE library_id = ?").bind(lib).first<{ n: number }>())!.n).toBe(0);
+    expect(await inDO(libraryStub(lib), (o) => o.sql.exec("SELECT COUNT(*) AS n FROM file_versions").one().n)).toBe(0);
     const log = (await (await call2(t, "GET", `/v1/libraries/${lib}/log`)).json()) as any;
     expect(log.commits.map((c: any) => c.commit)).toEqual([c2.commit, c1.commit]);
     // Once is enough.
@@ -238,5 +242,20 @@ describe("encrypted libraries", () => {
     const stored = await everything(user, lib);
     const enc = new TextEncoder();
     for (const s of vectors.secrets) expect(contains(stored, enc.encode(s)), s).toBe(false);
+  });
+
+  it("encrypts an empty plaintext library with no history", async () => {
+    const t = await signIn("empty@example.com");
+    const lib = await newLibrary(t, "空的");
+    const body = { expect: null, commits: [], meta: "bWV0YQ==", keys: [{ epoch: 1, box: "Kw==" }] };
+    const r = await call2(t, "POST", `/v1/libraries/${lib}/encrypt`, body);
+    expect(r.status).toBe(200);
+    expect(await r.json()).toEqual({ commit: null, seq: 0 });
+    expect((await (await call2(t, "GET", `/v1/libraries/${lib}`)).json()) as any).toMatchObject({ name: "", enc: "x1" });
+    // A library with something in it needs its history.
+    const other = await newLibrary(t, "有的");
+    const p1 = await commit(t, { "a.md": "x" }, null);
+    await move(t, other, null, p1);
+    expect((await call2(t, "POST", `/v1/libraries/${other}/encrypt`, { ...body, expect: p1 })).status).toBe(400);
   });
 });

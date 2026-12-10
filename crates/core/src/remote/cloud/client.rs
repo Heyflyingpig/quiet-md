@@ -186,6 +186,18 @@ impl QuietCloud {
         v.verify(&c, true).map_err(|e| Error::Other(format!("the newest version in the cloud: {e}")))?;
         match &*floor {
             Some((n, id)) if c.n < *n || (c.n == *n && id != h) => return Err(Error::Other("the cloud gave an older version of this folder than this device has seen: refused".into())),
+            // Higher, and from the one seen: each parent one lower, down to it (an orphan or a
+            // branch of the service's making, however high, isn't taken; cloud-sec-review finding 11).
+            Some((n, id)) if c.n > *n && c.n - *n <= ANCESTRY_WALK => {
+                let mut at = c.clone();
+                while at.n > *n + 1 {
+                    let p = at.parent.clone().ok_or_else(|| Error::Other("the newest version in the cloud doesn't come from the one this device has seen: refused".into()))?;
+                    let pc = self.sealed_commit(&p)?;
+                    if pc.n + 1 != at.n { return Err(Error::Other("a version in the cloud out of order: refused".into())) }
+                    at = pc;
+                }
+                if at.parent.as_deref() != Some(id.as_str()) { return Err(Error::Other("the newest version in the cloud doesn't come from the one this device has seen: refused".into())) }
+            }
             _ => {}
         }
         *floor = Some((c.n, h.to_string()));
@@ -643,6 +655,9 @@ impl QuietCloud {
     }
 }
 
+/// How many commits above the highest seen a new head is followed down to it (beyond, the height alone: a device long offline).
+const ANCESTRY_WALK: u64 = 256;
+
 impl SyncRemote for QuietCloud {
     fn head(&self, _branch: &str) -> Result<Option<Sha>> {
         if let Some(h) = self.primed.lock().unwrap().take() { self.check_head(h.as_deref())?; return Ok(h) }
@@ -653,7 +668,9 @@ impl SyncRemote for QuietCloud {
 
     fn changed(&self, from: &str, to: &str) -> Result<Vec<Change>> {
         let cached = self.pulled.lock().unwrap().take().filter(|(f, t, _)| f.as_deref() == Some(from) && t.as_deref() == Some(to)).map(|(_, _, l)| l);
-        let list = match cached { Some(l) => Some(l), None => self.changes_from(Some(from), Some(to))?.and_then(|c| c.changes) };
+        // An encrypted library's changes are worked out here from its two signed commits: a list
+        // the service made up would have this device remove or replace files (finding 5).
+        let list = if self.sealed() { None } else { match cached { Some(l) => Some(l), None => self.changes_from(Some(from), Some(to))?.and_then(|c| c.changes) } };
         if let Some(list) = list {
             return Ok(list.into_iter().map(|f| {
                 let status = match (&f.before, &f.sha) { (None, _) => Status::Added, (_, None) => Status::Removed, _ => Status::Modified };

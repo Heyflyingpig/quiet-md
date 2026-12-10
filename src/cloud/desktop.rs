@@ -439,17 +439,20 @@ pub fn e2ee(act: super::E2eeAct, cx: &mut App) {
         A::Retry => rt.e2ee.retry(w),
         A::ShowQr => rt.e2ee.start(super::e2ee::Start::Show, w),
         A::JoinQr(uri) => rt.e2ee.start(super::e2ee::Start::Join(uri), w),
-        A::Remove(id) => {
-            let libs = rt.libraries.iter().filter(|l| l.encrypted()).map(|l| l.id.clone()).collect();
-            super::e2ee::revoke(w, id, libs);
-        }
+        A::Remove(id) => super::e2ee::revoke(w, id),
         A::Dismiss => { let home = rt.home.clone(); rt.e2ee.dismiss(&home) }
     }
     changed(cx)
 }
 
-/// The recovery words (导出恢复码), Chinese ones when the interface is.
-pub fn recovery_words(chinese: bool, cx: &mut App) -> Option<String> { the(cx).and_then(|rt| rt.home.recovery_words(chinese)) }
+/// A new recovery code (导出恢复码), Chinese words when the interface is: made now, the one before stops
+/// working (no device keeps one, cloud-e2ee.md §6.2). A few requests to the service.
+pub fn recovery_words(chinese: bool, cx: &mut App) -> Option<String> {
+    let rt = the(cx)?;
+    let mut api = rt.home.api(rt.http.clone(), local::platform());
+    api.token = rt.token.clone();
+    rt.home.new_recovery_words(&api, chinese).map_err(|e| runtime::log(&format!("cloud: a new recovery code: {e}"))).ok()
+}
 
 /// Signs another device out (a session id from `GET /v1/sessions`); the list is asked for again after.
 pub fn revoke_session(id: &str, cx: &mut App) {
@@ -763,7 +766,8 @@ pub fn moved(key: &str, path: &Path, cx: &mut App) {
     // 「云端的其他文件夹」 lists it so.
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     if let Some(token) = rt.token.clone() && !name.is_empty() && rt.libraries.iter().find(|l| l.id == library).is_none_or(|l| l.name != name) {
-        runtime::account_action(rt.home.clone(), rt.http.clone(), token, rt.events.clone(), "cloud-rename", move |api| { api.rename(&library, &name)?; Ok(None) });
+        let home = rt.home.clone();
+        runtime::account_action(rt.home.clone(), rt.http.clone(), token, rt.events.clone(), "cloud-rename", move |api| { local::rename_library(&home, api, &library, &name)?; Ok(None) });
         rt.refresh_account(true);
     }
     changed(cx)
@@ -891,6 +895,11 @@ pub fn history(key: &str, path: &str, cx: &mut App) -> Task<anyhow::Result<Vec<F
         let (ctx, lib) = r?;
         let mut api = ctx.home.api(ctx.http.clone(), local::platform());
         api.token = Some(ctx.token.clone());
+        // An encrypted folder's versions are worked out here: the service has no paths to ask about.
+        if ctx.home.is_encrypted(&lib) {
+            let src = fdl_core::remote::cloud::history::CloudHistory::new(&ctx.run(), api, &lib, None)?;
+            return fdl_core::history_ops::Past::versions(&src, &path).map_err(|e| anyhow::anyhow!("{e}"))
+        }
         api.history(&lib, &path).map_err(|e| anyhow::anyhow!("{e}"))
     })
 }

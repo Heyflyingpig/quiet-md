@@ -31,6 +31,9 @@ pub trait KeyService {
     fn pair_post(&self, id: &str, body: &str) -> Result<()>;
     fn pair_read(&self, id: &str, after: u64) -> Result<Vec<(u64, String)>>;
     fn pair_close(&self, id: &str) -> Result<()>;
+    /// Every end-to-end encrypted library of the account, as the service lists them: a rotation
+    /// gives each a key in the new epoch, not only those this device knows of.
+    fn encrypted_libraries(&self) -> Result<Vec<String>>;
 }
 
 // ------------------------------------------------------------ this device's own keys
@@ -83,14 +86,14 @@ fn name_aad(device: &str) -> Vec<u8> { format!("QX1 device name {device}").into_
 // ------------------------------------------------------------ the unlocked account
 
 /// The account's keys, open on this device: the device log as checked, and the root key of
-/// every epoch this device was given.
+/// every epoch this device was given. Never the recovery key: a device that kept it could, once
+/// removed, sign itself back in and open every later epoch (cloud-sec-review 2026-12-10, finding 6);
+/// it exists only while shown ([`Unlocked::new_recovery_key`]).
 pub struct Unlocked {
     pub device: DeviceKeys,
     pub members: Members,
     records: Vec<Record>,
     arks: BTreeMap<u32, Secret>,
-    /// The recovery key, when this device has it (set up here, recovered with it, or handed it when paired).
-    pub recovery: Option<RecoveryKey>,
 }
 
 fn now_ms() -> u64 { crate::remote::cloud::now() }
@@ -105,12 +108,16 @@ fn records_of(svc: &dyn KeyService) -> Result<Vec<Record>> {
     Ok(out)
 }
 
-fn recovery_recipient(rk: &RecoveryKey) -> Recipient {
-    Recipient { kind: "recovery".into(), sign: hex(rk.signer().verifying_key().as_bytes()), xwing: b64::enc(&rk.recipient().public().to_bytes()) }
+fn recovery_recipient(rk: &RecoveryKey) -> Recipient { held_recipient("recovery", rk) }
+
+/// A key held off the devices (the recovery key, the escrow key) as the log names it.
+fn held_recipient(kind: &str, k: &RecoveryKey) -> Recipient {
+    Recipient { kind: kind.into(), sign: hex(k.signer().verifying_key().as_bytes()), xwing: b64::enc(&k.recipient().public().to_bytes()) }
 }
 
-/// The first time, on one device: the account's first root key, the recovery key that can always
-/// get it back, and this device on the log. The words are shown once and never kept.
+/// The first time, on one device: the account's first root key, the recovery key that signs the
+/// genesis, and this device on the log. The recovery key is returned for showing (the CLI prints
+/// it) and never kept: the app drops it and offers 导出恢复码 later, which makes a new one.
 pub fn setup(svc: &dyn KeyService, device: DeviceKeys, name: &str) -> Result<(Unlocked, RecoveryKey)> {
     if !svc.key_log(0)?.is_empty() { return fail("end-to-end encryption is set up on this account already: unlock it with another device or the recovery key") }
     let rk = RecoveryKey::generate();
@@ -125,7 +132,7 @@ pub fn setup(svc: &dyn KeyService, device: DeviceKeys, name: &str) -> Result<(Un
     svc.put_key_boxes(&[seal_box(&device.public(), 1, &ark), seal_box(&rk.recipient().public(), 1, &ark)], &[])?;
     for (i, r) in records.iter().enumerate() { svc.append_key(i as u64 + 1, &serde_json::to_string(r).expect("a record encodes"))? }
     let arks = BTreeMap::from([(1, ark)]);
-    Ok((Unlocked { device, members, records, arks, recovery: Some(rk.clone()) }, rk))
+    Ok((Unlocked { device, members, records, arks }, rk))
 }
 
 fn add_device(d: &DeviceKeys, name: &str, ark: &[u8; 32]) -> Action {
@@ -149,10 +156,11 @@ fn open_boxes(svc: &dyn KeyService, me: &xwing::PrivateKey, members: &Members) -
 }
 
 /// Opens the keys on a device already on the log. `trusted`: the last log entry this device saw
-/// (kept by the caller after every call): the service can't roll the list back or fork it.
-pub fn unlock(svc: &dyn KeyService, device: DeviceKeys, trusted: Option<&(u64, String)>) -> Result<Unlocked> {
+/// (kept with its keys, after every call): the service can't roll the list back, fork it, or hand
+/// a log of its own making to a device that lost track (cloud-sec-review 2026-12-10, finding 4).
+pub fn unlock(svc: &dyn KeyService, device: DeviceKeys, trusted: &(u64, String)) -> Result<Unlocked> {
     let records = records_of(svc)?;
-    let members = verify(&records, None, trusted)?;
+    let members = verify(&records, None, Some(trusted))?;
     match members.devices.get(&device.id) {
         Some(d) if d.sign == device.sign_hex() && d.revoked.is_none() => {}
         Some(d) if d.revoked.is_some() => return fail("this device was removed from end-to-end encryption: pair it again or use the recovery key"),
@@ -160,19 +168,23 @@ pub fn unlock(svc: &dyn KeyService, device: DeviceKeys, trusted: Option<&(u64, S
     }
     let arks = open_boxes(svc, &device.xwing, &members)?;
     if !arks.contains_key(&members.epoch) { return fail("this device hasn't been given the newest key yet: open Quiet on another device") }
-    Ok(Unlocked { device, members, records, arks, recovery: None })
+    Ok(Unlocked { device, members, records, arks })
 }
 
-/// The 24 words on a new (or reinstalled) device: the root keys from the recovery boxes, and this
-/// device added to the log, signed by the recovery key.
+/// The 24 words, or the escrow key from the system's sync, on a new (or reinstalled) device: the
+/// root keys from that key's boxes, and this device added to the log, signed by it. The log needs
+/// no anchor here: a key comes onto it only with its own signature on the entry, so a log that
+/// names it as the account's current key is the account's (finding 2).
 pub fn recover(svc: &dyn KeyService, rk: &RecoveryKey, device: DeviceKeys, name: &str) -> Result<Unlocked> {
     let records = records_of(svc)?;
     let members = verify(&records, None, None)?;
     let signer = rk.signer();
-    if members.recovery.as_ref().map(|r| r.sign.as_str()) != Some(hex(signer.verifying_key().as_bytes()).as_str()) { return fail("that isn't this account's recovery key") }
+    let me = hex(signer.verifying_key().as_bytes());
+    let named = |r: &Option<Recipient>| r.as_ref().is_some_and(|r| r.sign == me);
+    if !named(&members.recovery) && !named(&members.escrow) { return fail("that isn't this account's recovery key") }
     let arks = open_boxes(svc, &rk.recipient(), &members)?;
     if !arks.contains_key(&members.epoch) { return fail("the recovery key hasn't been given the newest key") }
-    let mut u = Unlocked { device, members, records, arks, recovery: Some(rk.clone()) };
+    let mut u = Unlocked { device, members, records, arks };
     if u.members.devices.contains_key(&u.device.id) { u.device.id = format!("{}-{}", u.device.id, hex(&super::random::<4>())) }
     let ark = u.arks[&u.members.epoch].clone();
     let boxes: Vec<KeyBox> = u.arks.iter().map(|(e, k)| seal_box(&u.device.public(), *e, k)).collect();
@@ -196,10 +208,13 @@ impl Unlocked {
     }
 
     /// Signs and appends one entry after the newest (read first: another device may have added some).
-    fn append(&mut self, svc: &dyn KeyService, action: Action, signer: &SigningKey) -> Result<()> {
+    fn append(&mut self, svc: &dyn KeyService, action: Action, signer: &SigningKey) -> Result<()> { self.append_cosigned(svc, action, signer, None) }
+
+    fn append_cosigned(&mut self, svc: &dyn KeyService, action: Action, signer: &SigningKey, cosigner: Option<&SigningKey>) -> Result<()> {
         if !svc.key_log(self.records.len() as u64)?.is_empty() { self.refresh(svc)? }
         let (seq, prev) = self.members.last.clone();
-        let r = Record::sign(&Body { seq: seq + 1, prev, signer: hex(signer.verifying_key().as_bytes()), time: now_ms(), action }, signer);
+        let mut r = Record::sign(&Body { seq: seq + 1, prev, signer: hex(signer.verifying_key().as_bytes()), time: now_ms(), action }, signer);
+        if let Some(c) = cosigner { r = r.cosign(c) }
         let mut records = self.records.clone();
         records.push(r.clone());
         let members = verify(&records, None, Some(&self.members.last))?;
@@ -223,32 +238,80 @@ impl Unlocked {
         Ok(())
     }
 
-    /// Removes a device: it is off the log (its commits are no longer taken as a head), the root
-    /// key moves to a new epoch it never gets, and every library in `libraries` gets a new key in
-    /// that epoch, so nothing written from now on is readable with what it kept (§6.6).
-    pub fn revoke(&mut self, svc: &dyn KeyService, device: &str, libraries: &[String]) -> Result<()> {
+    /// A new recovery key, for 导出恢复码: boxed every root key, brought onto the log with its own
+    /// signature, the one before turned off. Shown once, never kept: the code shown last is the only one that works.
+    pub fn new_recovery_key(&mut self, svc: &dyn KeyService) -> Result<RecoveryKey> {
+        let rk = RecoveryKey::generate();
+        self.bring_in("recovery", &rk, svc)?;
+        Ok(rk)
+    }
+
+    /// A new escrow key, for the system's end-to-end encrypted sync (iCloud Keychain, Block
+    /// Store): boxed every root key, on the log with its own signature, the one before turned off.
+    /// Put it in the escrow only after this returns.
+    pub fn new_escrow_key(&mut self, svc: &dyn KeyService) -> Result<RecoveryKey> {
+        let k = RecoveryKey::generate();
+        self.bring_in("escrow", &k, svc)?;
+        Ok(k)
+    }
+
+    fn bring_in(&mut self, kind: &str, k: &RecoveryKey, svc: &dyn KeyService) -> Result<()> {
+        let old = if kind == "recovery" { self.members.recovery.clone() } else { self.members.escrow.clone() };
+        let pk = k.recipient().public();
+        let boxes: Vec<KeyBox> = self.arks.iter().map(|(e, a)| seal_box(&pk, *e, a)).collect();
+        svc.put_key_boxes(&boxes, &[])?;
+        let me = self.device.signer();
+        self.append_cosigned(svc, Action::Recipient { recipient: held_recipient(kind, k) }, &me, Some(&k.signer()))?;
+        if let Some(old) = old { self.drop_boxes(svc, &old.xwing)? }
+        Ok(())
+    }
+
+    /// Turns the escrow key off (its copy couldn't be put in the system's sync).
+    pub fn turn_off_escrow(&mut self, svc: &dyn KeyService) -> Result<()> { self.turn_off(svc, "escrow") }
+
+    /// Turns the escrow or recovery key off on the log (its boxes go too): it signs nothing and gets no new epoch.
+    fn turn_off(&mut self, svc: &dyn KeyService, kind: &str) -> Result<()> {
+        let old = if kind == "recovery" { self.members.recovery.clone() } else { self.members.escrow.clone() };
+        let Some(old) = old.filter(|r| !r.xwing.is_empty()) else { return Ok(()) };
+        let me = self.device.signer();
+        self.append(svc, Action::Recipient { recipient: Recipient { kind: kind.into(), sign: String::new(), xwing: String::new() } }, &me)?;
+        self.drop_boxes(svc, &old.xwing)
+    }
+
+    fn drop_boxes(&self, svc: &dyn KeyService, xwing_b64: &str) -> Result<()> {
+        let Ok(fp) = b64::dec(xwing_b64).and_then(|b| xwing::Public::from_bytes(&b)).map(|p| p.fingerprint()) else { return Ok(()) };
+        let remove: Vec<BoxAt> = svc.key_boxes()?.into_iter().filter(|b| b.recipient == fp).map(|b| BoxAt { epoch: b.epoch, recipient: b.recipient }).collect();
+        if !remove.is_empty() { svc.put_key_boxes(&[], &remove)? }
+        Ok(())
+    }
+
+    /// Removes a device: it is off the log (its commits are no longer taken as a head), the escrow
+    /// key is turned off (the device could have read it from the system's sync; a device that has
+    /// an escrow puts a new one in, [`Unlocked::new_escrow_key`]), and so is the recovery key if
+    /// this device brought it in (it showed the code); then the root key moves to a new epoch it
+    /// never gets, and every encrypted library of the account gets a new key in that epoch, so
+    /// nothing written from now on is readable with what it kept (§6.6).
+    pub fn revoke(&mut self, svc: &dyn KeyService, device: &str) -> Result<()> {
         if device == self.device.id { return fail("a device can't remove itself: remove it from another one") }
         let gone = self.members.devices.get(device).filter(|d| d.revoked.is_none()).ok_or_else(|| Error("no such device on the list".into()))?.clone();
         let me = self.device.signer();
         self.append(svc, Action::Revoke { device: device.into() }, &me)?;
-        self.rotate(svc, libraries)?;
+        self.turn_off(svc, "escrow")?;
+        if self.members.recovery_by == gone.sign { self.turn_off(svc, "recovery")? }
+        self.rotate(svc)?;
         // Its boxes go too (what it kept already, it keeps: the older epochs).
-        let fp = b64::dec(&gone.xwing).and_then(|b| xwing::Public::from_bytes(&b)).map(|p| p.fingerprint());
-        if let Ok(fp) = fp {
-            let remove: Vec<BoxAt> = svc.key_boxes()?.into_iter().filter(|b| b.recipient == fp).map(|b| BoxAt { epoch: b.epoch, recipient: b.recipient }).collect();
-            if !remove.is_empty() { svc.put_key_boxes(&[], &remove)? }
-        }
-        Ok(())
+        self.drop_boxes(svc, &gone.xwing)
     }
 
     /// A new root key for the next epoch, boxed to everyone still on the log, and a new key for
-    /// each library in it.
-    pub fn rotate(&mut self, svc: &dyn KeyService, libraries: &[String]) -> Result<()> {
+    /// each of the account's encrypted libraries in it (all of them, as the service lists them:
+    /// a library left in the old epoch refuses writes, see [`Unlocked::vault`]).
+    pub fn rotate(&mut self, svc: &dyn KeyService) -> Result<()> {
         let epoch = self.members.epoch + 1;
         let ark = super::secret();
         let boxes: Vec<KeyBox> = self.members.recipients().iter().map(|(_, pk)| seal_box(pk, epoch, &ark)).collect();
         svc.put_key_boxes(&boxes, &[])?;
-        for lib in libraries {
+        for lib in &svc.encrypted_libraries()? {
             let k = new_library_key();
             svc.put_library_keys(lib, &[LibraryKey { epoch, sealed: b64::enc(&wrap_library_key(&ark, lib, epoch, &k)) }])?;
         }
@@ -276,6 +339,9 @@ impl Unlocked {
             keys.push((k.epoch, *unwrap_library_key(ark, library, k.epoch, &b64::dec(&k.sealed)?)?));
         }
         if keys.is_empty() { return fail("this device has no key for that folder") }
+        // Only ever write in the log's epoch: a service that keeps the new epoch's key back would
+        // have this device go on in one a removed device can read (finding 7).
+        if !keys.iter().any(|k| k.0 == self.members.epoch) { return fail("this device is behind on the folder's keys") }
         let v = Vault::new(library, &keys, self.device.signer())?.with_signers(&self.members);
         keys.iter_mut().for_each(|k| zeroize::Zeroize::zeroize(&mut k.1));
         Ok(v)
@@ -400,7 +466,6 @@ fn welcome_in(svc: &dyn KeyService, u: &mut Unlocked, mb: &mut Mailbox, base: su
             log_hash: u.members.last.1.clone(),
             genesis_signer: u.records[0].body()?.signer,
             add_device: u.records.last().expect("just appended").clone(),
-            recovery: u.recovery.as_ref().map(|r| b64::enc(r.bytes())),
         };
         mb.post("welcome", &ch.seal(&w.encode()))?;
         Ok(j.id)
@@ -499,8 +564,5 @@ fn welcome_out(svc: &dyn KeyService, device: DeviceKeys, name: &str, mb: &mut Ma
         arks.insert(*e, k);
     }
     if !arks.contains_key(&members.epoch) { return fail("the other device didn't share the newest key") }
-    // The recovery key, taken only if it is the account's.
-    let recovery = w.recovery.as_deref().and_then(|r| b64::dec(r).ok()).and_then(|b| <[u8; 32]>::try_from(b.as_slice()).ok()).map(RecoveryKey::from_bytes)
-        .filter(|rk| members.recovery.as_ref().is_some_and(|r| r.sign == hex(rk.signer().verifying_key().as_bytes())));
-    Ok(Unlocked { device, members, records, arks, recovery })
+    Ok(Unlocked { device, members, records, arks })
 }

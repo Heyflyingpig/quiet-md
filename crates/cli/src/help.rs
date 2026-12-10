@@ -568,7 +568,7 @@ quiet sync list-remote | clone LIBRARY DEST | history DOC | restore DOC VERSION 
 quiet sync space [LIBRARY [--history | --duplicates] [--type T] [--sort S] [--limit N] [--offset N]] [--json]
 quiet sync space clear LIBRARY [--older-than 30d | --deleted | --internal | --path P…] | remove LIBRARY | purge LIBRARY
 quiet sync mirror [URL --in FOLDER [--branch B] [--token -]] [--now] [--off] [--force]
-quiet sync e2ee [status] | setup [--chinese] | recover [--words W] | pair | join [CODE] | remove DEVICE | encrypt FOLDER
+quiet sync e2ee [status] | setup [--chinese] | recover [--words W] | recovery-code [--chinese] | pair | join [CODE] | remove DEVICE | encrypt FOLDER
 
 Quiet's cloud sync. This computer's CLI and app are one device: one sign-in
 (kept in the system keychain), one set of synced folders. `login` opens the
@@ -616,8 +616,10 @@ the devices, the service holding only what it can't read. `setup` makes the
 account's keys on the first device and prints the 24-word recovery key, once
 (--chinese: Chinese words); `pair` on a device with the keys shows a code,
 `join CODE` on the new one takes it (both show four digits to compare);
-`recover` gets the keys back on this device with the words; `remove DEVICE`
-takes a device off the list (what is written from then on it can't read);
+`recover` gets the keys back on this device with the words; `recovery-code`
+makes a new recovery key and prints it once (the one before stops working; no
+device keeps one); `remove DEVICE` takes a device off the list (what is
+written from then on it can't read);
 `encrypt FOLDER` encrypts a synced folder's cloud copy with its whole history
 (resumable), after which the service keeps none of it readable. With
 QUIET_E2EE=1, folders turned on from then are encrypted from the start.

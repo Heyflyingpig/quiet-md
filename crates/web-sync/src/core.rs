@@ -181,7 +181,7 @@ impl Worker {
     /// ask again when it can't be told now.
     pub fn tell_name(&mut self, id: &str, name: &str) -> Result<()> {
         self.naming.insert(id.into(), name.into());
-        self.api().rename(id, name)?;
+        local::rename_library(&self.home, &self.api(), id, name)?;
         self.naming.remove(id);
         Ok(())
     }
@@ -516,7 +516,17 @@ impl Worker {
 
     fn remote(&self, lib: &str) -> Result<QuietCloud> { self.run()?.remote(lib) }
 
-    pub fn history(&self, lib: &str, path: &str) -> Result<Vec<FileVersion>> { self.api().history(lib, path) }
+    pub fn history(&self, lib: &str, path: &str) -> Result<Vec<FileVersion>> {
+        // An encrypted folder's versions are worked out here: the service has no paths to ask about.
+        #[cfg(not(target_family = "wasm"))]
+        if self.home.is_encrypted(lib) {
+            let src = fdl_core::remote::cloud::history::CloudHistory::new(&self.run()?, self.api(), lib, None)?;
+            return fdl_core::history_ops::Past::versions(&src, path).map_err(|e| Error::Other(e.to_string()))
+        }
+        #[cfg(target_family = "wasm")]
+        if self.home.is_encrypted(lib) { let _ = path; return Err(Error::Other("an encrypted folder's versions aren't shown on the web yet".into())) }
+        self.api().history(lib, path)
+    }
     pub fn version(&self, lib: &str, sha: &str) -> Result<Vec<u8>> { self.remote(lib)?.blob(sha) }
     pub fn version_at(&self, lib: &str, commit: &str, path: &str) -> Result<Vec<u8>> { local::version(&self.run()?, lib, commit, path) }
 

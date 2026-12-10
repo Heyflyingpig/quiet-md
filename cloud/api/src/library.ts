@@ -123,7 +123,9 @@ export class Library extends DurableObject<Env> {
     if (!v.ok) return { ok: false, code: v.code, message: v.message, missing: v.missing };
     // An encrypted library takes only encrypted commits, a plaintext one only plaintext (cloud-e2ee.md §7):
     // a device that lost its keys, or an older app, can't put plaintext back into an encrypted library.
-    if (!!v.sealed !== (enc === "x1")) return { ok: false, code: "bad_object", message: enc === "x1" ? "this library is end-to-end encrypted" : "this library isn't end-to-end encrypted" };
+    // This object's own flag decides (D1's row is written after it, and may lag a cut-short switch).
+    const x1 = enc === "x1" || this.get("enc") === "x1";
+    if (!!v.sealed !== x1) return { ok: false, code: "bad_object", message: x1 ? "this library is end-to-end encrypted" : "this library isn't end-to-end encrypted" };
     // The head may have moved while the account was checking (calls interleave at awaits).
     const now = this.head();
     if (now.commit !== expect) return { ok: false, code: "head_moved", message: "another device synced first", head: now };
@@ -153,10 +155,12 @@ export class Library extends DurableObject<Env> {
    * Returns the head and the plaintext commits let go of; the caller marks the library and has the
    * account collect what nothing reaches any more.
    */
-  async encrypt(lib: string, user: string, expect: string | null, commits: string[], device: string): Promise<Moved | { ok: true; head: Head; dropped: number }> {
+  async encrypt(lib: string, user: string, expect: string | null, commits: string[], device: string, times: number[] = []): Promise<Moved | { ok: true; head: Head; dropped: number }> {
     if (this.gone) return { ok: false, code: "not_found", message: "no such library" };
     await this.ready(lib);
     if (!this.owns(user)) return { ok: false, code: "bad_object", message: "not this account's library" };
+    // Switched already (a call cut short before D1 was written): the same answer, so the caller finishes the switch.
+    if (this.get("enc") === "x1") return { ok: true, head: this.head(), dropped: 0 };
     if (this.get("user") === null) this.set("user", user);
     const head = this.head();
     if (head.commit !== expect) return { ok: false, code: "head_moved", message: "another device synced first", head };
@@ -174,9 +178,13 @@ export class Library extends DurableObject<Env> {
     if (now.commit !== expect) return { ok: false, code: "head_moved", message: "another device synced first", head: now };
     const old = this.sql.exec("SELECT seq FROM log").toArray().map((r) => r.seq as number);
     let seq = now.seq;
-    for (const c of checked) this.sql.exec("INSERT INTO log (seq, commit_sha, parent, time, device_name, message, device, at, bytes, files) VALUES (?, ?, ?, ?, '', '', ?, ?, 0, 0)", ++seq, c.commit, c.parent, c.time, device, Date.now());
+    // Each copy keeps the time its original came in (`at`), so thinning treats the history as it did.
+    const t = Date.now();
+    const at = (i: number) => { const x = times[i]; return Number.isFinite(x) && x > 0 && x <= t ? x : t; };
+    checked.forEach((c, i) => this.sql.exec("INSERT INTO log (seq, commit_sha, parent, time, device_name, message, device, at, bytes, files) VALUES (?, ?, ?, ?, '', '', ?, ?, 0, 0)", ++seq, c.commit, c.parent, c.time, device, at(i)));
     for (let i = 0; i < old.length; i += 90) { const part = old.slice(i, i + 90); this.sql.exec(`DELETE FROM log WHERE seq IN (${part.map(() => "?").join(",")})`, ...part); }
-    versions.dropSeqs(this.sql, old);
+    // Every plaintext version row, those of commits the log let go of before included (paths, sizes, device names).
+    this.sql.exec("DELETE FROM file_versions");
     this.set("enc", "x1");
     const moved: Head = { commit: prev, seq };
     const msg = JSON.stringify({ type: "head", ...moved } satisfies Live);

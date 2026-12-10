@@ -313,7 +313,15 @@ pub struct PairMessage { pub n: u64, pub body: String }
 pub struct PairMessages { pub messages: Vec<PairMessage> }
 /// `POST /v1/libraries/:id/encrypt`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EncryptLibrary { pub expect: Option<Sha>, pub commits: Vec<Sha>, pub meta: String, pub keys: Vec<LibraryKey> }
+pub struct EncryptLibrary {
+    pub expect: Option<Sha>,
+    pub commits: Vec<Sha>,
+    /// When each original came in (ms), for the copies: thinning treats the history as it did.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub times: Vec<u64>,
+    pub meta: String,
+    pub keys: Vec<LibraryKey>,
+}
 
 /// `PATCH /v1/libraries/:id`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

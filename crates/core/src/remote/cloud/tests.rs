@@ -1095,7 +1095,7 @@ fn keys_set_up_pair_recover_and_remove() {
     // The keys come back on the same device from what it keeps (its own keys, the last entry seen).
     let kept = a.device.encode();
     let trusted = a.trusted();
-    let again = unlock(&api, DeviceKeys::decode(&kept).unwrap(), Some(&trusted)).unwrap();
+    let again = unlock(&api, DeviceKeys::decode(&kept).unwrap(), &trusted).unwrap();
     assert_eq!(again.epoch(), 1);
 
     // A library made on A, its name sealed.
@@ -1125,7 +1125,7 @@ fn keys_set_up_pair_recover_and_remove() {
     assert!(recover(&api, &e2ee::recovery::RecoveryKey::generate(), DeviceKeys::generate("dev-X"), "X").is_err(), "another account's words");
 
     // C is removed (from A): the keys rotate past it.
-    a.revoke(&api, "dev-Phone", std::slice::from_ref(&lib.id)).unwrap();
+    a.revoke(&api, "dev-Phone").unwrap();
     assert_eq!(a.epoch(), 2);
     // A writes with the new key; B (still on the list) catches up and reads it.
     let va2 = Arc::new(a.vault(&api, &lib.id).unwrap());
@@ -1138,7 +1138,7 @@ fn keys_set_up_pair_recover_and_remove() {
     dev_b.sync().unwrap();
     assert_eq!(dev_b.files()["x.md"], "after C left");
     // C can't: not on the list any more, no key for the new epoch; its old vault fails on the new objects.
-    assert!(unlock(&api, DeviceKeys::decode(&c.device.encode()).unwrap(), Some(&c.trusted())).is_err());
+    assert!(unlock(&api, DeviceKeys::decode(&c.device.encode()).unwrap(), &c.trusted()).is_err());
     assert!(c.vault(&api, &lib.id).is_err(), "it has no key for the new epoch");
     assert!(dev_c.sync().is_err(), "a removed device reads nothing written since");
     assert_eq!(dev_c.files()["x.md"], "from A");
@@ -1161,7 +1161,7 @@ fn a_root_key_the_service_sealed_itself_is_refused() {
     let mine = [9u8; 32];
     let forged = api::KeyBox { epoch: 1, recipient: pk.fingerprint(), sealed: e2ee::b64::enc(&e2ee::xwing::seal_to(&pk, "root 1", &mine)) };
     e2ee::account::KeyService::put_key_boxes(&api, &[forged], &[]).unwrap();
-    let e = unlock(&api, DeviceKeys::decode(&a.device.encode()).unwrap(), Some(&a.trusted())).err().unwrap();
+    let e = unlock(&api, DeviceKeys::decode(&a.device.encode()).unwrap(), &a.trusted()).err().unwrap();
     assert!(e.0.contains("isn't the one the device log names"), "{}", e.0);
 }
 

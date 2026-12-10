@@ -156,7 +156,29 @@ impl CloudHistory {
 impl crate::history_ops::Past for CloudHistory {
     fn changed(&self, a: Option<&str>, b: &str) -> Result<Vec<String>> { CloudHistory::changed(self, a, b) }
     fn blob_at(&self, commit: &str, path: &str) -> Result<Option<String>> { CloudHistory::blob_at(self, commit, path) }
-    fn versions(&self, path: &str) -> Result<Vec<super::api::FileVersion>> { self.api.history(&self.library, path).map_err(err) }
+    fn versions(&self, path: &str) -> Result<Vec<super::api::FileVersion>> {
+        if self.remote.sealed() { return self.sealed_versions(path) }
+        self.api.history(&self.library, path).map_err(err)
+    }
+}
+
+impl CloudHistory {
+    /// An encrypted library's versions of `path`, newest first, worked out here from its commits:
+    /// the service has no index of paths for it, and asking would hand it the path (cloud-sec-review finding 14).
+    fn sealed_versions(&self, path: &str) -> Result<Vec<super::api::FileVersion>> {
+        let log = self.api.log(&self.library, 1000).map_err(err)?.commits;
+        let mut out = vec![];
+        let mut prev: Option<String> = None;
+        for e in log.iter().rev() {
+            let sha = self.blob_at(&e.commit, path)?;
+            if sha == prev { continue }
+            let c = self.remote.commit_obj(&e.commit).map_err(err)?;
+            out.push(super::api::FileVersion { commit: e.commit.clone(), sha: sha.clone(), size: 0, time: c.time, device_name: c.device_name });
+            prev = sha;
+        }
+        out.reverse();
+        Ok(out)
+    }
 }
 
 /// Who wrote a commit, from its first `Quiet-By: <author>\t<path>\t…` line; empty when it has none.

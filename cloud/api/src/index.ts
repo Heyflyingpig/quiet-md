@@ -204,19 +204,23 @@ async function inLibrary(req: Request, env: Env, ctx: ExecutionContext, who: Who
   if (m === "POST" && r === "encrypt") {
     if (!e2ee(env) || protocol < 2) fail("upgrade_required", "end-to-end encryption isn't available here");
     if (sealed) fail("bad_request", "this library is encrypted already");
-    const b = await body<EncryptLibrary & { commits?: string[] }>(req);
-    const commits = Array.isArray(b.commits) ? b.commits : [b.commit];
-    if (!(b.expect === null || isSha(b.expect)) || !commits.length || commits.length > 5000 || !commits.every(isSha)) fail("bad_request", "expect and commits");
+    const b = await body<EncryptLibrary>(req);
+    const commits = Array.isArray(b.commits) ? b.commits : b.commit ? [b.commit] : [];
+    // No commits only for a library with nothing in it yet (a device with the keys joining an empty plaintext one).
+    if (!(b.expect === null || isSha(b.expect)) || (!commits.length && b.expect !== null) || commits.length > 5000 || !commits.every(isSha)) fail("bad_request", "expect and commits");
+    const times = Array.isArray(b.times) && b.times.length === commits.length && b.times.every((x) => Number.isSafeInteger(x)) ? b.times : [];
     if (!(typeof b.meta === "string" && b.meta.length > 0 && b.meta.length <= 8192)) fail("bad_request", "meta");
     const libKeys = keys.checkLibraryKeys(b.keys);
     if (!libKeys.length) fail("bad_request", "keys");
     await keys.putLibraryKeys(env, id, libKeys);
-    const res = await lib.encrypt(id, who.user, b.expect, commits, who.device);
+    const res = await lib.encrypt(id, who.user, b.expect, commits, who.device, times);
     if (!res.ok) fail(res.code, res.message, { ...(res.missing ? { missing: res.missing } : {}), ...(res.code === "head_moved" && res.head ? { head: res.head } : {}) });
     const ok = res as { ok: true; head: Head };
     // The plaintext goes (§8): the name now, the objects nothing reaches with the next collection, released at once.
-    await env.DB.prepare("UPDATE libraries SET enc = 'x1', meta = ?, name = '', head = ?, seq = ?, plaintext_purged_at = ?, updated_at = ? WHERE id = ?").bind(b.meta, ok.head.commit, ok.head.seq, now(), now(), id).run();
+    await env.DB.prepare("UPDATE libraries SET enc = 'x1', meta = ?, name = '', head = ?, seq = ?, updated_at = ? WHERE id = ?").bind(b.meta, ok.head.commit, ok.head.seq, now(), id).run();
     await account.scheduleGc(who.user, 0, true, true);
+    // The plaintext paths in D1's version index go in batches; `plaintext_purged_at` once they have.
+    ctx.waitUntil(purgeVersions(env, id));
     return json(ok.head);
   }
   if (m === "PATCH" && r === "") {
@@ -408,4 +412,15 @@ async function store(env: Env, who: Who, account: AccountStub, objs: [string, Ki
  */
 async function changes(env: Env, who: Who, account: AccountStub, head: Head, from: string | null, to: string | null | undefined, budget: number): Promise<Response> {
   return new Response(await pull(env, who.user, account, head, from, to, budget), { headers: { "Content-Type": "application/octet-stream" } });
+}
+
+/** An encrypted library's plaintext rows in D1's version index (paths, shas, sizes, device names), in batches; then the time they went. */
+async function purgeVersions(env: Env, id: string) {
+  for (let i = 0; i < 400; i++) {
+    const r = await env.DB.prepare("DELETE FROM file_versions WHERE rowid IN (SELECT rowid FROM file_versions WHERE library_id = ? LIMIT 5000)").bind(id).run();
+    if (!r.meta.changes) {
+      await env.DB.prepare("UPDATE libraries SET plaintext_purged_at = ? WHERE id = ? AND enc = 'x1'").bind(now(), id).run();
+      return;
+    }
+  }
 }
