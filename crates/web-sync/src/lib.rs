@@ -146,6 +146,10 @@ mod bind {
             match super::core::connect(&self.w.home.data, Arc::new(Xhr { device: String::new() }), link) { Ok(base) => json!({ "base": base }).to_string(), Err(e) => err(&e).to_string() }
         }
 
+        /// The protocol this engine speaks (`api::PROTOCOL`): the live feed's `?protocol=`, as a
+        /// browser's WebSocket can't send the header; an encrypted library's feed needs 3.
+        #[wasm_bindgen(getter)]
+        pub fn protocol(&self) -> u32 { fdl_core::remote::cloud::api::PROTOCOL }
         #[wasm_bindgen(getter)]
         pub fn device_id(&self) -> String { self.w.device.id.clone() }
         #[wasm_bindgen(getter)]

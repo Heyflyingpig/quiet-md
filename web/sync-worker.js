@@ -532,7 +532,7 @@ function unqueue(id) { const i = queue.indexOf(id); if (i >= 0) queue.splice(i, 
 function live(id, s) {
   // Signed out (a feed closed with 4401 comes back to this): nothing to come back to.
   if (s.ws || !libs.has(id) || signedOut) return;
-  const url = `${w.base.replace(/^http/, "ws")}/v1/libraries/${id}/live?protocol=1&device=${encodeURIComponent(`${w.device_id}-${TAB}`)}`;
+  const url = `${w.base.replace(/^http/, "ws")}/v1/libraries/${id}/live?protocol=${w.protocol}&device=${encodeURIComponent(`${w.device_id}-${TAB}`)}`;
   const token = w.token;
   const ws = token ? new WebSocket(url, ["quiet", `bearer.${token}`]) : new WebSocket(url);
   s.ws = ws;
