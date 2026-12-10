@@ -2557,7 +2557,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("模板", "Şablonlar"),
     ("从模板新建", "Şablondan"),
     ("打开模板文件夹", "Şablon klasörünü aç"),
-    ("把文档存为模板，或放进这个文件夹，就能从这里新建。", "Buradan sayfa oluşturmak için bir sayfayı şablon olarak kaydedin ya da bu klasöre koyun."),
+    ("还没有模板，先把文档存为模板", "Henüz şablon yok"),
     ("从模板新建失败：{}", "Şablondan oluşturulamadı: {}"),
     ("存为模板", "Şablon olarak kaydet"),
     ("已存为模板，在「新建 › 从模板新建」里使用", "Şablon olarak kaydedildi: Yeni › Şablondan altında bulabilirsiniz"),

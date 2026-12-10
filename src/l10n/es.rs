@@ -2554,7 +2554,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("模板", "Plantillas"),
     ("从模板新建", "Desde plantilla"),
     ("打开模板文件夹", "Abrir carpeta de plantillas"),
-    ("把文档存为模板，或放进这个文件夹，就能从这里新建。", "Guarda una página como plantilla, o pon una en esta carpeta, para crear páginas desde aquí."),
+    ("还没有模板，先把文档存为模板", "Aún no hay plantillas"),
     ("从模板新建失败：{}", "No se pudo crear desde la plantilla: {}"),
     ("存为模板", "Guardar como plantilla"),
     ("已存为模板，在「新建 › 从模板新建」里使用", "Guardado como plantilla: encuéntrala en Nuevo › Desde plantilla"),

@@ -2558,7 +2558,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("模板", "Modèles"),
     ("从模板新建", "À partir d’un modèle"),
     ("打开模板文件夹", "Ouvrir le dossier des modèles"),
-    ("把文档存为模板，或放进这个文件夹，就能从这里新建。", "Enregistrez une page comme modèle, ou placez-en une dans ce dossier, pour créer des pages à partir d’ici."),
+    ("还没有模板，先把文档存为模板", "Aucun modèle pour l’instant"),
     ("从模板新建失败：{}", "Impossible de créer à partir du modèle : {}"),
     ("存为模板", "Enregistrer comme modèle"),
     ("已存为模板，在「新建 › 从模板新建」里使用", "Enregistré comme modèle : retrouvez-le dans Nouveau › À partir d’un modèle"),

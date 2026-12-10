@@ -38,7 +38,7 @@ impl Workspace {
                 .on_click(cx.listener(move |w, _, window, cx| w.new_from_template(&id, parent.clone(), window, cx)))
         }).collect();
         let open = MenuItem::new("create-template-folder").icon("folder").label(tr("打开模板文件夹", "Open Templates Folder"));
-        let open = if empty { open.description(tr("把文档存为模板，或放进这个文件夹，就能从这里新建。", "Save a page as a template, or put one in this folder, to make pages from it here.")) } else { open };
+        let open = if empty { open.description(tr("还没有模板，先把文档存为模板", "No templates yet")) } else { open };
         rows.push(open.on_click(cx.listener(move |w, _, window, cx| w.open_templates_folder(parent.clone(), window, cx))));
         rows
     }
