@@ -323,6 +323,8 @@ pub fn folder_row(f: &FolderSync, signed_in: bool, on: &OnAct, place: Option<Str
     // 离线 or 已暂停 still says what waits to be settled (the records are on this computer), and leads to it
     let pending = |l: String| if synced && f.conflicts > 0 { format!("{l} · {}", crate::localized_count!(f.conflicts, "{} 处改动待确认", "{} edit to review", "{} edits to review", f.conflicts)) } else { l };
     let (lead, line): (Option<AnyElement>, Option<String>) = match &f.state {
+        // On a phone, a folder only here (another server's, or left by an older build): its notice above offers 上传到云端.
+        SyncState::Attention(Reason::LocalOnly) => (Some(dot(color::warning())), Some(tr("只在这台设备上", "Only on this device").into())),
         SyncState::Attention(_) => (Some(dot(color::destructive())), Some(tr("出错，需要处理", "Needs attention").into())),
         _ if syncing => (Some(Spinner::new(12.).id(SharedString::from(format!("{id}-spin"))).into_any_element()), Some(format!("{} · {}", tr("同步中", "Syncing"), state_line(f)))),
         SyncState::Paused { .. } => (Some(dot(color::muted_foreground())), Some(pending(state_line(f)))),

@@ -10,7 +10,6 @@
 //! Notice::new("Cloud storage is full.").action(button)
 //! ```
 
-use super::base::label;
 use super::{R, alpha, color, geo, icon};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
@@ -164,7 +163,7 @@ impl RenderOnce for Notice {
             .when(!self.plain, |d| d.px(px(16.)).py(px(12.)).rounded(px(R)).border_1().border_color(color::border()).bg(color::card()))
             .child(div().h(px(g.text * 1.5)).flex().items_center().child(StatusDot::new()))
             .child(div().flex_1().min_w_0().flex().flex_col().gap(px(4.))
-                .when_some(self.title, |d, t| d.child(div().font_weight(FontWeight::MEDIUM).line_height(px(g.text * 1.375)).child(label(t))))
+                .when_some(self.title, |d, t| d.child(div().font_weight(FontWeight::MEDIUM).line_height(px(g.text * 1.375)).child(crate::ui::ui_para(t))))
                 .child(div().line_height(px(g.text * 1.5)).text_color(color::muted_foreground()).child(crate::ui::ui_para(self.text)))
                 .when(!self.actions.is_empty(), |d| d.child(div().pt(px(6.)).flex().flex_wrap().gap(px(8.)).children(self.actions))));
         d.style().refine(&caller);

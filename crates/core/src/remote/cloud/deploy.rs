@@ -338,12 +338,26 @@ pub fn deploy(http: &dyn Http, token: &str, o: &Options, step: &dyn Fn(Step)) ->
 /// Asks `base`'s status until it answers as a self-hosted server (a new workers.dev address can take a minute or two).
 fn wait_until_up(http: &dyn Http, base: &str) -> Result<api::Status> {
     let until = std::time::Instant::now() + std::time::Duration::from_secs(if cfg!(test) { 1 } else { 240 });
+    let mut good = 0;
     loop {
         let r = http.send(Request { method: "GET".into(), url: format!("{base}/v1/status"), headers: vec![(api::H_PROTOCOL.into(), api::PROTOCOL.to_string())], body: None });
-        if let Ok(r) = &r && r.status == 200 && let Ok(s) = serde_json::from_slice::<api::Status>(&r.body) && s.self_hosted() && s.server.as_ref().is_some_and(|x| x.key == "set") { return Ok(s) }
+        // A new address (a custom domain most of all) answers GET /v1/status from some of Cloudflare's edge
+        // while a POST still meets a 500 there: up once a wrong key is turned away by the server itself,
+        // three times running.
+        if let Ok(r) = &r && r.status == 200 && let Ok(s) = serde_json::from_slice::<api::Status>(&r.body) && s.self_hosted() && s.server.as_ref().is_some_and(|x| x.key == "set") {
+            if refuses_a_wrong_key(http, base) { good += 1 } else { good = 0 }
+            if good >= 3 { return Ok(s) }
+        } else { good = 0 }
         if std::time::Instant::now() > until { return Err(Error::Offline(format!("{base} doesn't answer yet; it can take a few minutes for a new address: try connecting again later"))) }
         std::thread::sleep(std::time::Duration::from_millis(if cfg!(test) { 10 } else { 2000 }));
     }
+}
+
+/// Whether `POST /v1/auth/pair` with a made-up key reaches the server: its own 401, not the edge's error.
+fn refuses_a_wrong_key(http: &dyn Http, base: &str) -> bool {
+    let body = serde_json::json!({ "secret": "qk_probe", "device_id": "probe", "device_name": "probe", "platform": "probe" }).to_string().into_bytes();
+    let r = http.send(Request { method: "POST".into(), url: format!("{base}/v1/auth/pair"), headers: vec![(api::H_PROTOCOL.into(), api::PROTOCOL.to_string()), ("Content-Type".into(), "application/json".into())], body: Some(body) });
+    r.is_ok_and(|r| r.status == 401 && serde_json::from_slice::<Value>(&r.body).is_ok_and(|v| v["error"]["code"] == "unauthorized"))
 }
 
 /// Uploads this build's server over script `name` (bindings and the key kept): an upgrade.
@@ -391,6 +405,7 @@ mod tests {
                 if !*self.up.lock().unwrap() { *self.up.lock().unwrap() = true; return Err(Error::Offline("not yet".into())) }
                 return Ok(Response { status: 200, headers: vec![], body: json!({ "ok": true, "protocol": 1, "min_protocol": 1, "mode": "selfhost", "server": { "version": "x", "storage": "do", "region": "apac", "key": "set", "quota": 1 } }).to_string().into_bytes() });
             }
+            if req.url.ends_with("/v1/auth/pair") { return Ok(Response { status: 401, headers: vec![], body: br#"{"error":{"code":"unauthorized","message":"no"}}"#.to_vec() }) }
             if req.url.contains("cdn-cgi/trace") { return Ok(Response { status: 200, headers: vec![], body: b"fl=1\nloc=CN\n".to_vec() }) }
             assert_eq!(req.headers.iter().find(|(k, _)| k == "Authorization").map(|(_, v)| v.as_str()), Some("Bearer tok"));
             let m = req.method.as_str();

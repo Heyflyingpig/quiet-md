@@ -1807,6 +1807,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("Quiet 账号", "Quiet hesabı"),
     ("不想注册账号？", "Hesap açmak istemiyor musunuz?"),
     ("用你自己的 Cloudflare 账号免费同步", "Kendi Cloudflare hesabınızla ücretsiz eşitleyin"),
+    ("只在这台设备上", "Yalnızca bu cihazda"),
     ("自己的服务器", "Kendi sunucunuz"),
     ("正在检查 Cloudflare 账号…", "Cloudflare hesabınız denetleniyor…"),
     ("正在创建数据库…", "Veritabanı oluşturuluyor…"),

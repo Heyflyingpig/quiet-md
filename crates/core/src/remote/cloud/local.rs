@@ -972,7 +972,7 @@ pub fn connect_in(home: &Home, http: Arc<dyn Http + Send + Sync>, c: &Connection
     let mut tries = 0;
     let s = loop {
         match api.pair(&c.secret, &device, platform) {
-            Err(e) if !matches!(e, Error::Auth(_)) && tries < if cfg!(test) { 0 } else { 4 } => { tries += 1; std::thread::sleep(std::time::Duration::from_secs(3)) }
+            Err(e) if !matches!(e, Error::Auth(_)) && tries < if cfg!(test) { 0 } else { 20 } => { tries += 1; std::thread::sleep(std::time::Duration::from_secs(3)) }
             r => break r?,
         }
     };

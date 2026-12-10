@@ -10,7 +10,7 @@ Sync your Quiet folders through a server that runs on your own Cloudflare accoun
 2. Connect GitHub or GitLab when Cloudflare asks: it copies this folder into a repository of yours, which is how it updates later. On GitHub, keep **All repositories** so it can make the new one. If Cloudflare then shows **Select a repository**, don't pick one of yours: open the button's link again and choose your account under **Git account**.
 3. On the setup page, leave everything else as it is (tick **Create private Git repository** if you like): the D1 database and the Durable Objects are made for you, and there is no secret to fill in. No payment method is needed. Choose **Deploy**.
 4. It takes about a minute. When it's done, open the Worker's address (`https://quiet-sync.<your-subdomain>.workers.dev`) **within an hour** and choose **Set up this server**. It makes the server's key.
-5. Choose **Open in Quiet**. Quiet asks whether to connect: choose **Connect**. To add a phone, choose **Add Device** in Quiet and scan the QR code with the Camera.
+5. Choose **Open in Quiet**. Quiet asks whether to connect: choose **Connect**. To add a phone, choose **Add Device** in Quiet and scan the QR code with the Camera, then choose **Open in Quiet** on the page it opens.
 
 In mainland China, `workers.dev` addresses can't be reached: in Cloudflare, add a custom domain to the Worker (Workers & Pages › quiet-sync › Settings › Domains & Routes) and open that address instead.
 

@@ -1808,6 +1808,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("Quiet 账号", "Compte Quiet"),
     ("不想注册账号？", "Vous préférez ne pas créer de compte ?"),
     ("用你自己的 Cloudflare 账号免费同步", "Synchronisez gratuitement avec votre propre compte Cloudflare"),
+    ("只在这台设备上", "Sur cet appareil uniquement"),
     ("自己的服务器", "Votre propre serveur"),
     ("正在检查 Cloudflare 账号…", "Vérification de votre compte Cloudflare…"),
     ("正在创建数据库…", "Création de la base de données…"),

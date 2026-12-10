@@ -136,7 +136,13 @@ describe("a self-hosted server", () => {
     expect(text).not.toContain(KEY);
     const p = await SELF.fetch(`${BASE}/pair`);
     expect(p.status).toBe(200);
-    expect(await p.text()).toContain("Open this link in Quiet");
+    const pt = await p.text();
+    expect(pt).toContain("Open this link in Quiet");
+    // Its button is made from the # part by its one script, allowed by this response's nonce alone.
+    const nonce = pt.match(/<script nonce="([0-9a-f]{32})">/)![1];
+    expect(p.headers.get("Content-Security-Policy")).toContain(`script-src 'nonce-${nonce}'`);
+    expect(pt).toContain("quietmd://open?view=sync&connect=");
+    expect(home.headers.get("Content-Security-Policy")).not.toContain("script-src");
     // A key in QUIET_KEY: no setting up here, a form for the link instead.
     expect(text).not.toContain('action="/setup"');
     expect(text).toContain('action="/link"');

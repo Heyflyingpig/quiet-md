@@ -34,7 +34,7 @@ Rules:
    quiet sync deploy --wrangler --json [--domain HOST] [--account ID]
    ```
 
-   It takes about a minute: it creates a D1 database and the Worker `quiet-sync`, and keeps files in Durable Objects. It needs no R2, so no payment card. It waits until the server answers, then connects this computer. A brand-new workers.dev subdomain can take up to four minutes to get its certificate.
+   It takes about a minute: it creates a D1 database and the Worker `quiet-sync`. Files go to R2 if the account already has R2 (up to 9 GB), otherwise to Durable Objects (up to 4 GB); it never needs a payment card. It waits until the server answers, then connects this computer. A brand-new workers.dev subdomain can take up to four minutes to get its certificate.
 
    The JSON has `server`, `region`, `storage` and `link`. If it fails, the error names the step: see Troubleshooting below. Running it again resumes and reuses what was already made.
 
@@ -50,9 +50,9 @@ Rules:
 8. **Report to me**, briefly:
    - the server address, region and storage;
    - the connection link (once), and that anyone with it can connect to my server;
-   - the free plan's limits: 100,000 requests a day and 5 GB of storage, enough for one person's notes;
+   - the space (`quiet sync status` shows it: 4 GB on Durable Objects, 9 GB on R2) and the free plan's 100,000 requests a day, enough for one person's notes;
    - how to upgrade later: `npx -y wrangler@4 login` then `quiet sync upgrade-server --wrangler`;
-   - how to remove it: delete the Worker `quiet-sync` and the D1 database `quiet-sync` in the Cloudflare dashboard.
+   - how to remove it: delete the Worker `quiet-sync`, the D1 database `quiet-sync` and, if there is one, the R2 bucket `quiet-sync-objects` in the Cloudflare dashboard.
 
 ## Troubleshooting
 
