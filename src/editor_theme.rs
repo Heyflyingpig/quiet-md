@@ -5,8 +5,9 @@ pub use crate::themes::doc_len;
 pub fn style() -> &'static crate::themes::Style { crate::themes::active() }
 /// Body text at 外观 › 正文字号 (`themes::doc_len`), like every type metric below.
 pub fn body_size() -> f32 { doc_len(style().num("page.size")) }
-pub fn body_line() -> f32 { doc_len(style().num("page.line")) }
-pub fn block_gap() -> f32 { style().num("p.gap") }
+/// 外观 › 行高 / 段间距 (#591) on top of the theme's (`themes::body_line_for`, `block_gap_for`).
+pub fn body_line() -> f32 { crate::themes::body_line_for(body_size(), doc_len(style().num("page.line"))) }
+pub fn block_gap() -> f32 { crate::themes::block_gap_for(style().num("p.gap"), body_size()) }
 fn h(level: u8) -> u8 { level.clamp(1, 9) }
 pub fn heading_metrics(level: u8) -> BlockMetrics {
     let (s, l) = (style(), h(level));

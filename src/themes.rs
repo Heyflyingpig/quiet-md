@@ -465,6 +465,61 @@ pub fn set_doc_live(pt: f32) {
     if DOC_LIVE.swap(pt.to_bits(), Ordering::Relaxed) != pt.to_bits() { touch(); }
 }
 
+/// 外观 › 行高 / 段间距 (#591, every note alike): the body's line height as a multiple of its
+/// size (bits of an f32, 0 = the theme's `page.line`), and the gap between text blocks — 1 紧凑,
+/// 2 宽松, 3 `GAP_ABS` pt, 0 the theme's `p.gap`. Headings, code and tables keep the theme's.
+static LINE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static GAP_MODE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static GAP_ABS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// 行高's presets in 外观's order (紧凑 / 标准 / 宽松) as `Preferences::line_height` stores them,
+/// and a custom one's range and step (自定义 stores the multiple, "1.7").
+pub const LINE_PRESETS: [&str; 3] = ["compact", "", "loose"];
+pub const LINE_MIN: f32 = 1.2;
+pub const LINE_MAX: f32 = 2.5;
+/// 段间距's presets (紧凑 / 标准 / 宽松) as `Preferences::para_gap` stores them, and a custom
+/// gap's range in pt (自定义 stores it, "12").
+pub const GAP_PRESETS: [&str; 3] = ["compact", "", "loose"];
+pub const GAP_MIN: f32 = 0.;
+pub const GAP_MAX: f32 = 40.;
+/// The line-height multiple `pref` sets, `None` for the theme's: 紧凑 1.4 (the issue's low end),
+/// 宽松 1.85, or a custom one within `LINE_MIN..=LINE_MAX` to a tenth.
+pub fn line_factor(pref: &str) -> Option<f32> {
+    match pref.trim() {
+        "compact" => Some(1.4),
+        "loose" => Some(1.85),
+        p => p.parse::<f32>().ok().filter(|n| (LINE_MIN..=LINE_MAX).contains(n)).map(|n| (n * 10.).round() / 10.),
+    }
+}
+/// The block gap `pref` gives where the theme's is `gap` and the body is `body` pt: 紧凑 two fifths
+/// of it, 宽松 a little over half a line more, a custom gap as it is.
+pub fn gap_for(pref: &str, gap: f32, body: f32) -> f32 {
+    match pref.trim() {
+        "compact" => (gap * 0.4).round(),
+        "loose" => (gap + body * 0.6).round(),
+        p => p.parse::<f32>().ok().filter(|n| (GAP_MIN..=GAP_MAX).contains(n)).map_or(gap, f32::round),
+    }
+}
+pub fn set_spacing(line: &str, gap: &str) {
+    let l = line_factor(line).unwrap_or(0.).to_bits();
+    let (mode, abs) = match gap.trim() { "compact" => (1, 0.), "loose" => (2, 0.), p => match p.parse::<f32>().ok().filter(|n| (GAP_MIN..=GAP_MAX).contains(n)) { Some(n) => (3, n.round()), None => (0, 0.) } };
+    let changed = (LINE.swap(l, Ordering::Relaxed) != l) | (GAP_MODE.swap(mode, Ordering::Relaxed) != mode) | (GAP_ABS.swap(abs.to_bits(), Ordering::Relaxed) != abs.to_bits());
+    if changed { touch(); }
+}
+/// The body's line height at body size `size`, where the theme's (already at that size) is `theme`.
+pub fn body_line_for(size: f32, theme: f32) -> f32 {
+    let f = f32::from_bits(LINE.load(Ordering::Relaxed));
+    if f > 0. { (size * f).round() } else { theme }
+}
+/// The gap between text blocks where the theme's is `gap` and the body is `body` pt.
+pub fn block_gap_for(gap: f32, body: f32) -> f32 {
+    match GAP_MODE.load(Ordering::Relaxed) {
+        1 => gap_for("compact", gap, body),
+        2 => gap_for("loose", gap, body),
+        3 => f32::from_bits(GAP_ABS.load(Ordering::Relaxed)),
+        _ => gap,
+    }
+}
+
 /// `doc_len` for a theme that need not be the active one (外观's sample).
 // iOS: the reader's Dynamic Type size on top of it.
 pub fn doc_len_in(st: &Style, n: f32) -> f32 {

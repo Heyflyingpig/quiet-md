@@ -204,6 +204,13 @@ pub struct Preferences {
     /// document theme. Headings, tables and code keep the theme's ratio (themes::doc_len).
     #[serde(default)]
     pub doc_size: String,
+    /// 外观 › 行高 (#591): "compact", "loose" or a multiple of the body size ("1.7"); empty
+    /// follows the document theme (themes::line_factor). Every note alike.
+    #[serde(default)]
+    pub line_height: String,
+    /// 外观 › 段间距 (#591): "compact", "loose" or a gap in pt ("12"); empty follows the theme.
+    #[serde(default)]
+    pub para_gap: String,
     /// 外观 › 标题 (#558): the page title above the note, "small" (a first heading's size) or
     /// "hidden" (drawn only while the caret is in it or it is empty); empty is the theme's size.
     #[serde(default)]
@@ -321,7 +328,7 @@ fn system_lang() -> Lang {
 impl Default for Preferences {
     fn default() -> Self {
         let lang = system_lang();
-        Preferences { theme: String::new(), feishu: true, english: lang != Lang::Zh, language: lang.code().into(), remote_images: true, quick_hotkey: true, auto_update: true, usage_stats: None, appearance: String::new(), seen_version: String::new(), update_offered: String::new(), close_to_tray: true, tray_hinted: false, motion: String::new(), new_default: String::new(), last_new: String::new(), search_engine: String::new(), start_folder: false, browser: String::new(), opaque_window: false, emoji_style: String::new(), hide_outline: false, outline_right: false, profile_name: String::new(), profile_avatar: String::new(), comment_pane: String::new(), sidebar_closed: false, ui_font: String::new(), ui_family: String::new(), doc_family: String::new(), code_family: String::new(), doc_size: String::new(), title_size: String::new(), page_width: String::new(), migrate_later: 0, find_regex: false, backspace_to_title: true, cjk_spacing: false, font_favorites: vec![], recent_doc_fonts: vec![], recent_ui_fonts: vec![], recent_code_fonts: vec![], quick_note_folder: String::new(), quick_note_path: String::new(), quick_note_name: String::new(), quick_note_drop_empty: false, sync_proxy: String::new(), typewriter: false, paragraph_focus: false, insert_menu: String::new(), link_schemes: vec![], vim: false, vim_ime: true, spell_check: true, grammar_check: false, spell_lang: String::new(), doc_info: false, image_width: String::new(), image_align: String::new() }
+        Preferences { theme: String::new(), feishu: true, english: lang != Lang::Zh, language: lang.code().into(), remote_images: true, quick_hotkey: true, auto_update: true, usage_stats: None, appearance: String::new(), seen_version: String::new(), update_offered: String::new(), close_to_tray: true, tray_hinted: false, motion: String::new(), new_default: String::new(), last_new: String::new(), search_engine: String::new(), start_folder: false, browser: String::new(), opaque_window: false, emoji_style: String::new(), hide_outline: false, outline_right: false, profile_name: String::new(), profile_avatar: String::new(), comment_pane: String::new(), sidebar_closed: false, ui_font: String::new(), ui_family: String::new(), doc_family: String::new(), code_family: String::new(), doc_size: String::new(), line_height: String::new(), para_gap: String::new(), title_size: String::new(), page_width: String::new(), migrate_later: 0, find_regex: false, backspace_to_title: true, cjk_spacing: false, font_favorites: vec![], recent_doc_fonts: vec![], recent_ui_fonts: vec![], recent_code_fonts: vec![], quick_note_folder: String::new(), quick_note_path: String::new(), quick_note_name: String::new(), quick_note_drop_empty: false, sync_proxy: String::new(), typewriter: false, paragraph_focus: false, insert_menu: String::new(), link_schemes: vec![], vim: false, vim_ime: true, spell_check: true, grammar_check: false, spell_lang: String::new(), doc_info: false, image_width: String::new(), image_align: String::new() }
     }
 }
 
@@ -418,6 +425,7 @@ fn apply(p: Preferences) {
     themes::select(&p.theme_id());
     themes::set_doc_font(&p.doc_family);
     themes::set_doc_size(&p.doc_size);
+    themes::set_spacing(&p.line_height, &p.para_gap);
     themes::set_code_font(&p.code_family);
     theme::set_ui_family(&p.ui_family);
     *PREFS.write().unwrap() = Some(p);
@@ -1008,6 +1016,9 @@ thread_local! {
     static DOC_CUSTOM: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Bumped at each step of 正文字号's stepper, so only the last of a burst is written.
     static DOC_SIZE_GEN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// 行高's / 段间距's 自定义 was picked this session: its stepper shows though the value may be a preset's.
+    static LINE_CUSTOM: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static GAP_CUSTOM: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// A segmented control, each segment `(id, i)`.
@@ -1057,10 +1068,14 @@ fn sample_page(t: &themes::Theme, s: f32) -> Div {
     let text = st.color("page.color").unwrap_or_else(|| st.token("text"));
     // 正文字号 too, by the same ratio as the note (themes::doc_len).
     let dl = |n: f32| themes::doc_len_in(st, n);
-    let (body, line) = (dl(st.num("page.size")), dl(st.num("page.line")));
+    let body = dl(st.num("page.size"));
+    // 行高 / 段间距 as the note has them (themes::body_line_for)
+    let line = themes::body_line_for(body, dl(st.num("page.line")));
     // 文档字体 follows into the sample: what the page shows is what the note looks like.
     let (font, mono): (SharedString, SharedString) = (themes::doc_font_in(st, "page.font").into(), themes::doc_font_in(st, "pre.font").into());
-    let gap = sc(st.num("p.gap")).clamp(px(4.), px(9.));
+    // the sample's own gap is the theme's held to 4–9pt; 段间距 scales it as it scales the note's
+    let g0 = st.num("p.gap");
+    let gap = if g0 > 0. { sc(g0).clamp(px(4.), px(9.)) * (themes::block_gap_for(g0, body) / g0) } else { sc(themes::block_gap_for(g0, body)) };
     let p = |c: Div| c.text_size(sc(body)).line_height(sc(line));
     let heading = |l: u8, s: &'static str| {
         let h = format!("h{l}");
@@ -1707,7 +1722,7 @@ impl Workspace {
         if (p.vim, p.vim_ime) != (old.vim, old.vim_ime) && let Some(ed) = &self.editor { ed.update(cx, |e, cx| e.vim_pref_changed(cx)); }
         let spelling_changed = (p.spell_check, p.grammar_check, &p.spell_lang) != (old.spell_check, old.grammar_check, &old.spell_lang);
         if spelling_changed { crate::spelling::bump(); }
-        if p.theme_id() != old.theme_id() || p.lang() != old.lang() || p.doc_family != old.doc_family || p.doc_size != old.doc_size || p.title_size != old.title_size || p.page_width != old.page_width || p.code_family != old.code_family || p.ui_family != old.ui_family || spelling_changed || sync_dark(cx) {
+        if p.theme_id() != old.theme_id() || p.lang() != old.lang() || p.doc_family != old.doc_family || p.doc_size != old.doc_size || p.line_height != old.line_height || p.para_gap != old.para_gap || p.title_size != old.title_size || p.page_width != old.page_width || p.code_family != old.code_family || p.ui_family != old.ui_family || spelling_changed || sync_dark(cx) {
             refresh_all(self, cx);
         }
         cx.notify();
@@ -2192,6 +2207,55 @@ impl Workspace {
                                 .child(button("doc-size-minus", "−").on_click(cx.listener(step(-1.))))
                                 .child(div().w(px(56.)).flex().items_center().justify_center().text_size(px(theme::ui_font())).text_color(Theme::text()).child(format!("{pt} pt")))
                                 .child(button("doc-size-plus", "+").on_click(cx.listener(step(1.))))))
+                    }).into_any_element(),
+                    // 行高 / 段间距 (#591): presets and 自定义 like 正文字号, every note alike; the sample
+                    // page above follows as it changes. 标准 is the document theme's own.
+                    row(tr("行高", "Line height"), desc(tr("正文行与行之间的距离，所有文档统一生效。", "Space between lines of body text, in every note.")), {
+                        let st = themes::active();
+                        let pref = prefs().line_height.clone();
+                        let theme_f = st.num("page.line") / st.num("page.size").max(1.);
+                        let f = themes::line_factor(&pref).unwrap_or((theme_f * 10.).round() / 10.);
+                        let preset = themes::LINE_PRESETS.iter().position(|n| *n == pref.trim());
+                        let custom = LINE_CUSTOM.with(|c| c.get()) || preset.is_none();
+                        let sel = if custom { 3 } else { preset.unwrap_or(1) };
+                        let step = move |d: f32| move |w: &mut Workspace, _: &ClickEvent, _: &mut Window, cx: &mut Context<Workspace>| {
+                            let next = ((f + d) * 10.).round() / 10.;
+                            let next = next.clamp(themes::LINE_MIN, themes::LINE_MAX);
+                            if next != f { w.set_pref(|p| p.line_height = format!("{next}"), cx) }
+                        };
+                        div().flex_none().max_w_full().flex().flex_col().when(cfg!(mobile), |d| d.items_start()).when(!cfg!(mobile), |d| d.items_end()).gap(px(10.))
+                            .child(segmented("line-height", &[tr("紧凑", "Compact"), tr("标准", "Default"), tr("宽松", "Relaxed"), tr("自定义", "Custom")], sel,
+                                move |w, i, cx| {
+                                    LINE_CUSTOM.with(|c| c.set(i == 3));
+                                    w.set_pref(|p| p.line_height = if i == 3 { format!("{f}") } else { themes::LINE_PRESETS[i].into() }, cx)
+                                }, cx).when(cfg!(mobile), |s| s.max_w_full().flex_wrap().h_auto()))
+                            .when(custom, |d| d.child(div().flex_none().flex().items_center().gap(px(12.))
+                                .child(button("line-height-minus", "−").on_click(cx.listener(step(-0.1))))
+                                .child(div().w(px(56.)).flex().items_center().justify_center().text_size(px(theme::ui_font())).text_color(Theme::text()).child(format!("{f:.1}")))
+                                .child(button("line-height-plus", "+").on_click(cx.listener(step(0.1))))))
+                    }).into_any_element(),
+                    row(tr("段间距", "Paragraph spacing"), desc(tr("段落、列表项之间的距离，所有文档统一生效。", "Space between paragraphs and list items, in every note.")), {
+                        let st = themes::active();
+                        let pref = prefs().para_gap.clone();
+                        let body = themes::doc_len(st.num("page.size"));
+                        let g = themes::gap_for(&pref, st.num("p.gap"), body);
+                        let preset = themes::GAP_PRESETS.iter().position(|n| *n == pref.trim());
+                        let custom = GAP_CUSTOM.with(|c| c.get()) || preset.is_none();
+                        let sel = if custom { 3 } else { preset.unwrap_or(1) };
+                        let step = move |d: f32| move |w: &mut Workspace, _: &ClickEvent, _: &mut Window, cx: &mut Context<Workspace>| {
+                            let next = (g + d).clamp(themes::GAP_MIN, themes::GAP_MAX);
+                            if next != g { w.set_pref(|p| p.para_gap = format!("{next}"), cx) }
+                        };
+                        div().flex_none().max_w_full().flex().flex_col().when(cfg!(mobile), |d| d.items_start()).when(!cfg!(mobile), |d| d.items_end()).gap(px(10.))
+                            .child(segmented("para-gap", &[tr("紧凑", "Compact"), tr("标准", "Default"), tr("宽松", "Relaxed"), tr("自定义", "Custom")], sel,
+                                move |w, i, cx| {
+                                    GAP_CUSTOM.with(|c| c.set(i == 3));
+                                    w.set_pref(|p| p.para_gap = if i == 3 { format!("{g}") } else { themes::GAP_PRESETS[i].into() }, cx)
+                                }, cx).when(cfg!(mobile), |s| s.max_w_full().flex_wrap().h_auto()))
+                            .when(custom, |d| d.child(div().flex_none().flex().items_center().gap(px(12.))
+                                .child(button("para-gap-minus", "−").on_click(cx.listener(step(-2.))))
+                                .child(div().w(px(56.)).flex().items_center().justify_center().text_size(px(theme::ui_font())).text_color(Theme::text()).child(format!("{g} pt")))
+                                .child(button("para-gap-plus", "+").on_click(cx.listener(step(2.))))))
                     }).into_any_element(),
                     // 默认页宽 (#585, #604): what a document takes until its 「…」 › 页宽 picks one.
                     row(tr("默认页宽", "Default page width"), desc(tr("文档的正文宽度。在单篇文档的「…」菜单里选过页宽的，按它自己的。", "How wide a note's text runs. A note given its own width in its ··· menu keeps it.")), {
