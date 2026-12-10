@@ -1256,14 +1256,24 @@ impl Element for RichTextElement {
             Align::Justify if bidi::rtl_line(&line.text) => TextAlign::Right,
             Align::Justify => TextAlign::Left,
         };
-        // 评论 (comments-feishu.md 4): commented runs underlined in yellow, filled while their
-        // thread is picked or pointed at.
-        let mark_h = (px(self.spec.size * 1.4)).min(lh);
-        for (range, active) in &self.comments {
-            for r in layout.rects_for(range.clone()) {
-                let top = r.top() + (lh - mark_h) / 2.;
-                if *active { window.paint_quad(fill(Bounds::new(point(r.left(), top), size(r.size.width, mark_h)), Theme::comment_bg())); }
-                window.paint_quad(fill(Bounds::new(point(r.left(), top + mark_h - px(1.5)), size(r.size.width, px(1.5))), Theme::comment_line()));
+        // 评论 (comments-feishu.md 4, measured on 飞书 2026-12-10): a 2pt line 2pt under the glyphs'
+        // box (its `border-bottom` under `padding-bottom: 2px`), pale at rest; the thread picked or its
+        // card under the pointer, the line full and the box and gap washed. Threads on the same words
+        // draw one line there, as 飞书's one span carrying both ids.
+        let content = px(self.spec.size * 1.3125).min(lh);
+        let top = (lh - content) / 2.;
+        let line_y = (top + content + px(2.)).min(lh - px(1.));
+        let all = merged(self.comments.iter().map(|(r, _)| r.clone()));
+        let on = merged(self.comments.iter().filter(|(_, a)| *a).map(|(r, _)| r.clone()));
+        for range in all.iter().flat_map(|r| without(r.clone(), &on)) {
+            for r in layout.rects_for(range) {
+                window.paint_quad(fill(Bounds::new(point(r.left(), r.top() + line_y), size(r.size.width, px(2.))), Theme::comment_line().opacity(if crate::theme::dark() { 0.7 } else { 0.55 })));
+            }
+        }
+        for range in on {
+            for r in layout.rects_for(range) {
+                window.paint_quad(fill(Bounds::new(point(r.left(), r.top() + top), size(r.size.width, line_y - top)), Theme::comment_bg()));
+                window.paint_quad(fill(Bounds::new(point(r.left(), r.top() + line_y), size(r.size.width, px(2.))), Theme::comment_line()));
             }
         }
         // Inline code chips behind the text: a grey chip with a 1pt rim,
@@ -2218,4 +2228,25 @@ mod tests {
         // Shorter text clamps the old offset.
         assert_eq!(hscroll(px(120.), px(120.), w, px(208.)), px(28.));
     }
+}
+
+/// `ranges` sorted and joined where they touch or overlap.
+fn merged(ranges: impl Iterator<Item = Range<usize>>) -> Vec<Range<usize>> {
+    let mut v: Vec<Range<usize>> = ranges.filter(|r| r.start < r.end).collect();
+    v.sort_by_key(|r| r.start);
+    let mut out: Vec<Range<usize>> = vec![];
+    for r in v { match out.last_mut() { Some(l) if r.start <= l.end => l.end = l.end.max(r.end), _ => out.push(r) } }
+    out
+}
+
+/// What of `r` none of the sorted, disjoint `cut` covers.
+fn without(r: Range<usize>, cut: &[Range<usize>]) -> Vec<Range<usize>> {
+    let mut out = vec![];
+    let mut at = r.start;
+    for c in cut.iter().filter(|c| c.end > r.start && c.start < r.end) {
+        if c.start > at { out.push(at..c.start) }
+        at = at.max(c.end);
+    }
+    if at < r.end { out.push(at..r.end) }
+    out
 }
