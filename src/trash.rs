@@ -603,14 +603,17 @@ impl Workspace {
             ),
             Confirm::Space(a) => { let (t, b, ok, danger) = a.text(); (t, b, ok, danger) }
             Confirm::HistoryOff => (
-                crate::settings::tr("不再保存本机历史版本？", "Stop keeping versions on this computer?").to_string(),
-                crate::settings::tr("以后改文档时，这台电脑不再记录旧版本。已经保存的版本会留着，可以在这里手动清除。云同步的历史版本照常保存，不受影响。",
-                    "From now on, this computer won't keep earlier versions of your documents. The versions already kept stay, and you can clear them here. Cloud sync keeps its own history as before.").to_string(),
+                // a phone is no computer
+                if cfg!(mobile) { crate::settings::tr("不再在这台设备上保存历史版本？", "Stop keeping versions on this device?") } else { crate::settings::tr("不再保存本机历史版本？", "Stop keeping versions on this computer?") }.to_string(),
+                if cfg!(mobile) { crate::settings::tr("以后改文档时，这台设备不再记录旧版本。已经保存的版本会留着，可以在这里手动清除。云同步的历史版本照常保存，不受影响。",
+                    "From now on, this device won't keep earlier versions of your documents. The versions already kept stay, and you can clear them here. Cloud sync keeps its own history as before.") }
+                else { crate::settings::tr("以后改文档时，这台电脑不再记录旧版本。已经保存的版本会留着，可以在这里手动清除。云同步的历史版本照常保存，不受影响。",
+                    "From now on, this computer won't keep earlier versions of your documents. The versions already kept stay, and you can clear them here. Cloud sync keeps its own history as before.") }.to_string(),
                 crate::settings::tr("不再保存", "Stop keeping"),
                 false,
             ),
             Confirm::ClearHistory(n, bytes) => (
-                crate::settings::tr("清除本机历史版本？", "Clear the versions on this computer?").to_string(),
+                if cfg!(mobile) { crate::settings::tr("清除这台设备上的历史版本？", "Clear the versions on this device?") } else { crate::settings::tr("清除本机历史版本？", "Clear the versions on this computer?") }.to_string(),
                 format!("{} {}", crate::localized_count!(*n, "{} 个版本（{}）将被删除，无法恢复。", "The {} version ({}) will be deleted. This cannot be undone.", "The {} versions ({}) will be deleted. This cannot be undone.", *n, crate::docinfo::format_size(*bytes)),
                     crate::settings::tr("文档本身和云同步的历史版本不变。", "Your documents and the cloud's history stay.")),
                 crate::settings::tr("清除", "Clear"),

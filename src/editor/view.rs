@@ -3092,6 +3092,16 @@ impl Editor {
                 }
                 // A divider ...: nothing to select or put a caret in.
                 if pos.block != TITLE && !self.core.block(pos.block).is_some_and(|b| b.kind.has_text()) { return; }
+                // A word with a wavy line: selected, its corrections over the menu, as a right click
+                // does (拼写和语法's 长按 on a phone).
+                if !self.read_only && self.spell_right_click(pos, self.rel(ev.position), window, cx) {
+                    crate::phone::haptic(crate::phone::Haptic::Medium);
+                    window.focus(&self.focus, cx);
+                    self.touch.menu = false;
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    return;
+                }
                 // On the caret, or on an empty line: the caret's menu (粘贴 / 选择 / 全选).
                 if text.is_empty() || self.core.sel == Selection::caret(pos) {
                     window.focus(&self.focus, cx);

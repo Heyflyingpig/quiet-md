@@ -2264,7 +2264,9 @@ impl Workspace {
     /// 通用 › 版本历史: whether this computer keeps versions of each document (#611), how many, and clearing them.
     fn history_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let on = self.store.keeps_history();
-        let mut rows = vec![row(tr("保存本机历史版本", "Keep versions on this computer"),
+        // a phone is no computer (on Chinese 本机 says either)
+        let phone = cfg!(mobile);
+        let mut rows = vec![row(if phone { tr("在这台设备上保存历史版本", "Keep versions on this device") } else { tr("保存本机历史版本", "Keep versions on this computer") },
             desc(tr("每篇文档的旧版本存在文件夹的 .quiet 里。云同步的历史版本另外保存，不受影响。", "Each document's earlier versions are kept in its folder's .quiet. Cloud sync keeps its own history, which this doesn't change.")),
             switch("pref-local-history", on).on_click(cx.listener(move |w, _, window, cx| {
                 // Off asks first; on is at once.
@@ -2279,8 +2281,9 @@ impl Workspace {
                     .child(div().w(px(if cfg!(mobile) { 28. } else { 40. })).flex().items_center().justify_center().text_size(px(theme::ui_font())).text_color(Theme::text()).child(self.history_limit.to_string()))
                     .child(button("history-plus", "+").on_click(cx.listener(|w, _, window, cx| w.change_history_limit(1, window, cx))))).into_any_element());
         }
-        rows.push(row(tr("清除本机历史版本", "Clear versions on this computer"),
-            desc(tr("删除已经保存的所有本机版本，包括命名的版本。文档本身和云端历史不变。", "Deletes every version kept on this computer, named ones too. Your documents and the cloud's history stay.")),
+        rows.push(row(if phone { tr("清除这台设备上的历史版本", "Clear versions on this device") } else { tr("清除本机历史版本", "Clear versions on this computer") },
+            desc(if phone { tr("删除这台设备上保存的所有版本，包括命名的版本。文档本身和云端历史不变。", "Deletes every version kept on this device, named ones too. Your documents and the cloud's history stay.") }
+                else { tr("删除已经保存的所有本机版本，包括命名的版本。文档本身和云端历史不变。", "Deletes every version kept on this computer, named ones too. Your documents and the cloud's history stay.") }),
             button("history-clear", tr("清除…", "Clear…")).on_click(cx.listener(|w, _, _, cx| {
                 let (n, bytes) = w.store.history_usage();
                 w.confirm = Some(crate::app::Confirm::ClearHistory(n, bytes));
@@ -2299,7 +2302,7 @@ impl Workspace {
     /// 清除本机历史版本, once asked: every open top-level folder's snapshots.
     pub(crate) fn clear_history(&mut self, cx: &mut Context<Self>) {
         match self.store.clear_history() {
-            Ok(()) => self.show_toast_kind(crate::editor_ui::ToastKind::Success, tr("已清除本机历史版本", "Cleared the versions on this computer"), cx),
+            Ok(()) => self.show_toast_kind(crate::editor_ui::ToastKind::Success, if cfg!(mobile) { tr("已清除这台设备上的历史版本", "Cleared the versions on this device") } else { tr("已清除本机历史版本", "Cleared the versions on this computer") }, cx),
             Err(e) => self.show_toast_kind(crate::editor_ui::ToastKind::Error, &e.to_string(), cx),
         }
         cx.notify();

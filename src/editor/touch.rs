@@ -283,7 +283,8 @@ impl Editor {
     pub(super) fn touch_layers(&self, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut out = vec![];
         if !self.touch.on || !self.focus.is_focused(window) { return out }
-        if let Some(bars) = self.sel_bars() {
+        // Under a menu (拼写's, held on a flagged word) the handles would draw over it.
+        if let Some(bars) = self.sel_bars().filter(|_| self.menu.is_none()) {
             for (end, b) in bars {
                 // The dot sits on the outer end: above the start, below the end.
                 let dot = div().absolute().left(px((BAR_W - DOT) / 2.)).size(px(DOT)).rounded_full().bg(Theme::primary());
