@@ -52,7 +52,9 @@ impl App {
         serde_json::from_str(&line).unwrap()
     }
 
-    fn v(&self, rel: &str) -> String { format!("{}/{rel}", self.lib.display()) }
+    /// The library as the panel names it (`virt_of`: as is on unix, `/C:/…` on Windows).
+    fn top(&self) -> String { let s = self.lib.display().to_string(); if cfg!(windows) { format!("/{}", s.replace('\\', "/")) } else { s } }
+    fn v(&self, rel: &str) -> String { format!("{}/{rel}", self.top()) }
 }
 
 struct Res { status: u16, headers: HashMap<String, String>, body: Vec<u8> }
@@ -161,9 +163,9 @@ fn guards_every_route() {
     assert_eq!(http(&app, "OPTIONS", "/fs/put", &[], Some(&app.origin), b"", false).status, 204);
     let (c, _, b) = boot(&app);
     assert_eq!(b["platform"], std::env::consts::OS);
-    assert_eq!(b["tops"][0]["path"], app.lib.display().to_string());
+    assert_eq!(b["tops"][0]["path"], app.top());
     assert!(b["mounts"].as_array().unwrap().iter().any(|m| m["path"] == "/quiet-settings" && m["mode"] == "ro"));
-    let dots = format!("{}/../outside.txt", app.lib.display());
+    let dots = app.v("../outside.txt");
     assert_eq!(post(&app, "/fs/put", &[("c", &c), ("p", &dots), ("base", "-")], b"x").status, 403);
     assert_eq!(get(&app, "/fs/read", &[("p", "/etc/hosts")]).status, 403);
     assert_eq!(post(&app, "/fs/put", &[("c", &c), ("p", "/quiet-settings/x.json"), ("base", "-")], b"{}").status, 403, "settings are read-only");
@@ -177,7 +179,7 @@ fn mirrors_and_writes_files() {
     let snap = get(&app, "/snapshot", &[]);
     assert!(snap.headers.contains_key("x-cursor"));
     let recs = records(&snap.body);
-    let top = recs.iter().position(|r| r.path == app.lib.display().to_string()).unwrap();
+    let top = recs.iter().position(|r| r.path == app.top()).unwrap();
     assert_eq!(recs[top].kind, 0);
     let plan = recs.iter().position(|r| r.path == app.v("Plan.xml")).unwrap();
     assert!(top < plan, "parents first");
