@@ -3562,6 +3562,14 @@ impl Editor {
         if s == "\n" {
             return;
         }
+        // A dead key (` and ~ on French and other AZERTY keyboards) commits its mark with the
+        // key after it, `` `t `` or `` `. ``: the mark goes in first on its own, so the closing
+        // backtick of `code` still turns it into inline code (#666).
+        if let Some(first) = s.chars().next().filter(|c| matches!(c, '`' | '~')) && s.len() > first.len_utf8() && !s.contains('\n') {
+            let (mark, rest) = s.split_at(first.len_utf8());
+            self.type_text(mark, window, cx);
+            return self.type_text(rest, window, cx);
+        }
         self.core.insert_text(&s);
         self.vim.note_inserted_text(&s);
         if crate::settings::prefs().cjk_spacing { self.core.space_typed(s.len()); }
@@ -3680,8 +3688,16 @@ impl EntityInputHandler for Editor {
         Some(to16(&t.text, r.start)..to16(&t.text, r.end))
     }
 
-    fn unmark_text(&mut self, _: &mut Window, _: &mut Context<Self>) {
-        self.marked = None;
+    fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A dead key's mark left standing as typed (#666): a closing backtick closes `code`.
+        let Some((b, r)) = self.marked.take() else { return };
+        let s = self.core.sel;
+        if s.is_collapsed() && s.head == Pos::new(b, r.end)
+            && self.core.text_of(b).and_then(|t| t.text.get(r.clone())).is_some_and(|m| m == "`" || m == "~")
+            && self.core.markdown_inline_shortcut()
+        {
+            self.changed(window, cx);
+        }
     }
 
     fn replace_text_in_range(&mut self, range: Option<Range<usize>>, text: &str, window: &mut Window, cx: &mut Context<Self>) {
