@@ -292,8 +292,10 @@ AAD      = "QX1" ‖ 库 id ‖ 对象 id ‖ kind ‖ epoch ‖ refs
 - `GET / POST /v1/keys/log`：设备名单。追加时必须带 `prev`，服务器只检查链接（`prev` 等于当前最后一条，CAS），不验签名，签名由客户端验。
 - `GET / PUT /v1/keys/boxes`：根密钥盒，按纪元和收件人存取。
 - `GET / PUT /v1/libraries/:id/keys`：库密钥盒，按纪元存取。
-- `POST /v1/pair`，`PUT / GET /v1/pair/:id/msg`：配对信箱（§6.3）。
-- `POST /v1/libraries/:id/encrypt`：迁移的最后一步（§8）。
+- `POST /v1/keys/pair`，`PUT / GET / DELETE /v1/keys/pair/:id`：配对信箱（§6.3）。不用 `/v1/pair`：那是自部署配对服务器用的（0006 的 `pair_codes`）。
+- `POST /v1/libraries/:id/encrypt {expect, commits, meta, keys}`：迁移的最后一步（§8），`commits` 是加密链（从旧到新，最后一个是新 head）。
+- 建加密库：`POST /v1/libraries {enc: "x1", meta, keys, format}`（`name` 不存）；改名：`PATCH {meta}`。
+- 加密库和明文库互不收对方的提交：加密库拒绝明文提交，明文库拒绝加密提交（`bad_object`）。
 
 D1 迁移 `0007_e2ee.sql`：
 
@@ -301,8 +303,8 @@ D1 迁移 `0007_e2ee.sql`：
 key_log(user_id, seq, body, created_at, PRIMARY KEY(user_id, seq))
 key_boxes(user_id, epoch, recipient, box, PRIMARY KEY(user_id, epoch, recipient))
 library_keys(library_id, epoch, box, PRIMARY KEY(library_id, epoch))
-libraries.meta
-file_versions.tag, file_versions.row（加密库用；path 列留空）
+libraries.meta, libraries.plaintext_purged_at
+（版本行 tag / row 放在 Library DO 的 file_versions 里，随 E3 的历史索引一起做）
 ```
 
 配对信箱放在 Account DO 里，不进 D1。

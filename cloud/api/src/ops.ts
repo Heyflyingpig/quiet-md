@@ -18,7 +18,10 @@ export const UNDELETE_DAYS = 30;
 const EXPORTS_PER_DAY = 5;
 
 export function library(r: any): LibraryBody {
-  return { id: r.id, name: r.name, format: r.format, head: r.head ?? null, created: r.created_at, updated: r.updated_at, bytes: r.bytes ?? 0, files: r.files ?? 0 };
+  const out: LibraryBody = { id: r.id, name: r.name, format: r.format, head: r.head ?? null, created: r.created_at, updated: r.updated_at, bytes: r.bytes ?? 0, files: r.files ?? 0 };
+  // Only for an encrypted library: a plaintext one reads as before.
+  if (r.enc && r.enc !== "none") Object.assign(out, { enc: r.enc, meta: r.meta ?? null, plaintext_purged: r.plaintext_purged_at ?? null });
+  return out;
 }
 
 const account = (env: Env, user: string) => env.ACCOUNT.get(env.ACCOUNT.idFromName(user));

@@ -101,12 +101,42 @@ export interface Session { id: string; kind: "app" | "cli" | "web"; device_name:
 export interface Sessions { sessions: Session[] }
 /** What ending sessions did: how many ended, and whether the asking one was among them. */
 export interface Revoked { revoked: number; current: boolean }
-export interface Library { id: string; name: string; format: number; head: string | null; created: number; updated: number; bytes: number; files: number }
+export interface Library {
+  id: string; name: string; format: number; head: string | null; created: number; updated: number; bytes: number; files: number;
+  /** `none`, or `x1`: end-to-end encrypted (docs/design/cloud-e2ee.md); then `name` is empty and `meta` holds it, sealed. */
+  enc?: string; meta?: string | null;
+  /** An encrypted library made from a plaintext one: when the service let go of the plaintext (§8). */
+  plaintext_purged?: number | null;
+}
 /** `GET /v1/libraries?deleted=1`: libraries deleted in the last 30 days, which can still be brought back. */
 export interface DeletedLibrary extends Library { deleted: number; purge_at: number }
 export interface DeletedLibraries { libraries: DeletedLibrary[] }
-export interface NewLibrary { name: string; format: number }
-export interface RenameLibrary { name: string }
+export interface NewLibrary { name: string; format: number; enc?: string; meta?: string; keys?: LibraryKey[] }
+
+// ---- End-to-end encryption (docs/design/cloud-e2ee.md §6, §7): what the devices keep here, sealed or signed ----
+
+/** One record of the account's device list, as the device wrote it. */
+export interface KeyRecord { seq: number; body: string }
+/** `GET /v1/keys/log?after=n`. */
+export interface KeyLog { records: KeyRecord[] }
+/** `POST /v1/keys/log`: appended only right after the last (`seq` = last + 1), else 409 `head_moved`. */
+export type AppendKey = KeyRecord;
+/** The account root key sealed to one recipient (its key fingerprint), per epoch. */
+export interface KeyBox { epoch: number; recipient: string; box: string }
+/** `GET /v1/keys/boxes`; `PUT` stores `boxes` and removes `remove`. */
+export interface KeyBoxes { boxes: KeyBox[] }
+export interface PutKeyBoxes { boxes: KeyBox[]; remove?: { epoch: number; recipient: string }[] }
+/** A library's key per epoch, wrapped under the root key. `GET / PUT /v1/libraries/:id/keys`. */
+export interface LibraryKey { epoch: number; box: string }
+export interface LibraryKeys { keys: LibraryKey[] }
+/** `POST /v1/keys/pair`: a mailbox two devices pair through (§6.3), for ten minutes. */
+export interface PairBox { id: string; expires: number }
+/** `PUT /v1/keys/pair/:id`: one message; `GET /v1/keys/pair/:id?after=n`: those after the nth. */
+export interface PairMessage { n: number; body: string }
+export interface PairMessages { messages: PairMessage[] }
+/** `POST /v1/libraries/:id/encrypt`: a plaintext library's head swapped for its encrypted copy (§8). */
+export interface EncryptLibrary { expect: string | null; commit: string; meta: string; keys: LibraryKey[] }
+export interface RenameLibrary { name?: string; meta?: string }
 export interface Libraries { libraries: Library[] }
 export interface Head { commit: string | null; seq: number }
 export interface MoveHead { expect: string | null; commit: string }

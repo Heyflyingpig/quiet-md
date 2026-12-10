@@ -104,7 +104,7 @@ export class Library extends DurableObject<Env> {
   }
 
   /** Moves the head from `expect` to `commit` once the account confirms the commit is whole. */
-  async move(lib: string, user: string, expect: string | null, commit: string, device: string): Promise<Moved> {
+  async move(lib: string, user: string, expect: string | null, commit: string, device: string, enc = "none"): Promise<Moved> {
     if (this.gone) return { ok: false, code: "not_found", message: "no such library" };
     await this.ready(lib);
     if (!this.owns(user)) return { ok: false, code: "bad_object", message: "not this account's library" };
@@ -121,6 +121,9 @@ export class Library extends DurableObject<Env> {
     const account = this.env.ACCOUNT.get(this.env.ACCOUNT.idFromName(user));
     const v = await account.verify(commit, expect, user);
     if (!v.ok) return { ok: false, code: v.code, message: v.message, missing: v.missing };
+    // An encrypted library takes only encrypted commits, a plaintext one only plaintext (cloud-e2ee.md §7):
+    // a device that lost its keys, or an older app, can't put plaintext back into an encrypted library.
+    if (!!v.sealed !== (enc === "x1")) return { ok: false, code: "bad_object", message: enc === "x1" ? "this library is end-to-end encrypted" : "this library isn't end-to-end encrypted" };
     // The head may have moved while the account was checking (calls interleave at awaits).
     const now = this.head();
     if (now.commit !== expect) return { ok: false, code: "head_moved", message: "another device synced first", head: now };
@@ -141,6 +144,44 @@ export class Library extends DurableObject<Env> {
     // After answering: the pushing device isn't kept waiting for the others' contents.
     if (fed.length) this.ctx.waitUntil(this.feed(fed, account, user, moved, v.parent, msg));
     return { ok: true, head: moved, entry: { seq, commit, parent: v.parent, time: v.time, device_name: v.device_name, message: v.message }, changes: v.changes, bytes, files };
+  }
+
+  /**
+   * A plaintext library swapped for its encrypted copy (cloud-e2ee.md §8): `commits` (oldest first,
+   * the new head last) each complete over the one before, the head still `expect`. The encrypted
+   * chain is appended to the log, then the plaintext entries and their history index are dropped.
+   * Returns the head and the plaintext commits let go of; the caller marks the library and has the
+   * account collect what nothing reaches any more.
+   */
+  async encrypt(lib: string, user: string, expect: string | null, commits: string[], device: string): Promise<Moved | { ok: true; head: Head; dropped: number }> {
+    if (this.gone) return { ok: false, code: "not_found", message: "no such library" };
+    await this.ready(lib);
+    if (!this.owns(user)) return { ok: false, code: "bad_object", message: "not this account's library" };
+    if (this.get("user") === null) this.set("user", user);
+    const head = this.head();
+    if (head.commit !== expect) return { ok: false, code: "head_moved", message: "another device synced first", head };
+    const account = this.env.ACCOUNT.get(this.env.ACCOUNT.idFromName(user));
+    let prev: string | null = null;
+    const checked: { commit: string; time: number; parent: string | null }[] = [];
+    for (const c of commits) {
+      const v = await account.verify(c, prev, user);
+      if (!v.ok) return { ok: false, code: v.code, message: v.message, missing: v.missing };
+      if (!v.sealed) return { ok: false, code: "bad_object", message: "an encrypted library's commits are encrypted" };
+      checked.push({ commit: c, time: v.time, parent: prev });
+      prev = c;
+    }
+    const now = this.head();
+    if (now.commit !== expect) return { ok: false, code: "head_moved", message: "another device synced first", head: now };
+    const old = this.sql.exec("SELECT seq FROM log").toArray().map((r) => r.seq as number);
+    let seq = now.seq;
+    for (const c of checked) this.sql.exec("INSERT INTO log (seq, commit_sha, parent, time, device_name, message, device, at, bytes, files) VALUES (?, ?, ?, ?, '', '', ?, ?, 0, 0)", ++seq, c.commit, c.parent, c.time, device, Date.now());
+    for (let i = 0; i < old.length; i += 90) { const part = old.slice(i, i + 90); this.sql.exec(`DELETE FROM log WHERE seq IN (${part.map(() => "?").join(",")})`, ...part); }
+    versions.dropSeqs(this.sql, old);
+    this.set("enc", "x1");
+    const moved: Head = { commit: prev, seq };
+    const msg = JSON.stringify({ type: "head", ...moved } satisfies Live);
+    for (const ws of this.ctx.getWebSockets()) try { ws.send(msg); } catch { /* closing */ }
+    return { ok: true, head: moved, dropped: old.length };
   }
 
   /** Sends `moved` to devices that take it with its changes ([`Fed`]); the plain head when that can't be. */

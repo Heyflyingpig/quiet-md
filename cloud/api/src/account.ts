@@ -11,6 +11,8 @@
 import { DurableObject } from "cloudflare:workers";
 import { P, type ChangedFile } from "../../shared/api";
 import { BadObject, OBJECT_VERSION, decodeCommit, decodeTree, diff, encodeCommit, introduced, introducedRefs, isSealed, objectSha, parseEnvelope, type Item, type Kind } from "../../shared/objects";
+import { closePair, openPair, pairTables, postPair, readPair, type PairError } from "./keys";
+import type { PairBox, PairMessages } from "../../shared/api";
 import type { Env } from "./env";
 import { JOBS, jobTables, type JobName, type Step } from "./jobs";
 import type { Zone } from "./zip";
@@ -21,7 +23,7 @@ export interface Small { sha: string; kind: Kind; bytes: ArrayBuffer }
 export interface PathChange { path: string; sha: string | null; size: number }
 
 export type Verified =
-  | { ok: true; time: number; device_name: string; message: string; parent: string | null; changes: PathChange[]; bytes: number; files: number }
+  | { ok: true; time: number; device_name: string; message: string; parent: string | null; changes: PathChange[]; bytes: number; files: number; sealed?: boolean }
   | { ok: false; code: "missing_objects" | "bad_object" | "upgrade_required"; message: string; missing?: string[] };
 
 /** `/changes` works out at most this many trees and files; past it the device compares the trees itself. */
@@ -64,6 +66,7 @@ export class Account extends DurableObject<Env> {
     if (!cols.has("epoch")) this.sql.exec("ALTER TABLE objects ADD COLUMN epoch INTEGER; ALTER TABLE objects ADD COLUMN cur INTEGER;");
     this.sql.exec("CREATE INDEX IF NOT EXISTS objects_created ON objects(created)");
     jobTables(this.sql);
+    pairTables(this.sql);
   }
 
   /** The bindings, for the jobs. */
@@ -212,6 +215,12 @@ export class Account extends DurableObject<Env> {
     return out;
   }
 
+  // The pairing mailbox (keys.ts): in the account, gone with it, never in D1.
+  openPair(id: string): PairBox | PairError { return openPair(this.sql, id); }
+  postPair(id: string, msg: string): PairMessages | PairError { return postPair(this.sql, id, msg); }
+  readPair(id: string, after: number): PairMessages | PairError { return readPair(this.sql, id, after); }
+  closePair(id: string) { closePair(this.sql, id); }
+
   /** A stored tree's items; throws when it isn't here. */
   tree(sha: string): Item[] {
     const b = this.small(sha, "tree");
@@ -286,7 +295,7 @@ export class Account extends DurableObject<Env> {
     }
     if (expect && user && this.get("history") === null) await this.scheduleGc(user, 10 * 60_000);
     if (this.get("dirty") !== 1) this.set("dirty", 1);
-    return { ok: true, time: Date.now(), device_name: "", message: "", parent: expect, changes: [], bytes, files: 0 };
+    return { ok: true, time: Date.now(), device_name: "", message: "", parent: expect, changes: [], bytes, files: 0, sealed: true };
   }
 
   /**

@@ -4,16 +4,29 @@
 // back through `/changes`, survives garbage collection; then everything the service keeps (R2,
 // the account's and the library's SQLite, D1) is searched for the plaintext it must not hold.
 import { describe, expect, it } from "vitest";
-import { P, decodeFramed, encodeFramed, type Changes } from "../shared/api";
+import { P, decodeFramed, encodeBatch, encodeFramed, type Changes } from "../shared/api";
+
+const encodeBatchOf = (o: [string, Kind, Uint8Array][]) => encodeBatch(o);
 import { acceptable, introducedRefs, parseEnvelope, type Kind } from "../shared/objects";
 import vectors from "../shared/e2ee-library.json";
-import { DAY, E, accountStub, call, drain, gcDone, inDO, libraryStub, newLibrary, signIn, userOf } from "./helpers";
+import { DAY, E, accountStub, call, commit, drain, gcDone, inDO, libraryStub, move, newLibrary, signIn, userOf } from "./helpers";
+
+const V2 = { [P.headers.protocol]: "2" };
+const call2 = (t: string, method: string, path: string, body?: unknown) => call(t, method, path, body, V2);
+
+async function sealedLibrary(t: string): Promise<string> {
+  const r = await call2(t, "POST", "/v1/libraries", { name: "ignored", format: 6, enc: "x1", meta: "c2VhbGVkIG1ldGE=", keys: [{ epoch: 1, box: "d3JhcHBlZA==" }] });
+  expect(r.status).toBe(201);
+  const l = (await r.json()) as any;
+  expect(l).toMatchObject({ name: "", enc: "x1", meta: "c2VhbGVkIG1ldGE=" });
+  return l.id;
+}
 
 type Obj = [string, Kind, Uint8Array];
 const objs = (c: (typeof vectors.commits)[number]): Obj[] => c.objects.map(([s, k, b]) => [s, k as Kind, Uint8Array.from(atob(b), (x) => x.charCodeAt(0))]);
 
 async function push(t: string, lib: string, expect_: string | null, commit: string, objects: Obj[]) {
-  return call(t, "POST", `/v1/libraries/${lib}/commit`, encodeFramed({ expect: expect_, commit }, objects));
+  return call2(t, "POST", `/v1/libraries/${lib}/commit`, encodeFramed({ expect: expect_, commit }, objects));
 }
 
 /** Every byte the service keeps for `user` and `lib`, as one run. */
@@ -68,8 +81,16 @@ describe("encrypted libraries", () => {
   it("syncs through the API, and the service keeps no plaintext", async () => {
     const t = await signIn("e2ee@example.com");
     const user = await userOf(t);
-    const lib = await newLibrary(t, "Notes");
+    const lib = await sealedLibrary(t);
     const [c1, c2] = vectors.commits;
+    // An older app (protocol 1) is asked to update; it can still see the library is there.
+    expect((await call(t, "POST", `/v1/libraries/${lib}/changes`, { from: null })).status).toBe(426);
+    expect((await call(t, "GET", `/v1/libraries/${lib}`)).status).toBe(200);
+    // A plaintext commit isn't taken into it.
+    const plain = await commit(t, { "a.md": "plaintext" }, null);
+    let r0 = await call2(t, "POST", `/v1/libraries/${lib}/head`, { expect: null, commit: plain });
+    expect(r0.status).toBe(400);
+
     // Incomplete: the commit and its tree without the blobs.
     let r = await push(t, lib, null, c1.commit, objs(c1).filter(([, k]) => k !== "blob"));
     expect(r.status).toBe(409);
@@ -79,25 +100,28 @@ describe("encrypted libraries", () => {
     expect(await r.json()).toEqual({ commit: c1.commit, seq: 1 });
     r = await push(t, lib, c1.commit, c2.commit, objs(c2));
     expect(r.status).toBe(200);
+    // Nor an encrypted one into a plaintext library.
+    const other = await newLibrary(t, "Plain");
+    expect((await push(t, other, null, c1.commit, objs(c1))).status).toBe(400);
     // A stale parent: refused as before.
     expect((await push(t, lib, null, c2.commit, [])).status).toBe(409);
 
     // /changes: no file list (the device compares), the commit and the new trees, then small blobs.
-    r = await call(t, "POST", `/v1/libraries/${lib}/changes`, { from: c1.commit });
+    r = await call2(t, "POST", `/v1/libraries/${lib}/changes`, { from: c1.commit });
     const [answer, got] = decodeFramed<Changes>(new Uint8Array(await r.arrayBuffer()));
     expect(answer.changes).toBeNull();
     expect(answer.to).toBe(c2.commit);
     expect(got[0][0]).toBe(c2.commit);
     expect(new Set(got.map(([s]) => s))).toEqual(new Set(objs(c2).map(([s]) => s)));
     // From nothing: all of it.
-    r = await call(t, "POST", `/v1/libraries/${lib}/changes`, { from: null });
+    r = await call2(t, "POST", `/v1/libraries/${lib}/changes`, { from: null });
     const [, all] = decodeFramed<Changes>(new Uint8Array(await r.arrayBuffer()));
     const reach = await introducedRefs(c2.commit, null, async (s) => { const o = [...objs(c1), ...objs(c2)].find(([x]) => x === s); return o ? parseEnvelope(o[2]).refs : null; });
     expect(reach.missing).toEqual([]);
     expect(new Set(all.map(([s]) => s))).toEqual(new Set(reach.added));
 
     // The server can't restore an encrypted version: the device does.
-    r = await call(t, "POST", `/v1/libraries/${lib}/restore`, { commit: c1.commit, expect: c2.commit });
+    r = await call2(t, "POST", `/v1/libraries/${lib}/restore`, { commit: c1.commit, expect: c2.commit });
     expect(r.status).toBe(400);
 
     // Garbage collection keeps what the head reaches (c1's version of the file is history, kept).
@@ -115,8 +139,8 @@ describe("encrypted libraries", () => {
       const utf16 = new Uint8Array(new Uint16Array([...s].flatMap((ch) => { const c = ch.codePointAt(0)!; return c > 0xffff ? [0xd800 + ((c - 0x10000) >> 10), 0xdc00 + ((c - 0x10000) & 0x3ff)] : [c]; })).buffer);
       for (const form of [enc.encode(s), utf16, enc.encode(btoa(String.fromCharCode(...enc.encode(s))))]) expect(contains(stored, form), s).toBe(false);
     }
-    // The control: the library's own name is kept (encrypted with the account's key from E3 on, §7).
-    expect(contains(stored, enc.encode("Notes"))).toBe(true);
+    // The control: what was said in the clear is found (the plaintext library's name).
+    expect(contains(stored, enc.encode("Plain"))).toBe(true);
   });
 
   it("follows refs by level, the work bounded by the change", async () => {
@@ -127,5 +151,82 @@ describe("encrypted libraries", () => {
     expect(read).not.toContain("d1");
     expect(read).not.toContain("f1");
     expect((await introducedRefs("c2", "c1", async (s) => (s === "f3" ? null : graph[s] ?? null))).missing).toEqual(["f3"]);
+  });
+
+  it("keeps the device list in order, the boxes and the library keys, and a pairing mailbox", async () => {
+    const t = await signIn("keys@example.com");
+    expect(await (await call2(t, "GET", "/v1/keys/log")).json()).toEqual({ records: [] });
+    let r = await call2(t, "POST", "/v1/keys/log", { seq: 1, body: "genesis" });
+    expect(await r.json()).toEqual({ records: [{ seq: 1, body: "genesis" }] });
+    // Only right after the last: a device behind is told where the list is.
+    r = await call2(t, "POST", "/v1/keys/log", { seq: 1, body: "fork" });
+    expect(r.status).toBe(409);
+    expect(await r.json()).toMatchObject({ error: { code: "head_moved", head: { seq: 1 } } });
+    expect((await call2(t, "POST", "/v1/keys/log", { seq: 3, body: "gap" })).status).toBe(409);
+    await call2(t, "POST", "/v1/keys/log", { seq: 2, body: "add device" });
+    expect(await (await call2(t, "GET", "/v1/keys/log?after=1")).json()).toEqual({ records: [{ seq: 2, body: "add device" }] });
+    // Another account sees none of it.
+    const u = await signIn("other-keys@example.com");
+    expect(await (await call2(u, "GET", "/v1/keys/log")).json()).toEqual({ records: [] });
+
+    const fp = (c: string) => c.repeat(32);
+    r = await call2(t, "PUT", "/v1/keys/boxes", { boxes: [{ epoch: 1, recipient: fp("a"), box: "A" }, { epoch: 1, recipient: fp("b"), box: "B" }] });
+    expect(((await r.json()) as any).boxes).toHaveLength(2);
+    r = await call2(t, "PUT", "/v1/keys/boxes", { boxes: [{ epoch: 2, recipient: fp("a"), box: "A2" }], remove: [{ epoch: 1, recipient: fp("b") }] });
+    expect(await r.json()).toEqual({ boxes: [{ epoch: 1, recipient: fp("a"), box: "A" }, { epoch: 2, recipient: fp("a"), box: "A2" }] });
+    expect((await call2(t, "PUT", "/v1/keys/boxes", { boxes: [{ epoch: 1, recipient: "not hex", box: "x" }] })).status).toBe(400);
+    expect(await (await call2(u, "GET", "/v1/keys/boxes")).json()).toEqual({ boxes: [] });
+
+    const lib = await sealedLibrary(t);
+    r = await call2(t, "PUT", `/v1/libraries/${lib}/keys`, { keys: [{ epoch: 1, box: "changed" }, { epoch: 2, box: "K2" }] });
+    // An epoch's key never changes.
+    expect(await r.json()).toEqual({ keys: [{ epoch: 1, box: "d3JhcHBlZA==" }, { epoch: 2, box: "K2" }] });
+    expect((await call2(u, "GET", `/v1/libraries/${lib}/keys`)).status).toBe(404);
+    r = await call2(t, "PATCH", `/v1/libraries/${lib}`, { meta: "bmV3IG1ldGE=" });
+    expect(await r.json()).toMatchObject({ name: "", meta: "bmV3IG1ldGE=" });
+
+    // Pairing: a mailbox both devices of the account read and write, gone when closed.
+    const box = (await (await call2(t, "POST", "/v1/keys/pair")).json()) as any;
+    expect(box.expires).toBeGreaterThan(Date.now());
+    await call2(t, "PUT", `/v1/keys/pair/${box.id}`, { body: "hello" });
+    await call2(t, "PUT", `/v1/keys/pair/${box.id}`, { body: "reply" });
+    expect(await (await call2(t, "GET", `/v1/keys/pair/${box.id}?after=1`)).json()).toEqual({ messages: [{ n: 2, body: "reply" }] });
+    expect((await call2(u, "GET", `/v1/keys/pair/${box.id}`)).status).toBe(404);
+    await call2(t, "DELETE", `/v1/keys/pair/${box.id}`);
+    expect((await call2(t, "GET", `/v1/keys/pair/${box.id}`)).status).toBe(404);
+  });
+
+  it("encrypts a plaintext library and lets go of its plaintext", async () => {
+    const t = await signIn("migrate@example.com");
+    const user = await userOf(t);
+    const lib = await newLibrary(t, "机密计划-文件名");
+    const p1 = await commit(t, { "项目X-目录": { "机密计划-文件名.md": "绝密内容-alpha-7c1f" } }, null);
+    await move(t, lib, null, p1);
+    const p2 = await commit(t, { "项目X-目录": { "机密计划-文件名.md": "绝密内容-alpha-7c1f v2" } }, p1);
+    await move(t, lib, p1, p2);
+    const [c1, c2] = vectors.commits;
+    for (const c of [c1, c2]) expect((await call2(t, "POST", "/v1/objects/upload", encodeBatchOf(objs(c)))).status).toBe(200);
+    const body = { expect: p2, commits: [c1.commit, c2.commit], meta: "bWV0YQ==", keys: [{ epoch: 1, box: "Kw==" }] };
+    // From a stale head: refused, nothing changed.
+    let r = await call2(t, "POST", `/v1/libraries/${lib}/encrypt`, { ...body, expect: p1 });
+    expect(r.status).toBe(409);
+    r = await call2(t, "POST", `/v1/libraries/${lib}/encrypt`, body);
+    expect(r.status).toBe(200);
+    expect(await r.json()).toEqual({ commit: c2.commit, seq: 4 });
+    const l = (await (await call2(t, "GET", `/v1/libraries/${lib}`)).json()) as any;
+    expect(l).toMatchObject({ name: "", enc: "x1", meta: "bWV0YQ==", head: c2.commit });
+    expect(l.plaintext_purged).toBeGreaterThan(0);
+    const log = (await (await call2(t, "GET", `/v1/libraries/${lib}/log`)).json()) as any;
+    expect(log.commits.map((c: any) => c.commit)).toEqual([c2.commit, c1.commit]);
+    // Once is enough.
+    expect((await call2(t, "POST", `/v1/libraries/${lib}/encrypt`, { ...body, expect: c2.commit })).status).toBe(400);
+    // The collection lets go of the plaintext, released (no week's grace).
+    await inDO(accountStub(user), (o) => o.sql.exec("UPDATE objects SET created = created - ?", 20 * 60_000));
+    await drain(user, gcDone);
+    const missing = ((await (await call2(t, "POST", "/v1/objects/missing", { shas: [p1, p2] })).json()) as any).missing;
+    expect(missing.sort()).toEqual([p1, p2].sort());
+    const stored = await everything(user, lib);
+    const enc = new TextEncoder();
+    for (const s of vectors.secrets) expect(contains(stored, enc.encode(s)), s).toBe(false);
   });
 });
