@@ -173,6 +173,10 @@ pub struct Preferences {
     /// 你的资料 › 头像: the picture's file in the settings folder (`profile::save_avatar`); empty: none.
     #[serde(default)]
     pub profile_avatar: String,
+    /// 编辑 › 评论栏: "demand" (需要时打开: a page opens with the pane folded, no marks in the
+    /// margin) or empty (始终显示).
+    #[serde(default)]
+    pub comment_pane: String,
     /// The sidebar hidden by hand (⌘\\ or its button): new main windows open with it hidden (#510).
     #[serde(default)]
     pub sidebar_closed: bool,
@@ -300,7 +304,7 @@ fn system_lang() -> Lang {
 impl Default for Preferences {
     fn default() -> Self {
         let lang = system_lang();
-        Preferences { theme: String::new(), feishu: true, english: lang != Lang::Zh, language: lang.code().into(), remote_images: true, quick_hotkey: true, auto_update: true, usage_stats: None, appearance: String::new(), seen_version: String::new(), update_offered: String::new(), motion: String::new(), new_default: String::new(), last_new: String::new(), search_engine: String::new(), start_folder: false, browser: String::new(), opaque_window: false, emoji_style: String::new(), hide_outline: false, outline_right: false, profile_name: String::new(), profile_avatar: String::new(), sidebar_closed: false, ui_font: String::new(), ui_family: String::new(), doc_family: String::new(), code_family: String::new(), doc_size: String::new(), title_size: String::new(), page_width: String::new(), migrate_later: 0, find_regex: false, backspace_to_title: true, cjk_spacing: false, font_favorites: vec![], recent_doc_fonts: vec![], recent_ui_fonts: vec![], recent_code_fonts: vec![], quick_note_folder: String::new(), quick_note_path: String::new(), quick_note_name: String::new(), quick_note_drop_empty: false, sync_proxy: String::new(), typewriter: false, paragraph_focus: false, vim: false, vim_ime: true, spell_check: true, grammar_check: false, spell_lang: String::new(), doc_info: false, image_width: String::new() }
+        Preferences { theme: String::new(), feishu: true, english: lang != Lang::Zh, language: lang.code().into(), remote_images: true, quick_hotkey: true, auto_update: true, usage_stats: None, appearance: String::new(), seen_version: String::new(), update_offered: String::new(), motion: String::new(), new_default: String::new(), last_new: String::new(), search_engine: String::new(), start_folder: false, browser: String::new(), opaque_window: false, emoji_style: String::new(), hide_outline: false, outline_right: false, profile_name: String::new(), profile_avatar: String::new(), comment_pane: String::new(), sidebar_closed: false, ui_font: String::new(), ui_family: String::new(), doc_family: String::new(), code_family: String::new(), doc_size: String::new(), title_size: String::new(), page_width: String::new(), migrate_later: 0, find_regex: false, backspace_to_title: true, cjk_spacing: false, font_favorites: vec![], recent_doc_fonts: vec![], recent_ui_fonts: vec![], recent_code_fonts: vec![], quick_note_folder: String::new(), quick_note_path: String::new(), quick_note_name: String::new(), quick_note_drop_empty: false, sync_proxy: String::new(), typewriter: false, paragraph_focus: false, vim: false, vim_ime: true, spell_check: true, grammar_check: false, spell_lang: String::new(), doc_info: false, image_width: String::new() }
     }
 }
 
@@ -2003,6 +2007,11 @@ impl Workspace {
                     self.select("image-width", vec![tr("原始大小", "Original size"), tr("适应页宽", "Page width"), tr("页宽的一半", "Half the page")], sel,
                         |w, i, cx| w.set_pref(|p| p.image_width = ["", "fit", "half"][i].into(), cx), cx)
                 }).into_any_element(),
+            ]))
+            .child(group("group-comments", Some(tr("评论", "Comments")), vec![
+                row(tr("评论栏", "Comments pane"), desc(tr("需要时打开：文档不再自动展开评论栏，点顶栏的评论按钮打开；鼠标停在评论的文字上可以快速查看。", "When needed: documents don’t open the pane on their own; the Comments button in the top bar opens it. Rest the pointer on commented text for a quick look.")),
+                    segmented("pref-comment-pane", &[tr("始终显示", "Always"), tr("需要时打开", "When needed")], usize::from(p.comment_pane == "demand"),
+                        |w, i, cx| w.set_pref(|p| p.comment_pane = if i == 1 { "demand".into() } else { String::new() }, cx), cx)).into_any_element(),
             ]))
             .child(group("group-history", Some(tr("版本历史", "Version history")), self.history_rows(cx)))
             .child(self.spelling_group(cx))

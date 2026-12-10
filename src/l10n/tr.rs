@@ -2147,4 +2147,12 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("头像保存失败", "Fotoğraf kaydedilemedi"),
     ("设置头像", "Fotoğrafı Ayarla"),
     ("拖动图片调整位置，滑块缩放。", "Resmi sürükleyerek konumlandırın; kaydırıcı yakınlaştırır."),
+    ("评论", "Yorumlar"),
+    ("评论栏", "Yorum paneli"),
+    ("始终显示", "Her zaman"),
+    ("需要时打开", "Gerektiğinde"),
+    ("{n} 条回复", "{n|other:# yanıt}"),
+    ("解决", "Çöz"),
+    ("回复", "Yanıtla"),
+    ("需要时打开：文档不再自动展开评论栏，点顶栏的评论按钮打开；鼠标停在评论的文字上可以快速查看。", "Gerektiğinde: belgeler yorum panelini kendiliğinden açmaz; üst çubuktaki Yorumlar düğmesi açar. Hızlıca bakmak için işaretçiyi yorumlu metnin üzerinde tutun."),
 ];

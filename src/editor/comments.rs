@@ -85,11 +85,13 @@ pub struct CommentUi {
     /// The selection the active thread was last picked from.
     sel_seen: Option<Selection>,
     /// Where each thread is anchored, for `generation`.
-    spans: Rc<Vec<Span>>,
+    pub(super) spans: Rc<Vec<Span>>,
     pub live: Rc<HashSet<String>>,
     generation: Option<u64>,
     /// A narrow pane's sheet lists every thread (the top bar's button).
     pub sheet: bool,
+    /// The card a pointer resting on commented words brings up (`comment_peek`).
+    pub peek: super::comment_peek::Peek,
     /// @ typed in a box: the documents to link, under it.
     pub at: Option<At>,
     /// Documents picked with @ (title, id): `@title` in a box becomes a link to it when sent.
@@ -194,9 +196,10 @@ impl CommentUi {
             } }),
         ];
         (CommentUi {
-            hidden: false, active: None, hover: None, draft: None, page_open: false, page_field, page_box: 1, history: false, reacting: None, new_field, reply_field, editing: None, edit_field, menu: None, menu_at: None, ctx_thread: None, removed: None,
+            // 设置 › 编辑 › 评论栏 需要时打开: a page opens with the pane folded, the top bar's 评论 opens it
+            hidden: on_demand(), active: None, hover: None, draft: None, page_open: false, page_field, page_box: 1, history: false, reacting: None, new_field, reply_field, editing: None, edit_field, menu: None, menu_at: None, ctx_thread: None, removed: None,
             heights: Rc::default(), sel_seen: None, spans: Rc::default(), live: Rc::default(), generation: None, sheet: false,
-            at: None, picked: vec![], at_box: Rc::default(), tools_box: Rc::default(), anchors_seen: RefCell::default(), pin_off: None, text_sel: None, shown_off: Rc::default(), slide: RefCell::default(),
+            at: None, picked: vec![], at_box: Rc::default(), tools_box: Rc::default(), anchors_seen: RefCell::default(), pin_off: None, text_sel: None, shown_off: Rc::default(), slide: RefCell::default(), peek: Default::default(),
         }, subs)
     }
 }
@@ -208,6 +211,9 @@ fn doc_title(id: &str) -> Option<String> {
 
 /// When a reply was written, as 搜索's results say it: 刚刚, N 分钟前, 今天 14:05, 12月6日 14:05, 2025年12月6日.
 pub fn when(ms: u64) -> String { crate::ui::format_visit(ms / 1000) }
+
+/// 设置 › 编辑 › 评论栏 需要时打开: the pane folded until the top bar's 评论 opens it.
+pub fn on_demand() -> bool { crate::settings::prefs().comment_pane == "demand" }
 
 /// Who writes from this computer: 设置 › 通用 › 你的资料.
 pub fn author() -> String { crate::profile::name() }
@@ -308,7 +314,7 @@ impl Editor {
     }
 
     /// The pane has room beside the page (not a phone, not a narrow split).
-    fn wide(&self) -> bool { let w = self.pane_size().width.as_f32(); !crate::theme::compact(w) && w >= COLUMN_MIN_PANE }
+    pub(super) fn wide(&self) -> bool { let w = self.pane_size().width.as_f32(); !crate::theme::compact(w) && w >= COLUMN_MIN_PANE }
 
     /// The threads the pane shows: open, on text or blocks still in the page, in the page's order.
     fn pane_threads(&self) -> Vec<&Thread> {
@@ -581,7 +587,8 @@ impl Editor {
             return Some(div().absolute().top_0().left_0().size_full().children(bars).children(marks).children(sheet).children(history).into_any_element());
         }
         if !self.comment_column() {
-            let mut marks = if self.cm.hidden { self.fold_marks(cx) } else { vec![] };
+            // opened when needed: the words' underline alone, no marks in the margin
+            let mut marks = if self.cm.hidden && !on_demand() { self.fold_marks(cx) } else { vec![] };
             if !marks.is_empty() { marks.push(self.unfold_tab(cx)) }
             if bars.is_empty() && marks.is_empty() && history.is_none() { return None }
             return Some(div().absolute().top_0().left_0().size_full().children(bars).children(marks).children(history).into_any_element());
@@ -1359,7 +1366,7 @@ impl Editor {
     }
 
     /// A reply's words as shown: links to documents as `@title` (their ranges and documents).
-    fn shown_text(t: &RichText) -> (String, Vec<(Range<usize>, String)>) {
+    pub(super) fn shown_text(t: &RichText) -> (String, Vec<(Range<usize>, String)>) {
         let (mut s, mut links) = (String::new(), vec![]);
         for (r, m) in t.spans() {
             match m.inline.as_ref() {

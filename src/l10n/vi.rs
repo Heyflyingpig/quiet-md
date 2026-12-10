@@ -2141,4 +2141,12 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("头像保存失败", "Không lưu được ảnh đại diện"),
     ("设置头像", "Đặt ảnh đại diện"),
     ("拖动图片调整位置，滑块缩放。", "Kéo ảnh để chỉnh vị trí; dùng thanh trượt để phóng to."),
+    ("评论", "Bình luận"),
+    ("评论栏", "Khung bình luận"),
+    ("始终显示", "Luôn hiện"),
+    ("需要时打开", "Khi cần"),
+    ("{n} 条回复", "{n|other:# trả lời}"),
+    ("解决", "Giải quyết"),
+    ("回复", "Trả lời"),
+    ("需要时打开：文档不再自动展开评论栏，点顶栏的评论按钮打开；鼠标停在评论的文字上可以快速查看。", "Khi cần: tài liệu không tự mở khung bình luận; nút Bình luận trên thanh trên cùng sẽ mở nó. Đặt con trỏ lên chữ có bình luận để xem nhanh."),
 ];

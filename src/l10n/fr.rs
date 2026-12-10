@@ -2148,4 +2148,12 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("头像保存失败", "Impossible d’enregistrer la photo"),
     ("设置头像", "Définir la photo"),
     ("拖动图片调整位置，滑块缩放。", "Faites glisser l’image pour la placer ; le curseur zoome."),
+    ("评论", "Commentaires"),
+    ("评论栏", "Volet des commentaires"),
+    ("始终显示", "Toujours"),
+    ("需要时打开", "Au besoin"),
+    ("{n} 条回复", "{n|one:# réponse|other:# réponses}"),
+    ("解决", "Résoudre"),
+    ("回复", "Répondre"),
+    ("需要时打开：文档不再自动展开评论栏，点顶栏的评论按钮打开；鼠标停在评论的文字上可以快速查看。", "Au besoin : les documents n’ouvrent plus le volet d’eux-mêmes ; le bouton Commentaires de la barre du haut l’ouvre. Laissez le pointeur sur un texte commenté pour un aperçu."),
 ];

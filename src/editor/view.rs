@@ -2926,6 +2926,7 @@ impl Editor {
     pub fn on_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
         self.cm.text_sel = None;
+        self.hide_peek(cx);
         self.tables.quiet_caption = None;
         let was = self.core.sel.is_collapsed().then_some(self.core.sel.head);
         self.touch.menu = false;
@@ -3081,6 +3082,8 @@ impl Editor {
             TouchPhase::Started => {
                 // A link: lifted over its menu, with where it leads.
                 if self.hold_link(ev.position, cx) { window.prevent_default(); cx.stop_propagation(); return }
+                // commented words: their card, as the pointer resting on them brings it up
+                if self.hold_comment(ev.position, cx) { window.prevent_default(); cx.stop_propagation(); return }
                 let Some((pos, _)) = self.pos_at(ev.position) else { return };
                 let text = self.core.text_of(pos.block).map(|t| t.text.clone()).unwrap_or_default();
                 // An image: selected, for its toolbar (a tap opens it in the viewer).
@@ -3294,6 +3297,7 @@ impl Editor {
         if matches!(self.menu, Some(Menu::CalloutColor { .. })) {
             return;
         }
+        if ev.pressed_button.is_none() { self.comment_peek_hover(Some(p), cx) }
         if self.read_only {
             return;
         }

@@ -393,6 +393,8 @@ impl Editor {
         out.extend(self.file_toolbar(window, cx));
         out.extend(self.link_card(window, cx));
         out.extend(self.link_held(window, cx));
+        out.extend(self.comment_peek(cx));
+        out.extend(self.word_probes());
         out.extend(self.button_layers(window, cx));
         out.extend(self.reminder_layers(window, cx));
         out.extend(self.countdown_overlays(window, cx));
