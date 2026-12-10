@@ -253,7 +253,9 @@ pub struct Preferences {
     /// 拼写和语法 › 语言: a dictionary as the system names it (`en_GB`), or empty: each paragraph's own.
     pub spell_lang: String,
     /// 外观 › 文档信息: the row under the title (创建时间, 最近修改), off unless turned on; each document
-    /// picks its items or hides it (`store::InfoRow`).
+    /// picks its items or hides it (`store::InfoRow`). Saved as `doc_info_row`: until 0.2.5 every
+    /// preferences file wrote `doc_info: true` (then the default), so that key is left unread.
+    #[serde(rename = "doc_info_row")]
     pub doc_info: bool,
     /// 编辑 › 插入图片的默认宽度: "" a new picture keeps its own size (no wider than the page),
     /// "fit" the page's width, "half" half of it.
