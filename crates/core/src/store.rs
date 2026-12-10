@@ -3773,6 +3773,10 @@ impl Store {
         self.loaded.borrow_mut().insert(id.to_string(), disk.clone());
         self.written.borrow_mut().insert(id.to_string(), false);
         let by = self.outside_author(id);
+        // Nobody known (another Quiet on this computer, an editor): one person's edits one after the
+        // other, the later — this save — taking the blocks both changed, no bar (cloud-sync.md §6.5.1);
+        // the text it replaces is a version to take back. An agent's change is the person's to weigh.
+        let regions = if !regions.is_empty() && by == "另一个程序" { self.record_previous(id, disk.as_bytes(), true); vec![] } else { regions };
         let meta = self.write_doc_against(id, &merged, Some(disk.clone()), false)?;
         #[cfg(not(target_family = "wasm"))]
         if !regions.is_empty() {
@@ -6285,10 +6289,11 @@ mod tests {
         assert!(s.take_outside_merge(&id).is_none());
     }
 
-    /// Both changed the same paragraph: the editor's stays, theirs goes to a conflict record for the
-    /// bar, and the text on disk before the merge is a version.
+    /// Both changed the same paragraph, the other a program nobody knows (another Quiet on this
+    /// computer, an editor): one person's edits one after the other — the save, the later, keeps its
+    /// paragraph with no bar, and the text on disk before it is a version to take back.
     #[test]
-    fn a_clash_with_a_change_outside_keeps_both_sides() {
+    fn a_clash_with_another_apps_save_goes_to_the_later_one() {
         let lib = Lib::new("outside-clash");
         let mut s = lib.open();
         let id = s.create_from(&Document { title: crate::model::RichText::plain("周报"), blocks: vec![crate::model::Block::text("第一段")], ..Default::default() }).unwrap();
@@ -6301,13 +6306,10 @@ mod tests {
         let text = crate::vfs::read_to_string(&path).unwrap();
         assert!(text.contains("我改的第一段") && !text.contains("Agent 改的第一段"));
         let m = s.take_outside_merge(&id).unwrap();
-        assert_eq!((m.conflicts, m.by.as_str()), (1, "另一个程序"));
+        assert_eq!((m.conflicts, m.by.as_str()), (0, "另一个程序"));
         let rel = s.index[&id].rel.clone();
-        let records = crate::remote::cloud::conflict::load(&local_data_dir(), s.key(), &rel);
-        assert_eq!(records.len(), 1);
-        assert!(records[0].1.regions[0].theirs.contains("Agent 改的第一段"));
-        assert!(s.versions(&id).iter().any(|v| s.version_text(&id, &v.name).is_ok_and(|t| t.contains("Agent 改的第一段"))), "their text is a version too");
-        for (f, _) in records { crate::remote::cloud::conflict::resolve(&f).unwrap(); }
+        assert!(crate::remote::cloud::conflict::load(&local_data_dir(), s.key(), &rel).is_empty());
+        assert!(s.versions(&id).iter().any(|v| s.version_text(&id, &v.name).is_ok_and(|t| t.contains("Agent 改的第一段"))), "their text is a version");
     }
 
     /// An agent (the CLI, which remembers itself as the file's last writer) changes a page open in

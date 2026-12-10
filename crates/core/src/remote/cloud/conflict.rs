@@ -183,11 +183,15 @@ fn own_ids(app_data: &Path) -> Vec<String> {
 /// - a file that now comes together on its own (`engine::merges_itself`: the library's marker,
 ///   which a web or desktop copy opened mid-download gave an id of its own);
 /// - this device against itself (a push whose answer was lost, pulled back as another's by
-///   builds before `engine::State::sending`), or this device's own metadata, which only it writes.
+///   builds before `engine::State::sending`), or this device's own metadata, which only it writes;
+/// - another app on this computer (its name: a preview beside the installed app), whose edits and
+///   this one's are one person's one after the other, the later's kept (`engine::Options::other`;
+///   records made before 0.2.6 said otherwise). The file has this one's.
 fn moot(c: &Conflict, own: &[String]) -> bool {
     let own_meta = |id: &String| c.path.strip_prefix(".quiet/meta/").and_then(|r| r.strip_prefix(id.as_str())).is_some_and(|r| r.starts_with('/') || r == ".json")
         || c.path.strip_prefix(".quiet/comments/").and_then(|r| r.strip_prefix(id.as_str())).is_some_and(|r| r.starts_with('/'));
     crate::remote::engine::merges_itself(&c.path) || own.contains(&c.theirs_device_id) || own.iter().any(own_meta)
+        || (!c.outside && !c.theirs_device.is_empty() && c.theirs_device == crate::store::device().label())
 }
 
 fn read_dir_records(d: &Path, own: &[String]) -> Vec<(PathBuf, Conflict)> {

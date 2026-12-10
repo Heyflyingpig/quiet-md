@@ -845,13 +845,40 @@ mod live {
         if std::thread::Builder::new().name("objects-close".into()).spawn(move || { run(); let _ = tx.send(()); }).is_ok() { let _ = rx.recv_timeout(CLOSE_WAIT); }
     }
 
+    /// Sync is about to write over `path` (in the folder), whose contents here are `here`: they're a
+    /// commit of this device's first (with whatever else waits to be one), so another device's change
+    /// taken in, or a clash that went to the later write, leaves this one in 版本历史.
+    pub fn before_sync(root: &Path, path: &str, here: &[u8]) {
+        if !on(root) || !recorded(path) { return }
+        let o = store(root);
+        let by = |ps: &[String]| crate::writers::trailer_for(root, ps);
+        let _ = o.locked(|| { o.commit_pending(&by, crate::time::now_ms())?; o.record(&[(path.to_string(), Some(here.to_vec()))], &by, crate::time::now_ms())?; o.seal() });
+    }
+
+    /// A clash sync settled by this device's later write: the other device's version (`theirs`) is a
+    /// commit, then this one's (`here`) over it, so 版本历史 lists theirs to take back.
+    pub fn lost_to_sync(root: &Path, path: &str, theirs: &[u8], here: &[u8]) {
+        if !on(root) || !recorded(path) { return }
+        let o = store(root);
+        let by = |ps: &[String]| crate::writers::trailer_for(root, ps);
+        let now = crate::time::now_ms();
+        let _ = o.locked(|| {
+            o.commit_pending(&by, now)?;
+            o.seal()?;
+            o.record(&[(path.to_string(), Some(theirs.to_vec()))], &|_| SYNC.into(), now)?;
+            o.seal()?;
+            o.record(&[(path.to_string(), Some(here.to_vec()))], &by, now + 1)?;
+            o.seal()
+        });
+    }
+
     /// A file's contents a save is about to replace (`Objects::keep`): kept when the folder keeps a history.
     pub fn keep(root: &Path, previous: &[u8]) {
         if on(root) { let _ = store(root).keep(previous); }
     }
 }
 #[cfg(not(target_family = "wasm"))]
-pub use live::{asked, budget, close, enable, flushed, keep, recording, settle, wanted};
+pub use live::{asked, before_sync, budget, close, enable, flushed, keep, lost_to_sync, recording, settle, wanted};
 #[cfg(all(test, not(target_family = "wasm")))]
 pub use live::snapshots;
 
@@ -868,6 +895,10 @@ pub fn recording(_root: &Path) -> bool { false }
 pub fn asked(_root: &Path) -> bool { true }
 #[cfg(target_family = "wasm")]
 pub fn settle(_root: &Path) {}
+#[cfg(target_family = "wasm")]
+pub fn before_sync(_root: &Path, _path: &str, _here: &[u8]) {}
+#[cfg(target_family = "wasm")]
+pub fn lost_to_sync(_root: &Path, _path: &str, _theirs: &[u8], _here: &[u8]) {}
 #[cfg(target_family = "wasm")]
 pub fn close(_root: &Path) {}
 #[cfg(target_family = "wasm")]

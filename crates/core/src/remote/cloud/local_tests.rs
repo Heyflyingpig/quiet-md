@@ -17,17 +17,26 @@ fn temp(what: &str) -> PathBuf {
 }
 
 /// One computer: its home, its folder, signed in to the fake service.
-struct Pc { home: Home, cloud: Arc<FakeCloud>, root: PathBuf, name: String }
+struct Pc { home: Home, cloud: Arc<FakeCloud>, root: PathBuf, name: String, id: String }
 
 impl Pc {
     fn new(cloud: &Arc<FakeCloud>, name: &str) -> Pc {
-        let pc = Pc { home: Home::at(&temp(&format!("{name}-home")), BASE), cloud: cloud.clone(), root: temp(name), name: name.into() };
+        Pc::with_id(cloud, name, &format!("id-{name}"))
+    }
+    /// Another app on the same computer (its name, a device id of its own: a preview beside the installed app).
+    fn with_id(cloud: &Arc<FakeCloud>, name: &str, id: &str) -> Pc {
+        let pc = Pc { home: Home::at(&temp(&format!("{name}-home")), BASE), cloud: cloud.clone(), root: temp(name), name: name.into(), id: id.into() };
         sign_in(&pc.home, cloud.clone(), "fake:a@example.com", "macos").unwrap();
         pc
     }
+    /// The file as last changed `secs` ago.
+    fn age(&self, p: &str, secs: u64) {
+        let f = std::fs::File::options().write(true).open(self.root.join(p)).unwrap();
+        f.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(secs)).unwrap();
+    }
     fn run(&self) -> Run<'_> {
         let c = self.home.load();
-        Run { home: &self.home, http: self.cloud.clone(), token: self.home.token().unwrap(), user: c.user.unwrap().id, device: Device { id: format!("id-{}", self.name), name: self.name.clone() }, stop: None, app: app_header("test") }
+        Run { home: &self.home, http: self.cloud.clone(), token: self.home.token().unwrap(), user: c.user.unwrap().id, device: Device { id: self.id.clone(), name: self.name.clone() }, stop: None, app: app_header("test") }
     }
     fn api(&self) -> Api { self.home.api(self.cloud.clone(), "macos") }
     fn link(&self) -> Link { self.home.load().link("k").cloned().unwrap() }
@@ -153,18 +162,22 @@ fn turning_sync_off_and_on_again_joins_the_same_library() {
     assert!(a.home.load().former.is_empty());
 }
 
+fn xml(ps: &[&str]) -> String { format!("<title>t</title>\n{}", ps.iter().map(|p| format!("<p>{p}</p>\n")).collect::<String>()) }
+
+/// Made apart, offline (B's edits waited ten minutes), each side changing three paragraphs: the
+/// person's to settle — a record for the bar, not a copy in the folder.
 #[test]
-fn both_changing_one_paragraph_leaves_a_record_not_a_copy() {
-    let xml = |ps: &[&str]| format!("<title>t</title>\n{}", ps.iter().map(|p| format!("<p>{p}</p>\n")).collect::<String>());
+fn both_changing_much_offline_leaves_a_record_not_a_copy() {
     let cloud = Arc::new(FakeCloud::new());
     let (a, b) = (Pc::new(&cloud, "Mac"), Pc::new(&cloud, "PC"));
-    a.write("周报.xml", &xml(&["one", "two"]));
+    a.write("周报.xml", &xml(&["one", "two", "three", "four"]));
     let lib = a.on(None).library;
     a.sync().unwrap();
     b.on(Some(&lib));
     b.sync().unwrap();
-    a.write("周报.xml", &xml(&["one", "two (Mac)"]));
-    b.write("周报.xml", &xml(&["one", "two (PC)"]));
+    a.write("周报.xml", &xml(&["one", "two (Mac)", "three (Mac)", "four (Mac)"]));
+    b.write("周报.xml", &xml(&["one", "two (PC)", "three (PC)", "four (PC)"]));
+    b.age("周报.xml", 600);
     a.sync().unwrap();
     let (_, out) = b.sync().unwrap();
     assert_eq!(out.conflicts.len(), 1);
@@ -190,8 +203,9 @@ fn both_changing_one_paragraph_leaves_a_record_not_a_copy() {
     assert!(a.files()["周报.xml"].contains("two (Mac)") && a.files()["周报.xml"].contains("two (PC)"));
     assert_eq!((a.home.conflicts("k"), b.home.conflicts("k")), (0, 0));
     // 知道了 (B keeps its own): A's paragraph stays lost, and A is still told.
-    a.write("周报.xml", &xml(&["one", "three (Mac)"]));
-    b.write("周报.xml", &xml(&["one", "three (PC)"]));
+    a.write("周报.xml", &xml(&["one", "2 (Mac)", "3 (Mac)", "4 (Mac)"]));
+    b.write("周报.xml", &xml(&["one", "2 (PC)", "3 (PC)", "4 (PC)"]));
+    b.age("周报.xml", 600);
     a.sync().unwrap();
     b.sync().unwrap();
     let (f, _) = conflict::load(&b.home.data, "k", "周报.xml").remove(0);
@@ -200,6 +214,79 @@ fn both_changing_one_paragraph_leaves_a_record_not_a_copy() {
     b.sync().unwrap();
     let recs = conflict::load(&a.home.data, "k", "周报.xml");
     assert!(recs.len() == 1 && recs[0].1.reverse, "{recs:?}");
+}
+
+/// The file's versions in the folder's history, as text.
+fn history(root: &Path, path: &str) -> Vec<String> {
+    let d = crate::store::device();
+    let o = crate::objects::Objects::at(root, &root.join(crate::store::INTERNAL), &d.id, &d.label());
+    o.versions_of(path).into_iter().filter_map(|v| o.blob(v.sha.as_deref()?, Some(path))).map(|b| String::from_utf8_lossy(&b).into_owned()).collect()
+}
+
+/// Both changed the same paragraph while online (B's edit a minute old): no one is asked, the later
+/// write's paragraph is everywhere, and the one it replaced is in the history to take back. A small
+/// clash made offline goes the same way.
+#[test]
+fn a_clash_made_online_goes_to_the_later_write() {
+    let cloud = Arc::new(FakeCloud::new());
+    let (a, b) = (Pc::new(&cloud, "Mac"), Pc::new(&cloud, "PC"));
+    a.write("周报.xml", &xml(&["one", "two"]));
+    let lib = a.on(None).library;
+    a.sync().unwrap();
+    b.on(Some(&lib));
+    b.sync().unwrap();
+    crate::objects::enable(&b.root, Some(crate::objects::Setup { limit: 50, pages: Default::default() }));
+    // B wrote first, A's push came later: A's.
+    b.write("周报.xml", &xml(&["one", "two (PC)"]));
+    b.age("周报.xml", 60);
+    a.write("周报.xml", &xml(&["one", "two (Mac)"]));
+    a.sync().unwrap();
+    let (_, out) = b.sync().unwrap();
+    assert!(out.conflicts.is_empty() && b.home.conflicts("k") == 0, "{out:?}");
+    assert!(b.files()["周报.xml"].contains("two (Mac)") && !b.files()["周报.xml"].contains("two (PC)"));
+    assert!(history(&b.root, "周报.xml").iter().any(|t| t.contains("two (PC)")), "B's own paragraph is a version");
+    a.sync().unwrap();
+    assert_eq!((a.files(), a.home.conflicts("k")), (b.files(), 0));
+    // B writes after A's push, on the version before it: B's, and A isn't told it lost.
+    a.write("周报.xml", &xml(&["one", "two (Mac 2)"]));
+    a.sync().unwrap();
+    b.write("周报.xml", &xml(&["one", "two (PC 2)"]));
+    let (_, out) = b.sync().unwrap();
+    assert!(out.conflicts.is_empty() && b.home.conflicts("k") == 0);
+    assert!(history(&b.root, "周报.xml").iter().any(|t| t.contains("two (Mac 2)")), "A's paragraph that lost is a version here");
+    a.sync().unwrap();
+    assert_eq!((a.files(), a.home.conflicts("k")), (b.files(), 0));
+    assert!(a.files()["周报.xml"].contains("two (PC 2)"));
+    // Offline ten minutes, one paragraph each: still the later write's.
+    a.write("周报.xml", &xml(&["one", "two (Mac 3)"]));
+    b.write("周报.xml", &xml(&["one", "two (PC 3)"]));
+    b.age("周报.xml", 600);
+    a.sync().unwrap();
+    let (_, out) = b.sync().unwrap();
+    assert!(out.conflicts.is_empty() && b.home.conflicts("k") == 0);
+    assert!(b.files()["周报.xml"].contains("two (Mac 3)"));
+}
+
+/// Two apps on one computer (the installed one and a preview: the same name, ids of their own) are
+/// one person's edits one after the other: never a record, even apart for long and changing much.
+#[test]
+fn two_apps_on_one_computer_never_ask() {
+    let cloud = Arc::new(FakeCloud::new());
+    let (a, b) = (Pc::with_id(&cloud, "sida-m5-pro", "app"), Pc::with_id(&cloud, "sida-m5-pro", "preview"));
+    a.write("周报.xml", &xml(&["one", "two", "three", "four"]));
+    let lib = a.on(None).library;
+    a.sync().unwrap();
+    b.on(Some(&lib));
+    b.sync().unwrap();
+    b.write("周报.xml", &xml(&["one", "two (b)", "three (b)", "four (b)"]));
+    b.age("周报.xml", 600);
+    a.write("周报.xml", &xml(&["one", "two (a)", "three (a)", "four (a)"]));
+    a.sync().unwrap();
+    let (_, out) = b.sync().unwrap();
+    assert!(out.conflicts.is_empty() && b.home.conflicts("k") == 0, "{out:?}");
+    assert!(b.files()["周报.xml"].contains("two (a)"));
+    a.sync().unwrap();
+    assert_eq!((a.files(), a.home.conflicts("k")), (b.files(), 0));
 }
 
 #[test]

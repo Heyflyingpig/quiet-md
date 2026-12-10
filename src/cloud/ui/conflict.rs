@@ -41,7 +41,7 @@ pub struct Bar {
     pub reverse: bool,
     /// A program on this computer changed it while it was edited here (`Conflict::outside`).
     pub outside: bool,
-    /// Its blocks were edited since and aren't found (`found`): it sits over the title and says so;
+    /// Its blocks were edited since and aren't found (`found`): it sits over the title, about the document;
     /// a pick puts theirs where ours was (`conflict::apply`). Set by the page as it places the bars.
     pub stale: bool,
 }
@@ -127,7 +127,11 @@ pub fn bar_el(id: impl Into<SharedString>, bar: &Bar, open: bool, can_edit: bool
     let g = geo();
     let dev = bar.device.clone();
     let d = dev.as_str();
-    let text = if bar.reverse { match &bar.place {
+    // its place edited since: over the title, about the document
+    let text = if bar.stale && bar.reverse { crate::localized_format!("这篇文档有一处换成了 {} 的修改", "Part of this document was changed to {}’s edit", d) }
+    else if bar.stale && bar.outside { crate::localized_format!("{} 也改了这篇文档的一处", "{} changed part of this document too", d) }
+    else if bar.stale { crate::localized_format!("这篇文档有一处在 {} 上也改过", "Part of this document was also changed on {}", d) }
+    else if bar.reverse { match &bar.place {
         Place::Whole => crate::localized_format!("这个文件换成了 {} 的版本", "This file was changed to {}’s version", d),
         Place::Head => crate::localized_format!("标题、图标或封面换成了 {} 的修改", "The title, icon or cover was changed to {}’s edit", d),
         Place::Blocks { len: 0, .. } => crate::localized_format!("这里的内容在 {} 上删掉了", "What was here was removed on {}", d),
@@ -147,8 +151,6 @@ pub fn bar_el(id: impl Into<SharedString>, bar: &Bar, open: bool, can_edit: bool
         Place::Blocks { len: 0, .. } => crate::localized_format!("这里删掉的内容在 {} 上改过", "What was removed here was changed on {}", d),
         Place::Blocks { .. } => crate::localized_format!("这一段在 {} 上也改过", "This part was also changed on {}", d),
     } };
-    // its place edited since: over the title, and why
-    let text = if bar.stale { format!("{text}{}", tr("（那一段后来又改过，原来的位置找不到了）", " (that part was edited since and can’t be found)")) } else { text };
     let more = (bar.places > 1).then(|| crate::localized_count!(bar.places, "选择会用于这篇文档的全部 {} 处", "Your choice applies to all {} place in this document", "Your choice applies to all {} places in this document", bar.places));
     let pick = std::rc::Rc::new(pick);
     let button = |n: &str, label: String, keep: Keep, primary: bool| {
