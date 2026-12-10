@@ -283,7 +283,9 @@ pub fn usage(u: &Usage, sp: Option<&fdl_core::remote::cloud::api::Space>, warn: 
         None => parts.push((color::primary(), tr("当前文件", "Current files").into(), u.current)),
     }
     parts.push((alpha(color::warning(), 0.7), tr("历史版本", "Version history").into(), u.history));
-    let bar = div().w_full().h(px(8.)).rounded_full().bg(color::muted()).overflow_hidden().flex()
+    // What is free: the bar's track and its legend dot, a grey that stands out on the card (light and dark; the dot 3:1 or more).
+    let (track, free) = (color::ring(), color::muted_foreground());
+    let bar = div().w_full().h(px(8.)).rounded_full().bg(track).overflow_hidden().flex()
         .children(parts.iter().filter(|p| p.2 > 0).map(|(c, _, b)| div().h_full().w(relative((*b as f32 / q).clamp(0., 1.))).bg(*c)));
     let legend = |c: Hsla, label: String| div().flex().items_center().gap(px(6.)).child(div().size(px(8.)).rounded_full().bg(c)).child(label);
     let left = u.quota.saturating_sub(used);
@@ -292,18 +294,23 @@ pub fn usage(u: &Usage, sp: Option<&fdl_core::remote::cloud::api::Space>, warn: 
     } else if share >= 0.8 {
         Some(tr("云端空间快满了。清除历史版本或下面的快速释放能马上腾出空间。", "Your cloud storage is almost full. Clearing version history or anything under Free up space makes room at once."))
     } else { None };
+    let used_text = || div().text_size(px(g.text)).line_height(px(g.text * 1.5)).text_color(if share >= 0.8 { color::warning_foreground() } else { color::muted_foreground() })
+        .child(crate::localized_format!("已用 {} / {}（{}%）", "{} of {} used ({}%)", size_exact(used), size(u.quota), (share * 100.).round().min(999.) as u32));
+    // The name and its ❓ keep their width (squeezed, the ❓ lay over 已用); a phone puts 已用 on a line of its own.
+    let title = div().flex_none().flex().items_center().gap(px(4.))
+        .child(div().text_size(px(g.text)).line_height(px(g.text * 1.375)).text_color(color::foreground()).child(tr("云空间", "Cloud storage")))
+        .child(help(u.quota));
+    let narrow = cfg!(mobile);
     div().w_full().flex().flex_col().gap(px(10.))
         .child(div().flex().items_center().gap(px(12.))
-            .child(div().flex_1().min_w_0().flex().items_center().gap(px(4.))
-                .child(div().min_w_0().truncate().text_size(px(g.text)).line_height(px(g.text * 1.375)).text_color(color::foreground()).child(tr("云空间", "Cloud storage")))
-                .child(help(u.quota)))
-            .child(div().text_size(px(g.text)).line_height(px(g.text * 1.5)).text_color(if share >= 0.8 { color::warning_foreground() } else { color::muted_foreground() })
-                .child(crate::localized_format!("已用 {} / {}（{}%）", "{} of {} used ({}%)", size_exact(used), size(u.quota), (share * 100.).round().min(999.) as u32)))
+            .child(title)
+            .child(div().flex_1().min_w_0().flex().justify_end().when(!narrow, |d| d.child(used_text())))
             .children(manage.map(|m| div().flex_none().my(px(-4.)).child(m))))
+        .when(narrow, |d| d.child(div().mt(px(-6.)).child(used_text())))
         .child(bar)
         .child(div().flex().flex_wrap().gap_x(px(16.)).gap_y(px(4.)).text_size(px(g.text_xs)).line_height(px(16.)).text_color(color::muted_foreground())
             .children(parts.iter().filter(|p| p.2 > 0 || sp.is_none()).map(|(c, name, b)| legend(*c, format!("{name} {}", size_exact(*b)))))
-            .child(legend(color::muted(), crate::localized_format!("可用 {}", "Free {}", size_exact(left)))))
+            .child(legend(free, crate::localized_format!("可用 {}", "Free {}", size_exact(left)))))
         .children(warn.map(|w| Notice::new(w.to_string())))
 }
 
