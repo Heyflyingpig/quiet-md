@@ -65,7 +65,8 @@ export default {
       r = own ? await selfRoute(req, env, ctx) : await route(req, env, ctx);
     } catch (e) {
       if (e instanceof ApiError) r = errorResponse(e);
-      else { console.error(e); r = errorResponse(new ApiError("internal", "something went wrong on our side")); }
+      // A self-hosted server is its owner's alone (no Observability by default): it says what broke.
+      else { console.error(e); r = errorResponse(new ApiError("internal", own ? `the server failed: ${e instanceof Error ? e.message : String(e)}` : "something went wrong on our side")); }
     }
     return own ? self.withCors(env, req, hardened(r)) : hardened(r);
   },

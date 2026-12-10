@@ -968,7 +968,14 @@ pub fn connect_in(home: &Home, http: Arc<dyn Http + Send + Sync>, c: &Connection
     let st = api.status().map_err(|e| match e { Error::Offline(m) => Error::Offline(m), _ => Error::Other(format!("{} isn't a Quiet sync server", c.base)) })?;
     if !st.self_hosted() { return Err(Error::Other(format!("{} is Quiet's own service: sign in instead", c.base))) }
     let device = home.device()?;
-    let s = api.pair(&c.secret, &device, platform)?;
+    // A server deployed a moment ago may still be setting up its database: a failure that isn't the key is tried again.
+    let mut tries = 0;
+    let s = loop {
+        match api.pair(&c.secret, &device, platform) {
+            Err(e) if !matches!(e, Error::Auth(_)) && tries < if cfg!(test) { 0 } else { 4 } => { tries += 1; std::thread::sleep(std::time::Duration::from_secs(3)) }
+            r => break r?,
+        }
+    };
     keep(home, s)
 }
 

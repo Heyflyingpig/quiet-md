@@ -5593,7 +5593,7 @@ var index_default = {
       if (e instanceof ApiError) r = errorResponse(e);
       else {
         console.error(e);
-        r = errorResponse(new ApiError("internal", "something went wrong on our side"));
+        r = errorResponse(new ApiError("internal", own ? `the server failed: ${e instanceof Error ? e.message : String(e)}` : "something went wrong on our side"));
       }
     }
     return own ? withCors(env, req, hardened(r)) : hardened(r);

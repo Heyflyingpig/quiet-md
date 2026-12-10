@@ -1070,7 +1070,8 @@ pub fn deploy(token: &str, domain: Option<String>, cx: &mut App) {
         let r = local::connect_in(&home, proxy_http, &d.connection, local::platform()).and_then(|_| local::select(&home.data, Some(&d.connection.base)));
         if let Err(e) = home.set_cloudflare_token(&token) { runtime::log(&format!("cloud: keep the Cloudflare token: {e}")) }
         let _ = home.update(|c| c.worker = Some(d.name.clone()));
-        let _ = tx.send(match r { Ok(()) => Event::Connected(d.connection.base.clone()), Err(e) => setup_failed(connect_error(&e)) });
+        // The key is in the link alone: a connection that fails still leaves it with the person, to connect with later.
+        let _ = tx.send(match r { Ok(()) => Event::Connected(d.connection.base.clone()), Err(e) => setup_failed(crate::localized_format!("{}\n服务器已经部署好了，稍后可以在「连接已有的服务器」里用这个链接连接（别给别人）：{}", "{}\nThe server is up; connect to it later under Connect to a server you have, with this link (keep it to yourself): {}", connect_error(&e), d.connection.link())) });
     });
     changed(cx)
 }

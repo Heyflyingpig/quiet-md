@@ -374,7 +374,9 @@ pub fn sync(a: &Args, out: &mut String) -> R<()> {
             if let Some(q) = a.get("quota-gb") { o.quota = Some(q.parse::<u64>().map_err(|_| fail("bad_args", "--quota-gb takes a whole number"))? << 30) }
             let cf = local::http_for(deploy::API, None);
             let d = deploy::deploy(&*cf, &token, &o, &|st| eprintln!("{}", step_text(st))).map_err(deploy_err)?;
-            let (home, _) = local::connect(http_for(&d.connection.base), &d.connection, PLATFORM).map_err(err)?;
+            // The key is in the link alone: a connection that fails still leaves it with the person.
+            let (home, _) = local::connect(http_for(&d.connection.base), &d.connection, PLATFORM)
+                .map_err(|e| { let f = err(e); let h = format!("the server is up; connect to it with `quiet sync connect {}` (keep the link to yourself)", d.connection.link()); f.hint(h) })?;
             home.update(|c| c.worker = Some(d.name.clone())).map_err(err)?;
             *out += &if json_out { format!("{}\n", json!({ "server": home.base, "workers_dev": d.workers_dev, "account": d.account, "name": d.name, "storage": d.storage, "region": d.region, "link": d.connection.link() })) } else {
                 format!("Your server is up at {} and this computer syncs with it.\nThe link below connects any device (keep it to yourself; `quiet sync rotate-key` makes a new one):\n{}\n\nNext: `quiet sync on FOLDER`; on a phone, `quiet sync pair` shows a code to scan.\n", home.base, d.connection.link())

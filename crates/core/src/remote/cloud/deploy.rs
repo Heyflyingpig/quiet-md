@@ -294,7 +294,15 @@ pub fn deploy(http: &dyn Http, token: &str, o: &Options, step: &dyn Fn(Step)) ->
     let region = match &o.region { Some(r) if REGIONS.contains(&r.as_str()) => r.clone(), Some(r) => return Err(Error::Other(format!("{r} isn't a region: {}", REGIONS.join(", ")))), None => region_here(http) };
 
     step(Step::Database);
-    let db = cf.database(&acc, &name, &region)?;
+    // A token made a moment ago reaches /accounts at once but D1 only seconds later (measured 2026-12-11):
+    // a refusal here is tried again for half a minute before it counts.
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(if cfg!(test) { 0 } else { 30 });
+    let db = loop {
+        match cf.database(&acc, &name, &region) {
+            Err(Error::Auth(_)) if std::time::Instant::now() < until => std::thread::sleep(std::time::Duration::from_secs(3)),
+            r => break r?,
+        }
+    };
 
     step(Step::Storage);
     let r2 = match o.storage { Storage::DurableObjects => false, Storage::R2 => true, Storage::Auto => cf.has_r2(&acc)? };
