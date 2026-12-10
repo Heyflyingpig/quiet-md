@@ -46,7 +46,7 @@ pub const LANGS: &[(&str, &str, &[&str])] = &[
     ("Markdown", "markdown", &["md"]),
     ("Mermaid", "mermaid", &["mmd"]),
     ("Nginx", "nginx", &[]),
-    ("Objective-C", "objectivec", &["oc", "objc", "mm"]),
+    ("Objective-C", "objectivec", &["oc", "objc", "m", "mm"]),
     ("OpenGL Shading Language", "glsl", &[]),
     ("PHP", "php", &[]),
     ("Perl", "perl", &["pl", "pm"]),
@@ -152,6 +152,10 @@ mod tests {
         assert_eq!(resolve("C++"), "C++");
         assert_eq!(resolve("type"), "TypeScript");
         assert_eq!(resolve("objective-c"), "Objective-C");
+        assert_eq!(resolve("objc"), "Objective-C");
+        assert_eq!(resolve("m"), "Objective-C");
+        assert_eq!(from_token("objective-c"), "Objective-C");
+        assert_eq!(from_token("m"), "Objective-C");
         assert_eq!(resolve("qqqq"), PLAIN);
     }
 }

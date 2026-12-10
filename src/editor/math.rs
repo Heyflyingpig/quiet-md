@@ -1205,6 +1205,15 @@ mod web_font_tests {
         }
         // a family nobody has falls back to one there is
         let _ = ts.resolve_font(&gpui::font("No Such Font"));
+        // Linux's desktop text system is the same with the system's fonts behind: there the
+        // skipped families fell back to a system face, and a matrix's parentheses came out small
+        // and a cases brace in pieces (#516).
+        let desktop = gpui::WindowTextSystem::new(std::sync::Arc::new(gpui::TextSystem::new(std::sync::Arc::new(gpui_wgpu::CosmicTextSystem::new("Inter")))));
+        desktop.add_fonts(crate::assets::all().filter(|(p, _)| p.starts_with("fonts/katex/") && p.ends_with(".ttf")).map(|(_, b)| Cow::Borrowed(b)).collect()).unwrap();
+        let nobody = desktop.resolve_font(&gpui::font("No Such Font"));
+        for family in ["KaTeX_Size1", "KaTeX_Size2", "KaTeX_Size3", "KaTeX_Size4", "KaTeX_AMS"] {
+            assert_ne!(desktop.resolve_font(&gpui::font(family)), nobody, "{family} loads as itself beside the system's fonts");
+        }
         for src in [r"\frac{a}{b} + \sqrt{x}", r"\sum_{i=1}^{n} i = \frac{n(n+1)}{2}", r"\int_0^1 x^2 \, dx = \frac{1}{3}", r"\lim_{x \to 0} \frac{\sin x}{x} = 1",
             r"A = \begin{pmatrix} 1 & 2 \\ 3 & 4 \end{pmatrix}", r"f(x) = \begin{cases} x & x \ge 0 \\ -x & x < 0 \end{cases}", r"\left[ \frac{a}{b} \right] \Bigg\{ x \Bigg\}", r"\mathbb{E}[X] = \sum_x x \, P(X=x)"] {
             let root = super::parse(&super::render_html(src, true).unwrap()).unwrap();
@@ -1213,3 +1222,4 @@ mod web_font_tests {
         }
     }
 }
+

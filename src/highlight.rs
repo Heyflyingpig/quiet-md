@@ -60,6 +60,9 @@ struct Syntax {
     case_insensitive: bool,
     /// Python-style `f"…"` prefixes and `"""…"""` strings.
     py_strings: bool,
+    /// Objective-C: `@interface`, `#import` (the sign and the word one keyword), `@"…"` strings,
+    /// and the `<…>` after `#import` / `#include` a string.
+    directives: bool,
 }
 
 const C_LIKE_LITERALS: &[&str] = &["true", "false", "null", "nullptr", "NULL", "undefined", "nil", "None", "True", "False"];
@@ -139,7 +142,29 @@ fn syntax(lang: &str) -> Option<Syntax> {
             defs: &["func"],
             ..Default::default()
         },
-        "Java" | "Kotlin" | "C#" | "C" | "C++" | "Objective-C" | "Swift" | "Dart" | "Scala" | "Groovy" | "D" | "Apex"
+        "Objective-C" => Syntax {
+            line_comments: &["//"],
+            block_comment: Some(("/*", "*/")),
+            quotes: "\"'",
+            keywords: &[
+                "auto", "break", "case", "const", "continue", "default", "do", "else", "enum", "extern", "for", "goto", "if",
+                "inline", "register", "return", "sizeof", "static", "struct", "switch", "typedef", "union", "volatile", "while",
+                "self", "super", "in", "out", "inout", "bycopy", "byref", "oneway", "nonatomic", "atomic", "strong", "weak",
+                "copy", "assign", "retain", "readonly", "readwrite", "nullable", "nonnull", "getter", "setter", "__weak",
+                "__strong", "__block", "__unsafe_unretained", "__kindof", "typeof",
+            ],
+            literals: &["YES", "NO", "nil", "Nil", "NULL", "true", "false"],
+            types: &[
+                "void", "int", "long", "short", "char", "float", "double", "unsigned", "signed", "bool", "BOOL", "id",
+                "instancetype", "SEL", "IMP", "Class", "size_t", "uint8_t", "uint32_t", "int32_t", "int64_t", "uint64_t",
+            ],
+            builtins: &["NSLog", "NSAssert", "NSLocalizedString", "NSStringFromClass", "NSStringFromSelector", "dispatch_async", "dispatch_once"],
+            defs: &["@interface", "@implementation", "@protocol", "@class"],
+            caps_types: true,
+            directives: true,
+            ..Default::default()
+        },
+        "Java" | "Kotlin" | "C#" | "C" | "C++" | "Swift" | "Dart" | "Scala" | "Groovy" | "D" | "Apex"
         | "Solidity" | "OpenGL Shading Language" | "ProtoBuf" | "Thrift" | "PHP" => Syntax {
             line_comments: &["//"],
             block_comment: Some(("/*", "*/")),
@@ -328,6 +353,34 @@ fn code(s: &Syntax, text: &str) -> Vec<Span> {
             push(&mut out, i..end, Tok::Comment);
             i = end;
             continue;
+        }
+        if s.directives && (ch == '@' || ch == '#') {
+            if ch == '@' && rest[1..].starts_with('"') {
+                let end = string_end(text, i + 1, '"');
+                push(&mut out, i..end, Tok::String);
+                i = end;
+                prev_word = None;
+                continue;
+            }
+            let mut j = i + 1;
+            while let Some(c2) = text[j..].chars().next().filter(|c| is_ident(*c)) {
+                j += c2.len_utf8();
+            }
+            if j > i + 1 {
+                let w = &text[i..j];
+                push(&mut out, i..j, Tok::Keyword);
+                i = j;
+                // `#import <Foundation/Foundation.h>`: the header's name.
+                if matches!(w, "#import" | "#include") {
+                    let gap = text[i..].len() - text[i..].trim_start_matches([' ', '\t']).len();
+                    if text[i + gap..].starts_with('<') && let Some(k) = text[i + gap..].find(['>', '\n']).filter(|k| text[i + gap + k..].starts_with('>')) {
+                        push(&mut out, i + gap..i + gap + k + 1, Tok::String);
+                        i += gap + k + 1;
+                    }
+                }
+                prev_word = Some(w);
+                continue;
+            }
         }
         if s.py_strings && s.quotes.contains(ch) {
             let triple: String = std::iter::repeat_n(ch, 3).collect();
@@ -624,6 +677,21 @@ mod tests {
     fn python_strings() {
         let k = kinds("Python", "x = f\"a{b}\"\n\"\"\"l1\nl2\"\"\"");
         assert_eq!(k, vec![("f\"a{b}\"".into(), 0x89713a), ("\"\"\"l1\nl2\"\"\"".into(), 0x89713a)]);
+    }
+
+    #[test]
+    fn objective_c() {
+        let src = "#import \"Loggin.h\"\n#import <Foundation/Foundation.h>\n@protocol Loggin <NSObject>\n- (void)log;\n@end\n@interface Animal : NSObject <Loggin>\n@property (nonatomic, copy) NSString *name;\n@end\n- (id)init { self = [super init]; NSLog(@\"hi %@\", self.name); return self ? self : nil; } // x\nBOOL ok = YES;";
+        let words: std::collections::HashMap<String, u32> = kinds("Objective-C", src).into_iter().collect();
+        let (kw, string, ty, title, lit, func) = (0xb2565c, 0x89713a, 0x3878b1, 0x5f7e43, 0x9759b3, 0x5f7e43);
+        for (w, c) in [
+            ("#import", kw), ("\"Loggin.h\"", string), ("<Foundation/Foundation.h>", string), ("@protocol", kw), ("@end", kw),
+            ("@interface", kw), ("Animal", title), ("NSObject", ty), ("@property", kw), ("nonatomic", kw), ("copy", kw),
+            ("NSString", ty), ("void", ty), ("id", ty), ("self", kw), ("super", kw), ("NSLog", func), ("@\"hi %@\"", string),
+            ("nil", lit), ("YES", lit), ("BOOL", ty), ("// x", 0x8d9096),
+        ] {
+            assert_eq!(words.get(w), Some(&c), "{w}");
+        }
     }
 
     #[test]
