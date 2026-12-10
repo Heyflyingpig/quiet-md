@@ -992,8 +992,6 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("等宽", "Eş aralıklı"),
     ("繁体为主", "Geleneksel Çince"),
     ("试用", "Deneme"),
-    ("正在下载中文手写字体…", "El yazısı yazı tipi indiriliyor…"),
-    ("中文手写字体已就绪", "El yazısı yazı tipi hazır"),
     ("手写字体下载失败，暂用系统字体", "El yazısı yazı tipi indirilemedi; sistem yazı tipi kullanılıyor"),
     ("好的阅读字体让长文不累眼：字距匀称，标点端正，笔画在小字号下依然清楚。正文用文档字体排版，标题跟着一起变；代码块仍然用主题的等宽字体，不受影响。写得久了你会发现，安静的页面最适合思考，也最适合把一件事慢慢想清楚。", "İyi bir okuma yazı tipi uzun metinlerde gözü yormaz: aralıklar dengeli, noktalama düzgün, küçük boyutlarda bile çizgiler net. Gövde metni belge yazı tipini kullanır, başlıklar da ona uyar; kod blokları temanın eş aralıklı yazı tipini korur. Bir süre yazınca sakin bir sayfanın düşünmek için en iyi yer olduğunu fark edersiniz."),
     ("代码块仍然用主题的等宽字体", "kod blokları temanın eş aralıklı yazı tipini korur"),

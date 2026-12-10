@@ -967,8 +967,6 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("等宽", "Monoespaciada"),
     ("繁体为主", "Chino tradicional"),
     ("试用", "Prueba"),
-    ("正在下载中文手写字体…", "Descargando la fuente manuscrita…"),
-    ("中文手写字体已就绪", "Fuente manuscrita lista"),
     ("手写字体下载失败，暂用系统字体", "No se pudo descargar la fuente manuscrita; se usa la del sistema"),
     ("好的阅读字体让长文不累眼：字距匀称，标点端正，笔画在小字号下依然清楚。正文用文档字体排版，标题跟着一起变；代码块仍然用主题的等宽字体，不受影响。写得久了你会发现，安静的页面最适合思考，也最适合把一件事慢慢想清楚。", "Una buena fuente de lectura cuida la vista en textos largos: espaciado parejo, puntuación recta y trazos nítidos incluso en tamaños pequeños. El cuerpo usa la fuente del documento y los títulos la siguen; los bloques de código conservan la fuente monoespaciada del tema. Con el tiempo descubrirás que una página tranquila es el mejor lugar para pensar."),
     ("代码块仍然用主题的等宽字体", "los bloques de código conservan la fuente monoespaciada del tema"),

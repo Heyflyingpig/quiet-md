@@ -255,6 +255,12 @@ impl BoardView {
         let mut app = AppState::default();
         app.apply_exported(&board.app);
         prefs::load(&mut app);
+        // an interface in Chinese, Japanese or Korean will likely write it: Xiaolai, the handwriting
+        // font's CJK half, starts coming now, quietly, so it is there before the first such text
+        // (until then that text is drawn with the system's font, #618)
+        if matches!(crate::settings::lang(), crate::settings::Lang::Zh | crate::settings::Lang::ZhTw | crate::settings::Lang::Ja | crate::settings::Lang::Ko) {
+            crate::font_downloads::want(crate::font_downloads::XIAOLAI, crate::font_downloads::Mode::Fetch);
+        }
         let kept = kept.filter(|k| *k.board == *board);
         let bd = Arc::unwrap_or_clone(board);
         let (elements, files, history) = match kept {

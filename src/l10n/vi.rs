@@ -1246,8 +1246,6 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("等宽", "Đơn cách"),
     ("繁体为主", "Chủ yếu phồn thể"),
     ("试用", "Dùng thử"),
-    ("正在下载中文手写字体…", "Đang tải phông viết tay tiếng Trung…"),
-    ("中文手写字体已就绪", "Phông viết tay tiếng Trung đã sẵn sàng"),
     ("手写字体下载失败，暂用系统字体", "Không tải được phông viết tay, tạm dùng phông hệ thống"),
     ("好的阅读字体让长文不累眼：字距匀称，标点端正，笔画在小字号下依然清楚。正文用文档字体排版，标题跟着一起变；代码块仍然用主题的等宽字体，不受影响。写得久了你会发现，安静的页面最适合思考，也最适合把一件事慢慢想清楚。", "Một phông đọc tốt giúp đọc văn dài không mỏi mắt: khoảng cách chữ đều, dấu câu ngay ngắn, nét chữ ở cỡ nhỏ vẫn rõ ràng. Phông chữ tài liệu được dùng cho nội dung chính, tiêu đề cũng đổi theo; khối mã vẫn dùng phông đơn cách của chủ đề, không bị ảnh hưởng. Viết lâu bạn sẽ thấy, một trang yên tĩnh là nơi thích hợp nhất để suy nghĩ, và để từ từ nghĩ thấu một việc."),
     ("代码块仍然用主题的等宽字体", "khối mã vẫn dùng phông đơn cách của chủ đề"),
