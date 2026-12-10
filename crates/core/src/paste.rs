@@ -736,17 +736,36 @@ fn image_src(n: &Handle) -> Option<String> {
     }
 }
 
+thread_local! {
+    /// `html_to_blocks_in`'s file: its folder, which a picture's relative address is from.
+    static PAGE_DIR: std::cell::RefCell<Option<std::path::PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+/// `html_to_blocks` of an HTML file in `dir` (`html_page`): a picture's relative address is a file
+/// there, and its `alt` its caption.
+pub fn html_to_blocks_in(html: &str, dir: Option<&std::path::Path>) -> Vec<Block> {
+    PAGE_DIR.with(|d| *d.borrow_mut() = Some(dir.map(std::path::Path::to_path_buf).unwrap_or_default()));
+    let out = html_to_blocks(html);
+    PAGE_DIR.with(|d| *d.borrow_mut() = None);
+    out
+}
+
 fn image(n: &Handle) -> Option<Block> {
     let src = image_src(n)?;
     let l = src.to_ascii_lowercase();
+    let page = PAGE_DIR.with(|d| d.borrow().clone());
     let src = if l.starts_with("http://") || l.starts_with("https://") || l.starts_with("data:image/") {
         src
-    } else {
-        let p = src.strip_prefix("file://")?;
+    } else if let Some(p) = src.strip_prefix("file://") {
         percent_decode(p)
+    } else {
+        // (an HTML file's own: beside it)
+        let dir = page.as_ref().filter(|d| !d.as_os_str().is_empty() && !src.contains(':') && !src.starts_with('/'))?;
+        dir.join(percent_decode(src.split(['?', '#']).next().unwrap_or(&src))).to_string_lossy().into_owned()
     };
+    let caption = page.and_then(|_| attr(n, "alt")).map(|a| a.trim().to_string()).filter(|a| !a.is_empty());
     let mut b = Block::new(
-        BlockKind::Image { src_kind: "src".into(), src, width: None, height: None, caption: None, crop: None },
+        BlockKind::Image { src_kind: "src".into(), src, width: None, height: None, caption, crop: None },
         RichText::default(),
     );
     b.align = Align::Center;

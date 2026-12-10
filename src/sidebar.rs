@@ -932,9 +932,9 @@ impl Workspace {
         let doc = self.note_or(&m.id);
         // iOS offers no 新建子文档: child pages are kept low-key, for Feishu's documents (#357)
         let child = !m.batch && !cfg!(mobile) && self.takes_children(&m.id);
-        let Some((pinned, kind, markdown)) = self.entries.iter().find(|e| e.id == doc).map(|e| (e.meta.pinned, e.meta.kind, e.meta.markdown)) else { return vec![] };
-        // 转换为 Markdown / 转换为 Quiet 文档: documents only, not a 画板, a 数据表 or a folder's 正文.
-        let convertible = !m.batch && kind.is_doc() && doc == m.id;
+        let Some((pinned, kind, markdown, html)) = self.entries.iter().find(|e| e.id == doc).map(|e| (e.meta.pinned, e.meta.kind, e.meta.markdown, e.meta.html())) else { return vec![] };
+        // 转换为 Markdown / 转换为 Quiet 文档: documents only, not a 画板, a 数据表, a folder's 正文 or an HTML page.
+        let convertible = !m.batch && kind.is_doc() && !html && doc == m.id;
         let item = |id: &'static str, ic: &'static str, label: &'static str| MenuItem::new(id).icon(ic).label(crate::settings::label(label));
         let divider = MenuSeparator::new;
         if m.batch {

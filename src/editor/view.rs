@@ -364,6 +364,8 @@ pub struct Editor {
     pub(super) datatables: super::datatable::DataTablesUi,
     /// A standalone 数据库 (`.sqlite`): its table fills the pane.
     pub table_file: bool,
+    /// An `.html` page (#438), at this path: read only, never saved, with 在浏览器中打开 under its title.
+    pub html_file: Option<std::path::PathBuf>,
     pub(super) btn: super::button::BtnUi,
     pub(super) rm: super::reminder::RmUi,
     pub(super) file: super::file::FileUi,
@@ -721,6 +723,7 @@ impl Editor {
             boards: Default::default(),
             datatables: Default::default(),
             table_file: false,
+            html_file: None,
             btn,
             rm,
             cm,

@@ -1399,6 +1399,7 @@ impl Editor {
                                 .child(div().flex_1().min_w_0().child(r.text_el(TITLE, &self.core.doc.title, spec, Align::Left, Some(crate::settings::text("请输入标题").into())))),
                         )
                         .children(self.info_row_el(cx))
+                        .children(self.html_bar_el(cx))
                         .children(self.props_el(cx))
                         .into_any_element()
                 }

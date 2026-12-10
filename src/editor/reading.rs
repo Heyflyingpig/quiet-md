@@ -27,7 +27,10 @@ impl Editor {
     /// A change asked for while the page is read-only: 阅读模式 offers 编辑 (as the "E" key does); a
     /// 版本历史 snapshot has no editing to switch to, only 返回当前.
     pub(super) fn read_only_toast(&mut self, cx: &mut Context<Self>) {
-        let t = if self.preview {
+        let t = if let Some(path) = self.html_file.clone() {
+            crate::design::Toast::new(ToastKind::Info, crate::settings::tr("HTML 文件只能阅读", "HTML files are read-only"))
+                .action(crate::settings::tr("在浏览器中打开", "Open in Browser"), move |_, cx| cx.open_with_system(&path))
+        } else if self.preview {
             crate::design::Toast::new(ToastKind::Info, crate::settings::tr("正在查看历史版本", "Viewing an earlier version"))
                 .description(crate::settings::tr("返回当前版本后可以编辑", "Return to the current version to edit"))
         } else {
@@ -164,6 +167,19 @@ impl Editor {
                     cx.notify();
                 }))),
         ).into_any_element())
+    }
+
+    /// An `.html` page's line under its title: it is read here as a page (no styles, no scripts,
+    /// nothing from the web), and 在浏览器中打开 shows it as it is.
+    pub(super) fn html_bar_el(&self, _cx: &mut Context<Self>) -> Option<AnyElement> {
+        let path = self.html_file.clone()?;
+        Some(div().pt(px(12.)).pb(px(8.)).flex().items_center().gap(px(12.))
+            .text_size(px(14.)).line_height(px(22.)).text_color(Theme::text_caption())
+            .child(crate::settings::tr("HTML 页面，只能阅读：样式和脚本不显示", "HTML page, read-only: styles and scripts aren't shown"))
+            .child(crate::design::Button::outline("html-open-browser").sized(crate::design::ButtonSize::Sm).icon("globe")
+                .label(crate::settings::tr("在浏览器中打开", "Open in Browser"))
+                .on_click(move |_, _, cx| cx.open_with_system(&path)))
+            .into_any_element())
     }
 
     /// 选择要展示的文档信息 (创建时间, 修改时间: one stays picked) and 隐藏文档信息, which the
