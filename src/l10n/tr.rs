@@ -2254,4 +2254,11 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("编辑回复", "Yanıtı düzenle"),
     ("评论的原文已删除", "Yorum yapılan metin silindi"),
     ("评论仍保留，在文件夹「…」菜单的「查看评论」里。", "Yorum duruyor; klasörün … menüsündeki Yorumlar'da."),
+    ("无法创建文档库", "Kitaplığınız oluşturulamadı"),
+    ("Quiet 无法在 {} 创建文件夹（{}）。", "Quiet, {} konumunda klasör oluşturamadı ({}). "),
+    ("Windows 拒绝了写入，常见原因是 Windows 安全中心的「受控文件夹访问」（病毒和威胁防护 › 勒索软件防护）或杀毒软件。可以在那里允许 Quiet 后重新打开它，或者把文档库放到别的位置。", "Windows yazmayı reddetti. Bunun nedeni genellikle Denetimli klasör erişimi (Windows Güvenliği › Virüs ve tehdit koruması › Fidye yazılımı koruması) ya da bir antivirüs programıdır. Quiet’e orada izin verip yeniden açın ya da kitaplığınızı başka bir yerde tutun."),
+    ("没有写入权限。可以把文档库放到别的位置。", "Oraya yazma izni yok. Kitaplığınızı başka bir yerde tutabilirsiniz."),
+    ("可以把文档库放到别的位置。", "Kitaplığınızı başka bir yerde tutabilirsiniz."),
+    ("选择其他位置…", "Başka Bir Konum Seç…"),
+    ("在这里创建文档库", "Kitaplığı Burada Oluştur"),
 ];

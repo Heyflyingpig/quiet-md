@@ -68,11 +68,15 @@ fn other_name(family: &str, cx: &App) -> bool {
     true
 }
 
+/// A family no system has: what the text system falls back to. GPUI warns of it each time;
+/// `logging` leaves that out (#660's log read like a font was missing).
+pub(crate) const NO_SUCH_FAMILY: &str = "Quiet: no such family";
+
 /// Whether the text system finds `family` itself: a family it does not have
 /// resolves to the same fallback face as any other it does not have.
 fn resolves(family: &str, cx: &App) -> bool {
     let ts = cx.text_system();
-    ts.resolve_font(&gpui::font(family.to_string())) != ts.resolve_font(&gpui::font("Quiet: no such family"))
+    ts.resolve_font(&gpui::font(family.to_string())) != ts.resolve_font(&gpui::font(NO_SUCH_FAMILY))
 }
 
 static CJK_PUNCT_MISSING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);

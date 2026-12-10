@@ -28,7 +28,8 @@ struct Logger;
 impl log::Log for Logger {
     fn enabled(&self, m: &log::Metadata) -> bool { m.level() <= log::Level::Warn || m.target().starts_with("quiet_md") }
     fn log(&self, r: &log::Record) {
-        if self.enabled(r.metadata()) { write(&format!("{} {}: {}", r.level(), r.target(), r.args())); }
+        // fonts::resolves asks on purpose for a family no system has; GPUI's warning of it is noise.
+        if self.enabled(r.metadata()) && !(r.level() == log::Level::Warn && r.args().to_string().contains(crate::fonts::NO_SUCH_FAMILY)) { write(&format!("{} {}: {}", r.level(), r.target(), r.args())); }
     }
     fn flush(&self) {}
 }

@@ -496,6 +496,7 @@ impl Workspace {
             Confirm::Convert { id, markdown, .. } => self.convert_doc(&id, markdown, window, cx),
             Confirm::AddFolder(ask) => self.add_asked_folder(ask, window, cx),
             Confirm::NewFolder(f) => { let name = f.read(cx).text.clone(); self.make_top_folder(&name) }
+            Confirm::LibraryFailed { .. } => self.pick_library(window, cx),
         }
         cx.notify();
     }
@@ -764,6 +765,17 @@ impl Workspace {
                 crate::settings::text("新建"),
                 false,
             ),
+            Confirm::LibraryFailed { at, why, denied } => (
+                crate::settings::tr("无法创建文档库", "Couldn't create your library").to_string(),
+                crate::localized_format!("Quiet 无法在 {} 创建文件夹（{}）。", "Quiet couldn't create a folder at {} ({}). ", at.display(), why)
+                    + if *denied && cfg!(target_os = "windows") { crate::settings::tr(
+                        "Windows 拒绝了写入，常见原因是 Windows 安全中心的「受控文件夹访问」（病毒和威胁防护 › 勒索软件防护）或杀毒软件。可以在那里允许 Quiet 后重新打开它，或者把文档库放到别的位置。",
+                        "Windows refused the write. This is usually Controlled folder access (Windows Security › Virus & threat protection › Ransomware protection) or an antivirus. Allow Quiet there and open it again, or keep your library somewhere else.") }
+                    else if *denied { crate::settings::tr("没有写入权限。可以把文档库放到别的位置。", "There's no permission to write there. You can keep your library somewhere else.") }
+                    else { crate::settings::tr("可以把文档库放到别的位置。", "You can keep your library somewhere else.") },
+                crate::settings::tr("选择其他位置…", "Choose Another Location…"),
+                false,
+            ),
             Confirm::SaveFailed => (
                 crate::settings::text("文档保存失败").to_string(),
                 crate::localized_format!("{}。可以重试或另存副本；重新载入将放弃未保存的修改并载入磁盘内容。", "{}. Retry or save a copy. Reload discards unsaved changes and loads the document from disk.", self.save_error()),
@@ -792,7 +804,7 @@ impl Workspace {
             .on_action(cx.listener(move |w, _: &ConfirmOk, window, cx| if crate::design::focus::on_button(window) { cx.propagate() } else if danger { w.dismiss_confirm(cx) } else { w.confirm_ok(window, cx) }))
             .on_action(cx.listener(|w, _: &ConfirmCancel, _, cx| w.dismiss_confirm(cx)))
             .w(px({
-                let w: f32 = if matches!(c, Confirm::SaveFailed | Confirm::Migrate(_) | Confirm::ClearBrowser(_)) { 520. } else { 400. };
+                let w: f32 = if matches!(c, Confirm::SaveFailed | Confirm::Migrate(_) | Confirm::ClearBrowser(_) | Confirm::LibraryFailed { .. }) { 520. } else { 400. };
                 // A phone keeps 16pt clear on each side.
                 let vw = f32::from(window.viewport_size().width);
                 if theme::compact(vw) { w.min(vw - 32.) } else { w }
@@ -822,7 +834,7 @@ impl Workspace {
                             .child(Checkbox::new(on))
                             .child(ui_text(crate::settings::text("不再提示"))), 6.)
                     })))
-                    .child(Button::outline("confirm-cancel").label(if matches!(c, Confirm::Migrate(_)) { crate::settings::tr("稍后", "Later") } else { crate::settings::text("取消") }).when(danger, |b| b.autofocus()).on_click(cx.listener(|w, _, _, cx| {
+                    .child(Button::outline("confirm-cancel").label(if matches!(c, Confirm::Migrate(_) | Confirm::LibraryFailed { .. }) { crate::settings::tr("稍后", "Later") } else { crate::settings::text("取消") }).when(danger, |b| b.autofocus()).on_click(cx.listener(|w, _, _, cx| {
                         // 稍后 asks again in a week, not at every launch.
                         if matches!(w.confirm, Some(Confirm::Migrate(_))) { crate::settings::migrate_later(); }
                         w.dismiss_confirm(cx);

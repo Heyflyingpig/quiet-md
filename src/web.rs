@@ -398,7 +398,7 @@ fn run(fonts: Vec<Cow<'static, [u8]>>) {
         add_fonts(fonts, cx);
         cx.set_http_client(http);
         init_app(cx);
-        start(true, false, fdl_core::top_folders::TopFolders::load, local_files::Incoming::default(), cx);
+        start(true, false, || (fdl_core::top_folders::TopFolders::load(), None), local_files::Incoming::default(), cx);
         cx.spawn(async |cx| loop {
             cx.background_executor().timer(std::time::Duration::from_millis(150)).await;
             if DRAWN.load(std::sync::atomic::Ordering::Relaxed) { skeleton_off() }

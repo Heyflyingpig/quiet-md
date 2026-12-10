@@ -2251,4 +2251,11 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("编辑回复", "Editar respuesta"),
     ("评论的原文已删除", "Se eliminó el texto comentado"),
     ("评论仍保留，在文件夹「…」菜单的「查看评论」里。", "El comentario se conserva, en Comentarios del menú … de la carpeta."),
+    ("无法创建文档库", "No se pudo crear tu biblioteca"),
+    ("Quiet 无法在 {} 创建文件夹（{}）。", "Quiet no pudo crear una carpeta en {} ({}). "),
+    ("Windows 拒绝了写入，常见原因是 Windows 安全中心的「受控文件夹访问」（病毒和威胁防护 › 勒索软件防护）或杀毒软件。可以在那里允许 Quiet 后重新打开它，或者把文档库放到别的位置。", "Windows rechazó la escritura. Suele deberse al acceso controlado a carpetas (Seguridad de Windows › Protección antivirus y contra amenazas › Protección contra ransomware) o a un antivirus. Permite Quiet allí y vuelve a abrirlo, o guarda tu biblioteca en otro lugar."),
+    ("没有写入权限。可以把文档库放到别的位置。", "No hay permiso para escribir ahí. Puedes guardar tu biblioteca en otro lugar."),
+    ("可以把文档库放到别的位置。", "Puedes guardar tu biblioteca en otro lugar."),
+    ("选择其他位置…", "Elegir otra ubicación…"),
+    ("在这里创建文档库", "Crear la biblioteca aquí"),
 ];

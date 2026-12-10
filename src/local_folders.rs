@@ -21,6 +21,12 @@ pub(crate) fn show_in_files() -> &'static str {
     if cfg!(target_os = "ios") { tr("在“文件”中打开", "Open in Files") } else if cfg!(target_os = "macos") { tr("在访达中显示", "Show in Finder") } else if cfg!(target_os = "windows") { tr("在文件资源管理器中显示", "Show in File Explorer") } else { tr("在文件管理器中显示", "Show in File Manager") }
 }
 
+/// The dialog for a library that couldn't be made at `at` (#660).
+pub(crate) fn library_failed(at: PathBuf, err: &anyhow::Error) -> crate::app::Confirm {
+    let denied = err.chain().any(|e| e.downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied));
+    crate::app::Confirm::LibraryFailed { at, why: crate::settings::diagnostic(&format!("{err:#}")), denied }
+}
+
 /// Folders to open: the system open panel, or a scripted answer.
 fn pick(cx: &mut App) -> impl std::future::Future<Output = Option<Vec<PathBuf>>> + use<> {
     let picked = crate::devtools::take_pick();
@@ -47,6 +53,31 @@ impl Workspace {
         })
         .detach();
     }
+
+    /// #660's 选择其他位置…: the library goes in the folder picked (in a `Quiet Notes` of its own there
+    /// unless that folder is empty or a library already), gets the guides and is used from now on
+    /// (`remember_dir`). Refused there too, the dialog says so again.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn pick_library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let picked = crate::devtools::take_pick();
+        let prompt = picked.is_none().then(|| cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some(tr("在这里创建文档库", "Create Library Here").into()), extensions: None }));
+        let chinese = crate::settings::prefs().lang() == crate::settings::Lang::Zh;
+        cx.spawn_in(window, async move |this, cx| {
+            let picked = match prompt { Some(p) => p.await.ok().and_then(Result::ok).flatten(), None => picked };
+            let Some(dir) = picked.and_then(|d| d.into_iter().next()) else { return };
+            let empty = std::fs::read_dir(&dir).map(|mut r| r.next().is_none()).unwrap_or(false);
+            let lib = if empty || crate::store::Store::is_library(&dir) || dir.file_name().is_some_and(|n| n == crate::store::DEFAULT_NAME) { dir } else { dir.join(crate::store::DEFAULT_NAME) };
+            let at = lib.clone();
+            let made = cx.background_spawn(async move { crate::guides::initialize(&at, chinese).and_then(|_| crate::store::Store::remember_dir(at)) }).await;
+            let _ = this.update_in(cx, |w, window, cx| match made {
+                Ok(()) => w.add_folders(&[lib], window, cx),
+                Err(err) => { w.confirm = Some(library_failed(lib, &err)); cx.notify(); }
+            });
+        })
+        .detach();
+    }
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn pick_library(&mut self, _: &mut Window, _: &mut Context<Self>) {}
 
     /// The web's 新建文件夹: its name asked for in the confirmation dialog (↩ makes it, Esc cancels).
     fn new_folder_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {

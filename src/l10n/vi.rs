@@ -2242,4 +2242,11 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("编辑回复", "Sửa trả lời"),
     ("评论的原文已删除", "Đoạn văn được bình luận đã bị xóa"),
     ("评论仍保留，在文件夹「…」菜单的「查看评论」里。", "Bình luận vẫn được giữ, trong mục Bình luận của menu … của thư mục."),
+    ("无法创建文档库", "Không thể tạo thư viện"),
+    ("Quiet 无法在 {} 创建文件夹（{}）。", "Quiet không thể tạo thư mục tại {} ({}). "),
+    ("Windows 拒绝了写入，常见原因是 Windows 安全中心的「受控文件夹访问」（病毒和威胁防护 › 勒索软件防护）或杀毒软件。可以在那里允许 Quiet 后重新打开它，或者把文档库放到别的位置。", "Windows đã từ chối ghi. Nguyên nhân thường là Quyền truy cập thư mục được kiểm soát (Bảo mật Windows › Bảo vệ khỏi vi-rút và mối đe dọa › Bảo vệ khỏi mã độc tống tiền) hoặc phần mềm diệt vi-rút. Hãy cho phép Quiet ở đó rồi mở lại, hoặc đặt thư viện ở nơi khác."),
+    ("没有写入权限。可以把文档库放到别的位置。", "Không có quyền ghi ở đó. Bạn có thể đặt thư viện ở nơi khác."),
+    ("可以把文档库放到别的位置。", "Bạn có thể đặt thư viện ở nơi khác."),
+    ("选择其他位置…", "Chọn vị trí khác…"),
+    ("在这里创建文档库", "Tạo thư viện tại đây"),
 ];
