@@ -2357,11 +2357,8 @@ impl Workspace {
         }
         let record_more = self.more_btn_bounds.clone();
         let doc_open = self.doc_menu;
-        // the 评论 column's edge carried up through the bar to the plane's top (the bar's buttons stay over it)
-        let column_edge = self.current.is_some() && self.editor.as_ref().is_some_and(|e| e.read(cx).comment_column());
         div()
             .id("top-bar").relative()
-            .when(column_edge, |d| d.child(div().absolute().top_0().bottom_0().right(px(crate::editor::comments::COLUMN - 1.)).w(px(1.)).bg(crate::design::color::border())))
             // A phone: a tap on the bar puts the keyboard away, as a drag down the page does.
             .when(compact, |d| d.on_mouse_down(MouseButton::Left, cx.listener(|w, _, window, cx| {
                 if let Some(e) = w.editor.clone() { e.update(cx, |e, cx| e.step_aside(window, cx)); }
