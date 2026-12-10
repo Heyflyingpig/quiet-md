@@ -2542,6 +2542,10 @@ impl Editor {
             ClipboardEntry::ExternalPaths(files) => Some(files.paths()),
             _ => None,
         }));
+        // A picture file copied in the Finder comes with a bitmap too (its icon, a small thumbnail):
+        // the file itself wins while it can be read; WeChat's, out of reach, still gives its bitmap
+        // (#450, from Acaibird's patch).
+        let originals = file_refs.is_some_and(|f| !f.is_empty() && f.iter().all(|p| super::image::is_local_image_file(p)));
         // Over selected blocks (⌘A twice) the paste replaces them (#632), in one undo step.
         let over_blocks = self.core.in_block_mode();
         if over_blocks {
@@ -2607,7 +2611,7 @@ impl Editor {
             if fake.is_none() { super::image::note_pasted_page(&remote, crate::clipboard::clipboard_source_url(item.as_ref())); }
             self.core.paste_blocks(b);
             self.adopt_pasted(remote, cx);
-        } else if let Some(images) = image.filter(|_| rich_target) {
+        } else if let Some(images) = image.filter(|_| rich_target && !originals) {
             let mut blocks = Vec::new();
             for img in images {
                 match super::image::clipboard_image_data(img).and_then(|(bytes, ext)| super::image::image_block_from(&bytes, ext)) {
