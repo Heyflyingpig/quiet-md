@@ -1315,6 +1315,13 @@ impl Workspace {
             EditorEvent::OpenFile(path) => this.open_in_own_window(path, window, cx),
             EditorEvent::OpenDoc(id) => this.open(id, window, cx),
             EditorEvent::CreateChildDatabase => cx.defer_in(window, |w, window, cx| w.create_child_database(window, cx)),
+            EditorEvent::RenameChildDatabase(id, title) => {
+                if this.current.as_deref().is_some_and(|owner| this.store.child_table_ref(owner, id).is_some()) {
+                    this.rename_ahead(None, id, title, cx);
+                    this.sync_sub_pages(cx);
+                    cx.notify();
+                }
+            }
             EditorEvent::DeleteChildDatabases(ids, range) => {
                 let mut rows: Vec<_> = ids.iter().map(|id| this.row_of(id)).collect();
                 rows.sort();
@@ -1804,7 +1811,7 @@ impl Workspace {
                 // The open document's words are on disk before its file is written with the new title.
                 if self.current.as_deref() == Some(r.id.as_str()) && !self.flush(cx) { return; }
                 // Shown now, written off this thread (`tree_writes.rs`); a failure comes back to this field.
-                self.rename_ahead(&row, &r.id, &title, cx);
+                self.rename_ahead(Some(&row), &r.id, &title, cx);
             }
         }
         // the keys back to the sidebar, as VS Code's Explorer keeps them: ⌘Z right away undoes the rename

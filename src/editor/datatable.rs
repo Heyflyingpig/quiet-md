@@ -123,8 +123,21 @@ impl Editor {
         let preview = self.read_only && !self.table_file;
         let standalone = self.table_file;
         self.datatables.views.retain(|id, (view, _, path)| {
-            blocks.iter().any(|b| b.0 == *id && *path == root.join(&b.1.src))
-                && (standalone || view.read(cx).state.read(cx).read_only == preview)
+            let Some((_, t)) = blocks.iter().find(|b| b.0 == *id) else { return false };
+            let v = view.read(cx);
+            if !standalone && v.state.read(cx).read_only != preview { return false; }
+            let child = t.child.as_ref().map(|c| &c.link.id);
+            if v.child_database.as_ref() != child { return false; }
+            let live = root.join(&t.src);
+            if *path != live {
+                if child.is_none() { return false; }
+                // The same database after a file rename: keep the view and its shared state.
+                let state = v.state.clone();
+                state.update(cx, |s, cx| s.moved(&live, cx));
+                view.update(cx, |_, cx| cx.notify());
+                *path = live;
+            }
+            true
         });
         let gone = self.datatables.open.is_some_and(|id| !self.datatables.views.contains_key(&id));
         let reopen = std::mem::take(&mut self.datatables.reopen);
@@ -136,10 +149,17 @@ impl Editor {
             let path = root.join(&t.src);
             let state = if preview { BaseState::open_read_only(path.clone(), cx) } else { BaseState::open(&path, cx) };
             let view = cx.new(|cx| TableView::new(state, &t, standalone, standalone, window, cx));
-            view.update(cx, |v, _| v.child_database = t.child.is_some());
+            view.update(cx, |v, _| v.child_database = t.child.map(|c| c.link.id));
             let sub = cx.subscribe_in(&view, window, move |e, view, ev: &TableEvent, window, cx| match ev {
                 TableEvent::Expand => e.open_table(id, window, cx),
                 TableEvent::Close => e.close_table(window, cx),
+                TableEvent::RenameChildDatabase(name) => {
+                    let Some(BlockKind::DataTable(t)) = e.core.kind_of(id) else { return };
+                    let Some(child) = &t.child else { return };
+                    if !e.read_only && e.links.child_tables.contains_key(&child.link.id) {
+                        cx.emit(EditorEvent::RenameChildDatabase(child.link.id.clone(), name.clone()));
+                    }
+                }
                 TableEvent::ConvertToLink => {
                     if e.read_only { return }
                     view.update(cx, |v, cx| v.finish(window, cx));

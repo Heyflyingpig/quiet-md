@@ -32,6 +32,7 @@ pub enum EditorEvent {
     /// A 子页面列表 item or an @文档 link was clicked.
     OpenDoc(String),
     CreateChildDatabase,
+    RenameChildDatabase(String, String),
     DeleteChildDatabases(Vec<String>, Option<(u64, Selection, Option<super::core::BlockSel>)>),
     OpenRelative(String),
     /// An attachment Quiet edits itself (`local_files::opens_here`): in a window of its own.
