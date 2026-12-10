@@ -277,6 +277,11 @@ pub struct Editor {
     pub(super) tw_snap: bool,
     /// Last applied (text color, background) from the color panel.
     pub last_color: (Option<ColorName>, Option<ColorName>),
+    /// The colour panel's 自定义 picker open under its text row (false) or its background
+    /// row (true), for the handle menu's block if any (#606).
+    pub(super) custom_pick: Option<(bool, Option<BlockId>)>,
+    /// Its hex field.
+    pub(super) color_field: Entity<TextField>,
     pub last_lang: String,
     pub link_field: Entity<TextField>,
     pub link_text_field: Entity<TextField>,
@@ -315,6 +320,10 @@ pub struct Editor {
     pub(super) cat_width: (Option<(u64, &'static str)>, f32),
     /// The outline row with a formula under the pointer: its rich label takes the hover colour.
     pub(super) cat_hover: Option<BlockId>,
+    /// A heading being dragged in the outline (#582), and the rows as last drawn.
+    pub(super) cat_drag: Option<super::catalogue::CatDrag>,
+    pub(super) cat_rows: Vec<(BlockId, usize)>,
+    pub(super) cat_list_top: Rc<Cell<Pixels>>,
     /// Where the outline floating over the text was drawn last frame (window coords): no block
     /// handle shows under it, and the pointer over it hovers no block.
     pub(super) cat_rect: Rc<Cell<Option<Bounds<Pixels>>>>,
@@ -500,6 +509,7 @@ fn looks_like_url(q: &str) -> bool {
 
 impl Editor {
     pub fn new(doc: Document, modified: u64, page_width: Option<PageWidth>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let color_field = cx.new(|cx| TextField::new("#3370FF", cx));
         let link_field = cx.new(|cx| {
             let mut f = TextField::new("粘贴或输入链接", cx);
             f.tab_events = true;
@@ -545,6 +555,14 @@ impl Editor {
             cx.subscribe_in(&find_field, window, |this, _, ev: &TextFieldEvent, window, cx| this.on_find_event(ev, window, cx)),
             cx.subscribe_in(&replace_field, window, |this, _, ev: &TextFieldEvent, window, cx| match ev {
                 TextFieldEvent::Cancel => this.close_find(window, cx),
+                _ => cx.notify(),
+            }),
+            cx.subscribe_in(&color_field, window, |this, field, ev: &TextFieldEvent, window, cx| match ev {
+                TextFieldEvent::Submit => {
+                    let text = field.read(cx).text.clone();
+                    this.submit_custom_color(&text, window, cx);
+                }
+                TextFieldEvent::Cancel => { this.custom_pick = None; cx.notify() }
                 _ => cx.notify(),
             }),
             cx.subscribe_in(&link_field, window, |this, _, ev: &TextFieldEvent, window, cx| this.on_link_field(ev, false, window, cx)),
@@ -651,6 +669,8 @@ impl Editor {
             tw_size: None,
             tw_snap: false,
             last_color: (None, Some(ColorName("light-yellow".into()))),
+            custom_pick: None,
+            color_field,
             last_lang: "Plain Text".into(),
             link_field,
             link_text_field,
@@ -676,6 +696,9 @@ impl Editor {
             cat_generation: None,
             cat_width: (None, 0.),
             cat_hover: None,
+            cat_drag: None,
+            cat_rows: vec![],
+            cat_list_top: Rc::default(),
             cat_rect: Rc::default(),
             cat_collapsed: Default::default(),
             cat_active: None,

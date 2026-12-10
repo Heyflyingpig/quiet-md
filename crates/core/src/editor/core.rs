@@ -309,6 +309,14 @@ pub enum DropPlace {
     FirstChild,
 }
 
+/// Where the outline drops a heading's section: before or after another's, or inside it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SectionPlace {
+    Before,
+    After,
+    Inside,
+}
+
 pub fn word_at(s: &str, offset: usize) -> Range<usize> {
     for (i, w) in s.split_word_bound_indices() {
         if offset >= i && offset < i + w.len() {
@@ -2698,6 +2706,62 @@ impl Core {
         false
     }
 
+    /// A heading's section in its list (#582): it and the blocks after it up to the next
+    /// heading as high or higher. Empty for anything but a heading.
+    pub fn section_ids(&self, id: BlockId) -> Vec<BlockId> {
+        let Some(&BlockKind::Heading { level, .. }) = self.kind_of(id) else { return vec![] };
+        if self.is_in_table(id) { return vec![id]; }
+        let list: &[Block] = match self.parent_of(id) { None => &self.doc.blocks, Some(b) => &b.children };
+        let Some(i) = list.iter().position(|b| b.id == id) else { return vec![] };
+        let mut out = vec![id];
+        for b in &list[i + 1..] {
+            if matches!(b.kind, BlockKind::Heading { level: l, .. } if l <= level) { break; }
+            out.push(b.id);
+        }
+        out
+    }
+
+    /// The outline's drag and drop (#582): heading `id` and its section move before or after
+    /// `target`'s section at `target`'s level, or `Inside` it as its last subsection a level
+    /// deeper; the headings in the section shift by as many levels (1–9). One undo step;
+    /// false when nothing would change.
+    pub fn move_section(&mut self, id: BlockId, target: BlockId, place: SectionPlace) -> bool {
+        let ids = self.section_ids(id);
+        let (Some(&BlockKind::Heading { level, .. }), Some(&BlockKind::Heading { level: tl, .. })) = (self.kind_of(id), self.kind_of(target)) else { return false };
+        let Some(tp) = self.path(target) else { return false };
+        if ids.iter().any(|m| self.path(*m).is_some_and(|p| tp.starts_with(&p))) { return false; }
+        let to = match place { SectionPlace::Inside => (tl + 1).min(9), _ => tl };
+        let delta = to as i32 - level as i32;
+        let anchor = match place {
+            SectionPlace::Before => None,
+            _ => self.section_ids(target).into_iter().rev().find(|t| !ids.contains(t)),
+        };
+        let before = self.doc.blocks.clone();
+        let mut blocks: Vec<Block> = ids.iter().filter_map(|i| self.remove_subtree(*i)).collect();
+        fn shift(list: &mut [Block], delta: i32) {
+            for b in list {
+                if let BlockKind::Heading { level, .. } = &mut b.kind { *level = (*level as i32 + delta).clamp(1, 9) as u8; }
+                shift(&mut b.children, delta);
+            }
+        }
+        shift(&mut blocks, delta);
+        match anchor {
+            None => blocks.into_iter().for_each(|b| self.insert_before(target, b)),
+            Some(a) => self.insert_all_after(a, blocks),
+        }
+        if self.doc.blocks == before {
+            self.doc.blocks = before;
+            return false;
+        }
+        let after = std::mem::replace(&mut self.doc.blocks, before);
+        self.checkpoint(EditKind::Other);
+        self.doc.blocks = after;
+        self.normalize();
+        self.clear_block_sel();
+        self.fix_selection();
+        true
+    }
+
     /// Whether `ids` (top-most blocks, document order) can be dropped beside `target` as a
     /// column of their own, as in Feishu: beside a block at the top level (the two become a
     /// row of columns) or one in a column of a row with a column to spare (a new column next
@@ -4645,6 +4709,33 @@ mod tests {
         assert!(!c.block(code).unwrap().folded, "{}", xml(&c));
         let c = doc("<title>T</title><pre lang=\"plaintext\" folded=\"true\"><code>x</code></pre>");
         assert_eq!(c.sel.head.block, TITLE, "opening never starts inside folded code");
+    }
+
+    #[test]
+    fn outline_moves_whole_sections() {
+        // #582: dragging B in the outline above A takes B's body and subsection along.
+        let src = "<title>T</title><h1>A</h1><p>a</p><h1>B</h1><p>b</p><h2>B1</h2><p>b1</p><h1>C</h1>";
+        let mut c = doc(src);
+        let (a, b, cc) = (id(&c, 1), id(&c, 3), id(&c, 7));
+        assert_eq!(c.section_ids(b).len(), 4);
+        let flat = |c: &Core| xml(c).lines().map(str::trim).collect::<String>();
+        assert!(c.move_section(b, a, SectionPlace::Before));
+        assert!(flat(&c).contains("<h1>B</h1><p>b</p><h2>B1</h2><p>b1</p><h1>A</h1><p>a</p><h1>C</h1>"), "{}", flat(&c));
+        c.undo();
+        assert_eq!(xml(&c), xml(&doc(src)));
+        // Inside C: a level deeper, its subsection too.
+        assert!(c.move_section(b, cc, SectionPlace::Inside));
+        assert!(flat(&c).ends_with("<h1>C</h1><h2>B</h2><p>b</p><h3>B1</h3><p>b1</p>"), "{}", flat(&c));
+        // B1 out after B's section, up to B's level.
+        let mut c = doc(src);
+        let (b, b1) = (id(&c, 3), id(&c, 5));
+        assert!(c.move_section(b1, b, SectionPlace::After));
+        assert!(flat(&c).contains("<h1>B</h1><p>b</p><h1>B1</h1><p>b1</p><h1>C</h1>"), "{}", flat(&c));
+        // Not into itself.
+        let mut c = doc(src);
+        let (a, b, b1) = (id(&c, 1), id(&c, 3), id(&c, 5));
+        assert!(!c.move_section(b, b1, SectionPlace::Inside));
+        assert!(!c.move_section(a, a, SectionPlace::After));
     }
 
     #[test]

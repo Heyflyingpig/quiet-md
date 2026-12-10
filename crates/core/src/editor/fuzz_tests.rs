@@ -263,6 +263,13 @@ fn step(c: &mut Core, rng: &mut Rng, vim: &mut super::vim::VimState, base: &mut 
             }
             format!("toggle_fold({id:?})")
         }
+        19 if rng.chance(15) => {
+            // A heading's section dragged in the outline.
+            let (a, b) = (any(rng), any(rng));
+            let place = *rng.pick(&[SectionPlace::Before, SectionPlace::After, SectionPlace::Inside]);
+            c.move_section(a, b, place);
+            format!("move_section({a:?}, {b:?}, {place:?})")
+        }
         19 if rng.chance(25) => {
             // Blocks dragged beside one (a new row, or another column in one).
             let (a, b, target) = (any(rng), any(rng), any(rng));
@@ -401,7 +408,7 @@ const MARKDOWN: &[&str] = &["# 标题\n\n- 一\n  - 二\n1. 三\n\n> [!tip] 提�
     "$$\nx^2\n$$", "**粗** *斜* ~~删~~ `码` [链](https://a.b) $y$", "---", "![图](https://x/y.png)", "a[^1]\n\n[^1]: 注", "<b>html</b>", "> 引\n>\n> 二段"];
 
 fn random_color(rng: &mut Rng) -> Option<ColorName> {
-    rng.pick(&[None, Some("red"), Some("light-blue"), Some("medium-gray"), Some("deep-red")]).map(|s| ColorName(s.into()))
+    rng.pick(&[None, Some("red"), Some("light-blue"), Some("medium-gray"), Some("deep-red"), Some("#3370ff")]).map(|s| ColorName(s.into()))
 }
 
 /// A toolbar's mark change (colors, links, underline, strike), named.
