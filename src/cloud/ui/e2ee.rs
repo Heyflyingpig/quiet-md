@@ -40,7 +40,11 @@ pub(crate) fn stopped_text(e: &str) -> String {
     else if e.contains("stopped the pairing") { tr("另一台设备没有允许。", "The other device didn’t allow it.").into() }
     else if e.contains("not asking") { tr("这个二维码已经失效，请在另一台设备上重新打开。", "This code is no longer valid. Open it again on the other device.").into() }
     else if e.contains("ran out of time") { tr("等了太久，已经取消。", "It waited too long and stopped.").into() }
-    else { crate::localized_format!("没有完成：{}", "It didn’t finish: {}", e) }
+    // the connection's and the service's own words ("offline: The request timed out.") are for the log
+    else if e.starts_with("offline: ") { tr("连不上云端，检查网络后再试。", "Couldn’t reach the cloud. Check your connection and try again.").into() }
+    else if e.starts_with("not signed in or not allowed: ") { tr("登录已失效，重新登录后再试。", "Your sign-in has expired. Sign in again and try once more.").into() }
+    else if e.starts_with("not found: ") { tr("新设备已经取消了请求，或者请求已经过期。", "The new device cancelled its request, or the request expired.").into() }
+    else { log::warn!("e2ee: pairing stopped: {e}"); tr("没有完成，请再试一次。", "It didn’t finish. Try again.").into() }
 }
 
 fn join_title() -> &'static str {
