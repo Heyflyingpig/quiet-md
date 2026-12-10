@@ -993,18 +993,56 @@ fn a_removed_device_moves_the_head_no_more() {
     let (cloud, token, lib) = setup_sealed();
     let (sa, sb) = (ed25519_dalek::SigningKey::from_bytes(&e2ee::random()), ed25519_dalek::SigningKey::from_bytes(&e2ee::random()));
     let hex = |k: &ed25519_dalek::SigningKey| k.verifying_key().as_bytes().iter().map(|b| format!("{b:02x}")).collect::<String>();
-    // B still has the key (removed, the keys not yet rotated); A's list says it was removed.
+    // A's list says B was removed, and A has the key of the epoch since; B still writes in epoch 1
+    // (it is given the newer key here only to read the tree it writes over: a real one names it blind).
     let removed = [(hex(&sa), true), (hex(&sb), false)];
-    let v = |s: &ed25519_dalek::SigningKey| Arc::new(e2ee::vault::Vault::new(&lib, &[(1, [7; 32])], s.clone()).unwrap().with_signer_keys(&removed));
-    let (a, b) = (Dev::sealed(&cloud, &token, &lib, "Mac", &v(&sa)), Dev::sealed(&cloud, &token, &lib, "PC", &v(&sb)));
+    let va = Arc::new(e2ee::vault::Vault::new(&lib, &[(1, [7; 32]), (2, [8; 32])], sa.clone()).unwrap().with_signer_keys(&removed));
+    let mut vb = e2ee::vault::Vault::new(&lib, &[(1, [7; 32]), (2, [8; 32])], sb.clone()).unwrap().with_signer_keys(&removed);
+    vb.current = 1;
+    let (a, b) = (Dev::sealed(&cloud, &token, &lib, "Mac", &va), Dev::sealed(&cloud, &token, &lib, "PC", &Arc::new(vb)));
     a.write("x.md", "1");
     a.sync().unwrap();
-    // B pushes straight through its remote (its own sync would refuse the head too).
+    // B pushes straight through its remote (its own sync would set the head aside too).
     let base = State::load(&a.state).unwrap().commit;
-    b.remote.commit("main", base.as_deref(), &[("y.md".into(), Some(b"from the removed device".to_vec()))], "x").unwrap();
-    let e = format!("{:?}", a.sync().unwrap_err());
-    assert!(e.contains("removed device"), "{e}");
+    let late = b.remote.commit("main", base.as_deref(), &[("y.md".into(), Some(b"from the removed device".to_vec()))], "x").unwrap();
+    // A sets it aside: a commit of its own over it, with the tree from before it; nothing of B's comes in.
+    a.write("z.md", "mine");
+    a.sync().unwrap();
     assert!(!a.files().contains_key("y.md"));
+    assert_eq!(a.files()["z.md"], "mine");
+    let head = State::load(&a.state).unwrap().commit.unwrap();
+    assert!(a.remote.descends(&head, &late, None).unwrap(), "the head only moved forward, over B's commit");
+    // Another device on the list takes the set-aside head as it is.
+    let c = Dev::sealed(&cloud, &token, &lib, "Phone", &va);
+    c.sync().unwrap();
+    assert!(!c.files().contains_key("y.md") && c.files()["z.md"] == "mine");
+}
+
+#[test]
+fn a_removed_devices_last_commit_from_before_stays() {
+    // B wrote, then was removed before anyone wrote again: its commit is in the epoch it had then
+    // (no older than any under it), so it may be from before its removal, and is the head still.
+    let (cloud, token, lib) = setup_sealed();
+    let (sa, sb) = (ed25519_dalek::SigningKey::from_bytes(&e2ee::random()), ed25519_dalek::SigningKey::from_bytes(&e2ee::random()));
+    let hex = |k: &ed25519_dalek::SigningKey| k.verifying_key().as_bytes().iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let both = [(hex(&sa), true), (hex(&sb), true)];
+    let vb = Arc::new(e2ee::vault::Vault::new(&lib, &[(1, [7; 32])], sb.clone()).unwrap().with_signer_keys(&both));
+    let a0 = Dev::sealed(&cloud, &token, &lib, "Mac", &Arc::new(e2ee::vault::Vault::new(&lib, &[(1, [7; 32])], sa.clone()).unwrap().with_signer_keys(&both)));
+    a0.write("x.md", "1");
+    a0.sync().unwrap();
+    let b = Dev::sealed(&cloud, &token, &lib, "PC", &vb);
+    b.sync().unwrap();
+    b.write("y.md", "B, before it was removed");
+    b.sync().unwrap();
+    // Removed now: A has epoch 2 and B is off its list.
+    let removed = [(hex(&sa), true), (hex(&sb), false)];
+    let va = Arc::new(e2ee::vault::Vault::new(&lib, &[(1, [7; 32]), (2, [8; 32])], sa.clone()).unwrap().with_signer_keys(&removed));
+    let a = Dev { root: a0.root.clone(), state: a0.state.clone(), remote: device(&cloud, &token, &lib, "Mac").with_vault(va) };
+    a.sync().unwrap();
+    assert_eq!(a.files()["y.md"], "B, before it was removed");
+    a.write("x.md", "2");
+    a.sync().unwrap();
+    assert_eq!(a.files()["x.md"], "2");
 }
 
 /// An encrypted library as a device writes it, for the service's tests (cloud/test/e2ee.test.ts):

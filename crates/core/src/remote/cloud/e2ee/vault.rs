@@ -46,6 +46,9 @@ impl Vault {
         self.key(h.epoch)?.open_object(id, stored)
     }
 
+    /// `signer` was on the device list and has been removed.
+    pub fn removed(&self, signer: &str) -> bool { self.signers.get(signer) == Some(&false) }
+
     pub fn signer_hex(&self) -> String { hex(self.signer.verifying_key().as_bytes()) }
 
     /// A commit's signature: over the library, and the commit with `sig` empty.
