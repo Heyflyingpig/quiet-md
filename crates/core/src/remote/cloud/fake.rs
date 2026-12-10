@@ -40,6 +40,12 @@ struct Inner {
     next_id: u64,
     /// Plays a service from before `/commit` and `/changes` (`no route`).
     legacy: bool,
+    /// End-to-end encryption's keys (cloud-e2ee.md §7): each account's device log and root key
+    /// boxes, each library's key boxes, the pairing mailboxes (id → account, messages).
+    key_log: HashMap<String, Vec<String>>,
+    key_boxes: HashMap<String, BTreeMap<(u32, String), String>>,
+    library_keys: HashMap<String, BTreeMap<u32, String>>,
+    pairs: BTreeMap<String, (String, Vec<String>)>,
 }
 
 struct Lib {
@@ -52,6 +58,8 @@ struct Lib {
     created: u64,
     updated: u64,
     deleted: bool,
+    enc: Option<String>,
+    meta: Option<String>,
 }
 
 impl FakeCloud {
@@ -88,7 +96,15 @@ impl FakeCloud {
         i.new_library(&user, name, api::FORMAT).id
     }
 
-    /// Bytes stored for the account of `token`.
+    /// An end-to-end encrypted library for the account of `token` (its key and meta not put yet); returns its id.
+    pub fn create_encrypted_library(&self, token: &str) -> String {
+        let mut i = self.inner.lock().unwrap();
+        let user = i.sessions[token].clone();
+        let id = i.new_library(&user, "", api::FORMAT).id;
+        i.libraries.get_mut(&id).unwrap().enc = Some(api::ENC_E2EE.into());
+        id
+    }
+
     /// Everything the service keeps, as one run of bytes (objects, library names, logs): what a
     /// test searches for plaintext (cloud-e2ee.md §12).
     pub fn stored(&self) -> Vec<u8> {
@@ -124,6 +140,7 @@ impl FakeCloud {
     /// Every object id stored.
     pub fn object_ids(&self) -> Vec<(Sha, Kind)> { self.inner.lock().unwrap().objects.iter().map(|((_, s), (k, _))| (s.clone(), *k)).collect() }
 
+    /// Bytes stored for the account of `token`.
     pub fn used(&self, token: &str) -> u64 { let i = self.inner.lock().unwrap(); let u = i.sessions[token].clone(); i.used(&u) }
 }
 
@@ -195,13 +212,21 @@ impl Inner {
         self.next_id += 1;
         let id = format!("lib{}", self.next_id);
         let t = super::client::now();
-        self.libraries.insert(id.clone(), Lib { user: user.into(), name: name.into(), format, head: None, seq: 0, log: vec![], created: t, updated: t, deleted: false });
+        self.libraries.insert(id.clone(), Lib { user: user.into(), name: name.into(), format, head: None, seq: 0, log: vec![], created: t, updated: t, deleted: false, enc: None, meta: None });
         self.library(&id)
+    }
+
+    fn boxes_of(&self, user: &str) -> api::KeyBoxes {
+        api::KeyBoxes { boxes: self.key_boxes.get(user).map(|m| m.iter().map(|((e, r), b)| api::KeyBox { epoch: *e, recipient: r.clone(), sealed: b.clone() }).collect()).unwrap_or_default() }
+    }
+
+    fn keys_of(&self, lib: &str) -> api::LibraryKeys {
+        api::LibraryKeys { keys: self.library_keys.get(lib).map(|m| m.iter().map(|(e, b)| api::LibraryKey { epoch: *e, sealed: b.clone() }).collect()).unwrap_or_default() }
     }
 
     fn library(&self, id: &str) -> Library {
         let l = &self.libraries[id];
-        Library { id: id.into(), name: l.name.clone(), format: l.format, head: l.head.clone(), created: l.created, updated: l.updated, bytes: 0, files: 0 }
+        Library { id: id.into(), name: l.name.clone(), format: l.format, head: l.head.clone(), created: l.created, updated: l.updated, bytes: 0, files: 0, enc: l.enc.clone(), meta: l.meta.clone(), plaintext_purged: None }
     }
 
     fn used(&self, user: &str) -> u64 { self.objects.iter().filter(|((u, _), _)| u == user).map(|(_, (_, b))| b.len() as u64).sum() }
@@ -261,7 +286,52 @@ impl Inner {
                 let ids: Vec<String> = self.libraries.iter().filter(|(_, l)| l.user == user && !l.deleted).map(|(k, _)| k.clone()).collect();
                 ok(&Libraries { libraries: ids.iter().map(|id| self.library(id)).collect() })
             }
-            ("POST", ["v1", "libraries"]) => { let b: NewLibrary = body(req)?; ok(&self.new_library(&user, &b.name, b.format)) }
+            ("POST", ["v1", "libraries"]) => {
+                let b: NewLibrary = body(req)?;
+                let sealed = b.enc.as_deref() == Some(api::ENC_E2EE);
+                let id = self.new_library(&user, if sealed { "" } else { &b.name }, b.format).id;
+                if sealed { let l = self.libraries.get_mut(&id).unwrap(); l.enc = b.enc; l.meta = b.meta; }
+                ok(&self.library(&id))
+            }
+            ("GET", ["v1", "keys", "log"]) => {
+                let after: usize = query.split('&').find_map(|kv| kv.strip_prefix("after=")).and_then(|v| v.parse().ok()).unwrap_or(0);
+                let log = self.key_log.get(&user).cloned().unwrap_or_default();
+                ok(&api::KeyLog { records: log.into_iter().enumerate().skip(after).map(|(i, body)| api::KeyRecord { seq: i as u64 + 1, body }).collect() })
+            }
+            ("POST", ["v1", "keys", "log"]) => {
+                let b: api::KeyRecord = body(req)?;
+                let log = self.key_log.entry(user.clone()).or_default();
+                if b.seq != log.len() as u64 + 1 { return Err((409, "head_moved", "the device list moved on".into())) }
+                log.push(b.body);
+                ok(&api::KeyLog::default())
+            }
+            ("GET", ["v1", "keys", "boxes"]) => ok(&self.boxes_of(&user)),
+            ("PUT", ["v1", "keys", "boxes"]) => {
+                let b: api::PutKeyBoxes = body(req)?;
+                let m = self.key_boxes.entry(user.clone()).or_default();
+                for x in b.boxes { m.insert((x.epoch, x.recipient), x.sealed); }
+                for x in b.remove { m.remove(&(x.epoch, x.recipient)); }
+                ok(&self.boxes_of(&user))
+            }
+            ("GET", ["v1", "keys", "pair"]) => ok(&api::PairBoxes { pairings: self.pairs.iter().rev().filter(|(_, (u, _))| *u == user).map(|(id, _)| api::PairBox { id: id.clone(), expires: 0 }).collect() }),
+            ("POST", ["v1", "keys", "pair"]) => {
+                self.next_id += 1;
+                let id = format!("p_{:08}", self.next_id);
+                self.pairs.insert(id.clone(), (user.clone(), vec![]));
+                ok(&api::PairBox { id, expires: 0 })
+            }
+            (m @ ("PUT" | "GET" | "DELETE"), ["v1", "keys", "pair", id]) => {
+                let id = id.to_string();
+                if !self.pairs.get(&id).is_some_and(|(u, _)| *u == user) { return Err((404, "not_found", "no such pairing".into())) }
+                match m {
+                    "PUT" => { let b: serde_json::Value = body(req)?; self.pairs.get_mut(&id).unwrap().1.push(b["body"].as_str().unwrap_or("").into()); ok(&api::PairMessages::default()) }
+                    "GET" => {
+                        let after: usize = query.split('&').find_map(|kv| kv.strip_prefix("after=")).and_then(|v| v.parse().ok()).unwrap_or(0);
+                        ok(&api::PairMessages { messages: self.pairs[&id].1.iter().enumerate().skip(after).map(|(i, b)| api::PairMessage { n: i as u64 + 1, body: b.clone() }).collect() })
+                    }
+                    _ => { self.pairs.remove(&id); ok(&serde_json::json!({})) }
+                }
+            }
             (_, ["v1", "libraries", id, rest @ ..]) => {
                 let id = id.to_string();
                 match self.libraries.get(&id) { Some(l) if l.user == user && !l.deleted => {} _ => return Err((404, "not_found", "no such library".into())) }
@@ -344,6 +414,8 @@ impl Inner {
         if l.head != expect { return Err((409, "head_moved", serde_json::to_string(&head(l)).unwrap())) }
         let get = |s: &str, k: Kind| self.get(user, s, k);
         let c = get(&commit, Kind::Commit).ok_or((409, "missing_objects", "commit".into()))?;
+        // An encrypted library takes only encrypted commits, a plaintext one only plaintext.
+        if c.starts_with(e2ee::keys::MAGIC) != l.enc.is_some() { return Err((400, "bad_object", "the library's encryption and the commit's differ".into())) }
         // An encrypted commit can't be read: complete when everything its refs reach is stored (cloud-e2ee.md §7).
         if c.starts_with(e2ee::keys::MAGIC) {
             let (_, missing) = self.closure(user, &commit);
@@ -445,7 +517,19 @@ impl Inner {
         let head = |l: &Lib| Head { commit: l.head.clone(), seq: l.seq };
         match (req.method.as_str(), rest) {
             ("GET", []) => ok(&self.library(id)),
-            ("PATCH", []) => { let b: RenameLibrary = body(req)?; self.libraries.get_mut(id).unwrap().name = b.name; ok(&self.library(id)) }
+            ("PATCH", []) => {
+                let b: RenameLibrary = body(req)?;
+                let l = self.libraries.get_mut(id).unwrap();
+                if l.enc.is_some() { l.meta = b.meta } else { l.name = b.name }
+                ok(&self.library(id))
+            }
+            ("GET", ["keys"]) => ok(&self.keys_of(id)),
+            ("PUT", ["keys"]) => {
+                let b: api::LibraryKeys = body(req)?;
+                let m = self.library_keys.entry(id.to_string()).or_default();
+                for k in b.keys { m.entry(k.epoch).or_insert(k.sealed); }
+                ok(&self.keys_of(id))
+            }
             ("DELETE", []) => { self.libraries.get_mut(id).unwrap().deleted = true; ok(&serde_json::json!({})) }
             ("GET", ["head"]) => ok(&head(&self.libraries[id])),
             ("POST", ["head"]) => { let b: MoveHead = body(req)?; self.move_head(user, id, b.expect, b.commit) }

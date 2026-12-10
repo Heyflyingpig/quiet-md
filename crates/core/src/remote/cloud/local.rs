@@ -283,6 +283,51 @@ impl NoKeychain {
 
 // ------------------------------------------------------------ the account
 
+/// End-to-end encryption's keys through the account's session (cloud-e2ee.md §7).
+impl super::e2ee::account::KeyService for Api {
+    fn key_log(&self, after: u64) -> super::e2ee::Result<Vec<(u64, String)>> {
+        let l: api::KeyLog = self.call("GET", &format!("/v1/keys/log?after={after}"), None).map_err(e2)?;
+        Ok(l.records.into_iter().map(|r| (r.seq, r.body)).collect())
+    }
+    fn append_key(&self, seq: u64, body: &str) -> super::e2ee::Result<()> {
+        self.call::<api::KeyLog>("POST", "/v1/keys/log", Some(serde_json::to_value(api::KeyRecord { seq, body: body.into() }).expect("encodes"))).map(|_| ()).map_err(e2)
+    }
+    fn key_boxes(&self) -> super::e2ee::Result<Vec<api::KeyBox>> { self.call::<api::KeyBoxes>("GET", "/v1/keys/boxes", None).map(|b| b.boxes).map_err(e2) }
+    fn put_key_boxes(&self, put: &[api::KeyBox], remove: &[api::BoxAt]) -> super::e2ee::Result<()> {
+        let b = api::PutKeyBoxes { boxes: put.to_vec(), remove: remove.to_vec() };
+        self.call::<api::KeyBoxes>("PUT", "/v1/keys/boxes", Some(serde_json::to_value(b).expect("encodes"))).map(|_| ()).map_err(e2)
+    }
+    fn library_keys(&self, library: &str) -> super::e2ee::Result<Vec<api::LibraryKey>> {
+        self.call::<api::LibraryKeys>("GET", &format!("/v1/libraries/{library}/keys"), None).map(|k| k.keys).map_err(e2)
+    }
+    fn put_library_keys(&self, library: &str, keys: &[api::LibraryKey]) -> super::e2ee::Result<()> {
+        let b = api::LibraryKeys { keys: keys.to_vec() };
+        self.call::<api::LibraryKeys>("PUT", &format!("/v1/libraries/{library}/keys"), Some(serde_json::to_value(b).expect("encodes"))).map(|_| ()).map_err(e2)
+    }
+    fn pair_open(&self) -> super::e2ee::Result<String> { self.call::<api::PairBox>("POST", "/v1/keys/pair", None).map(|b| b.id).map_err(e2) }
+    fn pair_list(&self) -> super::e2ee::Result<Vec<String>> { self.call::<api::PairBoxes>("GET", "/v1/keys/pair", None).map(|b| b.pairings.into_iter().map(|p| p.id).collect()).map_err(e2) }
+    fn pair_post(&self, id: &str, body: &str) -> super::e2ee::Result<()> {
+        self.call::<api::PairMessages>("PUT", &format!("/v1/keys/pair/{id}"), Some(serde_json::json!({ "body": body }))).map(|_| ()).map_err(e2)
+    }
+    fn pair_read(&self, id: &str, after: u64) -> super::e2ee::Result<Vec<(u64, String)>> {
+        self.call::<api::PairMessages>("GET", &format!("/v1/keys/pair/{id}?after={after}"), None).map(|m| m.messages.into_iter().map(|m| (m.n, m.body)).collect()).map_err(e2)
+    }
+    fn pair_close(&self, id: &str) -> super::e2ee::Result<()> { self.call::<serde_json::Value>("DELETE", &format!("/v1/keys/pair/{id}"), None).map(|_| ()).map_err(e2) }
+}
+
+fn e2(e: Error) -> super::e2ee::Error { super::e2ee::Error(e.to_string()) }
+
+impl Api {
+    /// A new end-to-end encrypted library: made first, its key and sealed name put once its id is known.
+    pub fn create_encrypted(&self, keys: &super::e2ee::account::Unlocked, name: &str) -> Result<(Library, super::e2ee::vault::Vault)> {
+        let l: Library = self.call("POST", "/v1/libraries", Some(serde_json::to_value(NewLibrary { name: String::new(), format: api::FORMAT, enc: Some(api::ENC_E2EE.into()), ..Default::default() }).expect("encodes")))?;
+        let v = keys.new_library(self, &l.id).map_err(|e| Error::Other(e.to_string()))?;
+        let meta = keys.seal_name(&v, name);
+        let l = self.call("PATCH", &format!("/v1/libraries/{}", l.id), Some(serde_json::to_value(api::RenameLibrary { name: String::new(), meta: Some(meta) }).expect("encodes")))?;
+        Ok((l, v))
+    }
+}
+
 /// The account's calls (QuietCloud does a library's).
 pub struct Api { pub http: Arc<dyn Http + Send + Sync>, pub base: String, pub token: Option<String>, pub app: String }
 
@@ -342,10 +387,10 @@ impl Api {
         self.call("DELETE", &id.map_or_else(|| "/v1/sessions".into(), |i| format!("/v1/sessions/{i}")), None)
     }
     pub fn libraries(&self) -> Result<Vec<Library>> { self.call::<Libraries>("GET", "/v1/libraries", None).map(|l| l.libraries) }
-    pub fn create(&self, name: &str) -> Result<Library> { self.call("POST", "/v1/libraries", Some(serde_json::to_value(NewLibrary { name: name.into(), format: api::FORMAT }).expect("encodes"))) }
+    pub fn create(&self, name: &str) -> Result<Library> { self.call("POST", "/v1/libraries", Some(serde_json::to_value(NewLibrary { name: name.into(), format: api::FORMAT, ..Default::default() }).expect("encodes"))) }
     pub fn remove(&self, id: &str) -> Result<()> { self.call::<serde_json::Value>("DELETE", &format!("/v1/libraries/{id}"), None).map(|_| ()) }
     /// The library's name, on every device that names its folder after it (the web, a phone's first download).
-    pub fn rename(&self, id: &str, name: &str) -> Result<Library> { self.call("PATCH", &format!("/v1/libraries/{id}"), Some(serde_json::to_value(api::RenameLibrary { name: name.into() }).expect("encodes"))) }
+    pub fn rename(&self, id: &str, name: &str) -> Result<Library> { self.call("PATCH", &format!("/v1/libraries/{id}"), Some(serde_json::to_value(api::RenameLibrary { name: name.into(), meta: None }).expect("encodes"))) }
     /// Libraries removed in the last 30 days, newest first.
     pub fn deleted(&self) -> Result<Vec<api::DeletedLibrary>> { self.call::<api::DeletedLibraries>("GET", "/v1/libraries?deleted=1", None).map(|l| l.libraries) }
     pub fn undelete(&self, id: &str) -> Result<Library> { self.call("POST", &format!("/v1/libraries/{id}/undelete"), None) }

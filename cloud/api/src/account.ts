@@ -11,8 +11,8 @@
 import { DurableObject } from "cloudflare:workers";
 import { P, type ChangedFile } from "../../shared/api";
 import { BadObject, OBJECT_VERSION, decodeCommit, decodeTree, diff, encodeCommit, introduced, introducedRefs, isSealed, objectSha, parseEnvelope, type Item, type Kind } from "../../shared/objects";
-import { closePair, openPair, pairTables, postPair, readPair, type PairError } from "./keys";
-import type { PairBox, PairMessages } from "../../shared/api";
+import { closePair, listPairs, openPair, pairTables, postPair, readPair, type PairError } from "./keys";
+import type { PairBox, PairBoxes, PairMessages } from "../../shared/api";
 import type { Env } from "./env";
 import { JOBS, jobTables, type JobName, type Step } from "./jobs";
 import type { Zone } from "./zip";
@@ -220,6 +220,7 @@ export class Account extends DurableObject<Env> {
   postPair(id: string, msg: string): PairMessages | PairError { return postPair(this.sql, id, msg); }
   readPair(id: string, after: number): PairMessages | PairError { return readPair(this.sql, id, after); }
   closePair(id: string) { closePair(this.sql, id); }
+  listPairs(): PairBoxes { return listPairs(this.sql); }
 
   /** A stored tree's items; throws when it isn't here. */
   tree(sha: string): Item[] {

@@ -131,6 +131,8 @@ export interface LibraryKey { epoch: number; box: string }
 export interface LibraryKeys { keys: LibraryKey[] }
 /** `POST /v1/keys/pair`: a mailbox two devices pair through (§6.3), for ten minutes. */
 export interface PairBox { id: string; expires: number }
+/** `GET /v1/keys/pair`: the account's pairings still open, newest first. */
+export interface PairBoxes { pairings: PairBox[] }
 /** `PUT /v1/keys/pair/:id`: one message; `GET /v1/keys/pair/:id?after=n`: those after the nth. */
 export interface PairMessage { n: number; body: string }
 export interface PairMessages { messages: PairMessage[] }

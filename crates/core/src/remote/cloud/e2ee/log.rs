@@ -33,15 +33,16 @@ pub struct Body {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Action {
-    /// The account's first entry, signed by the recovery key's signing key.
-    Genesis { recovery: Recipient },
+    /// The account's first entry, signed by the recovery key's signing key. `check`: the first
+    /// root key's [`ark_check`], so a box the service sealed with a key of its own is told apart.
+    Genesis { recovery: Recipient, check: String },
     /// A device joins: what it signs with and what boxes are sealed to. Its name is
     /// sealed under the root key (`name`, base64), so the service never reads it.
     AddDevice { device: String, sign: String, xwing: String, name: String },
     Revoke { device: String },
-    /// The keys moved to `epoch` (one more than before); `boxes` is the SHA-256 of the
-    /// new root key boxes as uploaded, so a device can tell it got the real ones.
-    Rotate { epoch: u32, boxes: String },
+    /// The keys moved to `epoch` (one more than before); `check` is the new root key's
+    /// [`ark_check`]: the service can seal any key to a device, only the real one matches.
+    Rotate { epoch: u32, check: String },
     /// The recovery key or the password changed (or the password was turned off: `xwing` empty).
     Recipient { recipient: Recipient },
     /// A device saw `library` at `commit` (height `n`): §5.4's check against a frozen or forked service.
@@ -77,6 +78,21 @@ impl Record {
     pub fn body(&self) -> Result<Body> { serde_json::from_str(&self.body).map_err(|e| Error(format!("a log entry that doesn't read: {e}"))) }
 }
 
+/// What the log says of a root key: HKDF of it, so it tells nothing of the key, and a key the
+/// service sealed to a device in place of the real one doesn't match (cloud-e2ee.md §5.3).
+pub fn ark_check(ark: &[u8; 32], epoch: u32) -> String { hex(&*super::hkdf::<16>(ark, b"", format!("quiet/e2ee/1/ark-check/{epoch}").as_bytes())) }
+
+impl Members {
+    /// Whether `ark` is epoch `epoch`'s root key as the log says.
+    pub fn check_ark(&self, epoch: u32, ark: &[u8; 32]) -> Result<()> {
+        match self.checks.get(&epoch) {
+            Some(c) if *c == ark_check(ark, epoch) => Ok(()),
+            Some(_) => fail(&format!("the root key of epoch {epoch} isn't the one the device log names: not taken")),
+            None => fail(&format!("the device log names no root key for epoch {epoch}")),
+        }
+    }
+}
+
 fn signed(text: &str) -> Vec<u8> { [b"QX1 device log\0".as_slice(), text.as_bytes()].concat() }
 
 fn key(hex_key: &str) -> Result<VerifyingKey> {
@@ -103,8 +119,8 @@ pub struct Members {
     pub recovery: Option<Recipient>,
     pub password: Option<Recipient>,
     pub epoch: u32,
-    /// The root key boxes' hash for each epoch past the first.
-    pub boxes: BTreeMap<u32, String>,
+    /// Each epoch's root key check ([`ark_check`]), as the log's signers said it.
+    pub checks: BTreeMap<u32, String>,
     pub seen: Vec<(String, String, u64, String)>,
     /// The last entry: its seq and hash (what a device keeps, §5.3).
     pub last: (u64, String),
@@ -146,11 +162,12 @@ pub fn verify(records: &[Record], genesis_signer: Option<&str>, trusted: Option<
         let sig: [u8; 64] = b64::dec(&r.sig)?.try_into().map_err(|_| Error("a signature of the wrong size".into()))?;
         key(&b.signer)?.verify(&signed(&r.body), &ed25519_dalek::Signature::from_bytes(&sig)).map_err(|_| Error(format!("entry {i} of the device log isn't signed by its signer")))?;
         match (&b.action, i) {
-            (Action::Genesis { recovery }, 0) => {
+            (Action::Genesis { recovery, check }, 0) => {
                 if recovery.kind != "recovery" || recovery.sign != b.signer { return fail("the genesis isn't signed by the recovery key") }
                 if genesis_signer.is_some_and(|g| g != b.signer) { return fail("the genesis isn't this recovery key's") }
                 m.recovery = Some(recovery.clone());
                 m.epoch = 1;
+                m.checks.insert(1, check.clone());
             }
             (Action::Genesis { .. }, _) => return fail("a second genesis"),
             (_, 0) => return fail("the device log doesn't start with a genesis"),
@@ -166,10 +183,10 @@ pub fn verify(records: &[Record], genesis_signer: Option<&str>, trusted: Option<
                         Some(d) if d.revoked.is_none() => d.revoked = Some(b.seq),
                         _ => return fail("revoking a device that isn't on the log"),
                     },
-                    Action::Rotate { epoch, boxes } => {
+                    Action::Rotate { epoch, check } => {
                         if *epoch != m.epoch + 1 { return fail("a rotation that skips an epoch") }
                         m.epoch = *epoch;
-                        m.boxes.insert(*epoch, boxes.clone());
+                        m.checks.insert(*epoch, check.clone());
                     }
                     Action::Recipient { recipient } => match recipient.kind.as_str() {
                         "recovery" => { key(&recipient.sign)?; m.recovery = Some(recipient.clone()) }

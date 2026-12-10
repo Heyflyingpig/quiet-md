@@ -127,11 +127,12 @@ async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Res
     if (sealed && (!e2ee(env) || protocol < 2)) fail("upgrade_required", "end-to-end encryption isn't available here");
     const name = sealed ? "" : typeof b.name === "string" ? b.name.trim().slice(0, 255) : "";
     if ((!name && !sealed) || !Number.isSafeInteger(b.format)) fail("bad_request", "name and format");
-    if (sealed && !(typeof b.meta === "string" && b.meta.length > 0 && b.meta.length <= 8192)) fail("bad_request", "meta");
-    const libKeys = sealed ? keys.checkLibraryKeys(b.keys) : [];
+    // Its key and meta are bound to its id: a device makes the library, then puts them (PUT keys, PATCH meta).
+    if (sealed && b.meta !== undefined && !(typeof b.meta === "string" && b.meta.length > 0 && b.meta.length <= 8192)) fail("bad_request", "meta");
+    const libKeys = sealed && b.keys !== undefined ? keys.checkLibraryKeys(b.keys) : [];
     if (b.format > P.format) fail("upgrade_required", "the folder's format is newer than the service's");
     const id = newId("l_"), t = now();
-    const enc = sealed ? "x1" : "none", meta = sealed ? b.meta! : null;
+    const enc = sealed ? "x1" : "none", meta = sealed ? b.meta ?? null : null;
     await env.DB.prepare("INSERT INTO libraries (id, user_id, name, format, enc, meta, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").bind(id, who.user, name, b.format, enc, meta, t, t).run();
     if (libKeys.length) await keys.putLibraryKeys(env, id, libKeys);
     return json(ops.library({ id, name, format: b.format, enc, meta, head: null, created_at: t, updated_at: t, bytes: 0, files: 0 }), 201);
@@ -148,6 +149,7 @@ async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Res
     if (is("POST", "v1", "keys", "log")) return json(await keys.appendKey(env, who.user, req));
     if (is("GET", "v1", "keys", "boxes")) return json(await keys.keyBoxes(env, who.user));
     if (is("PUT", "v1", "keys", "boxes")) return json(await keys.putKeyBoxes(env, who.user, req));
+    if (is("GET", "v1", "keys", "pair")) return json(await account.listPairs());
     if (is("POST", "v1", "keys", "pair")) return json(keys.pairAnswer(await account.openPair(newId("p_"))), 201);
     if (is("PUT", "v1", "keys", "pair", "*")) return json(keys.pairAnswer(await account.postPair(parts[3], (await body<{ body: string }>(req))?.body)));
     if (is("GET", "v1", "keys", "pair", "*")) return json(keys.pairAnswer(await account.readPair(parts[3], Number(url.searchParams.get("after") ?? 0) || 0)));

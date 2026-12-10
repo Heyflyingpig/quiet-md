@@ -3,7 +3,7 @@
 // the devices and checks only their shape and order: records are signed and boxes sealed by the
 // devices, which verify them; nothing here can read a library.
 
-import type { AppendKey, KeyBox, KeyBoxes, KeyLog, LibraryKey, LibraryKeys, PairBox, PairMessages, PutKeyBoxes } from "../../shared/api";
+import type { AppendKey, KeyBox, KeyBoxes, KeyLog, LibraryKey, LibraryKeys, PairBox, PairBoxes, PairMessages, PutKeyBoxes } from "../../shared/api";
 import type { Env } from "./env";
 import { body, fail, now } from "./http";
 
@@ -111,6 +111,11 @@ export function postPair(sql: SqlStorage, id: string, msg: string): PairMessages
 export function readPair(sql: SqlStorage, id: string, after: number): PairMessages | PairError {
   if (!live(sql, id)) return { error: "not_found" };
   return { messages: sql.exec("SELECT n, body FROM pair_messages WHERE id = ? AND n > ? ORDER BY n", id, after).toArray().map((r) => ({ n: r.n as number, body: r.body as string })) };
+}
+
+/** The account's pairings still open, newest first: a device typing a code finds the mailbox here. */
+export function listPairs(sql: SqlStorage): PairBoxes {
+  return { pairings: sql.exec("SELECT id, expires FROM pair_boxes WHERE expires >= ? ORDER BY expires DESC", Date.now()).toArray().map((r) => ({ id: r.id as string, expires: r.expires as number })) };
 }
 
 export function closePair(sql: SqlStorage, id: string) {

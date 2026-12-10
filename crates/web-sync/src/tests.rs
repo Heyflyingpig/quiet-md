@@ -73,7 +73,7 @@ fn copies_of_nobody_known_go_when_someone_signs_in() {
     let web = |who: &str| Worker::new(&data, &root, BASE, Arc::new(Cookie { cloud: cloud.clone(), token: cloud.sign_in(who) }), "Chrome on macOS").unwrap();
     let mut a = web("a@example.com");
     a.boot().unwrap();
-    let lib = Library { id: "l_a".into(), name: "A's notes".into(), format: 6, head: None, created: 0, updated: 0, bytes: 0, files: 0 };
+    let lib = Library { id: "l_a".into(), name: "A's notes".into(), format: 6, head: None, created: 0, updated: 0, bytes: 0, files: 0 , ..Default::default() };
     let folder = a.open(&lib).unwrap().path;
     vfs::write(folder.join("note.xml"), doc(&["a's"])).unwrap();
     a.home.update(|c| c.user = None).unwrap();

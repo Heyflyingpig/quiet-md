@@ -157,7 +157,7 @@ fn the_device_log_checks_every_link_and_signature() {
     let rs = r.signer();
     let rsign = hex(rs.verifying_key().as_bytes());
     let recovery = Recipient { kind: "recovery".into(), sign: rsign.clone(), xwing: b64::enc(&r.recipient().public().to_bytes()) };
-    let mut log = vec![Record::sign(&body(0, "", &rs, Action::Genesis { recovery }), &rs)];
+    let mut log = vec![Record::sign(&body(0, "", &rs, Action::Genesis { recovery, check: "c".into() }), &rs)];
     let (a, add_a) = device("a");
     log.push(Record::sign(&body(1, &log[0].hash(), &rs, add_a), &rs));
     let (b, add_b) = device("b");
@@ -168,14 +168,14 @@ fn the_device_log_checks_every_link_and_signature() {
     let seen = m.last.clone();
     // a revokes b; b can sign no more.
     log.push(Record::sign(&body(3, &log[2].hash(), &a, Action::Revoke { device: "b".into() }), &a));
-    log.push(Record::sign(&body(4, &log[3].hash(), &a, Action::Rotate { epoch: 2, boxes: "h".into() }), &a));
+    log.push(Record::sign(&body(4, &log[3].hash(), &a, Action::Rotate { epoch: 2, check: "h".into() }), &a));
     let m = verify(&log, Some(&rsign), Some(&seen)).unwrap();
     assert_eq!(m.epoch, 2);
     assert_eq!(m.recipients().len(), 2);
     assert!(m.signer_at(&hex(b.verifying_key().as_bytes()), 2).is_some());
     assert!(m.signer_at(&hex(b.verifying_key().as_bytes()), 3).is_none());
     let mut by_b = log.clone();
-    by_b.push(Record::sign(&body(5, &log[4].hash(), &b, Action::Rotate { epoch: 3, boxes: "h".into() }), &b));
+    by_b.push(Record::sign(&body(5, &log[4].hash(), &b, Action::Rotate { epoch: 3, check: "h".into() }), &b));
     assert!(verify(&by_b, None, None).is_err(), "a revoked device signs nothing");
     // Rolled back, forked, broken link, forged signature, another recovery key, skipped epoch.
     assert!(verify(&log[..2], None, Some(&seen)).is_err());
@@ -191,7 +191,7 @@ fn the_device_log_checks_every_link_and_signature() {
     assert!(verify(&forged, None, None).is_err());
     assert!(verify(&log, Some(&hex(SigningKey::from_bytes(&random()).verifying_key().as_bytes())), None).is_err());
     let mut skip = log[..4].to_vec();
-    skip.push(Record::sign(&body(4, &log[3].hash(), &a, Action::Rotate { epoch: 3, boxes: "h".into() }), &a));
+    skip.push(Record::sign(&body(4, &log[3].hash(), &a, Action::Rotate { epoch: 3, check: "h".into() }), &a));
     assert!(verify(&skip, None, None).is_err());
     // An outsider's key signs nothing.
     let mut outsider = log.clone();

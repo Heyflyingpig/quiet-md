@@ -46,7 +46,7 @@ fn sign_in(email: &str) -> Account {
 
 impl Account {
     fn library(&self) -> String {
-        let r = call(&*curl(), Some(&self.token), "POST", "/v1/libraries", Some(serde_json::to_value(NewLibrary { name: unique("e2e"), format: api::FORMAT }).unwrap()));
+        let r = call(&*curl(), Some(&self.token), "POST", "/v1/libraries", Some(serde_json::to_value(NewLibrary { name: unique("e2e"), format: api::FORMAT, ..Default::default() }).unwrap()));
         assert_eq!(r.status, 201, "{}", String::from_utf8_lossy(&r.body));
         serde_json::from_slice::<Library>(&r.body).unwrap().id
     }

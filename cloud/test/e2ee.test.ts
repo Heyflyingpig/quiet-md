@@ -188,6 +188,7 @@ describe("encrypted libraries", () => {
     // Pairing: a mailbox both devices of the account read and write, gone when closed.
     const box = (await (await call2(t, "POST", "/v1/keys/pair")).json()) as any;
     expect(box.expires).toBeGreaterThan(Date.now());
+    expect(await (await call2(t, "GET", "/v1/keys/pair")).json()).toEqual({ pairings: [box] });
     await call2(t, "PUT", `/v1/keys/pair/${box.id}`, { body: "hello" });
     await call2(t, "PUT", `/v1/keys/pair/${box.id}`, { body: "reply" });
     expect(await (await call2(t, "GET", `/v1/keys/pair/${box.id}?after=1`)).json()).toEqual({ messages: [{ n: 2, body: "reply" }] });

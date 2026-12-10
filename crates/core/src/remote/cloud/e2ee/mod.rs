@@ -10,6 +10,7 @@
 //! - [`pair`]: pairing a new device by QR code or by a typed code (§6.3).
 //! - [`vault`]: what a device holds to sync one library, and the sealed commit (§3.3, §5.2).
 
+pub mod account;
 pub mod keys;
 pub mod log;
 pub mod pair;
