@@ -50,6 +50,7 @@ mod docinfo;
 mod copy_path;
 mod docmenu;
 mod editor;
+mod emoji_style;
 mod highlight;
 mod history;
 #[cfg(not(target_family = "wasm"))]
@@ -282,6 +283,7 @@ pub(crate) fn init_app(cx: &mut App) {
     settings::apply_appearance(&settings::prefs().appearance);
     settings::sync_dark(cx);
     themes::load(&settings::prefs().theme_id(), false, || cx.text_system().all_font_names());
+    emoji_style::init(cx);
     settings::check_fonts(cx);
     cx.observe_global::<font_downloads::Changed>(settings::font_changed).detach();
 }

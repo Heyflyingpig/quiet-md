@@ -33,7 +33,8 @@ struct FontInfo {
     font_collection: IDWriteFontCollection1,
 }
 
-pub(crate) struct DirectWriteTextSystem {
+/// quiet.md: public for the app's tests that shape with DirectWrite (src/emoji_style.rs).
+pub struct DirectWriteTextSystem {
     components: DirectWriteComponents,
     state: RwLock<DirectWriteState>,
 }
@@ -70,7 +71,7 @@ struct DirectWriteState {
 }
 
 impl DirectWriteTextSystem {
-    pub(crate) fn new() -> Result<Self> {
+    pub fn new() -> Result<Self> {
         Self::with_text_locale(None)
     }
 

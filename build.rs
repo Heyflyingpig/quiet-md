@@ -8,14 +8,16 @@ fn main() {
     // `cfg(mobile)`: a phone or tablet build (iOS, Android), for what both have in common.
     println!("cargo::rustc-check-cfg=cfg(mobile)");
     if matches!(std::env::var("CARGO_CFG_TARGET_OS").as_deref(), Ok("ios" | "android")) { println!("cargo::rustc-cfg=mobile"); }
-    // The bundled emoji font is for Linux only: macOS and Windows have color emoji fonts GPUI draws.
+    // Noto Color Emoji is for Linux only: macOS and Windows have color emoji fonts GPUI draws.
     let linux = matches!(std::env::var("CARGO_CFG_TARGET_OS").as_deref(), Ok("linux" | "freebsd"));
     // Xiaolai (14 MB) is fetched the first time a board needs it (src/font_downloads.rs);
     // `embed-xiaolai` (with `devtools`) keeps it in for tests and screenshots. The
     // site's live demo never has it: boards there draw CJK with the fallbacks.
     let web = std::env::var("CARGO_CFG_TARGET_FAMILY").is_ok_and(|f| f.split(',').any(|f| f == "wasm"));
     let xiaolai = std::env::var_os("CARGO_FEATURE_EMBED_XIAOLAI").is_some() && !web;
-    let skip: Vec<&str> = SKIP.iter().copied().chain((!linux).then_some("fonts/emoji/")).chain((!xiaolai).then_some("fonts/excalidraw/Xiaolai-Regular.ttf.zlib")).collect();
+    // Fluent Emoji (表情样式, src/emoji_style.rs) is for the desktops; phones and the web draw the system's.
+    let desktop = !web && matches!(std::env::var("CARGO_CFG_TARGET_OS").as_deref(), Ok("macos" | "windows" | "linux" | "freebsd"));
+    let skip: Vec<&str> = SKIP.iter().copied().chain((!linux).then_some("fonts/emoji/NotoColorEmoji.ttf")).chain((!linux).then_some("fonts/emoji/OFL.txt")).chain((!desktop).then_some("fonts/emoji/fluent/")).chain((!xiaolai).then_some("fonts/excalidraw/Xiaolai-Regular.ttf.zlib")).collect();
     // On the web the heavy files that the first screen doesn't draw (boards' and math's fonts,
     // cover pictures, the large app icon) come after it, in assets-late.bin beside the page
     // (src/assets.rs; web/build.sh copies it from beside the binary).

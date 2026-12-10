@@ -5665,6 +5665,7 @@ dependencies = [
  "gpui_platform",
  "gpui_web",
  "gpui_wgpu",
+ "gpui_windows",
  "html5ever",
  "icu_locale_core",
  "icu_plurals",

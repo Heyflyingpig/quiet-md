@@ -37,7 +37,7 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 unicode-segmentation = "1.13.3"
 uuid = { version = "1.28.0", features = ["v4"] }
-image = { version = "0.25", default-features = false, features = ["png", "tiff"] }
+image = { version = "0.25", default-features = false, features = ["png", "tiff", "webp"] }
 raw-window-handle = "0.6"
 rustc-hash = "2.1"
 web-time = { version = "1", features = ["serde"] }
@@ -123,6 +123,10 @@ gpui_wgpu = { path = "vendor/zed/crates/gpui_wgpu" }
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 gpui_wgpu = { path = "vendor/zed/crates/gpui_wgpu" }
 gpui_linux = { path = "vendor/zed/crates/gpui_linux" }
+
+# DirectWrite without a window, for the emoji style test (src/emoji_style.rs).
+[target.'cfg(target_os = "windows")'.dev-dependencies]
+gpui_windows = { path = "vendor/zed/crates/gpui_windows" }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-registry = "0.5"

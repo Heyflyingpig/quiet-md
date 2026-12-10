@@ -238,6 +238,75 @@ pub struct TextSystem {
     font_generation: Arc<AtomicUsize>,
     missing_glyph_reporter: Arc<MissingGlyphReporter>,
     missing_glyph_receiver: Mutex<Option<MissingGlyphReceiver>>,
+    bitmap_emoji: SharedBitmapEmoji,
+}
+
+/// quiet.md: emoji drawn from pictures of the app's own (Fluent Emoji) on every platform alike.
+/// Clusters `clusters` finds go to a font of `family` that only shapes them (cmap, ligatures,
+/// advances; no outlines), and its glyphs are drawn from `image`, never by the platform.
+#[derive(Clone)]
+pub struct BitmapEmoji {
+    /// The shaping font, already added with [`TextSystem::add_fonts`].
+    pub family: SharedString,
+    /// Pushes the byte ranges of the emoji in a line the pictures cover.
+    pub clusters: Arc<dyn Fn(&str, &mut Vec<Range<usize>>) + Send + Sync>,
+    /// A glyph's picture, `side` pixels square, RGBA with straight alpha.
+    pub image: Arc<dyn Fn(GlyphId, u32) -> Option<Vec<u8>> + Send + Sync>,
+    /// Whether a glyph of the font has a picture; the rest (a variation selector or joiner the
+    /// shaper left out of a ligature) draw nothing and take no room.
+    pub pictured: Arc<dyn Fn(GlyphId) -> bool + Send + Sync>,
+}
+
+pub(crate) struct BitmapEmojiState {
+    pub(crate) font_id: FontId,
+    pub(crate) emoji: BitmapEmoji,
+}
+
+pub(crate) type SharedBitmapEmoji = Arc<RwLock<Option<Arc<BitmapEmojiState>>>>;
+
+/// Apple Color Emoji's optical size, which the pictures keep everywhere: 1.25em up to 16pt,
+/// down to 1em at 24pt (CoreText's advances and bounds, measured 2026-12).
+fn bitmap_emoji_scale(size: f32) -> f32 { 1.25 - 0.25 * ((size - 16.) / 8.).clamp(0., 1.) }
+
+/// How far a picture advances, in em: Apple's 1.05 of its scale, 1 from 30pt.
+pub(crate) fn bitmap_emoji_advance(size: Pixels) -> f32 {
+    let size = f32::from(size);
+    bitmap_emoji_scale(size) * (1.05 - 0.05 * ((size - 24.) / 6.).clamp(0., 1.))
+}
+
+/// The picture's square: Apple's box (its scale, its foot 0.2 of it under the baseline, 0.125 from
+/// 24pt), the picture 1.04 of it (Apple's art fills its square more than Fluent's), centred on the advance.
+fn bitmap_emoji_bounds(params: &RenderGlyphParams) -> Bounds<DevicePixels> {
+    let size = f32::from(params.font_size);
+    let (s, k) = (size * params.scale_factor, bitmap_emoji_scale(size));
+    let side = (s * k * 1.04).round().max(1.);
+    let x = ((s * bitmap_emoji_advance(params.font_size) - side) / 2.).round();
+    let foot = (s * k * (0.2 - 0.075 * ((size - 16.) / 8.).clamp(0., 1.)) - (s * k - side) / 2.).round();
+    Bounds { origin: crate::point(DevicePixels(x as i32), DevicePixels((foot - side) as i32)), size: crate::size(DevicePixels(side as i32), DevicePixels(side as i32)) }
+}
+
+/// The runs with each covered emoji (whole inside one run) given to the shaping font.
+pub(crate) fn split_bitmap_emoji(text: &str, runs: &[FontRun], state: &BitmapEmojiState) -> Option<Vec<FontRun>> {
+    let mut clusters = Vec::new();
+    (state.emoji.clusters)(text, &mut clusters);
+    if clusters.is_empty() { return None }
+    let mut out = Vec::with_capacity(runs.len() + 2 * clusters.len());
+    let (mut start, mut c) = (0, clusters.iter().peekable());
+    for run in runs {
+        let end = start + run.len;
+        let mut at = start;
+        while let Some(r) = c.peek() {
+            if r.start >= end { break }
+            let r = c.next().unwrap();
+            if r.start < at || r.end > end || run.font_id == state.font_id { continue }
+            if r.start > at { out.push(FontRun { len: r.start - at, font_id: run.font_id }) }
+            out.push(FontRun { len: r.len(), font_id: state.font_id });
+            at = r.end;
+        }
+        if end > at { out.push(FontRun { len: end - at, font_id: run.font_id }) }
+        start = end;
+    }
+    Some(out)
 }
 
 #[derive(Clone)]
@@ -281,7 +350,25 @@ impl TextSystem {
                 generation: missing_glyph_generation,
                 receiver,
             })),
+            bitmap_emoji: SharedBitmapEmoji::default(),
         }
+    }
+
+    /// quiet.md: draws emoji from these pictures from now on ([`BitmapEmoji`]), or as the platform
+    /// does again (`None`). Laid-out lines and glyph bounds are measured anew.
+    pub fn set_bitmap_emoji(&self, emoji: Option<BitmapEmoji>) -> Result<()> {
+        let state = match emoji {
+            Some(emoji) => Some(Arc::new(BitmapEmojiState { font_id: self.platform_text_system.font_id(&font(emoji.family.clone()))?, emoji })),
+            None => None,
+        };
+        *self.bitmap_emoji.write() = state;
+        self.raster_bounds.write().clear();
+        self.font_generation.fetch_add(1, Ordering::Release);
+        Ok(())
+    }
+
+    fn bitmap_emoji_for(&self, font_id: FontId) -> Option<Arc<BitmapEmojiState>> {
+        self.bitmap_emoji.read().as_ref().filter(|s| s.font_id == font_id).cloned()
     }
 
     /// Get sorted, unique font family names available to the platform text system.
@@ -530,6 +617,9 @@ impl TextSystem {
 
     /// Get the rasterized size and location of a specific, rendered glyph.
     pub(crate) fn raster_bounds(&self, params: &RenderGlyphParams) -> Result<Bounds<DevicePixels>> {
+        if let Some(state) = self.bitmap_emoji_for(params.font_id) {
+            return Ok(if (state.emoji.pictured)(params.glyph_id) { bitmap_emoji_bounds(params) } else { Bounds::default() });
+        }
         let raster_bounds = self.raster_bounds.upgradable_read();
         if let Some(bounds) = raster_bounds.get(params) {
             Ok(*bounds)
@@ -546,6 +636,14 @@ impl TextSystem {
         params: &RenderGlyphParams,
     ) -> Result<(Size<DevicePixels>, Vec<u8>)> {
         let raster_bounds = self.raster_bounds(params)?;
+        if let Some(state) = self.bitmap_emoji_for(params.font_id) {
+            let side = raster_bounds.size.width.0.max(1) as u32;
+            let mut px = (state.emoji.image)(params.glyph_id, side).context("no picture for this emoji")?;
+            anyhow::ensure!(px.len() == (side * side * 4) as usize, "an emoji picture of the wrong size");
+            // straight BGRA, as the platforms hand back their colour glyphs
+            for p in px.chunks_exact_mut(4) { p.swap(0, 2) }
+            return Ok((raster_bounds.size, px));
+        }
         self.platform_text_system
             .rasterize_glyph(params, raster_bounds)
     }
@@ -674,6 +772,7 @@ impl WindowTextSystem {
             line_layout_cache: LineLayoutCache::new(
                 text_system.platform_text_system.clone(),
                 text_system.font_generation.clone(),
+                text_system.bitmap_emoji.clone(),
             ),
             font_runs_buffer: Cell::default(),
             text_system,
