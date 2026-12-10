@@ -77,7 +77,7 @@ fn put_away_now(root: &Path) -> std::io::Result<()> {
         Ok(())
     }
     #[cfg(not(any(target_os = "macos", target_family = "wasm")))]
-    { move_into(root, &dirs::data_local_dir().unwrap_or_else(fs::temp_dir).join("quiet-md").join("removed")) }
+    { move_into(root, &fdl_core::app_dirs::data_local().unwrap_or_else(fs::temp_dir).join("quiet-md").join("removed")) }
     #[cfg(target_family = "wasm")]
     { let _ = root; Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "no Trash to put it in")) }
 }

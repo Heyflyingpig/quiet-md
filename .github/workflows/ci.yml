@@ -313,6 +313,8 @@ jobs:
           path: |
             dist/windows/unsigned/quiet-md-*-windows-x64-setup.exe
             dist/windows/unsigned/quiet-md-*-windows-x64-setup.exe.sha256
+            dist/windows/unsigned/quiet-md-*-windows-x64-portable.zip
+            dist/windows/unsigned/quiet-md-*-windows-x64-portable.zip.sha256
           if-no-files-found: error
           retention-days: 14
 

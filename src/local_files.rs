@@ -274,7 +274,7 @@ impl Incoming {
         cx.spawn(async move |cx| loop {
             #[cfg(any(windows, target_os = "linux"))]
             {
-                let (show, args): (Vec<String>, Vec<String>) = crate::single_instance::take().into_iter().partition(|a| a == crate::single_instance::SHOW);
+                let (show, args): (Vec<String>, Vec<String>) = crate::single_instance::take().into_iter().filter(|a| a != crate::single_instance::HERE).partition(|a| a == crate::single_instance::SHOW);
                 self.push_args(args);
                 if !show.is_empty() { cx.update(show_app); }
             }

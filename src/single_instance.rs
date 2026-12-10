@@ -9,6 +9,9 @@
 /// Sent by a copy started with nothing: the running one brings its window forward (`Incoming::deliver`).
 #[cfg(any(windows, target_os = "linux"))]
 pub const SHOW: &str = "quiet:show";
+/// Sent by a copy the system started at login (autostart) while one runs: nothing to do, only to find it there.
+#[cfg(any(windows, target_os = "linux"))]
+pub const HERE: &str = "quiet:here";
 
 /// What came from copies started later, for `Incoming::deliver`.
 #[cfg(any(windows, target_os = "linux"))]

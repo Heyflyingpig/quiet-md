@@ -16,7 +16,7 @@ pub fn dir() -> PathBuf {
     #[cfg(target_os = "macos")]
     let base = dirs::home_dir().map(|h| h.join("Library").join("Logs").join("quiet.md"));
     #[cfg(not(target_os = "macos"))]
-    let base = dirs::data_local_dir().map(|d| d.join("quiet.md").join("logs"));
+    let base = fdl_core::app_dirs::data_local().map(|d| d.join("quiet.md").join("logs"));
     base.unwrap_or_else(|| fdl_core::vfs::temp_dir().join("quiet.md-logs"))
 }
 

@@ -77,7 +77,22 @@ try {
     $hash = (Get-FileHash $installer -Algorithm SHA256).Hash.ToLowerInvariant()
     [System.IO.File]::WriteAllText("$installer.sha256", "$hash  $name`n", [System.Text.Encoding]::ASCII)
     Copy-Item $installer, "$installer.sha256" $output -Force
+    # The portable ZIP (#565): the same signed programs, run where they are unpacked; portable.txt keeps
+    # settings, the folder list, logs and caches in a data folder beside them (crates/core/src/app_dirs.rs).
+    # It doesn't update itself (update.rs: no uninstaller beside it); a newer ZIP unpacks over it.
+    $zipName = "quiet-md-$version-windows-x64-portable.zip"
+    $zipStage = Join-Path $stage 'portable'
+    New-Item -ItemType Directory -Force $zipStage | Out-Null
+    Copy-Item "$stage/quiet_md.exe", "$stage/quiet.exe", "$stage/vcruntime140.dll", LICENSE, THIRD_PARTY.md $zipStage -Force
+    $marker = "Quiet keeps its settings, folder list, logs and caches in the data folder beside this file,`r`nnot in AppData. Delete this file to use AppData instead.`r`n"
+    [System.IO.File]::WriteAllText((Join-Path $zipStage 'portable.txt'), $marker, [System.Text.Encoding]::ASCII)
+    $zip = Join-Path $output $zipName
+    Remove-Item $zip -Force -ErrorAction SilentlyContinue
+    Compress-Archive -Path (Join-Path $zipStage '*') -DestinationPath $zip
+    $zipHash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+    [System.IO.File]::WriteAllText("$zip.sha256", "$zipHash  $zipName`n", [System.Text.Encoding]::ASCII)
     # Debug symbols for the logged panic addresses; kept, not published.
     Copy-Item target/dist/quiet_md.pdb (Join-Path $output "quiet-md-$version-windows-x64.pdb") -Force
     Write-Output "$mode installer: $(Join-Path $output $name)"
+    Write-Output "$mode portable: $zip"
 } finally { Pop-Location }

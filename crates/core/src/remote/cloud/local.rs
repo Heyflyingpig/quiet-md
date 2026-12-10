@@ -71,7 +71,8 @@ pub fn api_base() -> String { selected(&data_dir().0).unwrap_or_else(official_ba
 fn data_dir() -> (PathBuf, bool) {
     match std::env::var_os("QUIET_CLOUD_HOME").filter(|v| !v.is_empty()) {
         Some(d) => (PathBuf::from(d), false),
-        None => (crate::store::local_data_dir(), !cfg!(test) && std::env::var_os("QUIET_MD_HOME").is_none()),
+        // portable (#565): the token in a file beside the rest, so the folder carries its sign-in
+        None => (crate::store::local_data_dir(), !cfg!(test) && std::env::var_os("QUIET_MD_HOME").is_none() && crate::app_dirs::portable().is_none()),
     }
 }
 

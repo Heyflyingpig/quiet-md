@@ -104,6 +104,7 @@ mod external_link;
 #[cfg(any(windows, target_os = "linux", test))]
 mod single_instance;
 mod tray;
+mod autostart;
 mod sidebar_drag;
 mod sidebar_drop;
 mod folder_card;
@@ -236,7 +237,7 @@ pub(crate) fn open_main_window(scripted: bool, at: Option<Bounds<Pixels>>, cx: &
 
 /// Everything that needs the library, then the main window.
 /// `opening` hands over the top-level folders: the desktop's waits for its thread.
-fn start(existed: bool, scripted: bool, opening: impl FnOnce() -> (fdl_core::top_folders::TopFolders, Option<(std::path::PathBuf, anyhow::Error)>), incoming: local_files::Incoming, cx: &mut App) {
+fn start(existed: bool, scripted: bool, background: bool, opening: impl FnOnce() -> (fdl_core::top_folders::TopFolders, Option<(std::path::PathBuf, anyhow::Error)>), incoming: local_files::Incoming, cx: &mut App) {
     changelog::startup(existed);
     shortcuts::init(cx);
     // No top-level folder is fatal: one that can't be opened shows as such in the sidebar.
@@ -254,8 +255,12 @@ fn start(existed: bool, scripted: bool, opening: impl FnOnce() -> (fdl_core::top
     cloud::init(cx);
     usage::init(cx);
     devtools::before_windows();
+    // Started at login (autostart, #486): no window, only the tray icon or the Dock, unless something
+    // needs saying (the library couldn't be made) or there is nowhere else to find it (no tray).
+    let quiet = background && failed.is_none() && (cfg!(target_os = "macos") || tray::keeps_running());
+    if quiet { logging::write("started at login: no window") }
     // Started to open files too: they come in its tabs once it has listed its folders (`Incoming::deliver`).
-    open_main_window(scripted, None, cx);
+    else { open_main_window(scripted, None, cx) }
     // A synced library (or one used elsewhere) moves to real folders only once the user agrees.
     if let store::MigrationState::NeedsConsent(r) = store::Store::migration_state(&store::Store::active_dir()) && settings::migrate_ask_due()
         && let Some(ws) = cx.windows().into_iter().find_map(|w| w.downcast::<app::Workspace>()) {
@@ -316,7 +321,9 @@ fn main() {
         // Started with nothing (the Start menu, a second launch), it brings the running copy's window forward,
         // which may be only an icon in the tray.
         let handoff = incoming.handoff();
-        if single_instance::hand_over(&if handoff.is_empty() { vec![single_instance::SHOW.into()] } else { handoff }) { return }
+        // Started at login while one runs (it was started by hand first): nothing to show.
+        let nothing = if autostart::at_login() { single_instance::HERE } else { single_instance::SHOW };
+        if single_instance::hand_over(&if handoff.is_empty() { vec![nothing.into()] } else { handoff }) { return }
         single_instance::listen();
     }
     // No single-instance guard: copies may share a library (builds tested
@@ -383,15 +390,18 @@ fn main() {
         #[cfg(target_os = "android")]
         android::install_back();
         let quick_enabled = !scripted;
-        start(existed, scripted, move || opening.join().unwrap_or_else(|e| std::panic::resume_unwind(e)), incoming, cx);
+        // macOS says so in the launch event, read now while the app finishes launching.
+        let background = !scripted && autostart::at_login();
+        // Before `start`: whether there is a tray decides whether a login start opens a window.
         tray::init(cx);
+        start(existed, scripted, background, move || opening.join().unwrap_or_else(|e| std::panic::resume_unwind(e)), incoming, cx);
         cx.on_window_closed(move |cx, _| {
             if !cx.windows().is_empty() || quick_enabled && cfg!(target_os = "macos") { return }
             // Windows and Linux: on in the tray, unless switched off or there is no tray (tray.rs).
             if quick_enabled && tray::keeps_running() { tray::left_running(cx) } else { cx.quit() }
         })
         .detach();
-        if !scripted {
+        if !scripted && !background {
             cx.activate(true);
         }
     };

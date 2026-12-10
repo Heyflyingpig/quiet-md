@@ -25,7 +25,7 @@ const KEEP: usize = 31;
 
 fn file() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("QUIET_APP_TELEMETRY_FILE") { return Some(PathBuf::from(p)); }
-    Some(dirs::data_local_dir()?.join("quiet-md").join("app-usage.json"))
+    Some(fdl_core::app_dirs::data_local()?.join("quiet-md").join("app-usage.json"))
 }
 
 fn url() -> String { std::env::var("QUIET_TELEMETRY_URL").map(|u| u.replace("/v1/cli", "/v1/app")).unwrap_or_else(|_| URL.to_string()) }

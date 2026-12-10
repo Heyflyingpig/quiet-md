@@ -737,7 +737,7 @@ pub(crate) fn signed(bytes: &[u8], signature: &str, name: &str, key: &minisign_v
 /// staged, the next launch reuses. Each version in a folder of its own.
 fn updates_dir() -> PathBuf {
     if let Some((_, dir)) = REDIRECT.get() { return dir.clone() }
-    let base = dirs::cache_dir().unwrap_or_else(fdl_core::vfs::temp_dir);
+    let base = fdl_core::app_dirs::cache().unwrap_or_else(fdl_core::vfs::temp_dir);
     if cfg!(target_os = "macos") { base.join("com.s1dashu.quietmd").join("updates") }
     else { base.join("quiet.md").join("updates") }
 }
