@@ -485,6 +485,8 @@ impl Home {
         if let Some(text) = &escrowed && let Some(k) = super::e2ee::unhex(text.trim()).ok().and_then(|b| <[u8; 32]>::try_from(b).ok()).map(RecoveryKey::from_bytes)
             && let Ok(u) = acc::recover(api, &k, DeviceKeys::generate(&device.id), &device.name) {
             self.keep_unlocked(u);
+            // The escrow key is spent now (one device each): a new one goes in.
+            self.ensure_escrow(api);
             return Ok(Keys::Ready)
         }
         // Never set up over an escrow copy: the account has keys, whatever the service's log says (finding 10).

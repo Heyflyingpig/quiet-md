@@ -219,6 +219,9 @@ pub fn verify(records: &[Record], genesis_signer: Option<&str>, trusted: Option<
                         if m.devices.contains_key(device) { return fail("a device added twice") }
                         key(sign)?;
                         m.devices.insert(device.clone(), Device { id: device.clone(), sign: sign.clone(), xwing: xwing.clone(), name: name.clone(), added: b.seq, revoked: None, via });
+                        // An escrow key lets in one device and is spent: it signs nothing more and gets no
+                        // new epoch; the device it let in puts a new one in the escrow (cloud-sec-review).
+                        if via == "escrow" && let Some(e) = m.escrow.as_mut() { e.sign.clear(); e.xwing.clear(); }
                     }
                     Action::Revoke { device } => match m.devices.get_mut(device) {
                         Some(d) if d.revoked.is_none() => d.revoked = Some(b.seq),
