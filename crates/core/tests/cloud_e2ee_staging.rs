@@ -17,6 +17,7 @@
 
 use fdl_core::remote::cloud::e2ee::account::{self as acc, DeviceKeys, PairUi};
 use fdl_core::remote::cloud::e2ee::{keys::Header, recovery::RecoveryKey};
+use fdl_core::remote::cloud::api;
 use fdl_core::remote::cloud::local::{self, Home, Keys, Link, Run};
 use fdl_core::remote::engine::{Dir, Folder};
 use fdl_core::remote::{Error, Http, Request, UreqHttp};
@@ -71,7 +72,7 @@ impl PairUi for Yes {
 fn dump(pc: &Pc, lib: &str) -> Vec<u8> {
     let token = pc.home.token().unwrap();
     let get = |path: &str| {
-        let headers = vec![("Quiet-Protocol".into(), "2".into()), ("Authorization".into(), format!("Bearer {token}"))];
+        let headers = vec![("Quiet-Protocol".into(), api::PROTOCOL.to_string()), ("Authorization".into(), format!("Bearer {token}"))];
         let r = curl().send(Request { method: "GET".into(), url: format!("{}{path}", base()), headers, body: None }).unwrap();
         assert!((200..300).contains(&r.status), "{path}: {}", r.status);
         r.body
