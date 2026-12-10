@@ -501,6 +501,7 @@ pub(crate) fn rasterize(svg: &str, scale: f32) -> Option<Vec<u8>> {
     let mut o = resvg::usvg::Options::default();
     o.fontdb_mut().load_system_fonts();
     super::fonts::load_into(o.fontdb_mut(), super::text_wrapping::contains_cjk(svg));
+    o.font_resolver.select_fallback = emoji_first();
     let tree = resvg::usvg::Tree::from_str(svg, &o).ok()?;
     let size = tree.size();
     let mut pm = resvg::tiny_skia::Pixmap::new((size.width() * scale).ceil() as u32, (size.height() * scale).ceil() as u32)?;
@@ -511,6 +512,23 @@ pub(crate) fn rasterize(svg: &str, scale: f32) -> Option<Vec<u8>> {
     let mut out = std::io::Cursor::new(vec![]);
     img.write_to(&mut out, image::ImageFormat::Png).ok()?;
     Some(out.into_inner())
+}
+
+/// usvg's fallback, but an emoji goes to this system's colour face first (Apple Color Emoji, Segoe
+/// UI Emoji, Noto Color Emoji): the SVG names upstream's `Segoe UI Emoji` after the text's own
+/// face, which usvg never reads past, and its own pick is any face with the glyph, often a
+/// monochrome one (#511: emoji in an exported PNG as on the canvas).
+pub(crate) fn emoji_first() -> resvg::usvg::FallbackSelectionFn<'static> {
+    let default = resvg::usvg::FontResolver::default_fallback_selector();
+    Box::new(move |c, exclude, db| {
+        if c as u32 >= 0x2000 {
+            let q = |name| db.query(&resvg::usvg::fontdb::Query { families: &[resvg::usvg::fontdb::Family::Name(name)], ..Default::default() });
+            let face = ["Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji"].into_iter().find_map(q);
+            let has = |id: resvg::usvg::fontdb::ID| db.with_face_data(id, |d, i| ttf_parser::Face::parse(d, i).ok().and_then(|f| f.glyph_index(c)).is_some()).unwrap_or(false);
+            if let Some(id) = face.filter(|id| !exclude.contains(id) && has(*id)) { return Some(id) }
+        }
+        default(c, exclude, db)
+    })
 }
 
 /// A scene from a file or a picture put in at `at` (`addElementsFromPasteOrLibrary`).
@@ -719,4 +737,30 @@ pub fn font_step(me: &mut BoardView, bigger: bool, window: &mut Window, cx: &mut
     me.apply(r, cx);
     // (⌘⇧> / ⌘⇧< in the text editor: the edited text's size)
     if let Some(t) = &mut me.text { t.restyle = true; }
+}
+
+#[cfg(test)]
+mod raster_tests {
+    /// An exported PNG keeps the board's pictures: an `<image>` with a data URL is drawn (resvg's
+    /// `raster-images`; without it the picture is left out). After #511.
+    #[test]
+    fn rasterize_draws_embedded_pictures() {
+        let mut png = std::io::Cursor::new(vec![]);
+        image::RgbaImage::from_pixel(4, 4, image::Rgba([255, 0, 0, 255])).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        use base64::Engine as _;
+        let url = format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(png.into_inner()));
+        let svg = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="10" height="10"><image x="0" y="0" width="10" height="10" xlink:href="{url}"/></svg>"#);
+        let out = image::load_from_memory(&super::rasterize(&svg, 1.).unwrap()).unwrap().to_rgba8();
+        assert_eq!(out.get_pixel(5, 5).0, [255, 0, 0, 255]);
+    }
+
+    /// A colour emoji in a text element comes out in colour (Apple Color Emoji's sbix bitmaps,
+    /// Segoe UI Emoji's COLR layers), not as a blank or a black outline.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn rasterize_draws_colour_emoji() {
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><text x="2" y="32" font-size="32" font-family="Virgil, Segoe UI Emoji">🍎</text></svg>"#;
+        let out = image::load_from_memory(&super::rasterize(svg, 1.).unwrap()).unwrap().to_rgba8();
+        assert!(out.pixels().any(|p| p.0[3] > 200 && p.0[0] > 150 && p.0[1] < 90), "no red apple drawn");
+    }
 }

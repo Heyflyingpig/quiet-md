@@ -347,6 +347,7 @@ fn render_thumb(els: &[Element], dark: bool, xiaolai: Option<&'static [u8]>) -> 
     use super::export_svg::{SvgExportOpts, export_to_svg};
     let svg = export_to_svg(els, &Default::default(), &fdl_core::whiteboard::ApproxMeasure, &SvgExportOpts { paint_background: false, ..Default::default() });
     let mut o = resvg::usvg::Options { fontdb: fontdb(), ..Default::default() };
+    o.font_resolver.select_fallback = super::run::emoji_first();
     if let Some(x) = xiaolai.filter(|_| super::text_wrapping::contains_cjk(&svg)) { o.fontdb_mut().load_font_source(resvg::usvg::fontdb::Source::Binary(Arc::new(x))); }
     let tree = resvg::usvg::Tree::from_str(&svg, &o).ok()?;
     let size = tree.size();
