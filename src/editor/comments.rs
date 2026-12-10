@@ -942,7 +942,7 @@ impl Editor {
         if many {
             let id = tid.clone();
             c = c.child(div().id(SharedString::from(format!("cm-expand-{}", t.id))).pl(px(36.)).text_size(px(12.)).text_color(color::muted_foreground()).cursor_pointer()
-                .child({ let n = t.replies.len() - 1; crate::localized_count!(n, "展开 {} 条回复", "Show {} reply", "Show {} replies", n) })
+                .child({ let n = t.replies.len() - 1; crate::localized_count!(n, "展开 {n} 条回复", "Show {n} reply", "Show {n} replies") })
                 .on_click(cx.listener(move |e, _, _, cx| { e.pick_card(&id, cx) })));
         }
         if active || sheet {
