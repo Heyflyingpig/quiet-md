@@ -381,17 +381,27 @@ jobs:
         if: steps.filter.outputs.skip != 'true'
         run: scripts/package-appimage.sh
 
-      # The .deb (#651): the same build, installed and run once here.
-      - name: Build and install .deb
-        if: steps.filter.outputs.skip != 'true'
-        run: scripts/package-deb.sh
-
       - name: Upload Linux packages
         if: steps.filter.outputs.skip != 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: linux-x86_64-packages
           path: dist/linux/*
+          if-no-files-found: error
+          retention-days: 14
+
+      # The .deb (#651): the same build, installed and run once here; after the AppImage's upload, so a
+      # failure here never holds a release's AppImage back.
+      - name: Build and install .deb
+        if: steps.filter.outputs.skip != 'true'
+        run: scripts/package-deb.sh
+
+      - name: Upload .deb
+        if: steps.filter.outputs.skip != 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: linux-x86_64-deb
+          path: dist/linux/*.deb*
           if-no-files-found: error
           retention-days: 14
 
