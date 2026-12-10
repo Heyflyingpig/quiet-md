@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 /// How many documents 最近浏览 lists.
 const RECENT: usize = 20;
-/// Tags a Tab completes between (the most used; the best matches for what is typed).
+/// Tags the search shows at most (the most used; while typing, the best matches).
 const TAGS_SHOWN: usize = 12;
 /// Tags a result's extra line shows; the rest are counted after them.
 const ROW_TAGS: usize = 3;
@@ -880,7 +880,7 @@ impl Workspace {
     }
 
     /// The tags the search offers now: with nothing typed the most used ones, while a `#…` or
-    /// `tag:…` is typed those it completes to (for Tab; the rows carry the tags themselves).
+    /// `tag:…` is typed those it completes to.
     fn search_tags(&self, cx: &App) -> Option<Vec<(String, usize)>> {
         let raw = self.search.read(cx).text.clone();
         let twins = self.store.twins(&self.entries, &self.store.active_top().unwrap_or_default());
@@ -906,6 +906,23 @@ impl Workspace {
         if let Some(list) = self.search_tags(cx) && let Some((t, _)) = list.first() { let t = t.clone(); self.search_take_tag(&t, window, cx) }
     }
 
+    /// The 标签 line over the results: a chip per tag, how many pages beside it; a click
+    /// searches for it. One line, cut at the dialog's edge: the rows carry each page's own tags.
+    fn search_tag_section(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let list = self.search_tags(cx)?;
+        let mut chips = div().flex_1().min_w_0().flex().items_center().gap(px(6.)).overflow_hidden();
+        for (i, (t, n)) in list.into_iter().enumerate() {
+            let tag = t.clone();
+            chips = chips.child(div().id(("search-tag", i)).flex_none().flex().items_center().gap(px(4.)).cursor_pointer()
+                .on_mouse_down(MouseButton::Left, cx.listener(move |w, _, window, cx| { cx.stop_propagation(); w.search_take_tag(&tag, window, cx) }))
+                .child(crate::design::Badge::chip(format!("#{t}"), crate::editor::props::slot(&t)))
+                .child(div().text_size(px(11.)).text_color(Theme::text_caption()).child(n.to_string())));
+        }
+        Some(div().flex_none().h(px(36.)).px(px(12.)).flex().items_center().gap(px(10.))
+            .child(div().flex_none().text_size(px(12.)).line_height(px(18.)).text_color(Theme::text_caption()).child(crate::settings::tr("标签", "Tags")))
+            .child(chips))
+    }
+
     pub(crate) fn render_search(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.search_open {
             return None;
@@ -915,6 +932,8 @@ impl Workspace {
         let o = self.search_options();
         let has_text = !self.search.read(cx).text.is_empty();
         let results = self.search_items(&q);
+        // over the list, not scrolling with it (the rows' heights and positions stay the list's own)
+        let tags = self.search_tag_section(cx).map(|d| d.border_b_1().border_color(Theme::line_divider()));
         let vh = f32::from(window.viewport_size().height);
         let dialog_h = 630f32.min(vh - 120.).max(200.);
 
@@ -1055,6 +1074,7 @@ impl Workspace {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(input)
             .child(Separator::new())
+            .children(tags)
             // The thumb sits in the list's right padding (`make_room`), over no row.
             .child(div().flex_1().min_h_0().relative().flex().flex_col().child(list).child(self.folder_page.search_scrollbar.render(&self.search_scroll)))
             .child(footer);
