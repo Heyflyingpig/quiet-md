@@ -71,11 +71,11 @@ export async function putLibraryKeys(env: Env, lib: string, keys: LibraryKey[]):
 // Its calls answer an error code rather than throw: an error thrown in a Durable Object reaches
 // the Worker as a plain Error; `pairAnswer` turns it into the API's.
 
-export type PairError = { error: "not_found" | "rate_limited" | "bad_request" };
+export type PairError = { error: "not_found" | "rate_limited" | "bad_request" | "forbidden" };
 export function pairAnswer<T>(r: T | PairError): T {
   if (r && typeof r === "object" && "error" in r) {
     const e = (r as PairError).error;
-    return fail(e, e === "not_found" ? "no such pairing, or it ran out" : e === "rate_limited" ? "too many pairings or messages" : "body", e === "rate_limited" ? { retry_after: 60 } : {});
+    return fail(e, e === "not_found" ? "no such pairing, or it ran out" : e === "rate_limited" ? "too many pairings or messages" : e === "forbidden" ? "this pairing is between two other devices" : "body", e === "rate_limited" ? { retry_after: 60 } : {});
   }
   return r as T;
 }
@@ -83,14 +83,19 @@ export function pairAnswer<T>(r: T | PairError): T {
 export function pairTables(sql: SqlStorage) {
   sql.exec(`CREATE TABLE IF NOT EXISTS pair_boxes (id TEXT PRIMARY KEY, expires INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS pair_messages (id TEXT NOT NULL, n INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY (id, n));`);
+  // A mailbox is between the session that opened it and the first other session to write, each in one
+  // role ("h:" or "n:"): a third session (a stolen one) can't slip a message in (cloud-e2ee.md §6.3).
+  for (const c of ["owner TEXT", "owner_role TEXT", "peer TEXT", "peer_role TEXT"]) {
+    try { sql.exec(`ALTER TABLE pair_boxes ADD COLUMN ${c}`); } catch { /* there already */ }
+  }
 }
 
-export function openPair(sql: SqlStorage, id: string): PairBox | PairError {
+export function openPair(sql: SqlStorage, id: string, session: string): PairBox | PairError {
   const t = Date.now();
   sql.exec("DELETE FROM pair_messages WHERE id IN (SELECT id FROM pair_boxes WHERE expires < ?)", t);
   sql.exec("DELETE FROM pair_boxes WHERE expires < ?", t);
   if ((sql.exec("SELECT COUNT(*) AS n FROM pair_boxes").one().n as number) >= 5) return { error: "rate_limited" };
-  sql.exec("INSERT INTO pair_boxes (id, expires) VALUES (?, ?)", id, t + PAIR_MS);
+  sql.exec("INSERT INTO pair_boxes (id, expires, owner) VALUES (?, ?, ?)", id, t + PAIR_MS, session);
   return { id, expires: t + PAIR_MS };
 }
 
@@ -99,9 +104,20 @@ const live = (sql: SqlStorage, id: string) => {
   return !!r && (r.expires as number) >= Date.now();
 };
 
-export function postPair(sql: SqlStorage, id: string, msg: string): PairMessages | PairError {
+export function postPair(sql: SqlStorage, id: string, msg: string, session: string): PairMessages | PairError {
   if (!live(sql, id)) return { error: "not_found" };
   if (!text(msg, 64 * 1024)) return { error: "bad_request" };
+  const role = msg.slice(0, 2);
+  if (role !== "h:" && role !== "n:") return { error: "bad_request" };
+  const b = sql.exec("SELECT owner, owner_role, peer, peer_role FROM pair_boxes WHERE id = ?", id).one() as { owner: string | null; owner_role: string | null; peer: string | null; peer_role: string | null };
+  const other = (r: string | null) => r !== null && r === role;
+  if (b.owner === session || b.owner === null) {
+    if (b.owner_role !== null ? b.owner_role !== role : other(b.peer_role)) return { error: "forbidden" };
+    if (b.owner_role === null) sql.exec("UPDATE pair_boxes SET owner = ?, owner_role = ? WHERE id = ?", session, role, id);
+  } else if (b.peer === null || b.peer === session) {
+    if (b.peer_role !== null ? b.peer_role !== role : other(b.owner_role)) return { error: "forbidden" };
+    if (b.peer === null) sql.exec("UPDATE pair_boxes SET peer = ?, peer_role = ? WHERE id = ?", session, role, id);
+  } else return { error: "forbidden" };
   const n = (sql.exec("SELECT COUNT(*) AS n FROM pair_messages WHERE id = ?", id).one().n as number) + 1;
   if (n > PAIR_MESSAGES) return { error: "rate_limited" };
   sql.exec("INSERT INTO pair_messages (id, n, body) VALUES (?, ?, ?)", id, n, msg);
@@ -118,7 +134,9 @@ export function listPairs(sql: SqlStorage): PairBoxes {
   return { pairings: sql.exec("SELECT id, expires FROM pair_boxes WHERE expires >= ? ORDER BY expires DESC", Date.now()).toArray().map((r) => ({ id: r.id as string, expires: r.expires as number })) };
 }
 
-export function closePair(sql: SqlStorage, id: string) {
+export function closePair(sql: SqlStorage, id: string, session: string) {
+  const b = sql.exec("SELECT owner, peer FROM pair_boxes WHERE id = ?", id).toArray()[0];
+  if (b && b.owner !== session && b.peer !== session && b.owner !== null) return;
   sql.exec("DELETE FROM pair_messages WHERE id = ?", id);
   sql.exec("DELETE FROM pair_boxes WHERE id = ?", id);
 }

@@ -185,15 +185,24 @@ describe("encrypted libraries", () => {
     r = await call2(t, "PATCH", `/v1/libraries/${lib}`, { meta: "bmV3IG1ldGE=" });
     expect(await r.json()).toMatchObject({ name: "", meta: "bmV3IG1ldGE=" });
 
-    // Pairing: a mailbox both devices of the account read and write, gone when closed.
+    // Pairing: a mailbox between the session that opened it and one other, each in one role, gone when closed.
+    const t2 = await signIn("keys@example.com"), t3 = await signIn("keys@example.com");
     const box = (await (await call2(t, "POST", "/v1/keys/pair")).json()) as any;
     expect(box.expires).toBeGreaterThan(Date.now());
     expect(await (await call2(t, "GET", "/v1/keys/pair")).json()).toEqual({ pairings: [box] });
-    await call2(t, "PUT", `/v1/keys/pair/${box.id}`, { body: "hello" });
-    await call2(t, "PUT", `/v1/keys/pair/${box.id}`, { body: "reply" });
-    expect(await (await call2(t, "GET", `/v1/keys/pair/${box.id}?after=1`)).json()).toEqual({ messages: [{ n: 2, body: "reply" }] });
+    expect((await call2(t2, "PUT", `/v1/keys/pair/${box.id}`, { body: "hello" })).status).toBe(400);
+    expect((await call2(t2, "PUT", `/v1/keys/pair/${box.id}`, { body: "n:commit:x" })).status).toBe(200);
+    expect((await call2(t, "PUT", `/v1/keys/pair/${box.id}`, { body: "n:hello:y" })).status).toBe(403);
+    expect((await call2(t, "PUT", `/v1/keys/pair/${box.id}`, { body: "h:key:z" })).status).toBe(200);
+    // A third session of the same account (a stolen one) can't write in either role.
+    expect((await call2(t3, "PUT", `/v1/keys/pair/${box.id}`, { body: "h:key:w" })).status).toBe(403);
+    expect((await call2(t3, "PUT", `/v1/keys/pair/${box.id}`, { body: "n:reveal:w" })).status).toBe(403);
+    expect((await call2(t2, "PUT", `/v1/keys/pair/${box.id}`, { body: "h:key:w" })).status).toBe(403);
+    expect(await (await call2(t, "GET", `/v1/keys/pair/${box.id}?after=1`)).json()).toEqual({ messages: [{ n: 2, body: "h:key:z" }] });
     expect((await call2(u, "GET", `/v1/keys/pair/${box.id}`)).status).toBe(404);
-    await call2(t, "DELETE", `/v1/keys/pair/${box.id}`);
+    await call2(t3, "DELETE", `/v1/keys/pair/${box.id}`);
+    expect((await call2(t, "GET", `/v1/keys/pair/${box.id}`)).status).toBe(200);
+    await call2(t2, "DELETE", `/v1/keys/pair/${box.id}`);
     expect((await call2(t, "GET", `/v1/keys/pair/${box.id}`)).status).toBe(404);
   });
 

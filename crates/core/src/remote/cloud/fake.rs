@@ -47,8 +47,13 @@ struct Inner {
     key_log: HashMap<String, Vec<String>>,
     key_boxes: HashMap<String, BTreeMap<(u32, String), String>>,
     library_keys: HashMap<String, BTreeMap<u32, String>>,
-    pairs: BTreeMap<String, (String, Vec<String>)>,
+    pairs: BTreeMap<String, Pair>,
 }
+
+/// A pairing mailbox, as keys.ts keeps it: between the session that opened it and the first other
+/// session to write, each in one role (`h:` or `n:`).
+#[derive(Default)]
+struct Pair { user: String, messages: Vec<String>, owner: String, owner_role: Option<String>, peer: Option<String>, peer_role: Option<String> }
 
 struct Lib {
     user: String,
@@ -87,6 +92,9 @@ impl FakeCloud {
 
     /// Answers `/commit` and `/changes` as a service from before them does.
     pub fn set_legacy(&self, legacy: bool) { self.inner.lock().unwrap().legacy = legacy }
+
+    /// The email of the account `token` is signed in to.
+    pub fn inner_email(&self, token: &str) -> String { let i = self.inner.lock().unwrap(); i.users[&i.sessions[token]].email.clone() }
 
     /// The requests so far, as (method, path).
     pub fn requests(&self) -> Vec<(String, String)> { self.inner.lock().unwrap().requests.clone() }
@@ -318,23 +326,42 @@ impl Inner {
                 for x in b.remove { m.remove(&(x.epoch, x.recipient)); }
                 ok(&self.boxes_of(&user))
             }
-            ("GET", ["v1", "keys", "pair"]) => ok(&api::PairBoxes { pairings: self.pairs.iter().rev().filter(|(_, (u, _))| *u == user).map(|(id, _)| api::PairBox { id: id.clone(), expires: 0 }).collect() }),
+            ("GET", ["v1", "keys", "pair"]) => ok(&api::PairBoxes { pairings: self.pairs.iter().rev().filter(|(_, p)| p.user == user).map(|(id, _)| api::PairBox { id: id.clone(), expires: 0 }).collect() }),
             ("POST", ["v1", "keys", "pair"]) => {
                 self.next_id += 1;
                 let id = format!("p_{:08}", self.next_id);
-                self.pairs.insert(id.clone(), (user.clone(), vec![]));
+                self.pairs.insert(id.clone(), Pair { user: user.clone(), owner: token.to_string(), ..Default::default() });
                 ok(&api::PairBox { id, expires: 0 })
             }
             (m @ ("PUT" | "GET" | "DELETE"), ["v1", "keys", "pair", id]) => {
                 let id = id.to_string();
-                if !self.pairs.get(&id).is_some_and(|(u, _)| *u == user) { return Err((404, "not_found", "no such pairing".into())) }
+                if !self.pairs.get(&id).is_some_and(|p| p.user == user) { return Err((404, "not_found", "no such pairing".into())) }
                 match m {
-                    "PUT" => { let b: serde_json::Value = body(req)?; self.pairs.get_mut(&id).unwrap().1.push(b["body"].as_str().unwrap_or("").into()); ok(&api::PairMessages::default()) }
+                    "PUT" => {
+                        let b: serde_json::Value = body(req)?;
+                        let msg = b["body"].as_str().unwrap_or("").to_string();
+                        let role = msg.get(..2).filter(|r| *r == "h:" || *r == "n:").ok_or((400, "bad_request", "role".to_string()))?.to_string();
+                        let p = self.pairs.get_mut(&id).unwrap();
+                        let forbidden = || Err((403, "forbidden", "this pairing is between two other devices".to_string()));
+                        if p.owner == token {
+                            if p.owner_role.as_ref().map_or(p.peer_role.as_ref() == Some(&role), |r| *r != role) { return forbidden() }
+                            p.owner_role = Some(role);
+                        } else if p.peer.as_deref().is_none_or(|s| s == token) {
+                            if p.peer_role.as_ref().map_or(p.owner_role.as_ref() == Some(&role), |r| *r != role) { return forbidden() }
+                            p.peer = Some(token.to_string());
+                            p.peer_role = Some(role);
+                        } else { return forbidden() }
+                        p.messages.push(msg);
+                        ok(&api::PairMessages::default())
+                    }
                     "GET" => {
                         let after: usize = query.split('&').find_map(|kv| kv.strip_prefix("after=")).and_then(|v| v.parse().ok()).unwrap_or(0);
-                        ok(&api::PairMessages { messages: self.pairs[&id].1.iter().enumerate().skip(after).map(|(i, b)| api::PairMessage { n: i as u64 + 1, body: b.clone() }).collect() })
+                        ok(&api::PairMessages { messages: self.pairs[&id].messages.iter().enumerate().skip(after).map(|(i, b)| api::PairMessage { n: i as u64 + 1, body: b.clone() }).collect() })
                     }
-                    _ => { self.pairs.remove(&id); ok(&serde_json::json!({})) }
+                    _ => {
+                        if self.pairs[&id].owner == token || self.pairs[&id].peer.as_deref() == Some(token) { self.pairs.remove(&id); }
+                        ok(&serde_json::json!({}))
+                    }
                 }
             }
             (_, ["v1", "libraries", id, rest @ ..]) => {

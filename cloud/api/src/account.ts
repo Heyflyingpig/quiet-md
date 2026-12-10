@@ -216,10 +216,10 @@ export class Account extends DurableObject<Env> {
   }
 
   // The pairing mailbox (keys.ts): in the account, gone with it, never in D1.
-  openPair(id: string): PairBox | PairError { return openPair(this.sql, id); }
-  postPair(id: string, msg: string): PairMessages | PairError { return postPair(this.sql, id, msg); }
+  openPair(id: string, session: string): PairBox | PairError { return openPair(this.sql, id, session); }
+  postPair(id: string, msg: string, session: string): PairMessages | PairError { return postPair(this.sql, id, msg, session); }
   readPair(id: string, after: number): PairMessages | PairError { return readPair(this.sql, id, after); }
-  closePair(id: string) { closePair(this.sql, id); }
+  closePair(id: string, session: string) { closePair(this.sql, id, session); }
   listPairs(): PairBoxes { return listPairs(this.sql); }
 
   /** A stored tree's items; throws when it isn't here. */

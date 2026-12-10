@@ -313,14 +313,20 @@ pub enum Join { Qr(String), Code(String) }
 const WAIT_MS: u64 = 10 * 60_000;
 
 #[cfg(not(target_family = "wasm"))]
-struct Mailbox<'a> { svc: &'a dyn KeyService, id: String, after: u64, mine: &'static str }
+struct Mailbox<'a> { svc: &'a dyn KeyService, id: String, after: u64, mine: &'static str, seen: std::collections::BTreeSet<String> }
+
+#[cfg(not(target_family = "wasm"))]
+impl<'a> Mailbox<'a> {
+    fn new(svc: &'a dyn KeyService, id: &str, mine: &'static str) -> Self { Mailbox { svc, id: id.into(), after: 0, mine, seen: Default::default() } }
+}
 
 #[cfg(not(target_family = "wasm"))]
 impl Mailbox<'_> {
     fn post(&self, tag: &str, data: &[u8]) -> Result<()> { self.svc.pair_post(&self.id, &format!("{}{tag}:{}", self.mine, b64::enc(data))) }
     fn refuse(&self) { let _ = self.svc.pair_post(&self.id, &format!("{}no:", self.mine)); }
 
-    /// Waits for the other device's message `tag`.
+    /// Waits for the other device's message `tag`. The same message twice means a third party is
+    /// writing into the mailbox (the service binds it to two sessions, keys.ts): the pairing stops.
     fn wait(&mut self, tag: &str, ui: &dyn PairUi) -> Result<Vec<u8>> {
         let theirs = if self.mine == "h:" { "n:" } else { "h:" };
         let start = now_ms();
@@ -329,7 +335,9 @@ impl Mailbox<'_> {
                 self.after = n;
                 let Some(rest) = body.strip_prefix(theirs) else { continue };
                 if rest.starts_with("no:") { return fail("the other device stopped the pairing (the digits didn't match, or it was cancelled)") }
-                if let Some(data) = rest.strip_prefix(&format!("{tag}:")) { return b64::dec(data) }
+                let Some((t, data)) = rest.split_once(':') else { continue };
+                if !self.seen.insert(t.to_string()) { self.refuse(); return fail("a second answer in one pairing: someone else is in it") }
+                if t == tag { return b64::dec(data) }
             }
             if ui.cancelled() { self.refuse(); return fail("pairing cancelled") }
             if now_ms() - start > WAIT_MS { return fail("the pairing ran out of time") }
@@ -344,7 +352,7 @@ impl Mailbox<'_> {
 pub fn hold(svc: &dyn KeyService, u: &mut Unlocked, how: Hold, ui: &dyn PairUi) -> Result<String> {
     use super::pair::{Show, Typed, new_code};
     let id = svc.pair_open()?;
-    let mut mb = Mailbox { svc, id: id.clone(), after: 0, mine: "h:" };
+    let mut mb = Mailbox::new(svc, &id, "h:");
     let out = (|| {
         let base = match how {
             Hold::Qr => {
@@ -411,7 +419,7 @@ pub fn pending(svc: &dyn KeyService) -> Result<Vec<String>> {
 #[cfg(not(target_family = "wasm"))]
 /// On a device with the keys: lets in the new device asking in pairing `id`, once both screens' digits match.
 pub fn allow(svc: &dyn KeyService, u: &mut Unlocked, id: &str, ui: &dyn PairUi) -> Result<String> {
-    let mut mb = Mailbox { svc, id: id.into(), after: 0, mine: "h:" };
+    let mut mb = Mailbox::new(svc, id, "h:");
     let out = (|| {
         let commit = mb.wait("commit", ui)?;
         let (ans, mine) = super::pair::Answer::new(id, &commit)?;
@@ -428,7 +436,7 @@ pub fn allow(svc: &dyn KeyService, u: &mut Unlocked, id: &str, ui: &dyn PairUi) 
 /// waits until one does.
 pub fn request(svc: &dyn KeyService, device: DeviceKeys, name: &str, ui: &dyn PairUi) -> Result<Unlocked> {
     let id = svc.pair_open()?;
-    let mut mb = Mailbox { svc, id: id.clone(), after: 0, mine: "n:" };
+    let mut mb = Mailbox::new(svc, &id, "n:");
     let out = (|| {
         let (req, commit) = super::pair::Request::new(&id);
         mb.post("commit", &commit)?;
@@ -450,7 +458,7 @@ pub fn join(svc: &dyn KeyService, device: DeviceKeys, name: &str, how: Join, ui:
         Join::Qr(uri) => {
             let scan = Scan::parse(&uri)?;
             id = scan.pairing.clone();
-            mb = Mailbox { svc, id: id.clone(), after: 0, mine: "n:" };
+            mb = Mailbox::new(svc, &id, "n:");
             let (hello, b) = scan.hello();
             mb.post("hello", &hello)?;
             base = b;
@@ -458,7 +466,7 @@ pub fn join(svc: &dyn KeyService, device: DeviceKeys, name: &str, how: Join, ui:
         Join::Code(code) => {
             let asking = pending(svc)?;
             id = svc.pair_list()?.into_iter().find(|p| !asking.contains(p)).ok_or_else(|| Error("no pairing is open: show a code on the other device first".into()))?;
-            mb = Mailbox { svc, id: id.clone(), after: 0, mine: "n:" };
+            mb = Mailbox::new(svc, &id, "n:");
             let (t, msg) = Typed::start(&id, &normalise_code(&code));
             mb.post("spake", &msg)?;
             let theirs = mb.wait("spake", ui)?;

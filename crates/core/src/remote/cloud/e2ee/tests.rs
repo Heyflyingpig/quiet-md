@@ -252,6 +252,57 @@ fn pairing_by_typed_code() {
     assert!(ka.holder(&msg).is_err());
 }
 
+/// The service in the middle of a 允许 pairing (cloud-sec-review 2026-12-10, finding 1): it plays the
+/// newcomer to the holder H (so it learns H's digits) and the holder to the real newcomer N, and
+/// then re-encapsulates to N's ML-KEM key looking for a channel that shows N the same digits. The
+/// digits are the base key's, fixed once N reveals the key it committed to: grinding the ML-KEM
+/// step moves nothing, and the base keys are out of its hands (it commits before it sees H's key,
+/// and gives N its key before N reveals).
+#[test]
+fn the_service_in_the_middle_of_an_allow_pairing_cant_grind_the_digits() {
+    // The honest pairing first: both see the same digits.
+    let (req, commit) = Request::new("p_a");
+    let (ans, hkey) = Answer::new("p_a", &commit).unwrap();
+    let (revealed, nb) = req.reveal(&hkey).unwrap();
+    let hb = ans.finish(&revealed).unwrap();
+    assert_eq!(hb.digits(), nb.digits());
+    let (h, n) = finish_pairing(hb, nb);
+    assert_eq!(h.digits(), n.digits());
+
+    // To H the service is a newcomer: H's digits come out of a base key it can't steer.
+    let (sreq, scommit) = Request::new("p_h");
+    let (hans, hkey) = Answer::new("p_h", &scommit).unwrap();
+    let (srev, _) = sreq.reveal(&hkey).unwrap();
+    let shown_on_h = hans.finish(&srev).unwrap().digits();
+    // To N it is the holder: once N has revealed, N's digits are fixed whatever comes back.
+    let (nreq, ncommit) = Request::new("p_n");
+    let (sans, skey) = Answer::new("p_n", &ncommit).unwrap();
+    let (nrev, nbase) = nreq.reveal(&skey).unwrap();
+    let sbase = sans.finish(&nrev).unwrap();
+    let on_n = nbase.digits();
+    let (kem, _newcomer) = nbase.newcomer();
+    let mut sbase = Some(sbase);
+    let mut tried = std::collections::BTreeSet::new();
+    for _ in 0..3000 {
+        // The holder half consumes the base key; rebuild the same one each time from a clone of its parts.
+        let b = sbase.take().unwrap();
+        let again = b.clone_for_test();
+        let (ch, _) = b.holder(&kem).unwrap();
+        tried.insert(ch.digits());
+        sbase = Some(again);
+    }
+    assert_eq!(tried.len(), 1, "re-encapsulating changed the digits");
+    assert_eq!(tried.into_iter().next().unwrap(), on_n);
+    // The two are equal only by chance, one in ten thousand.
+    let _ = shown_on_h;
+    // A key that isn't the committed one is refused outright.
+    let (req, commit) = Request::new("p_c");
+    let (ans, hkey) = Answer::new("p_c", &commit).unwrap();
+    let _ = req.reveal(&hkey).unwrap();
+    let (other, _) = Request::new("p_c").0.reveal(&hkey).unwrap();
+    assert!(ans.finish(&other).is_err());
+}
+
 /// The draft's own vectors (draft-connolly-cfrg-xwing-kem, spec/test-vectors.json, as RustCrypto's x-wing ships them).
 #[test]
 fn x_wing_matches_the_draft() {

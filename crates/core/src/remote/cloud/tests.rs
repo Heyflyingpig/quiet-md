@@ -1069,7 +1069,9 @@ impl e2ee::account::PairUi for Screen {
 fn pair(cloud: &Arc<FakeCloud>, token: &str, holder: &mut e2ee::account::Unlocked, id: &str, qr: bool) -> e2ee::account::Unlocked {
     use e2ee::account::{DeviceKeys, Hold, Join, hold, join};
     let (sh, sn) = (Screen::new(true), Screen::new(true));
-    let (c2, t2, sh2, sn2, id2) = (cloud.clone(), token.to_string(), sh.clone(), sn.clone(), id.to_string());
+    // The new device signs in on its own session, as a real one does (the mailbox is bound to the two).
+    let email = cloud.inner_email(token);
+    let (c2, t2, sh2, sn2, id2) = (cloud.clone(), cloud.sign_in(&email), sh.clone(), sn.clone(), id.to_string());
     let newcomer = std::thread::spawn(move || {
         let code = sh2.code();
         join(&key_api(&c2, &t2), DeviceKeys::generate(&id2), "New device", if qr { Join::Qr(code) } else { Join::Code(code) }, &*sn2)

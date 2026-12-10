@@ -150,10 +150,10 @@ async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Res
     if (is("GET", "v1", "keys", "boxes")) return json(await keys.keyBoxes(env, who.user));
     if (is("PUT", "v1", "keys", "boxes")) return json(await keys.putKeyBoxes(env, who.user, req));
     if (is("GET", "v1", "keys", "pair")) return json(await account.listPairs());
-    if (is("POST", "v1", "keys", "pair")) return json(keys.pairAnswer(await account.openPair(newId("p_"))), 201);
-    if (is("PUT", "v1", "keys", "pair", "*")) return json(keys.pairAnswer(await account.postPair(parts[3], (await body<{ body: string }>(req))?.body)));
+    if (is("POST", "v1", "keys", "pair")) return json(keys.pairAnswer(await account.openPair(newId("p_"), ops.sessionId(who.session))), 201);
+    if (is("PUT", "v1", "keys", "pair", "*")) return json(keys.pairAnswer(await account.postPair(parts[3], (await body<{ body: string }>(req))?.body, ops.sessionId(who.session))));
     if (is("GET", "v1", "keys", "pair", "*")) return json(keys.pairAnswer(await account.readPair(parts[3], Number(url.searchParams.get("after") ?? 0) || 0)));
-    if (is("DELETE", "v1", "keys", "pair", "*")) { await account.closePair(parts[3]); return json({}); }
+    if (is("DELETE", "v1", "keys", "pair", "*")) { await account.closePair(parts[3], ops.sessionId(who.session)); return json({}); }
   }
 
   if (is("POST", "v1", "objects", "missing")) {

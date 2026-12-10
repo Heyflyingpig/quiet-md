@@ -13,7 +13,11 @@
 //!
 //! Either way the newcomer then sends an ML-KEM-768 key and the holder encapsulates to it,
 //! the final key mixing both, so a pairing recorded today stays shut against a quantum
-//! computer later; and both screens show the same four digits to compare.
+//! computer later; and both screens show the same four digits to compare. The digits come from
+//! the base key and its transcript only, fixed before ML-KEM: a service in between can't
+//! re-encapsulate until they match (cloud-sec-review 2026-12-10, finding 1). The ML-KEM key goes
+//! under the base key's MAC and the ciphertext into the channel key, so swapping either only
+//! makes the welcome fail to open.
 
 use super::{Error, Result, Secret, b64, fail, hkdf, open, random, seal};
 use hmac::{Hmac, Mac};
@@ -170,6 +174,11 @@ impl Typed {
 /// A key both devices hold, before the ML-KEM step.
 pub struct Base { key: Secret, transcript: Vec<u8> }
 
+#[cfg(test)]
+impl Base {
+    pub(super) fn clone_for_test(&self) -> Base { Base { key: self.key.clone(), transcript: self.transcript.clone() } }
+}
+
 type Dk = <MlKem768 as KemCore>::DecapsulationKey;
 type Ek = <MlKem768 as KemCore>::EncapsulationKey;
 
@@ -194,10 +203,17 @@ impl Base {
         Ok((self.channel(&ss, &ct), ct.to_vec()))
     }
 
+    /// Four digits both screens show (§6.3): different digits mean someone is in between.
+    pub fn digits(&self) -> String {
+        let d = hkdf::<4>(&*self.key, &self.transcript, b"quiet/e2ee/1/pair digits");
+        format!("{:04}", u32::from_le_bytes(*d) % 10_000)
+    }
+
     fn channel(self, ss: &[u8], ct: &[u8]) -> Channel {
+        let digits = self.digits();
         let ikm = [self.key.as_slice(), ss].concat();
         let salt = [self.transcript.as_slice(), ct].concat();
-        Channel { key: hkdf::<32>(&ikm, &salt, b"quiet/e2ee/1/pair channel") }
+        Channel { key: hkdf::<32>(&ikm, &salt, b"quiet/e2ee/1/pair channel"), digits }
     }
 }
 
@@ -212,14 +228,11 @@ impl Newcomer {
 }
 
 /// The finished pairing: what the holder sends the newcomer, sealed.
-pub struct Channel { key: Secret }
+pub struct Channel { key: Secret, digits: String }
 
 impl Channel {
-    /// Four digits both screens show (§6.3): different digits mean someone is in between.
-    pub fn digits(&self) -> String {
-        let d = hkdf::<4>(&*self.key, b"", b"quiet/e2ee/1/pair digits");
-        format!("{:04}", u32::from_le_bytes(*d) % 10_000)
-    }
+    /// The base key's digits ([`Base::digits`]), not the channel key's.
+    pub fn digits(&self) -> String { self.digits.clone() }
 
     pub fn seal(&self, plain: &[u8]) -> Vec<u8> { seal(&self.key, b"QX1 pairing", plain) }
     pub fn open(&self, sealed: &[u8]) -> Result<Zeroizing<Vec<u8>>> { open(&self.key, b"QX1 pairing", sealed) }
