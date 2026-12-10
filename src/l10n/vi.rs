@@ -1497,7 +1497,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("文档大纲", "Mục lục tài liệu"),
     ("添加…", "Thêm…"),
     ("把这个版本的开始指南放进一个新文件夹，已有的指南和文档不变。", "Đặt hướng dẫn bắt đầu của phiên bản này vào một thư mục mới; hướng dẫn và tài liệu hiện có giữ nguyên."),
-    ("导入最新的开始指南", "Nhập hướng dẫn bắt đầu mới nhất"),
+    ("重新导入", "Nhập lại"),
     ("{} 下载失败，继续使用原来的字体：{}", "Không tải được {}, tiếp tục dùng phông hiện tại: {}"),
     ("已在这个文件夹里", "Đã ở trong thư mục này rồi"),
     ("不能移动到自身或后代文件夹中", "Không thể chuyển một thư mục vào chính nó hoặc thư mục con bên trong nó"),

@@ -675,13 +675,17 @@ pub(crate) fn newer(a: &str, b: &str) -> bool {
     (a, a_released) > (b, b_released)
 }
 
-/// This copy can replace itself: an installed, release-signed build.
+/// This copy can replace itself: an installed, release-signed build. On macOS
+/// that means signed with a Developer ID, as release.sh signs: a local preview
+/// signed with an Apple Development certificate carries the same team, and
+/// would otherwise "update" itself into the last release (Dec 10, a preview of
+/// main still at 0.2.5 replaced itself with 0.2.6).
 fn supported() -> bool {
     if platform().is_none() || public_key().is_none() { return false }
     if override_url().is_some() { return true }
     if crate::devtools::scripted() { return false }
     #[cfg(target_os = "macos")]
-    { app_bundle().is_some_and(|app| team(&app).is_some()) }
+    { app_bundle().is_some_and(|app| team(&app).is_some() && developer_id(&app)) }
     #[cfg(target_os = "windows")]
     { std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("unins000.exe").is_file())).unwrap_or(false) }
     #[cfg(target_os = "linux")]
@@ -1055,6 +1059,13 @@ fn team(app: &Path) -> Option<String> {
     let text = String::from_utf8_lossy(&out.stderr);
     let id = text.lines().find_map(|l| l.strip_prefix("TeamIdentifier="))?.trim();
     (id != "not set" && !id.is_empty()).then(|| id.to_string())
+}
+
+/// Signed for distribution outside the App Store (`Authority=Developer ID Application: …`).
+#[cfg(target_os = "macos")]
+fn developer_id(app: &Path) -> bool {
+    let Ok(out) = Command::new("/usr/bin/codesign").args(["-d", "-vv"]).arg(app).stdin(Stdio::null()).output() else { return false };
+    String::from_utf8_lossy(&out.stderr).lines().any(|l| l.starts_with("Authority=Developer ID Application"))
 }
 
 /// Waits for `pid` to exit, swaps the bundles (putting the old one back if the

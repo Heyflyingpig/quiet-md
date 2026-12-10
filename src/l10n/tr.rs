@@ -1608,7 +1608,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("请选所选文件夹以外的位置", "Seçili klasörlerin dışında bir yer seçin"),
     ("按标题重命名文件失败：{}", "Dosya başlığına göre yeniden adlandırılamadı: {}"),
     ("把这个版本的开始指南放进一个新文件夹，已有的指南和文档不变。", "Bu sürümün rehberini yeni bir klasöre koyar; mevcut rehberleriniz ve belgeleriniz olduğu gibi kalır."),
-    ("导入最新的开始指南", "En son rehberi içe aktar"),
+    ("重新导入", "Yeniden içe aktar"),
     ("Quiet 指南", "Quiet Rehberi"),
     ("导入开始指南", "Rehberi içe aktar"),
     ("已有的指南和文档保持原样", "Mevcut rehberleriniz ve belgeleriniz olduğu gibi kalır"),

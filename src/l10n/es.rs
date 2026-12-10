@@ -1605,7 +1605,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("请选所选文件夹以外的位置", "Elige un lugar fuera de las carpetas seleccionadas"),
     ("按标题重命名文件失败：{}", "No se pudo renombrar el archivo según su título: {}"),
     ("把这个版本的开始指南放进一个新文件夹，已有的指南和文档不变。", "Pone la guía de esta versión en una carpeta nueva; tus guías y documentos actuales no cambian."),
-    ("导入最新的开始指南", "Importar la guía más reciente"),
+    ("重新导入", "Volver a importar"),
     ("Quiet 指南", "Guía de Quiet"),
     ("导入开始指南", "Importar la guía"),
     ("已有的指南和文档保持原样", "Tus guías y documentos actuales siguen igual"),
