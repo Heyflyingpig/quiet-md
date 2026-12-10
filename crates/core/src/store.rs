@@ -308,6 +308,9 @@ pub struct Settings {
     /// A phone shows folder pages as cards whatever `page_list` says; this asks for its list.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub page_phone_list: bool,
+    /// The list's time columns turned off (显示 › 列: "modified", "created", "visited"); 标题 always shows.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub page_hidden_cols: Vec<String>,
     #[serde(default, rename = "home_sort", skip_serializing_if = "Option::is_none")]
     pub page_sort: Option<String>,
     /// 升序 / 降序 for `page_sort`; absent in settings from before it existed.

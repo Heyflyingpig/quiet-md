@@ -152,6 +152,21 @@ impl Workspace {
             .when(!phone, |m| m.child(view("tb-masonry", tr("图片瀑布流", "Masonry"), PageView::Masonry)))
             .when(!phone, |m| m.child(view("tb-table", tr("表格", "Table"), PageView::Table)))
             .when(masonry, |m| m.child(MenuSeparator::new()).children(self.masonry_menu_rows(&folder, cx)))
+            // 列表: which time columns show beside 标题 (#536: none, a list of titles alone).
+            .when(!phone && current == PageView::List, |m| {
+                let mut m = m.child(MenuSeparator::new()).child(MenuLabel::new(tr("列", "Columns")));
+                for c in crate::folder_page::COLS {
+                    m = m.child(MenuItem::new(SharedString::from(format!("tb-col-{}", c.label()))).label(crate::settings::label(c.label()))
+                        .checked(!self.folder_page.hidden_cols.contains(&c))
+                        .on_click(cx.listener(move |w, _, _, cx| {
+                            let hidden = &mut w.folder_page.hidden_cols;
+                            if let Some(i) = hidden.iter().position(|h| *h == c) { hidden.remove(i); } else { hidden.push(c); }
+                            w.save_page_view();
+                            cx.notify();
+                        })));
+                }
+                m
+            })
             .child(MenuSeparator::new())
             .child(MenuLabel::new(tr("排序", "Sort by")));
         self.sort_rows(menu, cx)

@@ -4,7 +4,16 @@ use crate::model::BlockKind;
 use crate::editor_theme::{self as theme, Theme};
 use gpui::*;
 
+/// A card's page drawn at 0.28 of the editor's size: the whole width of the page.
 pub const SCALE: f32 = 0.28;
+/// The least a card's body text is drawn at, so it reads (#70: at 0.28 a 16pt body was 4.5pt
+/// under a 14pt title): the card's scale grows to it and the text wraps to the card instead.
+pub const BODY_MIN: f32 = 9.;
+/// A card's headings stay below its title (14pt, `thumb_page_with`), however big the scale makes them.
+pub const HEADING_MAX: f32 = 13.;
+
+/// What a card draws the page at: `SCALE`, raised until the body is `BODY_MIN`.
+pub fn scale() -> f32 { (BODY_MIN / theme::body_size().max(1.)).max(SCALE) }
 pub const RADIUS: f32 = 10.;
 // Keep the existing callout's closed border: a focus decoration is a separate
 // quote treatment, not a replacement for a stored border colour.
