@@ -218,6 +218,7 @@ pub fn rebuild(cx: &mut App) {
         Some(u) if rt.token.is_some() || (rt.device.is_none() && super::sync_first()) => AccountState::SignedIn { email: u.email.clone(), name: u.name.clone(), picture: u.picture.as_deref().map(|p| runtime::avatar_path(&rt.home, p)).filter(|p| p.exists()).map(|p| p.to_string_lossy().into_owned()) },
         _ => AccountState::SignedOut,
     };
+    crate::profile::set_account(match &account { AccountState::SignedIn { name, picture, .. } => Some((name.clone(), picture.clone())), _ => None });
     let signed_in = matches!(account, AccountState::SignedIn { .. } | AccountState::Expired { .. });
     let folders = tops.iter().map(|(key, name, path, _)| {
         let link = c.link(key);

@@ -25,6 +25,17 @@ pub const MAX: usize = 20_000;
 pub const TRAILER: &str = "Quiet-By: ";
 /// Quiet's own saves, as `provenance::Actor::writer_name` names them.
 pub const YOU: &str = "你";
+/// The person a commit from this computer is by (`set_person`: 你的资料's name), one line under the
+/// `Quiet-By:` lines; the version history names them where it named the device alone or 你.
+pub const PERSON: &str = "Quiet-Person: ";
+
+static PERSON_NAME: Mutex<Option<String>> = Mutex::new(None);
+
+/// Who this computer's own saves are by, from now on (None: no one named).
+pub fn set_person(name: Option<String>) { *PERSON_NAME.lock().unwrap() = name.map(|n| clean(n.trim())).filter(|n| !n.is_empty()); }
+
+/// The person `message` says it is by.
+pub fn person(message: &str) -> Option<&str> { message.lines().find_map(|l| l.strip_prefix(PERSON)).map(str::trim).filter(|n| !n.is_empty()) }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Op { Write(PathBuf), Remove(PathBuf), Rename(PathBuf, PathBuf) }
@@ -301,7 +312,9 @@ pub fn library_of(dir: &Path) -> Option<String> {
 #[cfg(not(target_family = "wasm"))]
 pub fn trailer_for(dir: &Path, paths: &[String]) -> String {
     flush(dir);
-    library_of(dir).map(|l| trailer(&notes(&l), paths)).unwrap_or_default()
+    let mut t = library_of(dir).map(|l| trailer(&notes(&l), paths)).unwrap_or_default();
+    if !paths.is_empty() && let Some(p) = PERSON_NAME.lock().unwrap().clone() { t += &format!("{PERSON}{p}\n") }
+    t
 }
 #[cfg(target_family = "wasm")]
 pub fn trailer_for(_dir: &Path, _paths: &[String]) -> String { String::new() }

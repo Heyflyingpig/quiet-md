@@ -463,7 +463,9 @@ pub struct Workspace {
     /// 设置 › 网络与隐私 › 网络代理, saved as typed once it reads as a proxy's address.
     pub sync_proxy_field: Entity<TextField>,
     /// 设置 › 编辑 › 评论署名.
-    pub comment_author_field: Entity<TextField>,
+    pub profile_name_field: Entity<TextField>,
+    /// 你的资料 › 头像: the picture being cut (`settings::AvatarCrop`).
+    pub avatar_crop: Option<crate::profile_ui::AvatarCrop>,
     native_sidebar: crate::native_header::NativeSidebar,
     pub store: SharedStore,
     /// Changed only through `set` / `edit` / `take`, which move its `generation` (entries.rs).
@@ -707,14 +709,15 @@ impl Workspace {
         let p = crate::settings::prefs();
         let (quick_path_field, quick_name_field) = (quick_field("YYYY/MM", &p.quick_note_path, cx), quick_field("YYYYMMDD", &p.quick_note_name, cx));
         let sync_proxy_field = quick_field(crate::settings::tr("跟随系统", "System"), &p.sync_proxy, cx);
-        let comment_author_field = quick_field(Box::leak(fdl_core::comments::system_author().into_boxed_str()), &p.comment_author, cx);
+        let profile_name_field = quick_field(Box::leak(fdl_core::comments::system_author().into_boxed_str()), &p.profile_name, cx);
+        crate::profile::sync_person();
         // #497: the disk is looked at again at once when a window can be seen again (`disk_poll`).
         let subs = vec![
             cx.observe_window_visibility(window, |_, v, _, _| if v.is_visible() { crate::disk_poll::poke() }),
             cx.subscribe(&settings_filter, |_, _, ev: &TextFieldEvent, cx| if matches!(ev, TextFieldEvent::Changed) { cx.notify(); }),
             cx.subscribe(&quick_path_field, |w, f, ev: &TextFieldEvent, cx| if matches!(ev, TextFieldEvent::Changed) { let t = f.read(cx).text.clone(); w.set_pref(|p| p.quick_note_path = t, cx); }),
             cx.subscribe(&quick_name_field, |w, f, ev: &TextFieldEvent, cx| if matches!(ev, TextFieldEvent::Changed) { let t = f.read(cx).text.clone(); w.set_pref(|p| p.quick_note_name = t, cx); }),
-            cx.subscribe(&comment_author_field, |w, f, ev: &TextFieldEvent, cx| if matches!(ev, TextFieldEvent::Changed) { let t = f.read(cx).text.trim().to_string(); w.set_pref(|p| p.comment_author = t, cx) }),
+            cx.subscribe(&profile_name_field, |w, f, ev: &TextFieldEvent, cx| if matches!(ev, TextFieldEvent::Changed) { let t = f.read(cx).text.trim().to_string(); w.set_pref(|p| p.profile_name = t, cx); crate::profile::sync_person(); }),
             cx.subscribe(&sync_proxy_field, |w, f, ev: &TextFieldEvent, cx| if matches!(ev, TextFieldEvent::Changed) { w.proxy_typed(f.read(cx).text.trim().to_string(), cx) }),
             cx.observe_window_bounds(window, |this, window, cx| crate::quick_note::remember(window, this.frame, cx)),
             // What had the keys is gone (a menu closed under them): back to whoever had them before it,
@@ -839,7 +842,8 @@ impl Workspace {
             quick_path_field,
             quick_name_field,
             sync_proxy_field,
-            comment_author_field,
+            profile_name_field,
+            avatar_crop: None,
             store,
             entries: entries.into(),
             current: None,
@@ -2688,6 +2692,7 @@ impl Render for Workspace {
         // a dialog holds the keyboard while open (Esc and ↩ go to it, not to the editor behind)
         self.dialog_focus.sync(self.export_md.is_some() || self.doc_info.is_some() || self.import_apps.is_some() || self.comments_page.is_some(), window, cx);
         let confirm = self.render_confirm(window, cx);
+        let avatar_crop = self.render_avatar_crop(cx);
         let trash_menu = self.render_trash_menu(cx);
         let page_menus = self.render_page_menus(window, cx);
         let theme_menu = self.render_theme_menu(window, cx);
@@ -2996,6 +3001,7 @@ impl Render for Workspace {
             .children(pref_menu)
             .children(font_menu)
             .children(confirm)
+            .children(avatar_crop)
             .children(move_dlg)
             .children(export_md)
             .children(import_apps)

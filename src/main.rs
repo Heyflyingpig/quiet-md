@@ -106,6 +106,8 @@ mod folder_card;
 mod folders;
 mod file_history;
 mod pin_drag;
+mod profile;
+mod profile_ui;
 mod settings;
 mod table;
 mod tabs;

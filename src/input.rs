@@ -214,6 +214,8 @@ impl TextField {
         }
     }
 
+    pub fn placeholder(&self) -> &SharedString { &self.placeholder }
+
     pub fn set_placeholder(&mut self, s: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.placeholder = s.into();
         cx.notify();

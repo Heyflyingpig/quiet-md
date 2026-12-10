@@ -209,11 +209,8 @@ fn doc_title(id: &str) -> Option<String> {
 /// When a reply was written, as 搜索's results say it: 刚刚, N 分钟前, 今天 14:05, 12月6日 14:05, 2025年12月6日.
 pub fn when(ms: u64) -> String { crate::ui::format_visit(ms / 1000) }
 
-/// Who writes from this computer: 设置 › 通用 › 评论署名, else the account's name.
-pub fn author() -> String {
-    let n = crate::settings::prefs().comment_author.trim().to_string();
-    if n.is_empty() { comments::system_author() } else { n }
-}
+/// Who writes from this computer: 设置 › 通用 › 你的资料.
+pub fn author() -> String { crate::profile::name() }
 
 impl Editor {
     /// Anchors and open threads, once per document change.
@@ -856,7 +853,7 @@ impl Editor {
         // left while written: flat, as any card not picked (飞书)
         card("cm-draft", typing)
             .child(div().h(px(TOOL_H)).flex().items_center().child(self.quote_line(None, &quote, typing, cx)))
-            .child(div().flex().items_center().gap(px(8.)).child(Avatar::new(&who).tinted(&who).sized(28.)).child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).child(who)))
+            .child(div().flex().items_center().gap(px(8.)).child(Avatar::new(&who).tinted(&who).picture(crate::profile::picture_of(&who)).sized(28.)).child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).child(who)))
             .child(self.typed_box(Which::New, "cm-new-box", &f, typing, cx))
             .when(!empty, |c| c.child(send_row("cm", cx.listener(|e, _, window, cx| e.cancel_comment(window, cx)), cx.listener(|e, _, window, cx| e.send_comment(window, cx)), tr("发送", "Send"))))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -1132,7 +1129,7 @@ impl Editor {
             .when(picking, |d| d.child(self.reaction_picker(&tid, &rid, cx)));
         let _ = open;
         div().group(group).flex().gap(px(8.))
-            .child(Avatar::new(&r.author).tinted(&r.author).sized(28.))
+            .child(Avatar::new(&r.author).tinted(&r.author).picture(crate::profile::picture_of(&r.author)).sized(28.))
             .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
                 .child(div().h(px(20.)).flex().items_center().gap(px(6.))
                     .child(div().flex_none().text_size(px(13.)).text_color(color::foreground()).child(r.author.clone()))
@@ -1224,7 +1221,7 @@ impl Editor {
                         .on_click(cx.listener(move |e, _, window, cx| e.delete_thread(&b, None, window, cx)))))
                 .child(div().px(px(8.)).py(px(8.)).rounded(px(crate::design::R - 6.)).bg(color::muted()).child(self.quote_line(Some(&t.id), &quote, false, cx)));
             for r in &t.replies {
-                item = item.child(div().flex().gap(px(8.)).child(Avatar::new(&r.author).tinted(&r.author).sized(28.))
+                item = item.child(div().flex().gap(px(8.)).child(Avatar::new(&r.author).tinted(&r.author).picture(crate::profile::picture_of(&r.author)).sized(28.))
                     .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
                         .child(div().flex().gap(px(6.)).text_size(px(12.))
                             .child(div().text_color(color::foreground()).child(r.author.clone()))
