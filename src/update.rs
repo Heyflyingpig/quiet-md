@@ -162,12 +162,32 @@ fn stale(since_last: Option<Duration>) -> bool { since_last.is_some_and(|d| d >=
 /// The ready toast (`offer`): once per version, never over a required update's banner.
 fn toast_due(offered: &str, version: &str, forced: bool) -> bool { offered != version && !forced }
 
-fn due(cx: &App) -> bool {
+/// One of Quiet's windows is the one in front. Not `cx.active_window()` on Windows: that is the
+/// thread's active window (`GetActiveWindow`), still ours with Quiet minimized or behind another
+/// app, and the window's own active flag can stay set when the system never moved it (tried on
+/// sida-windows, 2026-12-10): there the system's foreground window, if it is this process's.
+fn in_front(cx: &mut App) -> bool {
+    #[cfg(target_os = "windows")]
+    let front = {
+        let _ = &cx;
+        use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+        let mut pid = 0u32;
+        unsafe { GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid)) };
+        pid == std::process::id()
+    };
+    #[cfg(not(target_os = "windows"))]
+    let front = cx.active_window().is_some();
+    if scaled(EVERY) != EVERY { crate::logging::write(&format!("update: in front {front}")) }
+    front
+}
+
+fn due(cx: &mut App) -> bool {
+    let front = in_front(cx);
     let u = cx.global::<Updater>();
     if u.busy { return false }
     match u.next {
         Some(t) => web_time::Instant::now() >= t,
-        None => u.last.is_none_or(|t| t.elapsed() >= every(cx.active_window().is_some())),
+        None => u.last.is_none_or(|t| t.elapsed() >= every(front)),
     }
 }
 
