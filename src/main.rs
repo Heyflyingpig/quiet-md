@@ -232,11 +232,11 @@ pub(crate) fn open_main_window(scripted: bool, at: Option<Bounds<Pixels>>, cx: &
 
 /// Everything that needs the library, then the main window.
 /// `opening` hands over the top-level folders: the desktop's waits for its thread.
-fn start(existed: bool, scripted: bool, opening: impl FnOnce() -> fdl_core::top_folders::TopFolders, incoming: local_files::Incoming, cx: &mut App) {
+fn start(existed: bool, scripted: bool, opening: impl FnOnce() -> (fdl_core::top_folders::TopFolders, Option<(std::path::PathBuf, anyhow::Error)>), incoming: local_files::Incoming, cx: &mut App) {
     changelog::startup(existed);
     shortcuts::init(cx);
     // No top-level folder is fatal: one that can't be opened shows as such in the sidebar.
-    let tops = opening();
+    let (tops, failed) = opening();
     cx.set_global(shared_store::SharedStore::with_top_folders(tops));
     let mut moved = vec![];
     cx.global::<shared_store::SharedStore>().each(|s| moved.extend(s.migrated.take()));
@@ -256,6 +256,9 @@ fn start(existed: bool, scripted: bool, opening: impl FnOnce() -> fdl_core::top_
     if let store::MigrationState::NeedsConsent(r) = store::Store::migration_state(&store::Store::active_dir()) && settings::migrate_ask_due()
         && let Some(ws) = cx.windows().into_iter().find_map(|w| w.downcast::<app::Workspace>()) {
         let _ = ws.update(cx, |w, _, cx| { w.confirm = Some(app::Confirm::Migrate(r)); cx.notify(); });
+    }
+    if let Some((at, err)) = failed && let Some(ws) = cx.windows().into_iter().find_map(|w| w.downcast::<app::Workspace>()) {
+        let _ = ws.update(cx, |w, _, cx| { w.confirm = Some(local_folders::library_failed(at, &err)); cx.notify(); });
     }
     incoming.deliver(cx);
     local_folders::follow_folder_list(cx);
@@ -338,13 +341,18 @@ fn main() {
     let first = local && !existed && !scripted && !fixed;
     let chinese = seed && settings::prefs().lang() == settings::Lang::Zh;
     let opening = std::thread::spawn(move || {
+        let mut failed = None;
         if seed && let Err(err) = guides::initialize(&root, chinese) {
-            logging::fatal(&format!("无法初始化文档库 / Could not set up the library at {}", root.display()), &err);
+            // First launch refused in Documents (#660: Windows' 受控文件夹访问, an antivirus) opens anyway and
+            // asks where else (`Confirm::LibraryFailed`); nothing is written down, so the next launch tries again.
+            if !first { logging::fatal(&format!("无法初始化文档库 / Could not set up the library at {}", root.display()), &err) }
+            logging::write(&format!("ERROR could not set up the library at {}: {err:#}", root.display()));
+            failed = Some((root.clone(), err));
         }
         let mut tops = fdl_core::top_folders::TopFolders::load();
         // First launch's library is a top-level folder even beside a list older builds left.
-        if first { let _ = tops.add(&root); }
-        tops
+        if first && failed.is_none() { let _ = tops.add(&root); }
+        (tops, failed)
     });
     // Whether closing the last window quits is decided below (on_window_closed: macOS and the tray keep running).
     let app = platform_application().with_assets(assets::Assets).with_quit_mode(gpui::QuitMode::Explicit);

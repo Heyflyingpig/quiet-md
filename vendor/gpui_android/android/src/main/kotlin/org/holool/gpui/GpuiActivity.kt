@@ -96,7 +96,9 @@ open class GpuiActivity : Activity(), Choreographer.FrameCallback {
         val scale = resources.displayMetrics.density
         if (!started) {
             started = GpuiNative.start(this,surface,w,h,scale)
-            check(started) { "GPUI startup failed; inspect adb logcat -s GPUI" }
+            // quiet.md: no GPU it can draw with — say so instead of a white screen (and of the
+            // exception the surface callback swallowed).
+            if (!started) { android.util.Log.e("GPUI","GPUI startup failed; see the lines above"); unsupported(); return }
         } else GpuiNative.surface(surface,w,h,scale)
         surfaceLive = true
         GpuiNative.appearance(isNight())
@@ -104,6 +106,23 @@ open class GpuiActivity : Activity(), Choreographer.FrameCallback {
         view.requestApplyInsets()
         deliverUrls()
         wake()
+    }
+    private var gaveUp = false
+    private fun unsupported() {
+        if (gaveUp) return
+        gaveUp = true
+        firstFrame = true
+        val zh = resources.configuration.locales[0].language == "zh"
+        val text = if (zh) "此设备不支持\n\nQuiet 需要 Vulkan 或 OpenGL ES 3.0 以上的图形支持，这台设备的图形驱动不满足要求。"
+            else "This device isn't supported\n\nQuiet needs Vulkan or OpenGL ES 3.0 or later, and this device's graphics driver doesn't provide it."
+        val dark = isNight()
+        val msg = android.widget.TextView(this).apply {
+            this.text = text; textSize = 16f; gravity = Gravity.CENTER
+            setTextColor(if (dark) 0xFFEDEDED.toInt() else 0xFF1A1A1A.toInt())
+            setBackgroundColor(if (dark) 0xFF161616.toInt() else 0xFFFFFFFF.toInt())
+            val pad = (32 * resources.displayMetrics.density).toInt(); setPadding(pad,pad,pad,pad)
+        }
+        (view.parent as? FrameLayout)?.apply { removeView(view); addView(msg, FrameLayout.LayoutParams(-1,-1)) }
     }
     internal fun changed(w: Int,h: Int) { if (started) GpuiNative.resize(w,h,resources.displayMetrics.density);wake() }
     internal fun destroyed() { surfaceLive=false;if(started) GpuiNative.detach() }

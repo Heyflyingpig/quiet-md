@@ -462,10 +462,17 @@ impl WgpuContext {
                 .using_resolution(adapter.limits())
                 .using_alignment(adapter.limits())
         };
+        // quiet.md: a GLES that can't meet the downlevel defaults (an Android phone without
+        // Vulkan: no compute, no storage buffers in the vertex stage) asks only for WebGL2's
+        // and draws with the WebGL shaders (`instance_data_only`).
         #[cfg(not(target_family = "wasm"))]
-        let required_limits = wgpu::Limits::downlevel_defaults()
-            .using_resolution(adapter.limits())
-            .using_alignment(adapter.limits());
+        let required_limits = if Self::instance_data_only(adapter) {
+            wgpu::Limits::downlevel_webgl2_defaults()
+        } else {
+            wgpu::Limits::downlevel_defaults()
+        }
+        .using_resolution(adapter.limits())
+        .using_alignment(adapter.limits());
 
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
@@ -491,12 +498,37 @@ impl WgpuContext {
 
     #[cfg(not(target_family = "wasm"))]
     pub fn instance(display: Option<Box<dyn wgpu::wgt::WgpuHasDisplayHandle>>) -> wgpu::Instance {
+        // quiet.md: Android's Vulkan loader connects the window when a Vulkan surface is made,
+        // even with no driver to draw with, and EGL then can't have it (BadAlloc: already
+        // connected). A phone without a Vulkan adapter makes its instance GL alone.
+        #[cfg(target_os = "android")]
+        let backends = if Self::has_vulkan() { wgpu::Backends::VULKAN | wgpu::Backends::GL } else { wgpu::Backends::GL };
+        #[cfg(not(target_os = "android"))]
+        let backends = wgpu::Backends::VULKAN | wgpu::Backends::GL;
         wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::VULKAN | wgpu::Backends::GL,
+            backends,
             flags: wgpu::InstanceFlags::default(),
             backend_options: wgpu::BackendOptions::default(),
             memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
             display,
+        })
+    }
+
+    /// quiet.md: whether Vulkan offers an adapter, asked without a surface (asked once).
+    #[cfg(target_os = "android")]
+    fn has_vulkan() -> bool {
+        static HAS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *HAS.get_or_init(|| {
+            let probe = wgpu::Instance::new(wgpu::InstanceDescriptor {
+                backends: wgpu::Backends::VULKAN,
+                flags: wgpu::InstanceFlags::default(),
+                backend_options: wgpu::BackendOptions::default(),
+                memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
+                display: None,
+            });
+            let has = !gpui::block_on(probe.enumerate_adapters(wgpu::Backends::VULKAN)).is_empty();
+            if !has { log::info!("No Vulkan adapter: drawing with GLES alone"); }
+            has
         })
     }
 
@@ -740,7 +772,19 @@ impl WgpuContext {
     }
 
     pub fn uses_webgl_instance_data(&self) -> bool {
-        matches!(self.backend, WgpuBackend::Gl) && cfg!(target_family = "wasm")
+        #[cfg(target_family = "wasm")]
+        return matches!(self.backend, WgpuBackend::Gl);
+        #[cfg(not(target_family = "wasm"))]
+        return Self::instance_data_only(&self.adapter);
+    }
+
+    /// quiet.md: a native GL adapter whose storage buffers or compute fall short of the
+    /// downlevel defaults draws as WebGL2 does, its instances in vertex buffers.
+    #[cfg(not(target_family = "wasm"))]
+    fn instance_data_only(adapter: &wgpu::Adapter) -> bool {
+        adapter.get_info().backend == wgpu::Backend::Gl
+            && (!wgpu::Limits::downlevel_defaults().check_limits(&adapter.limits())
+                || !adapter.get_downlevel_capabilities().flags.contains(wgpu::DownlevelFlags::VERTEX_STORAGE))
     }
 
     pub fn supports_dual_source_blending(&self) -> bool {
