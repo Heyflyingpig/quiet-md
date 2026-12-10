@@ -139,6 +139,8 @@ pub fn open_document(document: Option<String>, opener: Option<Opener>, cx: &mut 
         }),
         window_min_size: Some(size(px(480.), px(480.))),
         app_owns_titlebar_drag: true,
+        // Smooth in Low Power Mode too: see `main_window_options` (#655).
+        low_power_frame_interval: None,
         focus: !crate::devtools::scripted(),
         ..Default::default()
     }, cx), |window, cx| { crate::devtools::opened(window, cx); cx.new(|cx| crate::app::Workspace::new_document_window(document, opener, window, cx)) });

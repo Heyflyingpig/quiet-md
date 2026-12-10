@@ -210,6 +210,10 @@ pub(crate) fn main_window_options(scripted: bool, at: Option<Bounds<Pixels>>, cx
         // AppKit does not drag from the transparent title bar: the app marks its
         // own drag areas (ui::TitleBarExt) and moves the window itself.
         app_owns_titlebar_drag: true,
+        // GPUI caps a window at 30 frames a second in Low Power Mode by default, and scrolling
+        // stutters (#655). Frames are drawn only when something changes, so this costs nothing
+        // while idle; the cap for inactive windows and the one under thermal pressure stay.
+        low_power_frame_interval: None,
         focus: !scripted,
         ..Default::default()
     }
