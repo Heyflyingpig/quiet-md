@@ -772,6 +772,11 @@ impl Workspace {
             .filter_map(|s| s.editor.clone()).collect()
     }
 
+    /// Every page this window shows, in front and in the tabs behind.
+    pub(crate) fn all_editors(&self) -> Vec<Entity<Editor>> {
+        self.editor.iter().cloned().chain(self.tabs.panes.iter().flat_map(|p| p.tabs.iter()).filter_map(|t| t.state.as_ref()?.editor.clone())).collect()
+    }
+
     /// The tabs behind on `id`'s file (or one of its twins) take note that their page has edits
     /// not yet on disk (`saved`: they are on disk now, and the copy they hold is that one).
     pub(crate) fn parked_unsaved(&mut self, id: &str, twins: &[String], unsaved: bool) {

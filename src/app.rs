@@ -1312,7 +1312,7 @@ impl Workspace {
                 this.search_sel = this.default_search_sel(cx);
             }
             EditorEvent::OpenRelative(url) => this.open_relative(url, window, cx),
-            EditorEvent::OpenFile(path) => this.open_in_own_window(path, window, cx),
+            EditorEvent::OpenFile(path) => this.open_attachment(path, window, cx),
             EditorEvent::OpenDoc(id) => this.open(id, window, cx),
             EditorEvent::OpenDocAt(id, ordinal) => this.open_at(id, *ordinal, window, cx),
             EditorEvent::HideRefs => this.ask_refs(false, cx),
@@ -2016,11 +2016,11 @@ impl Workspace {
                 self.parked_unsaved(&id, &[], false);
                 for peer in Self::other_workspaces(cx) { peer.update(cx, |w, _| w.parked_unsaved(&id, &[], false)); }
                 self.sync_links(cx);
-                // A 本机文件 may be an attachment of a page open in another window: its card follows (size, preview).
+                // A 本机文件 may be an attachment of a page open in another tab or window: its card follows (size, preview).
                 if meta.local() {
-                    for peer in Self::other_workspaces(cx) {
-                        if let Some(ed) = peer.read(cx).editor.clone() { ed.update(cx, |e, cx| e.files_changed(cx)); }
-                    }
+                    let mut eds: Vec<_> = self.all_editors().into_iter().filter(|e| e != &ed).collect();
+                    for peer in Self::other_workspaces(cx) { eds.extend(peer.read(cx).all_editors()); }
+                    for e in eds { e.update(cx, |e, cx| e.files_changed(cx)); }
                 }
                 // a renamed 数据库's file moved with its title
                 let moved = (meta.kind == crate::store::DocKind::Table).then(|| self.store.file_path(&id)).flatten();

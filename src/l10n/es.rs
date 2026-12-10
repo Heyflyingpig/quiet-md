@@ -1752,8 +1752,6 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("代码字体", "Fuente del código"),
     ("行内代码和代码块用这个字体，建议选等宽字体。", "Se usa en el código en línea y los bloques de código; una fuente monoespaciada es lo más adecuado."),
     ("正文和标题用这个字体；代码用下面的「代码字体」。", "Se usa en el texto y los títulos; el código tiene la suya más abajo."),
-    ("单独打开的文件收起侧栏", "Sin barra lateral para archivos abiertos solos"),
-    ("从文档里打开的 Markdown 附件，在新窗口里不显示侧栏。", "Los adjuntos Markdown abiertos desde un documento se abren en una ventana nueva sin barra lateral."),
     ("左侧", "Izquierda"),
     ("右侧", "Derecha"),
     ("在正文旁显示标题目录。", "Muestra los títulos junto al texto."),

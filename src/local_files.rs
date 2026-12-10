@@ -39,15 +39,7 @@ fn pick(cx: &mut App) -> impl std::future::Future<Output = Option<Vec<PathBuf>>>
     }
 }
 
-/// What a window for a file opened on its own takes from the main window: its sidebar too,
-/// unless 单独打开的文件收起侧栏 (#468) keeps it away.
-fn without_sidebar(opener: Option<crate::quick_note::Opener>, closed: bool) -> Option<crate::quick_note::Opener> {
-    opener.map(|o| if closed { crate::quick_note::Opener { sidebar: None, ..o } } else { o })
-}
-
 impl Workspace {
-    fn local_opener(&self, window: &Window) -> Option<crate::quick_note::Opener> { without_sidebar(self.opener(window), crate::settings::prefs().local_sidebar_closed) }
-
     /// 打开文件…: pick Markdown files and open them in place.
     pub fn open_file_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.row_menu = None;
@@ -85,16 +77,16 @@ impl Workspace {
         cx.notify();
     }
 
-    /// An attachment Quiet edits (`opens_here`): opened where it is like
-    /// 打开文件…, in a window of its own, or the window already showing it.
-    pub(crate) fn open_in_own_window(&mut self, path: &std::path::Path, window: &mut Window, cx: &mut Context<Self>) {
+    /// An attachment Quiet edits (`opens_here`): opened where it is like 打开文件…, in a new tab
+    /// here, or the tab already showing it brought forward.
+    pub(crate) fn open_attachment(&mut self, path: &std::path::Path, window: &mut Window, cx: &mut Context<Self>) {
         match self.store.open_local(path) {
             Ok(id) => {
                 self.entries.set(self.store.list());
                 self.sort();
                 // This window is being updated: the others are looked through once it is done.
-                let opener = self.local_opener(window);
-                cx.defer(move |cx| crate::quick_note::show_document(id, opener, cx));
+                let here = window.window_handle();
+                cx.defer(move |cx| show_opened(id, here, cx));
             }
             Err(e) => self.show_toast_with(crate::design::Toast::new(ToastKind::Error, tr("打开文件失败", "Opening the file failed")).description(crate::settings::diagnostic(&e.to_string())), cx),
         }
@@ -370,17 +362,6 @@ fn next_arrival() -> impl std::future::Future<Output = ()> {
 
 #[cfg(test)]
 mod tests {
-    /// #468: 单独打开的文件收起侧栏 keeps the main window's size but not its sidebar.
-    #[test]
-    fn files_opened_alone_can_leave_the_sidebar() {
-        use crate::quick_note::{new_window_sidebar, Opener};
-        let main = Opener { size: [1200., 800.], sidebar: Some(300.) };
-        assert_eq!(super::without_sidebar(Some(main), false), Some(main));
-        let alone = super::without_sidebar(Some(main), true).unwrap();
-        assert_eq!((alone.size, new_window_sidebar(Some(alone), 280.)), ([1200., 800.], (false, 280.)));
-        assert_eq!(super::without_sidebar(None, true), None);
-    }
-
     #[test]
     fn programs_only_show() {
         for p in ["a/报告.pdf", "幻灯片.PPTX", "页.html", "表.xlsx"] { assert!(!super::runs_program(std::path::Path::new(p)), "{p}"); }
