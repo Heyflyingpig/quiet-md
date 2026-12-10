@@ -168,6 +168,58 @@ codegen-units = 1
 strip = "symbols"
 debug = "line-tables-only"
 split-debuginfo = "packed"
+# Small over fast, except where the time goes (layout, text, the document engine, decoding and
+# drawing pictures, SQLite, hashing, regex): 2.4 MB less in the DMG than opt-level 3, typing in a
+# million-character note ~3% slower per frame where all-"s" was ~12% (docs/performance/size-2026-12-10.md).
+opt-level = "s"
+[profile.dist.package.gpui]
+opt-level = 3
+[profile.dist.package.gpui_macos]
+opt-level = 3
+[profile.dist.package.gpui_apple]
+opt-level = 3
+[profile.dist.package.gpui_windows]
+opt-level = 3
+[profile.dist.package.taffy]
+opt-level = 3
+[profile.dist.package.fdl_core]
+opt-level = 3
+[profile.dist.package.zune-jpeg]
+opt-level = 3
+[profile.dist.package.jpeg-decoder]
+opt-level = 3
+[profile.dist.package.image-webp]
+opt-level = 3
+[profile.dist.package.png]
+opt-level = 3
+[profile.dist.package.rustybuzz]
+opt-level = 3
+[profile.dist.package.ttf-parser]
+opt-level = 3
+[profile.dist.package.vello_cpu]
+opt-level = 3
+[profile.dist.package.vello_common]
+opt-level = 3
+[profile.dist.package.tiny-skia]
+opt-level = 3
+[profile.dist.package.tiny-skia-path]
+opt-level = 3
+[profile.dist.package.resvg]
+opt-level = 3
+[profile.dist.package.usvg]
+opt-level = 3
+[profile.dist.package.libsqlite3-sys]
+opt-level = 3
+[profile.dist.package.miniz_oxide]
+opt-level = 3
+[profile.dist.package.zlib-rs]
+opt-level = 3
+[profile.dist.package.sha2]
+opt-level = 3
+[profile.dist.package.regex-automata]
+opt-level = 3
+[profile.dist.package.sum_tree]
+opt-level = 3
 
 # scripts/check.py's quick tiers (--dev and the push check): the workspace at opt-level 1 and incremental, so a
 # change rebuilds in seconds; dependencies at full speed, so the CPU-heavy sync and fuzz tests stay quick.
