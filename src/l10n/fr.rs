@@ -2242,4 +2242,10 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("可在系统托盘中找到。", "Vous le trouverez dans la zone de notification."),
     ("Quiet {} 已准备好", "Quiet {} est prêt"),
     ("重启即可更新：在托盘菜单中选「重启以更新」。", "Choisissez Redémarrer pour mettre à jour dans le menu de l’icône."),
+    ("插入菜单样式", "Style du menu d’insertion"),
+    ("输入「/」或点块左侧的「+」时，可插入的块按列表显示，或按类别分列平铺、一屏看全。平铺时接着输入文字仍是单列筛选结果。", "Les blocs à insérer après « / » ou le « + » à côté d’un bloc : en liste, ou en colonnes par type, tous visibles d’un coup. Taper pour filtrer donne toujours une seule liste."),
+    ("平铺", "Mosaïque"),
+    ("列表与块", "Listes et blocs"),
+    ("媒体", "Médias"),
+    ("表格与画板", "Tableaux et tableaux blancs"),
 ];

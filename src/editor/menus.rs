@@ -222,6 +222,76 @@ pub fn basic_tip(kind: SlashKind) -> (Option<&'static str>, Option<&'static str>
     }
     .unwrap_or((None, None))
 }
+/// 平铺 (编辑 › 插入菜单样式, `settings::insert_tiles`): the "/" menu before anything is typed and the "+" panel, every item at
+/// once in columns by family (思源's layout, 2026-12-10). Each kind appears once; a filtered list stays
+/// the single column.
+pub struct TileGroup {
+    pub title: &'static str,
+    pub kinds: &'static [SlashKind],
+}
+
+pub const TILES: &[TileGroup] = &[
+    TileGroup { title: "文本", kinds: &[SlashKind::Text, SlashKind::Heading(1), SlashKind::Heading(2), SlashKind::Heading(3), SlashKind::Heading(4), SlashKind::Heading(5)] },
+    TileGroup { title: "列表与块", kinds: &[SlashKind::Bullet, SlashKind::Ordered, SlashKind::Todo, SlashKind::Quote, SlashKind::Callout, SlashKind::Code, SlashKind::Divider] },
+    TileGroup { title: "媒体", kinds: &[SlashKind::Image, SlashKind::File, SlashKind::Link, SlashKind::Formula] },
+    TileGroup { title: "表格与画板", kinds: &[SlashKind::Table, SlashKind::Grid, SlashKind::DataTable, SlashKind::Board] },
+    TileGroup { title: "小应用", kinds: &[SlashKind::Button, SlashKind::Reminder, SlashKind::Countdown] },
+];
+
+/// The grey hint at a tile's right: how to type it in Markdown, else its shortcut.
+pub fn tile_hint(kind: SlashKind) -> Option<String> {
+    Some(match kind {
+        SlashKind::Heading(l) => "#".repeat(l.clamp(1, 5) as usize),
+        SlashKind::Ordered => "1.".into(),
+        SlashKind::Bullet => "-".into(),
+        SlashKind::Todo => "[]".into(),
+        SlashKind::Code => "```".into(),
+        SlashKind::Quote => ">".into(),
+        SlashKind::Divider => "---".into(),
+        SlashKind::Formula => "$$".into(),
+        SlashKind::Link => crate::shortcuts::hint("editor::Link", "⌘ + K").replace(" + ", ""),
+        _ => return None,
+    })
+}
+
+/// The first `SLASH_ITEMS` entry of a kind (its label, icon and colour).
+pub fn item_of(kind: SlashKind) -> usize { SLASH_ITEMS.iter().position(|it| it.kind == kind).unwrap_or(0) }
+
+/// Rows a tile group takes in a column: its title, then its items.
+pub fn tile_rows(g: &[usize]) -> usize { g.len() + 1 }
+
+/// The tile groups (each a list of `SLASH_ITEMS` indices) split into `cols` columns in order, the
+/// tallest column as short as it can be (a column may stack small groups). Returns each column's
+/// range of groups.
+pub fn tile_columns(groups: &[Vec<usize>], cols: usize) -> Vec<std::ops::Range<usize>> {
+    let n = groups.len();
+    let cols = cols.clamp(1, n.max(1));
+    let h: Vec<usize> = groups.iter().map(|g| tile_rows(g)).collect();
+    // best[k][i]: the least tallest column splitting groups i.. into k columns, and where the first ends
+    let mut best = vec![vec![(usize::MAX, n); n + 1]; cols + 1];
+    best[0][n] = (0, n);
+    for k in 1..=cols {
+        for i in (0..n).rev() {
+            let mut sum = 0;
+            for j in i + 1..=n {
+                sum += h[j - 1];
+                let rest = best[k - 1][j].0;
+                if rest == usize::MAX { continue }
+                let m = sum.max(rest);
+                if m < best[k][i].0 { best[k][i] = (m, j) }
+            }
+        }
+    }
+    let (mut out, mut i, mut k) = (vec![], 0, cols);
+    while i < n && k > 0 {
+        let j = best[k][i].1;
+        out.push(i..j);
+        i = j;
+        k -= 1;
+    }
+    out
+}
+
 /// Rank: item prefix > group prefix > item contains > group contains; ties
 /// keep table order. Returns indices into `SLASH_ITEMS`.
 /// 拼音 of the characters the menu's labels use, and only those (hand-written: no table of every
@@ -405,6 +475,20 @@ pub fn filter_languages(q: &str) -> Vec<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Tile groups split into columns in order, the tallest as short as it can be.
+    #[test]
+    fn tile_columns_balance() {
+        let groups: Vec<Vec<usize>> = TILES.iter().map(|g| g.kinds.iter().map(|k| item_of(*k)).collect()).collect();
+        let tallest = |cols: usize| tile_columns(&groups, cols).iter().map(|r| groups[r.clone()].iter().map(|g| tile_rows(g)).sum::<usize>()).max().unwrap();
+        assert_eq!(tile_columns(&groups, 5).len(), 5);
+        assert_eq!(tallest(5), 8);
+        assert_eq!(tallest(4), 9);
+        assert_eq!(tallest(3), 13);
+        assert_eq!(tile_columns(&groups, 3).iter().map(|r| r.len()).sum::<usize>(), TILES.len());
+        // every kind in the tiles is a menu item
+        for g in TILES { for k in g.kinds { assert_eq!(SLASH_ITEMS[item_of(*k)].kind, *k) } }
+    }
 
     /// Every label reads in 拼音 (a new label's characters are in `PINYIN`), and a prefix of it finds
     /// the item as the input method composes it: `biao`, `biaog` → 表格, `fenl` → 分栏, `daoji` → 倒计时.

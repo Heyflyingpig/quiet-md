@@ -18,6 +18,9 @@ use crate::design::Pointer;
 
 const SLASH_W: f32 = crate::design::menu_w::MD;
 const SLASH_MAX_H: f32 = 351.;
+/// A column of the tiled insert menu: room for a five-character label and a `#####` hint, or an English
+/// label, inside the row's own margin.
+const TILE_W: f32 = 184.;
 pub(super) const MENU_W: f32 = crate::design::menu_w::MD;
 /// Table handle: 44.5 left of the grid, centred on the column-dot row 16.5 above it.
 const TABLE_HANDLE_DX: f32 = 44.5;
@@ -73,6 +76,9 @@ pub(super) fn at(rel: Point<Pixels>, corner: Anchor, el: impl IntoElement) -> An
 
 /// `at` for a submenu beside the menu spanning `menu` (content-column coordinates, its top the
 /// submenu's): on its right, or its left when the right has no room (`design::beside`).
+/// What the tiled insert menu goes by: the bounds it hangs off, or the block menu's 在下方添加 row.
+enum Tile { Hang(Bounds<Pixels>), Beside(Point<Pixels>) }
+
 pub(super) fn at_beside(menu: Bounds<Pixels>, gap: f32, el: impl IntoElement) -> AnyElement {
     div()
         .absolute()
@@ -504,6 +510,24 @@ impl Editor {
             }
             _ => return None,
         };
+        // Tiled (编辑 › 插入菜单样式) when the pane has room for three columns, else the list. It hangs
+        // off what opened it (`design::hang`): the caret's line for "/", the "+" button, or beside
+        // the block menu for 在下方添加.
+        if crate::settings::insert_tiles() {
+            let avail = f32::from(self.pane_size().width) - 2. * crate::design::menu::EDGE;
+            let cols = ((avail / TILE_W).floor() as usize).min(menus::TILES.len());
+            self.slash_cols.set(if cols >= 3 { cols } else { 0 });
+            if self.slash_tiled() {
+                let trigger = match (&self.slash, &self.menu) {
+                    (None, Some(Menu::Add { block, .. })) => Tile::Hang(self.handle_rect(*block, true)?),
+                    _ if beside.is_some() => Tile::Beside(anchor_top),
+                    _ => Tile::Hang(Bounds::new(anchor_top, size(px(0.), anchor_bottom.y - anchor_top.y))),
+                };
+                return self.tile_menu(trigger, selected, window, cx, out);
+            }
+        } else {
+            self.slash_cols.set(0);
+        }
         let results = self.slash_results();
         let grid_basic = self.slash_grid();
         // What the window shows: above a phone's keyboard and the bar on it (Android's window runs on
@@ -665,6 +689,70 @@ impl Editor {
         } else {
             // The menu hangs right off the line box, no gap.
             at(self.rel(anchor_bottom), Anchor::TopLeft, el)
+        });
+        Some(())
+    }
+
+    /// The tiled insert menu (`settings::insert_tiles`): every item at once, a column per group or
+    /// two (`menus::tile_columns`), each item's Markdown or shortcut in grey at its right. It hangs
+    /// off the caret's line or the "+" as a button's menu does (`design::hang`), kept in the window;
+    /// for 在下方添加 it is that row's submenu, beside the block menu.
+    fn tile_menu(&self, trigger: Tile, selected: usize, window: &Window, cx: &mut Context<Self>, out: &mut Vec<AnyElement>) -> Option<()> {
+        let groups = self.tile_groups();
+        let items: Vec<Vec<usize>> = groups.iter().map(|(_, g)| g.clone()).collect();
+        let mut start = vec![0];
+        for g in &items { start.push(start.last().unwrap() + g.len()) }
+        let mut cols = div().flex().items_start();
+        let mut tallest: f32 = 0.;
+        let split = menus::tile_columns(&items, self.slash_cols.get());
+        // Wider than the room right of the caret, it moves in to keep the window's margin (the
+        // columns were counted from the pane, so it stays over the page).
+        let w = split.len() as f32 * TILE_W + 2.;
+        let right = f32::from(window.viewport_size().width) - crate::design::menu::EDGE;
+        for r in split {
+            let mut col = div().w(px(TILE_W)).py(px(PAD)).flex().flex_col();
+            let mut h = 2. * PAD;
+            for gi in r {
+                col = col.child(group_title(groups[gi].0));
+                h += LABEL_H + ROW_H * groups[gi].1.len() as f32;
+                for (k, i) in groups[gi].1.iter().enumerate() {
+                    let n = start[gi] + k;
+                    let it = &SLASH_ITEMS[*i];
+                    let kind = it.kind;
+                    col = col.child(
+                        MenuItem::new(("tile", n))
+                            .leading(icon(it.icon, 16., crate::feishu_theme::c(it.color)))
+                            .label(crate::settings::label(it.label))
+                            .when_some(menus::tile_hint(kind), |m, h| m.shortcut(h))
+                            .selected(n == selected)
+                            .on_mouse_move(crate::design::sub_move(cx.listener(move |e: &mut Editor, _: &MouseMoveEvent, _, cx| {
+                                if let Some(s) = e.list_selected_mut() && *s != n {
+                                    *s = n;
+                                    cx.notify();
+                                }
+                            })))
+                            .on_mouse_down(MouseButton::Left, cx.listener(move |e: &mut Editor, _: &MouseDownEvent, window, cx| {
+                                cx.stop_propagation();
+                                e.run_slash(kind, window, cx);
+                            })),
+                    );
+                }
+            }
+            tallest = tallest.max(h);
+            cols = cols.child(col);
+        }
+        let menu = Popover::new("slash-menu").on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        out.push(match trigger {
+            Tile::Hang(b) => {
+                let b = Bounds::new(point(b.left().min(px(right - w)), b.top()), b.size);
+                let (p, corner) = crate::design::hang(b, crate::design::Align::Start, Some(tallest));
+                at(self.rel(p), corner, menu.child(cols))
+            }
+            // the block menu's 在下方添加 row: its padding lined up with the row's top, as the list's
+            Tile::Beside(p) => {
+                let top = point(p.x - px(MENU_W), p.y - px(PAD));
+                at_beside(Bounds::new(self.rel(top), size(px(MENU_W), px(0.))), 0., menu.submenu().child(cols))
+            }
         });
         Some(())
     }

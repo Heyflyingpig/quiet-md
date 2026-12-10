@@ -2229,4 +2229,10 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("可在系统托盘中找到。", "Bạn có thể tìm thấy nó trong khay hệ thống."),
     ("Quiet {} 已准备好", "Quiet {} đã sẵn sàng"),
     ("重启即可更新：在托盘菜单中选「重启以更新」。", "Chọn Khởi động lại để cập nhật trong menu khay."),
+    ("插入菜单样式", "Kiểu menu chèn"),
+    ("输入「/」或点块左侧的「+」时，可插入的块按列表显示，或按类别分列平铺、一屏看全。平铺时接着输入文字仍是单列筛选结果。", "Cách hiện các khối có thể chèn sau “/” hoặc nút “+” cạnh khối: dạng danh sách, hoặc xếp thành cột theo loại để thấy hết cùng lúc. Gõ tiếp để lọc vẫn cho một danh sách."),
+    ("平铺", "Lưới"),
+    ("列表与块", "Danh sách và khối"),
+    ("媒体", "Phương tiện"),
+    ("表格与画板", "Bảng và bảng vẽ"),
 ];

@@ -199,6 +199,8 @@ pub struct Editor {
     pub(super) code_rows: HashMap<BlockId, Vec<usize>>,
     /// Slash / "+" menu list (keyboard selection is kept in view).
     pub slash_scroll: ScrollHandle,
+    /// Columns the tiled insert menu took last frame (`settings::insert_tiles`); 0 while it is a list.
+    pub slash_cols: std::cell::Cell<usize>,
     /// The slash menu's scrollbar: when the list last scrolled (or opened) and the offset then.
     pub slash_bar: std::rc::Rc<crate::design::ScrollBar>,
     /// Sideways scroll of each unwrapped code block, and its scrollbar.
@@ -604,6 +606,7 @@ impl Editor {
             frame: Default::default(),
             code_rows: HashMap::new(),
             slash_scroll: ScrollHandle::new(),
+            slash_cols: Default::default(),
             slash_bar: std::rc::Rc::new(crate::design::ScrollBar::rounded(crate::design::geo().menu_r)),
             code_hscroll: Default::default(),
             mention_scroll: ScrollHandle::new(),
@@ -1002,6 +1005,9 @@ impl Editor {
     /// Matching items in display order: grouped under their group title,
     /// groups ordered by their best hit (design-spec §4).
     pub fn slash_results(&self) -> Vec<usize> {
+        if self.slash_tiled() {
+            return self.tile_groups().into_iter().flat_map(|(_, g)| g).collect();
+        }
         let ranked = if self.slash.is_some() {
             menus::filter_slash(&self.slash_query())
         } else {
@@ -1023,6 +1029,44 @@ impl Editor {
             .iter()
             .flat_map(|g| ranked.iter().copied().filter(move |i| menus::SLASH_ITEMS[*i].group == *g))
             .collect()
+    }
+
+    /// The insert menus tiled (编辑 › 插入菜单样式 › 平铺): the "/" menu with nothing typed after
+    /// "/", or the "+" panel (the "+" left of a block, 在下方添加), when the pane had room for three
+    /// columns last frame.
+    pub fn slash_tiled(&self) -> bool {
+        crate::settings::insert_tiles() && self.slash_cols.get() >= 3 && self.slash_grid()
+    }
+
+    /// The highlighted item of the "/" menu or the "+" panel.
+    pub(super) fn list_selected_mut(&mut self) -> Option<&mut usize> {
+        match (&mut self.slash, &mut self.menu) {
+            (Some(s), _) => Some(&mut s.selected),
+            (None, Some(Menu::Add { selected, .. })) => Some(selected),
+            (None, Some(Menu::Block { sub: Some(BlockSub::Add(selected)), .. })) => Some(selected),
+            _ => None,
+        }
+    }
+
+    /// The tiles by group, as `SLASH_ITEMS` indices: what this document can hold, 文本 only where
+    /// the line isn't one already; empty groups dropped.
+    pub fn tile_groups(&self) -> Vec<(&'static str, Vec<usize>)> {
+        let with_text = self.slash_grid_text();
+        menus::TILES.iter()
+            .map(|g| (g.title, g.kinds.iter().copied()
+                .filter(|k| *k != SlashKind::Text || with_text)
+                .filter(|k| !self.markdown || menus::markdown_ok(*k))
+                .map(menus::item_of).collect::<Vec<_>>()))
+            .filter(|(_, g)| !g.is_empty())
+            .collect()
+    }
+
+    /// The tiled menu's columns, each the positions (in `slash_results`) of its items top to bottom.
+    pub fn tile_layout(&self) -> Vec<Vec<usize>> {
+        let groups: Vec<Vec<usize>> = self.tile_groups().into_iter().map(|(_, g)| g).collect();
+        let mut start = vec![0];
+        for g in &groups { start.push(start.last().unwrap() + g.len()) }
+        menus::tile_columns(&groups, self.slash_cols.get()).into_iter().map(|r| (start[r.start]..start[r.end]).collect()).collect()
     }
 
     /// The "+" panel, and the slash menu before anything is typed after "/",
@@ -1082,6 +1126,29 @@ impl Editor {
         // menu keeps the match for the Enter after.
         if self.marked.is_some() && self.slash.is_some() {
             return false;
+        }
+        // The tiled menu: ↑ ↓ within a column (around at its ends), ← → to the next column's same row;
+        // with nothing highlighted yet (the "+" opened by a click), any of them takes the first.
+        if self.slash_tiled() && matches!(key, ListKey::Up | ListKey::Down | ListKey::Left | ListKey::Right) {
+            let cols = self.tile_layout();
+            let cur = self.list_selected_mut().map_or(0, |s| *s);
+            let found = cols.iter().enumerate().find_map(|(c, col)| col.iter().position(|p| *p == cur).map(|r| (c, r)));
+            let (c, r) = found.unwrap_or((0, 0));
+            let nc = cols.len().max(1);
+            let to = match key {
+                _ if found.is_none() => cols[0][0],
+                ListKey::Up => cols[c][(r + cols[c].len() - 1) % cols[c].len()],
+                ListKey::Down => cols[c][(r + 1) % cols[c].len()],
+                _ => {
+                    let c2 = if matches!(key, ListKey::Left) { (c + nc - 1) % nc } else { (c + 1) % nc };
+                    cols[c2][r.min(cols[c2].len() - 1)]
+                }
+            };
+            if let Some(s) = self.list_selected_mut() {
+                *s = to;
+            }
+            cx.notify();
+            return true;
         }
         let grid = self.slash_grid();
         let results = self.slash_results();

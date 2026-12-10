@@ -24,6 +24,7 @@ static MOTION_HIGH: AtomicBool = AtomicBool::new(false);
 static TYPEWRITER: AtomicBool = AtomicBool::new(false);
 static DOC_INFO: AtomicBool = AtomicBool::new(false);
 static PARAGRAPH_FOCUS: AtomicBool = AtomicBool::new(false);
+static INSERT_TILES: AtomicBool = AtomicBool::new(false);
 static TITLE_MODE: AtomicU8 = AtomicU8::new(0);
 static PAGE_WIDTH: AtomicU8 = AtomicU8::new(0);
 static PREFS: RwLock<Option<Preferences>> = RwLock::new(None);
@@ -66,6 +67,9 @@ fn page_width_of(pref: &str) -> u8 { match pref { "wide" => 1, "full" => 2, _ =>
 pub fn doc_info() -> bool { DOC_INFO.load(Ordering::Relaxed) }
 /// 段落聚焦 is on (typewriter.rs).
 pub fn paragraph_focus() -> bool { PARAGRAPH_FOCUS.load(Ordering::Relaxed) }
+/// 编辑 › 插入菜单样式 › 平铺: the menus that list the blocks to insert (「/」, the "+" left of a
+/// block and 在下方添加) lay every block out in columns by kind (`menus::TILES`) rather than a list.
+pub fn insert_tiles() -> bool { INSERT_TILES.load(Ordering::Relaxed) }
 pub fn tr(zh: &'static str, en: &'static str) -> &'static str { match lang() { Lang::Zh => zh, Lang::En => en, l => crate::l10n::get(l, zh).unwrap_or(en) } }
 /// `localized_format!` for a given language: `zh` / `en` build the two
 /// originals; other languages refill their translation of `template`.
@@ -249,6 +253,9 @@ pub struct Preferences {
     pub typewriter: bool,
     /// 段落聚焦 (typewriter.rs): the paragraph being written stays clear, the others fade.
     pub paragraph_focus: bool,
+    /// 插入菜单样式 (`insert_tiles`): "" the list, "tiles" every block at once in columns.
+    #[serde(default)]
+    pub insert_menu: String,
     /// Vim 编辑模式 (src/editor/vim.rs, from #286): the editor takes Vim's keys. Off by default.
     pub vim: bool,
     /// Vim 编辑模式 › 自动切换输入法: outside Insert the system input method steps aside
@@ -308,7 +315,7 @@ fn system_lang() -> Lang {
 impl Default for Preferences {
     fn default() -> Self {
         let lang = system_lang();
-        Preferences { theme: String::new(), feishu: true, english: lang != Lang::Zh, language: lang.code().into(), remote_images: true, quick_hotkey: true, auto_update: true, usage_stats: None, appearance: String::new(), seen_version: String::new(), update_offered: String::new(), close_to_tray: true, tray_hinted: false, motion: String::new(), new_default: String::new(), last_new: String::new(), search_engine: String::new(), start_folder: false, browser: String::new(), opaque_window: false, emoji_style: String::new(), hide_outline: false, outline_right: false, profile_name: String::new(), profile_avatar: String::new(), comment_pane: String::new(), sidebar_closed: false, ui_font: String::new(), ui_family: String::new(), doc_family: String::new(), code_family: String::new(), doc_size: String::new(), title_size: String::new(), page_width: String::new(), migrate_later: 0, find_regex: false, backspace_to_title: true, cjk_spacing: false, font_favorites: vec![], recent_doc_fonts: vec![], recent_ui_fonts: vec![], recent_code_fonts: vec![], quick_note_folder: String::new(), quick_note_path: String::new(), quick_note_name: String::new(), quick_note_drop_empty: false, sync_proxy: String::new(), typewriter: false, paragraph_focus: false, vim: false, vim_ime: true, spell_check: true, grammar_check: false, spell_lang: String::new(), doc_info: false, image_width: String::new() }
+        Preferences { theme: String::new(), feishu: true, english: lang != Lang::Zh, language: lang.code().into(), remote_images: true, quick_hotkey: true, auto_update: true, usage_stats: None, appearance: String::new(), seen_version: String::new(), update_offered: String::new(), close_to_tray: true, tray_hinted: false, motion: String::new(), new_default: String::new(), last_new: String::new(), search_engine: String::new(), start_folder: false, browser: String::new(), opaque_window: false, emoji_style: String::new(), hide_outline: false, outline_right: false, profile_name: String::new(), profile_avatar: String::new(), comment_pane: String::new(), sidebar_closed: false, ui_font: String::new(), ui_family: String::new(), doc_family: String::new(), code_family: String::new(), doc_size: String::new(), title_size: String::new(), page_width: String::new(), migrate_later: 0, find_regex: false, backspace_to_title: true, cjk_spacing: false, font_favorites: vec![], recent_doc_fonts: vec![], recent_ui_fonts: vec![], recent_code_fonts: vec![], quick_note_folder: String::new(), quick_note_path: String::new(), quick_note_name: String::new(), quick_note_drop_empty: false, sync_proxy: String::new(), typewriter: false, paragraph_focus: false, insert_menu: String::new(), vim: false, vim_ime: true, spell_check: true, grammar_check: false, spell_lang: String::new(), doc_info: false, image_width: String::new() }
     }
 }
 
@@ -393,6 +400,7 @@ fn apply(p: Preferences) {
     TYPEWRITER.store(p.typewriter, Ordering::Relaxed);
     DOC_INFO.store(p.doc_info, Ordering::Relaxed);
     PARAGRAPH_FOCUS.store(p.paragraph_focus, Ordering::Relaxed);
+    INSERT_TILES.store(p.insert_menu == "tiles", Ordering::Relaxed);
     TITLE_MODE.store(title_mode_of(&p.title_size), Ordering::Relaxed);
     PAGE_WIDTH.store(page_width_of(&p.page_width), Ordering::Relaxed);
     VIM.store(p.vim, Ordering::Relaxed);
@@ -1997,6 +2005,11 @@ impl Workspace {
                 row(tr("中英文之间自动加空格", "Space between Chinese and English"), desc(cjk),
                     switch("pref-cjk-spacing", p.cjk_spacing).on_click(cx.listener(|w, _, _, cx| w.set_pref(|p| p.cjk_spacing = !p.cjk_spacing, cx)))).into_any_element(),
             ].into_iter().chain((!ios).then(|| {
+                // The "/" and "+" menus as a list or every block at once in columns (2026-12-11, from X feedback).
+                row(tr("插入菜单样式", "Insert menu style"), desc(tr("输入「/」或点块左侧的「+」时，可插入的块按列表显示，或按类别分列平铺、一屏看全。平铺时接着输入文字仍是单列筛选结果。", "How the blocks you can insert show after “/” or the “+” beside a block: a list, or tiled in columns by kind, all at once. Typing to filter still gives one list.")),
+                    segmented("pref-insert-menu", &[tr("列表", "List"), tr("平铺", "Tiles")], usize::from(p.insert_menu == "tiles"),
+                        |w, i, cx| w.set_pref(|p| p.insert_menu = ["", "tiles"][i].into(), cx), cx)).into_any_element()
+            })).chain((!ios).then(|| {
                 row(tr("Vim 编辑模式", "Vim mode"), Some(tr("在正文里使用 Vim 的按键：普通、插入和可视模式，按 Esc 回到普通模式。按 ⌘⇧J 随时开关。", "Use Vim keys in the document: Normal, Insert and Visual modes; Esc returns to Normal. ⌘⇧J turns it on and off.").replace("⌘⇧J", vim_key).into()),
                     switch("pref-vim", p.vim).on_click(cx.listener(|w, _, _, cx| w.set_pref(|p| p.vim = !p.vim, cx)))).into_any_element()
             })).chain((p.vim && !ios && !cfg!(target_os = "linux")).then(|| {
@@ -2566,6 +2579,9 @@ pub(crate) fn localize(text: &str, english: bool) -> &str {
         "在下方添加" => "Add below",
         "分隔线" => "Divider",
         "团队协作" => "Collaboration",
+        "列表与块" => "Lists and blocks",
+        "媒体" => "Media",
+        "表格与画板" => "Tables and boards",
         "小应用" => "Widgets",
         "按钮" => "Button",
         "子页面列表" => "Child pages",

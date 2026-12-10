@@ -2238,4 +2238,10 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("可在系统托盘中找到。", "Lo encontrarás en la bandeja del sistema."),
     ("Quiet {} 已准备好", "Quiet {} está listo"),
     ("重启即可更新：在托盘菜单中选「重启以更新」。", "Elige Reiniciar para actualizar en el menú de la bandeja."),
+    ("插入菜单样式", "Estilo del menú Insertar"),
+    ("输入「/」或点块左侧的「+」时，可插入的块按列表显示，或按类别分列平铺、一屏看全。平铺时接着输入文字仍是单列筛选结果。", "Cómo se muestran los bloques que puedes insertar tras «/» o el «+» junto a un bloque: en lista, o en columnas por tipo, todos a la vez. Al escribir para filtrar sigue apareciendo una sola lista."),
+    ("平铺", "Mosaico"),
+    ("列表与块", "Listas y bloques"),
+    ("媒体", "Multimedia"),
+    ("表格与画板", "Tablas y pizarras"),
 ];
