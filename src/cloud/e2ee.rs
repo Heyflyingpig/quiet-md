@@ -77,7 +77,8 @@ fn fresh(home: &Home, api: &Api) -> Result<Unlocked, String> {
 /// What a pairing that stopped says to the person (the core's reasons are for logs).
 fn stopped_text(e: &str) -> String {
     use crate::settings::tr;
-    if e.contains("didn't match") && e.contains("digits") { tr("数字不一样，已经取消，没有共享任何内容。", "The digits didn’t match, so it stopped. Nothing was shared.").into() }
+    if e.starts_with("recovery: ") { tr("恢复码不对，请对照着再输一次。", "That recovery code isn’t right. Check it and try again.").into() }
+    else if e.contains("didn't match") && e.contains("digits") { tr("数字不一样，已经取消，没有共享任何内容。", "The digits didn’t match, so it stopped. Nothing was shared.").into() }
     else if e.contains("stopped the pairing") { tr("另一台设备没有允许。", "The other device didn’t allow it.").into() }
     else if e.contains("ran out of time") { tr("等了太久，已经取消。", "It waited too long and stopped.").into() }
     else { crate::localized_format!("没有完成：{}", "It didn’t finish: {}", e) }
@@ -120,7 +121,7 @@ impl PairUi for Ui {
 /// What starts a pairing. `Join`: this device scanned another's QR code (`quietmd://pair?…`, a phone's camera or the
 /// link opened): it joins through it, its digits shown as when asking.
 #[derive(Clone, Debug)]
-pub enum Start { Allow(String), Ask, Show, Join(String) }
+pub enum Start { Allow(String), Ask, Show, Join(String), Recover(String) }
 
 /// End-to-end encryption as the runtime keeps it.
 #[derive(Default)]
@@ -221,7 +222,8 @@ impl State {
                     (Some((Kind::Ask, _)), Err(e)) if e.contains("ran out of time") => { self.pairing = None; after.refresh = true }
                     (Some((k, _)), Err(e)) => {
                         log(&format!("cloud: end-to-end pairing: {e}"));
-                        if k == Kind::Ask { self.held = true }
+                        // the other device said no: this one waits for 再试一次; a mistyped recovery code doesn't stop the asking
+                        if k == Kind::Ask && !e.starts_with("recovery: ") { self.held = true }
                         self.pairing = Some(Pairing::Stopped(stopped_text(&e)));
                     }
                 }
@@ -232,9 +234,10 @@ impl State {
 
     /// Starts a pairing (one at a time; this device's own asking gives way to anything the person starts).
     pub fn start(&mut self, what: Start, w: With) {
-        if matches!(self.running, Some((Kind::Ask, _))) && !matches!(what, Start::Ask) { self.cancel() }
+        // its thread ends by itself (stopped); what it says then carries an older turn and is dropped
+        if matches!(self.running, Some((Kind::Ask, _))) && !matches!(what, Start::Ask) { self.cancel(); self.running = None }
         if self.running() { return }
-        let kind = match what { Start::Allow(_) => Kind::Allow, Start::Ask | Start::Join(_) => Kind::Ask, Start::Show => Kind::Show };
+        let kind = match what { Start::Allow(_) => Kind::Allow, Start::Ask | Start::Join(_) | Start::Recover(_) => Kind::Ask, Start::Show => Kind::Show };
         self.turn += 1;
         let turn = self.turn;
         let stop = Arc::new(AtomicBool::new(false));
@@ -264,6 +267,13 @@ impl State {
                 // a look taken before this device was let in can still say it waits: no new request then (it
                 // would sit among the account's open ones, and 允许 on it would wait on nobody)
                 Start::Ask if w.home.device_keys().is_some() => Err(HAVE_KEYS.to_string()),
+                // 用恢复码找回: the words typed, the device added under the recovery key
+                Start::Recover(text) => {
+                    let rk = fdl_core::remote::cloud::e2ee::recovery::RecoveryKey::parse(&text).map_err(|e| format!("recovery: {}", e.0))?;
+                    let u = acc::recover(&api, &rk, DeviceKeys::generate(&w.device.id), &w.device.name).map_err(|e| format!("recovery: {}", e.0))?;
+                    w.home.keep_unlocked(u);
+                    Ok(String::new())
+                }
                 Start::Ask | Start::Join(_) => {
                     let dk = DeviceKeys::generate(&w.device.id);
                     let u = match what { Start::Join(uri) => acc::join(&api, dk, &w.device.name, Join::Qr(uri), &ui), _ => acc::request(&api, dk, &w.device.name, &ui) }.map_err(|e| e.0)?;

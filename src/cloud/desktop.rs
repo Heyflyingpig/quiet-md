@@ -439,6 +439,7 @@ pub fn e2ee(act: super::E2eeAct, cx: &mut App) {
         A::Retry => rt.e2ee.retry(w),
         A::ShowQr => rt.e2ee.start(super::e2ee::Start::Show, w),
         A::JoinQr(uri) => rt.e2ee.start(super::e2ee::Start::Join(uri), w),
+        A::Recover(words) => rt.e2ee.start(super::e2ee::Start::Recover(words), w),
         A::Remove(id) => super::e2ee::revoke(w, id),
         A::Dismiss => { let home = rt.home.clone(); rt.e2ee.dismiss(&home) }
     }

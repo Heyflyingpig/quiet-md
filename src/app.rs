@@ -549,6 +549,8 @@ pub struct Workspace {
     pub comments_page: Option<crate::comments_page::CommentsPage>,
     /// 用邮箱登录 under way (`cloud::ui::email`).
     pub email_login: Option<crate::cloud::ui::email::EmailLogin>,
+    /// 用恢复码找回: the words' field, while its dialog is open (`cloud::ui::e2ee`).
+    pub e2ee_recover: Option<Entity<crate::input::TextField>>,
     /// 版本历史 drawer, open for `HistoryView::id`.
     pub history: Option<crate::history::HistoryView>,
     /// A snapshot is on screen: the editor state to put back, and which one.
@@ -890,6 +892,7 @@ impl Workspace {
             doc_info: None,
             comments_page: None,
             email_login: None,
+            e2ee_recover: None,
             history: None,
             preview: None,
             version_rename: None,
@@ -2669,6 +2672,7 @@ impl Render for Workspace {
         let doc_info = self.render_doc_info(cx);
         let comments_page = self.render_comments_page(window, cx);
         let email_login = self.render_email_login(window, cx);
+        let e2ee_recover = self.render_e2ee_recover(window, cx);
         let history = self.render_history(cx);
         // The mouse's back / forward side buttons (and on a Mac the system's swipe between pages,
         // which GPUI reports as the same buttons): the same 后退 / 前进 as the 前往 menu and ⌘[ / ⌘].
@@ -2996,6 +3000,7 @@ impl Render for Workspace {
             .children(doc_info)
             .children(comments_page)
             .children(email_login)
+            .children(e2ee_recover)
             .children(trash_menu)
             .children(page_menus)
             .children(theme_menu)

@@ -69,6 +69,8 @@ pub enum E2eeAct {
     Remove(String),
     /// 导出恢复码's reminder waved away.
     Dismiss,
+    /// 用恢复码找回: this device gets the keys with the account's recovery words.
+    Recover(String),
     /// Join through another device's QR code (`quietmd://pair?…`): a phone's scan or the link opened.
     #[allow(dead_code)] // mobile's scan_pair and open_link send it (领域 12)
     JoinQr(String),
@@ -239,6 +241,7 @@ impl Cloud {
                 E2eeAct::Answer(_) | E2eeAct::Cancel | E2eeAct::Retry => { s.e2ee.pairing = None; s.e2ee.joins.clear() }
                 E2eeAct::Remove(id) => s.e2ee.devices.retain(|d| d.id != id),
                 E2eeAct::Dismiss => s.e2ee.remind = false,
+                E2eeAct::Recover(_) => { s.e2ee.waiting = false; s.e2ee.pairing = None }
                 E2eeAct::JoinQr(_) => s.e2ee.pairing = Some(Pairing::Asking { digits: Some("4729".into()) }),
             });
             return

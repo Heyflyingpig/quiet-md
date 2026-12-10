@@ -20,6 +20,12 @@ fn here() -> &'static str { if crate::cloud::web_client() { tr("这个浏览器"
 /// A phone joins by scanning another device's code too (`crate::cloud::scan_pair`).
 const MOBILE: bool = cfg!(any(target_os = "ios", target_os = "android"));
 
+/// 用恢复码找回…: for when no other device is at hand (low-key, a link).
+fn recover_link(on: &OnAct) -> AnyElement {
+    Button::link("sync-e2ee-recover").sized(ButtonSize::Sm).label(tr("用恢复码找回…", "Use a Recovery Code…")).on_click(send(on, Act::RecoverWords))
+        .relative().children(crate::devtools::anchor_probe("sync-e2ee-recover")).into_any_element()
+}
+
 fn join_title() -> &'static str { if crate::cloud::sync_first() { tr("让这台设备加入", "Let this device in") } else { tr("让这台电脑加入", "Let this computer in") } }
 
 /// The four digits both screens show, large enough to compare at a glance.
@@ -43,12 +49,12 @@ pub fn alerts(e: &E2ee, on: &OnAct) -> Vec<AnyElement> {
     match (&e.pairing, e.waiting) {
         // this device asking to be let in (it does so by itself)
         (Some(Pairing::Asking { digits: Some(d) }), true) => out.push(Notice::new(tr("在另一台设备上核对这四位数，一样就点「允许」。", "Check these four digits on the other device, then tap Allow there."))
-            .title(join_title()).action(digits(d)).into_any_element()),
+            .title(join_title()).action(digits(d)).action(recover_link(on)).into_any_element()),
         (Some(Pairing::Stopped(why)), true) => out.push(Notice::new(why.clone()).title(join_title())
-            .action(sm("sync-e2ee-retry", tr("再试一次", "Try Again")).on_click(act(on, E2eeAct::Retry))).into_any_element()),
+            .action(sm("sync-e2ee-retry", tr("再试一次", "Try Again")).on_click(act(on, E2eeAct::Retry))).action(recover_link(on)).into_any_element()),
         (_, true) => out.push(Notice::new(if crate::cloud::sync_first() { tr("打开同步的文件夹之前，要在一台已经登录的设备上允许这台设备：在那台设备上打开 设置 › 同步，点「允许」。", "Before it can open your synced folders, allow this device on one that’s already signed in: open Settings › Sync there and choose Allow.") }
                 else { tr("打开同步的文件夹之前，要在一台已经登录的设备上允许这台电脑：在那台设备上打开 设置 › 同步，点「允许」。", "Before it can open your synced folders, allow this computer on a device that’s already signed in: open Settings › Sync there and choose Allow.") })
-            .title(join_title()).when(MOBILE, |n| n.action(sm("sync-e2ee-scan", tr("扫码加入", "Scan to Join")).on_click(send(on, Act::ScanPair)))).into_any_element()),
+            .title(join_title()).action(recover_link(on)).when(MOBILE, |n| n.action(sm("sync-e2ee-scan", tr("扫码加入", "Scan to Join")).on_click(send(on, Act::ScanPair)))).into_any_element()),
         // a new device asking, here
         (Some(Pairing::Allowing { digits: Some(d) }), false) => out.push(Notice::new(tr("新设备上显示的也是这四位数吗？一样就允许，它就能打开你同步的文件夹。", "Does the new device show the same four digits? If so, allow it, and it can open your synced folders."))
             .title(tr("核对数字", "Check the digits")).action(digits(d))
@@ -145,4 +151,54 @@ pub fn qr(code: &str) -> AnyElement {
             } }
         }).size(px(QR)))
         .into_any_element()
+}
+
+// ---- 用恢复码找回: the dialog
+
+impl Workspace {
+    pub(crate) fn open_e2ee_recover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let f = cx.new(|cx| { let mut f = crate::input::TextField::new(tr("24 个词，用空格隔开", "24 words, separated by spaces"), cx); f.max_len = Some(400); f.size = 14.; f });
+        cx.subscribe_in(&f, window, |w, _, ev: &crate::input::TextFieldEvent, window, cx| match ev {
+            crate::input::TextFieldEvent::Submit => w.submit_e2ee_recover(window, cx),
+            crate::input::TextFieldEvent::Cancel => w.close_e2ee_recover(window, cx),
+            _ => {}
+        }).detach();
+        let h = f.focus_handle(cx);
+        window.focus(&h, cx);
+        self.e2ee_recover = Some(f);
+        cx.notify();
+    }
+
+    fn close_e2ee_recover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.e2ee_recover = None;
+        window.dismiss_virtual_keyboard();
+        cx.notify();
+    }
+
+    /// The words go to the runtime; how it went shows on the page (a wrong code says so there, with 用恢复码找回… again).
+    fn submit_e2ee_recover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(f) = &self.e2ee_recover else { return };
+        let text = f.read(cx).text.trim().to_string();
+        if text.is_empty() { return }
+        Cloud::e2ee(E2eeAct::Recover(text), cx);
+        self.close_e2ee_recover(window, cx);
+    }
+
+    pub(crate) fn render_e2ee_recover(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let f = self.e2ee_recover.clone()?;
+        let focused = f.read(cx).is_focused(window);
+        let vw = f32::from(window.viewport_size().width);
+        let dialog = crate::design::Dialog::new("e2ee-recover")
+            .w(px(if crate::theme::compact(vw) { (vw - 32.).min(460.) } else { 460. }))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .closable(cx.listener(|w, _, window, cx| w.close_e2ee_recover(window, cx)))
+            .title(tr("用恢复码找回", "Use a Recovery Code"))
+            .description(if crate::cloud::sync_first() { tr("输入导出过的恢复码，这台设备就能打开同步的文件夹。", "Enter a recovery code you exported, and this device can open your synced folders.") } else { tr("输入导出过的恢复码，这台电脑就能打开同步的文件夹。", "Enter a recovery code you exported, and this computer can open your synced folders.") })
+            .child(crate::design::Field::new("e2ee-recover-words").focused(focused).child(div().flex_1().min_w_0().child(f)))
+            .footer(div().w_full().flex().justify_end().gap(px(8.))
+                .child(Button::outline("e2ee-recover-cancel").label(tr("取消", "Cancel")).on_click(cx.listener(|w, _, window, cx| w.close_e2ee_recover(window, cx))))
+                .child(Button::primary("e2ee-recover-go").label(tr("找回", "Recover")).on_click(cx.listener(|w, _, window, cx| w.submit_e2ee_recover(window, cx)))
+                    .relative().children(crate::devtools::anchor_probe("e2ee-recover-go"))));
+        Some(crate::design::scrim().child(dialog).into_any_element())
+    }
 }
