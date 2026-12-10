@@ -204,6 +204,10 @@ describe("encrypted libraries", () => {
     expect((await call2(t, "GET", `/v1/keys/pair/${box.id}`)).status).toBe(200);
     await call2(t2, "DELETE", `/v1/keys/pair/${box.id}`);
     expect((await call2(t, "GET", `/v1/keys/pair/${box.id}`)).status).toBe(404);
+    // A session's new pairing replaces its last: opening again and again never runs into the limit.
+    let last: any;
+    for (let i = 0; i < 8; i++) last = (await (await call2(t2, "POST", "/v1/keys/pair")).json()) as any;
+    expect((await (await call2(t, "GET", "/v1/keys/pair")).json() as any).pairings).toEqual([last]);
   });
 
   it("encrypts a plaintext library and lets go of its plaintext", async () => {

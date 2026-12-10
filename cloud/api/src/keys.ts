@@ -94,6 +94,10 @@ export function openPair(sql: SqlStorage, id: string, session: string): PairBox 
   const t = Date.now();
   sql.exec("DELETE FROM pair_messages WHERE id IN (SELECT id FROM pair_boxes WHERE expires < ?)", t);
   sql.exec("DELETE FROM pair_boxes WHERE expires < ?", t);
+  // One open pairing per session: a new one replaces what this session left (an app killed mid-pairing
+  // and opened again), so five stale ones don't lock the account out until they run out.
+  sql.exec("DELETE FROM pair_messages WHERE id IN (SELECT id FROM pair_boxes WHERE owner = ?)", session);
+  sql.exec("DELETE FROM pair_boxes WHERE owner = ?", session);
   if ((sql.exec("SELECT COUNT(*) AS n FROM pair_boxes").one().n as number) >= 5) return { error: "rate_limited" };
   sql.exec("INSERT INTO pair_boxes (id, expires, owner) VALUES (?, ?, ?)", id, t + PAIR_MS, session);
   return { id, expires: t + PAIR_MS };
