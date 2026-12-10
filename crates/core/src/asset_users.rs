@@ -80,6 +80,44 @@ fn decoded(text: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// One file of a top-level folder's asset folder (#586, 图片与附件): `name` as `Store::unused_assets_at`
+/// lists it (`a.png`, or an attachment's `files/<id>/<name>`), where it is, its size and last change.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AssetFile { pub name: String, pub path: std::path::PathBuf, pub bytes: u64, pub modified: u64 }
+
+/// What `root`'s asset folder holds, the newest first: its pictures and the attachments in `files/<id>/`;
+/// not the 数据表 kept beside them nor SQLite's or the system's own files. Nothing is written.
+pub fn asset_files(root: &Path) -> Vec<AssetFile> {
+    let dir = crate::store::Store::assets_in(root);
+    let mut out = vec![];
+    // by path: the web's entries are its own type, not std's
+    let mut take = |name: String, path: std::path::PathBuf| {
+        let Ok(m) = crate::vfs::metadata(&path) else { return };
+        let modified = crate::vfs::file_times(&path).map_or(0, |(_, changed)| changed);
+        out.push(AssetFile { name, path, bytes: m.len(), modified });
+    };
+    let Ok(rd) = crate::vfs::read_dir(&dir) else { return vec![] };
+    for e in rd.flatten() {
+        let Some(name) = e.file_name().to_str().map(str::to_string) else { continue };
+        let Ok(t) = e.file_type() else { continue };
+        if name == "files" && t.fs_is_dir() {
+            for d in crate::vfs::read_dir(e.path()).into_iter().flatten().flatten() {
+                let Some(id) = d.file_name().to_str().map(str::to_string) else { continue };
+                if id.starts_with('.') || !d.file_type().is_ok_and(|t| t.fs_is_dir()) { continue }
+                for f in crate::vfs::read_dir(d.path()).into_iter().flatten().flatten() {
+                    let Some(n) = f.file_name().to_str().map(str::to_string) else { continue };
+                    if !n.starts_with('.') && f.file_type().is_ok_and(|t| t.fs_is_file()) { take(format!("files/{id}/{n}"), f.path()) }
+                }
+            }
+        } else if t.fs_is_file() && !name.starts_with('.') && !name.ends_with(".sqlite") && !["-journal", "-wal", "-shm"].iter().any(|s| name.ends_with(s)) {
+            take(name, e.path())
+        }
+    }
+    out.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| a.name.cmp(&b.name)));
+    out
+}
+
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -100,5 +138,21 @@ mod tests {
         assert_eq!(got.get(".assets/files/abc123/r&d.pdf"), Some(&vec!["方案/b.xml".to_string()]));
         assert!(!got.contains_key(".assets/none.png"));
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// #586: the pictures and attachments, newest first, as the sweep names them; not a 数据表 or what SQLite or the system keeps.
+    #[test]
+    fn a_folder_lists_its_pictures_and_attachments() {
+        let root = std::env::temp_dir().join(format!("quiet-assets-{}", std::process::id()));
+        let assets = crate::store::Store::assets_in(&root);
+        std::fs::create_dir_all(assets.join("files/abc123")).unwrap();
+        for (n, b) in [("a.png", 3), ("t.sqlite", 1), ("t.sqlite-wal", 1), (".DS_Store", 1), ("files/abc123/report.pdf", 5), ("files/abc123/.hidden", 1)] {
+            std::fs::write(assets.join(n), vec![0u8; b]).unwrap();
+        }
+        let names: Vec<(String, u64)> = super::asset_files(&root).into_iter().map(|f| (f.name, f.bytes)).collect();
+        let mut sorted = names.clone();
+        sorted.sort();
+        assert_eq!(sorted, vec![("a.png".to_string(), 3), ("files/abc123/report.pdf".to_string(), 5)]);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -556,6 +556,8 @@ pub struct Workspace {
     pub doc_info: Option<DocInfo>,
     /// 所有评论 (`comments_page.rs`).
     pub comments_page: Option<crate::comments_page::CommentsPage>,
+    /// 图片与附件 of a top-level folder (`assets_page.rs`, #586).
+    pub assets_page: Option<crate::assets_page::AssetsPage>,
     /// 用邮箱登录 under way (`cloud::ui::email`).
     pub email_login: Option<crate::cloud::ui::email::EmailLogin>,
     /// 用恢复码找回 or 设置恢复密码, while its dialog is open (`cloud::ui::e2ee`).
@@ -902,6 +904,7 @@ impl Workspace {
             doc_sub_bounds: Rc::new(Cell::new(None)),
             doc_info: None,
             comments_page: None,
+            assets_page: None,
             email_login: None,
             e2ee_recover: None,
             history: None,
@@ -2690,6 +2693,7 @@ impl Render for Workspace {
         let doc_menu = self.render_doc_menu(window, cx);
         let doc_info = self.render_doc_info(window, cx);
         let comments_page = self.render_comments_page(window, cx);
+        let assets_page = self.render_assets_page(window, cx);
         let email_login = self.render_email_login(window, cx);
         let e2ee_recover = self.render_e2ee_recover(window, cx);
         let history = self.render_history(cx);
@@ -2715,7 +2719,7 @@ impl Render for Workspace {
             }
         }).absolute().inset_0();
         // a dialog holds the keyboard while open (Esc and ↩ go to it, not to the editor behind)
-        self.dialog_focus.sync(self.export_md.is_some() || self.doc_info.is_some() || self.import_apps.is_some() || self.comments_page.is_some(), window, cx);
+        self.dialog_focus.sync(self.export_md.is_some() || self.doc_info.is_some() || self.import_apps.is_some() || self.comments_page.is_some() || self.assets_page.is_some(), window, cx);
         let confirm = self.render_confirm(window, cx);
         let avatar_crop = self.render_avatar_crop(cx);
         let trash_menu = self.render_trash_menu(cx);
@@ -3019,6 +3023,7 @@ impl Render for Workspace {
             .child(self.tab_drag_watch())
             .children(doc_info)
             .children(comments_page)
+            .children(assets_page)
             .children(email_login)
             .children(e2ee_recover)
             .children(trash_menu)
