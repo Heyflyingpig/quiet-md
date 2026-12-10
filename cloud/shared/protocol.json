@@ -1,5 +1,5 @@
 {
-  "protocol": 2,
+  "protocol": 3,
   "object_version": 1,
   "format": 6,
   "chunk_threshold": 33554432,

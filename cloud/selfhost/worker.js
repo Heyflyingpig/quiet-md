@@ -8,7 +8,7 @@ import { WorkerEntrypoint } from "cloudflare:workers";
 
 // ../shared/protocol.json
 var protocol_default = {
-  protocol: 2,
+  protocol: 3,
   object_version: 1,
   format: 6,
   chunk_threshold: 33554432,
@@ -5651,6 +5651,7 @@ async function route(req, env, ctx) {
   const ws = req.headers.get("Upgrade")?.toLowerCase() === "websocket";
   const protocol = Number(req.headers.get(P.headers.protocol) ?? (ws ? url.searchParams.get("protocol") : null));
   if (!(protocol >= 1)) fail("upgrade_required", "update Quiet to keep syncing");
+  const seals = protocol >= 3 || appAtLeast(req.headers.get(P.headers.app), [0, 2, 7]);
   if (is("POST", "v1", "auth", "google")) return json(await signIn(env, req));
   if (is("POST", "v1", "auth", "apple")) return json(await signInApple(env, req));
   if (is("POST", "v1", "auth", "email", "start")) return json(await emailStart(env, req));
@@ -5687,7 +5688,7 @@ async function route(req, env, ctx) {
     const b = await body(req);
     const sealed = b.enc === "x1";
     if (b.enc !== void 0 && b.enc !== "none" && !sealed) fail("bad_request", "enc");
-    if (sealed && (!e2ee(env) || protocol < 2)) fail("upgrade_required", "end-to-end encryption isn't available here");
+    if (sealed && (!e2ee(env) || !seals)) fail("upgrade_required", "end-to-end encryption isn't available here");
     const name = sealed ? "" : typeof b.name === "string" ? b.name.trim().slice(0, 255) : "";
     if (!name && !sealed || !Number.isSafeInteger(b.format)) fail("bad_request", "name and format");
     if (sealed && b.meta !== void 0 && !(typeof b.meta === "string" && b.meta.length > 0 && b.meta.length <= 8192)) fail("bad_request", "meta");
@@ -5702,7 +5703,7 @@ async function route(req, env, ctx) {
   if (is("POST", "v1", "libraries", "*", "undelete")) return json(await undeleteLibrary(env, who.user, parts[2]));
   if (is("POST", "v1", "libraries", "*", "purge")) return json(await purgeLibrary(env, who.user, parts[2]));
   if (is("GET", "v1", "me", "space")) return json(await space(env, who.user));
-  if (parts[0] === "v1" && parts[1] === "libraries" && parts[2]) return inLibrary(req, env, ctx, who, parts[2], parts.slice(3), url, protocol);
+  if (parts[0] === "v1" && parts[1] === "libraries" && parts[2]) return inLibrary(req, env, ctx, who, parts[2], parts.slice(3), url, protocol, seals);
   if (parts[0] === "v1" && parts[1] === "keys") {
     if (!e2ee(env)) fail("not_found", "end-to-end encryption isn't available here");
     if (is("GET", "v1", "keys", "log")) return json(await keyLog(env, who.user, Number(url.searchParams.get("after") ?? 0) || 0));
@@ -5745,12 +5746,12 @@ function checkShas(shas) {
   return shas;
 }
 __name(checkShas, "checkShas");
-async function inLibrary(req, env, ctx, who, id, rest, url, protocol) {
+async function inLibrary(req, env, ctx, who, id, rest, url, protocol, seals) {
   const account2 = env.ACCOUNT.get(env.ACCOUNT.idFromName(who.user));
   const row = await env.DB.prepare("SELECT * FROM libraries WHERE id = ? AND user_id = ? AND deleted_at IS NULL").bind(id, who.user).first();
   if (!row) fail("not_found", "no such library");
   const sealed = row.enc === "x1";
-  if (sealed && protocol < 2 && !(req.method === "GET" && rest.length === 0)) fail("upgrade_required", "update Quiet to keep syncing this folder");
+  if (sealed && !seals && !(req.method === "GET" && rest.length === 0)) fail("upgrade_required", "update Quiet to keep syncing this folder");
   const lib = env.LIBRARY.get(env.LIBRARY.idFromName(id));
   const m = req.method, r = rest.join("/");
   if (m === "GET" && r === "") return json(library(row));
@@ -5763,7 +5764,7 @@ async function inLibrary(req, env, ctx, who, id, rest, url, protocol) {
   if (m === "GET" && r === "keys") return json(await libraryKeys(env, id));
   if (m === "PUT" && r === "keys") return json(await putLibraryKeys(env, id, checkLibraryKeys((await body(req))?.keys)));
   if (m === "POST" && r === "encrypt") {
-    if (!e2ee(env) || protocol < 2) fail("upgrade_required", "end-to-end encryption isn't available here");
+    if (!e2ee(env) || !seals) fail("upgrade_required", "end-to-end encryption isn't available here");
     if (sealed) fail("bad_request", "this library is encrypted already");
     const b = await body(req);
     const commits = Array.isArray(b.commits) ? b.commits : b.commit ? [b.commit] : [];
@@ -5974,12 +5975,20 @@ async function purgeVersions(env, id) {
   }
 }
 __name(purgeVersions, "purgeVersions");
+function appAtLeast(app, min) {
+  const v = (app ?? "").split("/")[0].split(/[.+-]/).slice(0, 3).map(Number);
+  if (v.length < 3 || v.some((n) => !Number.isInteger(n))) return false;
+  for (let i = 0; i < 3; i++) if (v[i] !== min[i]) return v[i] > min[i];
+  return true;
+}
+__name(appAtLeast, "appAtLeast");
 export {
   Account,
   Blobs,
   Internal,
   Library,
   Limiter,
+  appAtLeast,
   index_default as default
 };
 //# sourceMappingURL=index.js.map

@@ -242,7 +242,7 @@ describe("a self-hosted server", () => {
 
   it("follows the devices on end-to-end encryption (opt-in), its keys in its own D1", async () => {
     expect(((await (await call(null, "GET", "/v1/status")).json()) as Status).e2ee).toBe("opt-in");
-    const t = await token(KEY, "e2ee"), v2 = { [P.headers.protocol]: "2" };
+    const t = await token(KEY, "e2ee"), v2 = { [P.headers.protocol]: String(P.protocol) };
     expect((await call(t, "POST", "/v1/keys/log", { seq: 1, body: "genesis" }, v2)).status).toBe(200);
     expect(await (await call(t, "GET", "/v1/keys/log", undefined, v2)).json()).toMatchObject({ records: [{ seq: 1, body: "genesis" }] });
     const r = await call(t, "POST", "/v1/libraries", { name: "ignored", format: 6, enc: "x1", meta: "c2VhbGVkIG1ldGE=", keys: [{ epoch: 1, box: "d3JhcHBlZA==" }] }, v2);

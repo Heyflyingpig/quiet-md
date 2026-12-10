@@ -11,7 +11,7 @@ import { acceptable, introducedRefs, parseEnvelope, type Kind } from "../shared/
 import vectors from "../shared/e2ee-library.json";
 import { DAY, E, accountStub, call, commit, age, drain, gcDone, inDO, libraryStub, move, newLibrary, signIn, userOf } from "./helpers";
 
-const V2 = { [P.headers.protocol]: "2" };
+const V2 = { [P.headers.protocol]: String(P.protocol) };
 const call2 = (t: string, method: string, path: string, body?: unknown) => call(t, method, path, body, V2);
 
 async function sealedLibrary(t: string): Promise<string> {
@@ -85,6 +85,15 @@ describe("encrypted libraries", () => {
     const [c1, c2] = vectors.commits;
     // An older app (protocol 1) is asked to update; it can still see the library is there.
     expect((await call(t, "POST", `/v1/libraries/${lib}/changes`, { from: null })).status).toBe(426);
+    // So is 0.2.6 and before (protocol 2 without end-to-end encryption): told to update, nothing sealed handed over.
+    for (const app of ["0.2.6/macos", "0.2.2/windows", "", "nonsense"]) {
+      const r = await call(t, "POST", `/v1/libraries/${lib}/changes`, { from: null }, { [P.headers.protocol]: "2", [P.headers.app]: app });
+      expect(r.status, app).toBe(426);
+    }
+    // 0.2.7 (protocol 2) and later have it.
+    for (const app of ["0.2.7/macos", "0.2.10/ios", "1.0.0/cli"]) {
+      expect((await call(t, "POST", `/v1/libraries/${lib}/changes`, { from: null }, { [P.headers.protocol]: "2", [P.headers.app]: app })).status, app).toBe(200);
+    }
     expect((await call(t, "GET", `/v1/libraries/${lib}`)).status).toBe(200);
     // A plaintext commit isn't taken into it.
     const plain = await commit(t, { "a.md": "plaintext" }, null);

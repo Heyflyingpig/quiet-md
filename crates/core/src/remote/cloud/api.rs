@@ -7,7 +7,7 @@ use super::super::{Error, Sha};
 use serde::{Deserialize, Serialize};
 
 /// `Quiet-Protocol` sent with every request.
-pub const PROTOCOL: u32 = 2;
+pub const PROTOCOL: u32 = 3;
 /// The folder format a commit may carry (`store::FORMAT`).
 pub const FORMAT: u32 = 6;
 /// The largest request or response body for one object.

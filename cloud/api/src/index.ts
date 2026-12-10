@@ -132,6 +132,10 @@ async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Res
   const ws = req.headers.get("Upgrade")?.toLowerCase() === "websocket";
   const protocol = Number(req.headers.get(P.headers.protocol) ?? (ws ? url.searchParams.get("protocol") : null));
   if (!(protocol >= 1)) fail("upgrade_required", "update Quiet to keep syncing");
+  // An encrypted library only with an app that seals: protocol 3, or 0.2.7 (protocol 2, and the end-to-end
+  // encryption 0.2.8 ships). Older ones get upgrade_required ("update Quiet"), never the sealed objects to
+  // misread or a plaintext commit to try (cloud-e2ee.md §11).
+  const seals = protocol >= 3 || appAtLeast(req.headers.get(P.headers.app), [0, 2, 7]);
 
   if (is("POST", "v1", "auth", "google")) return json(await signIn(env, req));
   if (is("POST", "v1", "auth", "apple")) return json(await signInApple(env, req));
@@ -169,7 +173,7 @@ async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Res
     // An encrypted library (cloud-e2ee.md §7): no name, its sealed `meta` and its key boxes instead.
     const sealed = b.enc === "x1";
     if (b.enc !== undefined && b.enc !== "none" && !sealed) fail("bad_request", "enc");
-    if (sealed && (!e2ee(env) || protocol < 2)) fail("upgrade_required", "end-to-end encryption isn't available here");
+    if (sealed && (!e2ee(env) || !seals)) fail("upgrade_required", "end-to-end encryption isn't available here");
     const name = sealed ? "" : typeof b.name === "string" ? b.name.trim().slice(0, 255) : "";
     if ((!name && !sealed) || !Number.isSafeInteger(b.format)) fail("bad_request", "name and format");
     // Its key and meta are bound to its id: a device makes the library, then puts them (PUT keys, PATCH meta).
@@ -185,7 +189,7 @@ async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Res
   if (is("POST", "v1", "libraries", "*", "undelete")) return json(await ops.undeleteLibrary(env, who.user, parts[2]));
   if (is("POST", "v1", "libraries", "*", "purge")) return json(await ops.purgeLibrary(env, who.user, parts[2]));
   if (is("GET", "v1", "me", "space")) return json(await ops.space(env, who.user));
-  if (parts[0] === "v1" && parts[1] === "libraries" && parts[2]) return inLibrary(req, env, ctx, who, parts[2], parts.slice(3), url, protocol);
+  if (parts[0] === "v1" && parts[1] === "libraries" && parts[2]) return inLibrary(req, env, ctx, who, parts[2], parts.slice(3), url, protocol, seals);
 
   // End-to-end encryption's keys (keys.ts): only with the service's flag on.
   if (parts[0] === "v1" && parts[1] === "keys") {
@@ -228,13 +232,13 @@ function checkShas(shas: unknown): string[] {
 
 type AccountStub = DurableObjectStub<import("./account").Account>;
 
-async function inLibrary(req: Request, env: Env, ctx: ExecutionContext, who: Who, id: string, rest: string[], url: URL, protocol: number): Promise<Response> {
+async function inLibrary(req: Request, env: Env, ctx: ExecutionContext, who: Who, id: string, rest: string[], url: URL, protocol: number, seals: boolean): Promise<Response> {
   const account = env.ACCOUNT.get(env.ACCOUNT.idFromName(who.user));
   const row = await env.DB.prepare("SELECT * FROM libraries WHERE id = ? AND user_id = ? AND deleted_at IS NULL").bind(id, who.user).first<any>();
   if (!row) fail("not_found", "no such library");
   // An encrypted library is only for apps that encrypt (cloud-e2ee.md §7): an older one is asked to update.
   const sealed = row.enc === "x1";
-  if (sealed && protocol < 2 && !(req.method === "GET" && rest.length === 0)) fail("upgrade_required", "update Quiet to keep syncing this folder");
+  if (sealed && !seals && !(req.method === "GET" && rest.length === 0)) fail("upgrade_required", "update Quiet to keep syncing this folder");
   const lib = env.LIBRARY.get(env.LIBRARY.idFromName(id));
   const m = req.method, r = rest.join("/");
   if (m === "GET" && r === "") return json(ops.library(row));
@@ -247,7 +251,7 @@ async function inLibrary(req: Request, env: Env, ctx: ExecutionContext, who: Who
   if (m === "GET" && r === "keys") return json(await keys.libraryKeys(env, id));
   if (m === "PUT" && r === "keys") return json(await keys.putLibraryKeys(env, id, keys.checkLibraryKeys((await body<{ keys: unknown }>(req))?.keys)));
   if (m === "POST" && r === "encrypt") {
-    if (!e2ee(env) || protocol < 2) fail("upgrade_required", "end-to-end encryption isn't available here");
+    if (!e2ee(env) || !seals) fail("upgrade_required", "end-to-end encryption isn't available here");
     if (sealed) fail("bad_request", "this library is encrypted already");
     const b = await body<EncryptLibrary>(req);
     const commits = Array.isArray(b.commits) ? b.commits : b.commit ? [b.commit] : [];
@@ -468,4 +472,12 @@ async function purgeVersions(env: Env, id: string) {
       return;
     }
   }
+}
+
+/** Whether `Quiet-App` (`<version>/<platform>`) names `min` or later. */
+export function appAtLeast(app: string | null, min: number[]): boolean {
+  const v = (app ?? "").split("/")[0].split(/[.+-]/).slice(0, 3).map(Number);
+  if (v.length < 3 || v.some((n) => !Number.isInteger(n))) return false;
+  for (let i = 0; i < 3; i++) if (v[i] !== min[i]) return v[i] > min[i];
+  return true;
 }
