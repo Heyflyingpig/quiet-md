@@ -52,14 +52,14 @@ pub fn alerts(e: &E2ee, on: &OnAct) -> Vec<AnyElement> {
         // a new device asking, here
         (Some(Pairing::Allowing { digits: Some(d) }), false) => out.push(Notice::new(tr("新设备上显示的也是这四位数吗？一样就允许，它就能打开你同步的文件夹。", "Does the new device show the same four digits? If so, allow it, and it can open your synced folders."))
             .title(tr("核对数字", "Check the digits")).action(digits(d))
-            .action(primary("sync-e2ee-yes", tr("一样，允许", "They Match, Allow")).on_click(act(on, E2eeAct::Answer(true))))
+            .action(primary("sync-e2ee-yes", tr("一样，允许", "They Match, Allow")).on_click(act(on, E2eeAct::Answer(true))).relative().children(crate::devtools::anchor_probe("sync-e2ee-yes")))
             .action(sm("sync-e2ee-no", tr("不一样", "They Don’t Match")).on_click(act(on, E2eeAct::Answer(false)))).into_any_element()),
         (Some(Pairing::Allowing { digits: None }), false) => out.push(Notice::new(tr("正在连接新设备…", "Connecting to the new device…")).title(tr("新设备请求接入", "A new device is asking to join"))
             .action(Spinner::new(14.).id("sync-e2ee-connecting")).action(sm("sync-e2ee-cancel", tr("取消", "Cancel")).on_click(act(on, E2eeAct::Cancel))).into_any_element()),
         (Some(Pairing::Stopped(why)), false) => out.push(Notice::new(why.clone()).action(sm("sync-e2ee-ok", tr("好", "OK")).on_click(act(on, E2eeAct::Cancel))).into_any_element()),
         (_, false) if !e.joins.is_empty() && !matches!(e.pairing, Some(Pairing::Showing { .. })) => out.push(Notice::new(tr("一台刚登录的设备想打开你同步的文件夹。允许前会核对两边显示的四位数。", "A device that just signed in wants to open your synced folders. You’ll check four digits on both before it’s let in."))
             .title(tr("新设备请求接入", "A new device is asking to join"))
-            .action(primary("sync-e2ee-allow", tr("允许…", "Allow…")).on_click(act(on, E2eeAct::Allow(e.joins[0].clone())))).relative().into_any_element()),
+            .action(primary("sync-e2ee-allow", tr("允许…", "Allow…")).on_click(act(on, E2eeAct::Allow(e.joins[0].clone()))).relative().children(crate::devtools::anchor_probe("sync-e2ee-allow"))).relative().into_any_element()),
         _ => {}
     }
     if e.remind && !e.waiting && e.pairing.is_none() && e.joins.is_empty() {

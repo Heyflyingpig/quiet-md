@@ -198,7 +198,7 @@ fn e2ee(home: &Home, a: &Args, out: &mut String) -> R<()> {
             let c = home.load();
             let mut devices = vec![];
             let mut epoch = 0;
-            if has { let u = unlocked()?; let u = u.lock().unwrap(); epoch = u.epoch(); devices = u.members.devices.values().filter(|d| d.revoked.is_none()).map(|d| json!({ "id": d.id, "name": d.name, "this": d.id == me.id })).collect(); }
+            if has { let u = unlocked()?; let u = u.lock().unwrap(); epoch = u.epoch(); devices = u.members.devices.values().filter(|d| d.revoked.is_none()).map(|d| json!({ "id": d.id, "name": u.device_name(&d.id).unwrap_or_default(), "this": d.id == me.id })).collect(); }
             let folders: Vec<Value> = c.folders.iter().map(|l| json!({ "folder": name_of(&l.path), "encrypted": c.encrypted.contains(&l.library) })).collect();
             if json_out { *out += &format!("{}
 ", json!({ "keys": has, "epoch": epoch, "devices": devices, "folders": folders })); return Ok(()) }
@@ -242,6 +242,34 @@ fn e2ee(home: &Home, a: &Args, out: &mut String) -> R<()> {
             *out += if json_out { "{\"joined\":true}\n" } else { "this device has the keys now\n" };
             Ok(())
         }
+        // 允许: a new device that asked to be let in (`request`, or the app waiting on a new computer); the
+        // oldest one, or the pairing id given; waits up to --wait seconds (default 0) for one to ask.
+        "allow" => {
+            let u = unlocked()?;
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(a.get("wait").and_then(|w| w.parse().ok()).unwrap_or(0));
+            let id = loop {
+                let open = acc::pending(&api).map_err(e2)?;
+                let pick = match a.pos.get(2) { Some(want) => open.into_iter().find(|i| i == want), None => open.into_iter().next() };
+                if let Some(id) = pick { break id }
+                if std::time::Instant::now() >= deadline { return Err(fail("not_found", "no device is asking to be let in").hint("on the new device, sign in (the app asks by itself) or run `quiet sync e2ee request`")) }
+                std::thread::sleep(std::time::Duration::from_secs(1));
+            };
+            let mut u = u.lock().unwrap();
+            let added = acc::allow(&api, &mut u, &id, &Term).map_err(e2)?;
+            home.note_trusted(&u);
+            *out += &if json_out { format!("{}\n", json!({ "added": added })) } else { format!("{} has the keys now\n", u.device_name(&added).unwrap_or(added)) };
+            Ok(())
+        }
+        // This device asks to be let in: a device that has the keys says 允许 (`allow`, or the app's notice).
+        "request" => {
+            if home.device_keys().is_some() { return Err(fail("exists", "this device has its keys already")) }
+            eprintln!("Waiting for another device to allow this one (Settings › Sync there, or `quiet sync e2ee allow`)…");
+            let u = acc::request(&api, DeviceKeys::generate(&me.id), &me.name, &Term).map_err(e2)?;
+            home.set_device_keys(&u.device).map_err(err)?;
+            home.keep_unlocked(u);
+            *out += if json_out { "{\"joined\":true}\n" } else { "this device has the keys now\n" };
+            Ok(())
+        }
         // A device off the list: what is written from now on it can't read.
         "remove" => {
             let spec = a.pos.get(2).ok_or_else(|| fail("usage", "missing a device (`quiet sync e2ee status` lists them)"))?;
@@ -270,7 +298,7 @@ fn e2ee(home: &Home, a: &Args, out: &mut String) -> R<()> {
             *out += &if json_out { format!("{}\n", json!({ "folder": t.key, "encrypted": true })) } else { format!("{} is end-to-end encrypted in the cloud now\n", name_of(&t.path)) };
             Ok(())
         }
-        s => Err(fail("usage", format!("no `quiet sync e2ee {s}`")).hint("status, setup, recover, recovery-code, pair, join, remove or encrypt")),
+        s => Err(fail("usage", format!("no `quiet sync e2ee {s}`")).hint("status, setup, recover, recovery-code, pair, join, allow, request, remove or encrypt")),
     }
 }
 

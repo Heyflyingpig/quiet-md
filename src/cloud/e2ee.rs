@@ -28,6 +28,9 @@ fn reminded_file(home: &Home) -> std::path::PathBuf { home.data.join("cloud").jo
 #[derive(Clone, Debug, Default)]
 pub struct Look { pub on: bool, pub waiting: bool, pub devices: Vec<E2eeDevice>, pub recovery: bool, pub escrowed: bool, pub reminded: bool, pub joins: Vec<String> }
 
+/// A request not made: this device has the keys already.
+const HAVE_KEYS: &str = "this device has the keys already";
+
 /// What the threads tell the runtime.
 #[derive(Debug)]
 pub enum News {
@@ -148,13 +151,14 @@ pub struct After { pub toast: Option<String>, pub refresh: bool, pub sync: bool 
 
 impl State {
     /// 设置 › 同步's part (`libraries`: the account's, for the locks).
-    pub fn status(&self, libraries: &[Library]) -> E2ee {
+    pub fn status(&self, libraries: &[Library], known: &std::collections::BTreeSet<String>) -> E2ee {
         let l = &self.look;
         if !l.on { return E2ee::default() }
         E2ee {
             on: true,
             waiting: l.waiting,
-            encrypted: libraries.iter().filter(|x| x.encrypted()).map(|x| x.id.clone()).collect(),
+            // the list as last fetched, and what this device has marked since (a folder it just encrypted)
+            encrypted: libraries.iter().filter(|x| x.encrypted() || known.contains(&x.id)).map(|x| x.id.clone()).chain(known.iter().filter(|k| !libraries.iter().any(|x| &x.id == *k)).cloned()).collect(),
             devices: l.devices.clone(),
             joins: l.joins.clone(),
             pairing: self.pairing.clone(),
@@ -199,6 +203,7 @@ impl State {
                 self.answer = None;
                 match (kind, r) {
                     (None, _) | (Some((_, true)), _) => self.pairing = None,
+                    (Some((Kind::Ask, _)), Err(e)) if e == HAVE_KEYS => { self.pairing = None; self.look.waiting = false }
                     (Some((Kind::Ask, _)), Ok(_)) => {
                         self.pairing = None;
                         self.look.waiting = false;
@@ -256,6 +261,9 @@ impl State {
                     w.home.keep_unlocked(u);
                     Ok(name)
                 }
+                // a look taken before this device was let in can still say it waits: no new request then (it
+                // would sit among the account's open ones, and 允许 on it would wait on nobody)
+                Start::Ask if w.home.device_keys().is_some() => Err(HAVE_KEYS.to_string()),
                 Start::Ask | Start::Join(_) => {
                     let dk = DeviceKeys::generate(&w.device.id);
                     let u = match what { Start::Join(uri) => acc::join(&api, dk, &w.device.name, Join::Qr(uri), &ui), _ => acc::request(&api, dk, &w.device.name, &ui) }.map_err(|e| e.0)?;
