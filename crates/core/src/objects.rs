@@ -20,7 +20,7 @@ use crate::remote::Sha;
 use crate::remote::cloud::object::{Commit, Item, ItemKind, Kind, Node, OBJECT_VERSION, decode_tree, object_sha};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// The folder under `.quiet/`.
@@ -422,7 +422,22 @@ impl Objects {
                 out.push((s, c));
             }
         }
-        out.sort_by(|a, b| a.1.time.cmp(&b.1.time).then(a.0.cmp(&b.0)));
+        // Two commits made in the same millisecond keep their line's order: the ancestor first
+        // (its depth from the line's start is smaller), then the sha.
+        let parent: HashMap<&Sha, Option<&Sha>> = out.iter().map(|(s, c)| (s, c.parent.as_ref())).collect();
+        let mut depth: HashMap<Sha, usize> = HashMap::new();
+        for (s, _) in &out {
+            let mut up = vec![];
+            let mut at = Some(s);
+            let mut d = 0;
+            while let Some(x) = at {
+                if let Some(&k) = depth.get(x) { d = k + 1; break }
+                up.push(x);
+                at = parent.get(x).copied().flatten();
+            }
+            for x in up.into_iter().rev() { depth.insert(x.clone(), d); d += 1 }
+        }
+        out.sort_by(|a, b| a.1.time.cmp(&b.1.time).then(depth[&a.0].cmp(&depth[&b.0])).then(a.0.cmp(&b.0)));
         out
     }
 

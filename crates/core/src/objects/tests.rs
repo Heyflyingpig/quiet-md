@@ -174,6 +174,20 @@ fn every_devices_line_reads_as_one_history() {
 }
 
 #[test]
+fn commits_in_one_millisecond_keep_their_order() {
+    let d = Dir::new("same-ms");
+    let o = d.store("a");
+    let mut line = vec![o.baseline(&[], 0).unwrap().unwrap()];
+    for i in 0..5 {
+        d.write("a.md", &format!("v{i}"));
+        o.note(["a.md"]).unwrap();
+        line.push(o.commit_pending(&|_| "".into(), 0).unwrap().unwrap());
+        o.seal().unwrap();
+    }
+    assert_eq!(o.log().into_iter().map(|(s, _)| s).collect::<Vec<_>>(), line);
+}
+
+#[test]
 fn the_history_reads_as_a_past() {
     use crate::git_export::Source;
     use crate::history_ops::Past;
