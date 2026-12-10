@@ -188,7 +188,8 @@ pub fn recover(svc: &dyn KeyService, rk: &RecoveryKey, device: DeviceKeys, name:
     let signer = rk.signer();
     let me = hex(signer.verifying_key().as_bytes());
     let named = |r: &Option<Recipient>| r.as_ref().is_some_and(|r| r.sign == me);
-    if !named(&members.recovery) && !named(&members.escrow) && !named(&members.password) { return fail("that isn't this account's recovery key") }
+    // Words copied with two swapped can pass their checksum (1 in 256) and make another key: refused here.
+    if !named(&members.recovery) && !named(&members.escrow) && !named(&members.password) { return fail("that isn't this account's recovery key: check each word and their order, or it was replaced by a newer one") }
     let arks = open_boxes(svc, &rk.recipient(), &members)?;
     if !arks.contains_key(&members.epoch) { return fail("the recovery key hasn't been given the newest key") }
     let mut u = Unlocked { device, members, records, arks };

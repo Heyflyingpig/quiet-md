@@ -118,7 +118,9 @@ fn recovery_words_round_trip_in_either_list() {
     let zh = r.words(true);
     assert!(RecoveryKey::parse(&zh.concat()).unwrap().recipient().public() == r.recipient().public(), "Chinese typed without spaces");
     assert!(RecoveryKey::parse(&format!("  {}  ", en.join(",  "))).is_ok());
-    // A word off the list says which; a swapped word fails the check.
+    // A word off the list says which. Two words swapped: the check (8 bits, in the last word) fails, or
+    // (about 1 in 256) they make another key, which the account's device log doesn't name, so a
+    // recovery with it is refused (account::recover); never the account's key from the wrong words.
     let mut typo = en.clone();
     typo[4] = "notaword".into();
     assert_eq!(RecoveryKey::parse(&typo.join(" ")).err().unwrap().0, "word 5 isn't on the list");
@@ -129,6 +131,10 @@ fn recovery_words_round_trip_in_either_list() {
         swapped.swap(0, 1);
         if swapped != w { assert!(RecoveryKey::parse(&swapped.join(" ")).is_err(), "key {i}") }
     }
+    // A random key: a swap that passes the check makes another key (the account refuses it).
+    let mut swapped = en.clone();
+    swapped.swap(0, 1);
+    if swapped != en && let Ok(k) = RecoveryKey::parse(&swapped.join(" ")) { assert!(k.bytes() != r.bytes()) }
     assert!(RecoveryKey::parse(&en[..23].join(" ")).is_err());
 }
 

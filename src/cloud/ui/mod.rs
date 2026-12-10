@@ -271,7 +271,7 @@ pub fn reason(f: &FolderSync, r: &Reason, quota: Option<u64>) -> (String, Vec<Fi
             vec![again()],
         ),
         Reason::Locked => (
-            tr("这个文件夹已端到端加密。和另一台设备配对，或输入恢复密钥，就能在这台设备上同步。", "This folder is end-to-end encrypted. Pair this device with another one, or enter your recovery key, to sync it here.").to_string(),
+            tr("这个文件夹已端到端加密。和另一台设备配对，或输入恢复码，就能在这台设备上同步。", "This folder is end-to-end encrypted. Pair this device with another one, or enter your recovery code, to sync it here.").to_string(),
             vec![again()],
         ),
         Reason::SignIn => (
