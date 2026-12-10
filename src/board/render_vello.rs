@@ -105,6 +105,9 @@ impl Vello {
         self.ctx.fill_rect(&Rect::new(0., 0., w as f64, h as f64));
     }
 
+    /// The frame being drawn (the grid draws into it, `render_grid.rs`).
+    pub fn ctx(&mut self) -> &mut RenderContext { &mut self.ctx }
+
     /// Draws one element. `clip`: its frame clip (scene polygon); `fade`:
     /// the dim factor; `src` finds image pixels.
     #[allow(clippy::too_many_arguments)]
@@ -225,6 +228,16 @@ impl Vello {
         for p in buf.as_chunks_mut::<4>().0 { let v = u32::from_le_bytes(*p); *p = (v & 0xff00_ff00 | (v >> 16 & 0xff) | (v & 0xff) << 16).to_le_bytes(); }
         let Some(img) = image::RgbaImage::from_raw(w as u32, h as u32, buf) else { return };
         if let Some(old) = self.frame.replace(Arc::new(RenderImage::new(vec![image::Frame::new(img)]))) { self.stale.push(old); }
+    }
+
+    /// Renders the frame and gives its first pixel, RGBA (the eye dropper's
+    /// one-pixel probe: `Painter::sample`).
+    pub fn pixel(&mut self) -> [u8; 4] {
+        self.ctx.flush();
+        let (w, h) = self.size;
+        let mut buf = vec![0u8; w as usize * h as usize * 4];
+        if let Some(target) = vello_cpu::PixmapMut::new(w, h, &mut buf) { self.ctx.render(target, &mut self.res); }
+        [buf[0], buf[1], buf[2], buf[3]]
     }
 
     /// Paints the last rendered frame at `bounds` (the canvas).

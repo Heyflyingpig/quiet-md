@@ -478,7 +478,7 @@ impl Writer<'_> {
                     let (svg, file) = (format!("{dir}/board-{n}.svg"), format!("{dir}/board-{n}.excalidraw"));
                     let root = self.opts.library_dir.map(Path::to_path_buf).unwrap_or_else(crate::store::Store::active_dir);
                     self.generated.push((svg.clone(), bd.svg_in(&root)));
-                    self.generated.push((file.clone(), bd.file_json()));
+                    self.generated.push((file.clone(), bd.file_json_in(&root)));
                     format!("[![]({})]({})", link_target(&svg), link_target(&file))
                 }
                 None => bd.plain_text().lines().map(escape).collect::<Vec<_>>().join("<br>"),

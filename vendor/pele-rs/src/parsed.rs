@@ -136,6 +136,10 @@ impl ParsedDiagram {
     pub fn source(&self) -> &str {
         &self.source
     }
+    /// A flowchart's nodes, edges and subgraphs as parsed (Quiet: local change, see README.md).
+    pub fn flowchart(&self) -> Option<crate::FlowchartModel> {
+        self.model.flowchart()
+    }
 
     /// Render without parsing again. Width, fonts, palette, links, and time may change.
     /// Parsing config and structural limits are retained by the model; render options do not reparse it.

@@ -295,7 +295,7 @@ These constructs extend DocxXML. Other tools may treat them as unknown elements 
   - Reading drops what cannot stand: a `<comment>` without a usable or with a repeated id, or without any `<reply>`; a reply without a usable id gets a fresh one. **An anchor whose id has no thread in `<comments>`** (a file edited by hand, a thread lost) **is discarded on read**, so the text never points at nothing. A thread whose anchor is gone stays: the app shows it as 原文已删除 with its `quote`.
   - Older versions keep `<comments>` verbatim as an unknown block (and show it as one) and ignore `comment-ids`.
 
-- An embedded whiteboard uses `<whiteboard type="excalidraw" height="360">{"elements":[…],"files":{…}}</whiteboard>`. Its body is XML-escaped scene JSON with one element per line, stable key order (`board/json.rs`) and deleted elements omitted. The height is the on-page height. On read, `board/restore.rs` repairs the scene. Unreadable JSON and other types (e.g. Feishu's `type="blank"`) are preserved verbatim as unknown elements.
+- An embedded whiteboard uses `<whiteboard type="excalidraw" height="360">{"elements":[…],"files":{…}}</whiteboard>`, with `,\n"appState":{…}` after the files when the canvas color, grid or locked groups differ from a new board's. Its body is XML-escaped scene JSON with one element per line, stable key order (`board/json.rs`) and deleted elements omitted. The height is the on-page height. On read, `board/restore.rs` repairs the scene. Unreadable JSON and other types (e.g. Feishu's `type="blank"`) are preserved verbatim as unknown elements.
 
 ### Known limitations
 

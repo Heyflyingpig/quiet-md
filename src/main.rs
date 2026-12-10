@@ -294,6 +294,7 @@ pub(crate) fn init_app(cx: &mut App) {
     editor::image::bind_keys(cx);
     board::bind_keys(cx);
     app::bind_keys(cx);
+    board::bind_late_keys(cx);
     regions::bind_keys(cx);
     settings::load();
     settings::apply_appearance(&settings::prefs().appearance);

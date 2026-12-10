@@ -3,15 +3,19 @@
 //! borders (per element, groups dashed, the multi-selection box), transform
 //! and rotation handles, the line editor's points and midpoints, the binding
 //! highlight, snap lines, the box selection, the lasso and eraser trails, the
-//! frame a drag drops into and the crop editor's handles (pending flowchart
-//! nodes are drawn by the scene, faded). Built in `render`
+//! frame a drag drops into, the crop editor's handles, the text tool's hover
+//! (`renderTextToolHover`), the box around a fixed-width text being edited
+//! (`renderTextBox`) and its autoResize handle (`renderResetAutoResizeHandle`)
+//! (pending flowchart nodes are drawn by the scene, faded) and the canvas
+//! search's matches (`searchMatches`, `find.rs`). Built in `render`
 //! as screen-space primitives (sizes in screen px, as upstream divides by
 //! the zoom) and painted after the scene. Colors are upstream's: the
 //! selection color is `--color-selection` (#6965db, dark #b4b0ff), the other
 //! UI colors go through the dark-mode mapping (`getThemedColor`) as
-//! upstream's do, the binding highlight and snap lines use upstream's own
-//! dark values. Differs: no focus-point indicators, remote selections or
-//! search highlights; the lasso trail is the path itself (dashed 7/7, no
+//! upstream's do, the binding highlight, search matches and snap lines use
+//! upstream's own dark values; the laser's trails are painted here too, red as
+//! upstream's SVG layer (not themed). Differs: no focus-point indicators or remote
+//! selections; the lasso trail is the path itself (dashed 7/7, no
 //! taper), the eraser trail a 5px line without the fade.
 
 use super::BoardView;
@@ -30,6 +34,10 @@ use gpui::*;
 enum Prim {
     Poly { pts: Vec<Point<Pixels>>, closed: bool, stroke: Option<(Hsla, f32, Option<(f32, f32)>)>, fill: Option<Hsla> },
     Circle { c: Point<Pixels>, r: f32, fill: Option<Hsla>, stroke: Option<(Hsla, f32)> },
+    /// A filled path in window px (the laser's trail).
+    Fill { cmds: Vec<super::shape::PathCmd>, color: Hsla },
+    /// A rounded rectangle, its 1px stroke inside (a scroll bar).
+    RRect { b: Bounds<Pixels>, r: f32, fill: Hsla, stroke: Hsla },
 }
 
 #[derive(Default)]
@@ -79,6 +87,24 @@ impl Overlay {
                         if let Ok(path) = pb.build() { window.paint_path(path, *c); }
                     }
                 }
+                Prim::Fill { cmds, color } => {
+                    use super::shape::PathCmd;
+                    let q = |p: [f64; 2]| point(px(p[0] as f32), px(p[1] as f32));
+                    let mut pb = PathBuilder::fill();
+                    for c in cmds {
+                        match *c {
+                            PathCmd::MoveTo(a) => pb.move_to(q(a)),
+                            PathCmd::LineTo(a) => pb.line_to(q(a)),
+                            PathCmd::QuadTo(c1, a) => pb.curve_to(q(a), q(c1)),
+                            PathCmd::CubicTo(c1, c2, a) => pb.cubic_bezier_to(q(a), q(c1), q(c2)),
+                            PathCmd::Close => pb.close(),
+                        }
+                    }
+                    if let Ok(path) = pb.build() { window.paint_path(path, *color); }
+                }
+                Prim::RRect { b, r, fill, stroke } => {
+                    window.paint_quad(quad(*b, Corners::all(px(*r)), *fill, Edges::all(px(1.)), *stroke, BorderStyle::Solid));
+                }
                 Prim::Circle { c, r, fill, stroke } => {
                     if away(&[point(c.x - px(*r), c.y - px(*r)), point(c.x + px(*r), c.y + px(*r))]) { continue; }
                     let pts: Vec<Point<Pixels>> = (0..24).map(|i| { let a = i as f32 / 24. * std::f32::consts::TAU; point(c.x + px(r * a.cos()), c.y + px(r * a.sin())) }).collect();
@@ -109,6 +135,22 @@ fn themed(r: u8, g: u8, b: u8, a: f64) -> Hsla { super::render::color(super::col
 fn handle_fill() -> Hsla { themed(255, 255, 255, 1.) }
 /// `BINDING_HIGHLIGHT_RGB`.
 fn binding_highlight() -> Hsla { if crate::theme::dark() { Hsla::from(rgb(0x68b6f0)) } else { Hsla::from(rgb(0x6abdfc)) } }
+
+/// `renderBindingHighlightForBindableElement_simple`'s outline: in
+/// `BINDING_HIGHLIGHT_RGB`, clamp(1.75, strokeWidth, 4) wide.
+fn binding_outline(o: &mut Overlay, v: &View, e: &Element, scene: &super::scene::Scene, z: f64) {
+    let col = binding_highlight();
+    let w = if e.is_frame_like() { super::consts::FrameStyle::STROKE_WIDTH as f32 } else { (e.stroke_width.clamp(1.75, 4.) * z / z.max(0.25)) as f32 };
+    for seg in get_element_line_segments(e, scene) { o.line(vec![v.to_screen(seg[0]), v.to_screen(seg[1])], false, col, w, None); }
+}
+
+/// `renderTextBox`: the text's box, padded as the selection's, dashed 6 / 4,
+/// 1px, the selection color at 50%.
+fn text_box(o: &mut Overlay, v: &View, t: &Element) {
+    let mut c = accent();
+    c.a *= 0.5;
+    o.rect(v, [t.x, t.y, t.x + t.width, t.y + t.height], [t.x + t.width / 2., t.y + t.height / 2.], t.angle, (DEFAULT_TRANSFORM_HANDLE_SPACING * 2.) as f32, c, Some((6., 4.)));
+}
 
 /// A rectangle with rounded corners (`roundRect`), as a polygon.
 fn round_rect(a: Point<Pixels>, b: Point<Pixels>, r: f32) -> Vec<Point<Pixels>> {
@@ -176,10 +218,36 @@ pub fn build(me: &BoardView) -> Overlay {
     // the outline in `BINDING_HIGHLIGHT_RGB`, clamp(1.75, strokeWidth, 4) wide,
     // the snapped midpoint a 4px dot)
     if let Some(s) = &me.suggested && let Some(e) = scene.get_non_deleted_element(&s.element) {
-        let col = binding_highlight();
-        let w = if e.is_frame_like() { super::consts::FrameStyle::STROKE_WIDTH as f32 } else { (e.stroke_width.clamp(1.75, 4.) * z / z.max(0.25)) as f32 };
-        for seg in get_element_line_segments(e, scene) { o.line(vec![v.to_screen(seg[0]), v.to_screen(seg[1])], false, col, w, None); }
-        if let Some(m) = s.mid_point { o.circle(v.to_screen(m), 4., Some(col), None); }
+        binding_outline(&mut o, &v, e, scene, z);
+        if let Some(m) = s.mid_point { o.circle(v.to_screen(m), 4., Some(binding_highlight()), None); }
+    }
+    // the text tool's hover (`renderTextToolHover`): the text it would edit
+    // boxed, the empty container it would label outlined as for a binding, the
+    // arrow anchor it would attach text to marked
+    if let Some(h) = &me.text_tool_hover && let Some(e) = scene.get_non_deleted_element(h.element_id()) {
+        use super::text_tool::{ArrowAnchor, TextToolHover};
+        match h {
+            TextToolHover::Text(_) if e.is_text() => {
+                let t = super::bounds::get_text_element_with_accurate_position(e, scene);
+                text_box(&mut o, &v, t.as_ref().unwrap_or(e));
+            }
+            TextToolHover::Container(_) if e.is_bindable(false) => binding_outline(&mut o, &v, e, scene, z),
+            TextToolHover::Arrow(_, a) if e.is_arrow() => {
+                let p = match a { ArrowAnchor::Label => super::bounds::get_bound_text_element_center(e, scene),
+                    ArrowAnchor::Start => super::bounds::get_point_at_index_global_coordinates(e, 0, scene),
+                    ArrowAnchor::End => super::bounds::get_point_at_index_global_coordinates(e, -1, scene) };
+                o.circle(v.to_screen(p), POINT, Some(themed(105, 101, 219, 0.4)), None);
+            }
+            _ => {}
+        }
+    }
+    // a fixed-width text: its box while edited, the handle that unwraps it
+    // (1.5px, the selection color at 50%)
+    if let Some(t) = me.app.editing_text_element.as_deref().and_then(|t| scene.get_non_deleted_element(t)).filter(|t| t.text().is_some_and(|d| !d.auto_resize)) { text_box(&mut o, &v, t); }
+    if let Some(t) = super::tools::text::fixed_width_text(me) && let Some(h) = super::text_tool::get_text_auto_resize_handle(&t, z) {
+        let mut c = accent();
+        c.a *= 0.5;
+        o.line(vec![v.to_screen(h.start), v.to_screen(h.end)], false, c, 1.5, None);
     }
     let creating = matches!(me.gesture, Some(Gesture::Shape(_)) | Some(Gesture::Linear(_)) | Some(Gesture::FreeDraw(_))) || me.multi.is_some();
     let editing_line = me.linear.as_ref().is_some_and(|l| l.is_editing);
@@ -266,6 +334,27 @@ pub fn build(me: &BoardView) -> Overlay {
             handles(&mut o, &v, &hs);
         }
     }
+    // find on canvas (`searchMatches`): each match's boxes filled, rotated with
+    // its element; a frame name's are screen px; the focused match orange
+    // (`SEARCH_MATCH_COLOR`, the theme's own values), a name cut off shown only focused
+    if let Some(s) = &me.search {
+        let focused = s.focus.and_then(|f| usize::try_from(f).ok());
+        let dark = crate::theme::dark();
+        let fill = |on: bool| -> Hsla { Hsla::from(match (dark, on) {
+            (false, true) => gpui::Rgba { r: 1., g: 124. / 255., b: 0., a: 0.4 }, (false, false) => gpui::Rgba { r: 1., g: 226. / 255., b: 0., a: 0.4 },
+            (true, true) => gpui::Rgba { r: 250. / 255., g: 123. / 255., b: 53. / 255., a: 0.4 }, (true, false) => gpui::Rgba { r: 221. / 255., g: 181. / 255., b: 136. / 255., a: 0.4 } }) };
+        for (i, m) in s.items.iter().enumerate() {
+            let Some(e) = scene.get_non_deleted_element(&m.id) else { continue };
+            let on = focused == Some(i);
+            let [x1, y1, _, _, cx, cy] = get_element_absolute_coords(e, scene, true);
+            let k = if e.is_frame_like() { z } else { 1. };
+            for l in m.matched_lines.iter().filter(|l| l.show_on_canvas || on) {
+                let (x, y) = (x1 + l.offset_x / k, y1 + l.offset_y / k);
+                let pts = [[x, y], [x + l.width / k, y], [x + l.width / k, y + l.height / k], [x, y + l.height / k]].iter().map(|q| v.to_screen(point_rotate_rads(*q, [cx, cy], e.angle))).collect();
+                o.prims.push(Prim::Poly { pts, closed: true, stroke: None, fill: Some(fill(on)) });
+            }
+        }
+    }
     // snap lines (`renderSnaps`: #ff6b6b, dark #ff9090, 1px; 2px crosses at
     // points; gaps with 8px end ticks and a double tick in the middle)
     let snap = if crate::theme::dark() { Hsla::from(rgb(0xff9090)) } else { Hsla::from(rgb(0xff6b6b)) };
@@ -316,6 +405,13 @@ pub fn build(me: &BoardView) -> Overlay {
             f.a = 0.05;
             o.prims.push(Prim::Poly { pts, closed: false, stroke: Some((accent(), 1., Some((7., 7.)))), fill: Some(f) });
         }
+        // `DrawShapeTrail`: black 20% (dark: white 20%), the line's stroke width × 0.65 × zoom in 1.25 … 4
+        Some(Gesture::Autoshape(g)) => {
+            let pts: Vec<_> = g.points.iter().map(|p| v.to_screen(*p)).collect();
+            let c = if crate::theme::dark() { gpui::hsla(0., 0., 1., 0.2) } else { gpui::hsla(0., 0., 0., 0.2) };
+            let w = (me.app.current_item_stroke_width(false) as f32 * 0.65 * v.zoom).clamp(1.25, 4.);
+            o.line(pts, false, c, w, None);
+        }
         // `EraserTrail`: 5px, black 20% (dark: white 20%)
         Some(Gesture::Eraser(e)) => {
             let pts: Vec<_> = e.points().iter().rev().take(24).rev().map(|p| v.to_screen(*p)).collect();
@@ -323,6 +419,21 @@ pub fn build(me: &BoardView) -> Overlay {
             o.line(pts, false, c, 5., None);
         }
         _ => {}
+    }
+    // the laser's trails (`AnimatedTrail`'s SVG path: `getSvgPathFromStroke` of
+    // the outline in viewport coordinates, filled `DEFAULT_LASER_COLOR`, no theme filter)
+    for t in &me.laser_paths {
+        let pts: Vec<[f64; 2]> = t.iter().map(|p| { let s = v.to_screen(*p); [f32::from(s.x) as f64, f32::from(s.y) as f64] }).collect();
+        let cmds = super::laser::get_svg_path_from_stroke(&pts, true);
+        if !cmds.is_empty() { o.prims.push(Prim::Fill { cmds, color: Hsla::from(rgb(0xff0000)) }); }
+    }
+    // the scroll bars (`renderScrollbars`: rgba(0,0,0,0.3), a white 80% edge,
+    // themed; corners half their width)
+    let bars = me.scroll_bars();
+    let at = me.bounds.get().origin;
+    for b in [bars.horizontal, bars.vertical].into_iter().flatten() {
+        let r = Bounds::new(point(at.x + px(b.x as f32), at.y + px(b.y as f32)), size(px(b.width.max(0.) as f32), px(b.height.max(0.) as f32)));
+        o.prims.push(Prim::RRect { b: r, r: (super::scrollbars::SCROLLBAR_WIDTH / 2.) as f32, fill: themed(0, 0, 0, 0.3), stroke: themed(255, 255, 255, 0.8) });
     }
     o
 }

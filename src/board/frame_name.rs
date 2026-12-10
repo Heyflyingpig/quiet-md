@@ -108,7 +108,8 @@ pub fn frame_name_at(me: &BoardView, p: Point<Pixels>) -> Option<String> {
 
 /// Upstream's `<input>` in the name div: padding 6, shifted (-6, 6), so the
 /// text stays where the name was; the canvas color behind, the name color
-/// (not mapped), an inset 1px `--color-primary` ring, radius 4.
+/// (not mapped), radius 4; its edge the app's focused field's (`design::color::ring()` and the
+/// 3pt focus band), not upstream's 1px `--color-primary`.
 pub fn element(me: &BoardView, cx: &mut Context<BoardView>) -> Option<AnyElement> {
     let f = me.frame_name.as_ref()?;
     let (_, b) = me.frame_labels.iter().find(|(id, _)| *id == f.id)?;
@@ -121,7 +122,9 @@ pub fn element(me: &BoardView, cx: &mut Context<BoardView>) -> Option<AnyElement
     let w = px((text.chars().count() as f32 + 1.) * size * 0.6).max(px(size));
     let bg = super::render::color(super::color::color_or_black(&me.app.view_background_color), 1.);
     f.field.update(cx, |t, _| { t.size = size; t.line_height = NAME_LINE; t.color = name_color(); });
-    Some(div().absolute().left(b.origin.x - o.x - px(pad)).top(b.origin.y - o.y).p(px(pad)).rounded(px(4.)).bg(bg).border_1().border_color(super::chrome::style::primary())
+    // the app's focused field: a `ring` edge and the 3pt focus band round it (upstream's own size, to sit on the name)
+    Some(div().absolute().left(b.origin.x - o.x - px(pad)).top(b.origin.y - o.y).p(px(pad)).rounded(px(4.)).bg(bg).border_1().border_color(crate::design::color::ring())
+        .child(crate::design::focus::ring(4.))
         .font_family(super::chrome::style::UI_FONT)
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())

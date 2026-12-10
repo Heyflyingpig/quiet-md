@@ -71,8 +71,7 @@ impl Render for FontHint {
                 let p = fd::progress(XIAOLAI);
                 div().flex().items_center().gap(px(10.))
                     .child(text(tr("正在下载中文手写字体…", "Downloading the handwriting font…").into()))
-                    // a progress bar: the slider's track and range
-                    .child(div().w(px(56.)).h(px(6.)).rounded_full().overflow_hidden().bg(design::color::muted()).child(div().h_full().w(px(56. * p)).bg(design::color::primary())))
+                    .child(design::Progress::new(p).w(px(56.)))
                     .child(div().w(px(36.)).whitespace_nowrap().text_size(px(g.text_xs)).text_color(design::color::muted_foreground()).child(format!("{:.0}%", p * 100.)))
             }
             Shown::Done => div().flex().items_center().gap(px(8.))

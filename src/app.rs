@@ -1296,6 +1296,7 @@ impl Workspace {
             e.markdown = meta.as_ref().is_some_and(|m| m.markdown);
             e.core.markdown = e.markdown;
             e.board_file = meta.as_ref().is_some_and(|m| m.kind == crate::store::DocKind::Board);
+            e.doc_id = id.to_string();
             e.table_file = meta.as_ref().is_some_and(|m| m.kind == crate::store::DocKind::Table);
             e.html_file = html_path;
             if let Some(m) = &meta {

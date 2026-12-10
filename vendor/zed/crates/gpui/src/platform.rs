@@ -3169,6 +3169,9 @@ pub enum CursorStyle {
     /// No pointer: the element draws its own in its place (a drawing app's eraser circle)
     /// corresponds to the CSS cursor value `none` (Linux shows a crosshair)
     None,
+    /// A cursor indicating that something can be moved in any direction
+    /// corresponds to the CSS cursor value `move`
+    Move,
 }
 
 /// A clipboard item that should be copied to the clipboard

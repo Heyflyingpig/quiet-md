@@ -555,6 +555,8 @@ fn shrunk(path: &Path, cap: u32) -> Result<(image::DynamicImage, u32, u32), Imag
         Some(p) => p,
         None => {
             let bytes = fdl_core::vfs::read(path)?;
+            // a board's SVG picture (from excalidraw.com): drawn at its own size, or shrunk to `cap`
+            if is_svg(&bytes) { return svg_pixels(&bytes, cap).ok_or(ImageCacheError::Other(Arc::new(anyhow::anyhow!("svg")))); }
             let format = image::guess_format(&bytes)?;
             let jpeg = if format == image::ImageFormat::Jpeg && cap > 0 {
                 std::panic::catch_unwind(|| decode_jpeg(&bytes, cap)).ok().flatten()
@@ -577,6 +579,33 @@ fn shrunk(path: &Path, cap: u32) -> Result<(image::DynamicImage, u32, u32), Imag
         small
     } else { im };
     Ok((im, w, h))
+}
+
+/// SVG source (a board picture's `image/svg+xml`): it opens with `<svg` or
+/// an XML prolog / comment / doctype before one.
+pub(crate) fn is_svg(bytes: &[u8]) -> bool {
+    let head = String::from_utf8_lossy(&bytes[..bytes.len().min(1024)]);
+    let t = head.trim_start_matches('\u{feff}').trim_start();
+    t.starts_with("<svg") || ((t.starts_with("<?xml") || t.starts_with("<!--") || t.starts_with("<!DOCTYPE")) && head.contains("<svg"))
+}
+
+/// An SVG drawn into pixels: at its own size, the long edge at most `cap`
+/// (0: as is, but never past 4096); with its own size, as `shrunk` returns.
+/// Text in it uses the system fonts (loaded once).
+pub(crate) fn svg_pixels(bytes: &[u8], cap: u32) -> Option<(image::DynamicImage, u32, u32)> {
+    use resvg::{tiny_skia, usvg};
+    static FONTS: std::sync::OnceLock<Arc<usvg::fontdb::Database>> = std::sync::OnceLock::new();
+    let mut o = usvg::Options { fontdb: FONTS.get_or_init(|| { let mut db = usvg::fontdb::Database::new(); db.load_system_fonts(); Arc::new(db) }).clone(), ..Default::default() };
+    o.resources_dir = None;
+    let tree = usvg::Tree::from_data(bytes, &o).ok()?;
+    let size = tree.size();
+    let (w, h) = (size.width().ceil().max(1.) as u32, size.height().ceil().max(1.) as u32);
+    let limit = if cap > 0 { cap } else { 4096 };
+    let k = (limit as f32 / w.max(h) as f32).min(1.);
+    let mut pm = tiny_skia::Pixmap::new(((w as f32 * k).round() as u32).max(1), ((h as f32 * k).round() as u32).max(1))?;
+    resvg::render(&tree, tiny_skia::Transform::from_scale(pm.width() as f32 / size.width(), pm.height() as f32 / size.height()), &mut pm.as_mut());
+    let px: Vec<u8> = pm.pixels().iter().flat_map(|p| { let c = p.demultiply(); [c.red(), c.green(), c.blue(), c.alpha()] }).collect();
+    Some((image::DynamicImage::ImageRgba8(image::RgbaImage::from_raw(pm.width(), pm.height(), px)?), w, h))
 }
 
 /// A PNG shrunk row by row as it decodes (box filter, alpha-weighted), so only

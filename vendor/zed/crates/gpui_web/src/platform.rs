@@ -595,6 +595,7 @@ impl Platform for WebPlatform {
             CursorStyle::DragCopy => "copy",
             CursorStyle::ContextualMenu => "context-menu",
             CursorStyle::None => "none",
+            CursorStyle::Move => "move",
         };
 
         self.last_cursor_css.set(css_cursor);

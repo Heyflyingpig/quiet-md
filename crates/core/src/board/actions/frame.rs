@@ -119,6 +119,15 @@ pub fn can_wrap_selection_in_frame(elements: &[Element], a: &AppState) -> bool {
     !s.is_empty() && !s.iter().any(|e| e.is_frame_like())
 }
 
+/// `actionWrapSelectionInFrame`'s label: "Remove frame" when the action
+/// would unwrap (`getFrameToUnwrap` hits), else "Wrap selection in frame".
+pub fn wrap_selection_removes_frame(elements: &[Element], a: &AppState) -> bool {
+    let s = selected(elements, a);
+    let live: Vec<Element> = elements.iter().filter(|e| !e.is_deleted).cloned().collect();
+    let map = array_to_map(&live);
+    get_frame_to_unwrap(&s, &map, elements).is_some()
+}
+
 /// `actionWrapSelectionInFrame`: wraps the selection in a frame, or, when it
 /// is all of a frame's children (or the frame), removes that frame.
 pub fn action_wrap_selection_in_frame(elements: &[Element], a: &AppState) -> ActionResult {

@@ -189,7 +189,7 @@ fn doc_target(s: &mut Session, spec: &str) -> R<(Target, String)> {
         None => None,
     };
     let shown = match &block { Some(b) => format!("{}{b}", d.path), None => d.path.clone() };
-    Ok((Target::Doc { top: Some(app_key(s, &d.top.clone())?), doc: id, block, comment: None }, shown))
+    Ok((Target::Doc { top: Some(app_key(s, &d.top.clone())?), doc: id, block, comment: None, element: None }, shown))
 }
 
 fn folder_target(s: &Session, spec: &str) -> R<(Target, String)> {

@@ -70,7 +70,9 @@ pub enum ToggleSize {
 }
 
 /// shadcn's `Toggle`: a two-state button. No fill until the pointer is over it or it is pressed
-/// (`aria-pressed:bg-muted`); `outline` adds the field's 1px `input` border and shadow-xs.
+/// (`aria-pressed:bg-muted`); `outline` adds the field's 1px `input` border and shadow-xs. In the
+/// tab order with its ring (`focus::control`); ↩ and space press it. In a `ToggleGroup` only one of
+/// the group is a tab stop and the arrows move between them.
 #[derive(IntoElement)]
 pub struct Toggle {
     base: Stateful<Div>,
@@ -80,13 +82,15 @@ pub struct Toggle {
     disabled: bool,
     icon: Option<(SharedString, bool)>,
     label: Option<SharedString>,
+    /// In a `ToggleGroup`: a member of its `focus::Roving`, with what the arrows landing on it do.
+    member: Option<Option<super::focus::Pick>>,
 }
 element!(Toggle, parent);
 
 impl Toggle {
     /// A toolbar's toggle: sm.
     pub fn new(id: impl Into<ElementId>) -> Self {
-        Toggle { base: div().id(id), size: ToggleSize::Sm, outline: false, pressed: false, disabled: false, icon: None, label: None }
+        Toggle { base: div().id(id), size: ToggleSize::Sm, outline: false, pressed: false, disabled: false, icon: None, label: None, member: None }
     }
     pub fn sized(mut self, s: ToggleSize) -> Self { self.size = s; self }
     pub fn outline(mut self) -> Self { self.outline = true; self }
@@ -99,16 +103,16 @@ impl Toggle {
 }
 
 impl RenderOnce for Toggle {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let g = geo();
         let h = match self.size { ToggleSize::Default => 36., ToggleSize::Sm => 32., ToggleSize::Lg => 40. };
         let (hover, on) = ghost_fills(true);
-        let (pressed, disabled, outline, ic, lab) = (self.pressed, self.disabled, self.outline, self.icon, self.label);
+        let (pressed, disabled, outline, ic, lab, member) = (self.pressed, self.disabled, self.outline, self.icon, self.label, self.member);
         // px-2.5; the glyph's side pl-2 (pl-1.5 at sm) beside a label
         let pl = if ic.is_some() && lab.is_some() { if self.size == ToggleSize::Sm { 6. } else { 8. } } else { 10. };
         let fg = color::foreground();
         under(self.base, |d| {
-            d.flex_none().h(px(h)).min_w(px(h)).pl(px(pl)).pr(px(10.)).flex().items_center().justify_center().gap(px(4.))
+            let mut d = d.flex_none().h(px(h)).min_w(px(h)).pl(px(pl)).pr(px(10.)).flex().items_center().justify_center().gap(px(4.))
                 .rounded(px(g.button_r)).text_size(px(g.text)).text_color(fg).whitespace_nowrap()
                 // bg-transparent, but GPUI draws shadow-xs under the box: on `background` in the light
                 // (the dark has no shadow-xs), as the fields (DESIGN_SYSTEM.md, deviation C)
@@ -117,8 +121,63 @@ impl RenderOnce for Toggle {
                 .when(!disabled, |d| d.cursor_control().hover(move |s| s.bg(if pressed { on } else { hover })))
                 .when(disabled, |d| d.opacity(0.5))
                 .when_some(ic, |d, (n, ed)| d.child(if ed { crate::editor_ui::icon(&n, 16., fg) } else { icon(&n, 16., fg) }))
-                .when_some(lab, |d, s| d.child(label(s)))
+                .when_some(lab, |d, s| d.child(label(s)));
+            // in the tab order with its ring; disabled, out of it (as Button)
+            match member {
+                _ if disabled && member.is_none() => d,
+                // one of a group's (the group's `Roving` keeps its tab stop and arrows)
+                Some(pick) => {
+                    let ringed = outline && d.interactivity().element_id.clone().is_some_and(|id| super::focus::showing(&id, window, cx));
+                    super::focus::member(d, g.button_r, pressed, disabled, pick, window, cx).when(ringed, |d| d.border_color(color::ring()))
+                }
+                None => super::focus::control(d, g.button_r, outline, false, window, cx),
+            }
         })
+    }
+}
+
+/// shadcn's `ToggleGroup` with `type="single"` (Radix's `ToggleGroup` / `RadioGroup` keyboard): its
+/// `Toggle`s are one tab stop, the pressed one (else the first that isn't disabled); ← → ↑ ↓ move the
+/// focus round the group, Home and End to its ends, skipping disabled ones; ↩ and space press the
+/// focused one. `on_move` makes it a radio group (`RadioGroup`, upstream's tool bar): moving picks.
+/// `spacing(0.)` joins them as a `ButtonGroup` (outline toggles sharing their borders).
+///
+/// ```ignore
+/// ToggleGroup::new("tools").child(Toggle::new("v").icon("pointer").pressed(true)).child(…).on_move(|i, w, cx| pick(i))
+/// ```
+#[derive(IntoElement)]
+pub struct ToggleGroup { base: Stateful<Div>, items: Vec<Toggle>, spacing: f32, on_move: Option<std::rc::Rc<dyn Fn(usize, &mut Window, &mut App)>> }
+element!(ToggleGroup);
+
+impl ToggleGroup {
+    /// Its toggles `TOOLBAR_GAP` apart.
+    pub fn new(id: impl Into<ElementId>) -> Self { ToggleGroup { base: div().id(id), items: vec![], spacing: TOOLBAR_GAP, on_move: None } }
+    pub fn spacing(mut self, s: f32) -> Self { self.spacing = s; self }
+    pub fn child(mut self, t: Toggle) -> Self { self.items.push(t); self }
+    pub fn children(mut self, t: impl IntoIterator<Item = Toggle>) -> Self { self.items.extend(t); self }
+    /// The arrows pick the toggle they move to (its index), as a radio group's do.
+    pub fn on_move(mut self, f: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self { self.on_move = Some(std::rc::Rc::new(f)); self }
+}
+
+impl RenderOnce for ToggleGroup {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let ToggleGroup { mut base, items, spacing, on_move } = self;
+        let id = base.interactivity().element_id.clone().unwrap_or_else(|| "toggle-group".into());
+        let n = items.len();
+        let joined = spacing == 0.;
+        let picks = on_move.is_some();
+        let kids: Vec<AnyElement> = items.into_iter().enumerate().map(|(i, mut t)| {
+            // what landing on it with the arrows does: the group's `on_move` with its index
+            let pick: Option<super::focus::Pick> = on_move.clone().map(|f| std::rc::Rc::new(move |_: &ClickEvent, window: &mut Window, cx: &mut App| f(i, window, cx)) as super::focus::Pick);
+            t.member = Some(pick);
+            if joined && i > 0 { t = t.rounded_l(px(0.)); t.style().border_widths.left = Some(px(0.).into()); }
+            if joined && i + 1 < n { t = t.rounded_r(px(0.)); }
+            t.into_any_element()
+        }).collect();
+        let row = under(base, |d| d.flex().flex_none().when(joined, |d| d.items_stretch()).when(!joined, |d| d.items_center().gap(px(spacing))).children(kids));
+        // the keyboard is `focus::Roving`'s: one tab stop (the pressed toggle, else the first), the arrows round the group
+        let group = super::focus::Roving::new((id, "roving"), row);
+        if picks { group.picks() } else { group }
     }
 }
 

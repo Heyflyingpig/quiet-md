@@ -16,8 +16,15 @@
 //! upstream's `applyDarkModeFilter`), and `Paint::CanvasBackground` stands
 //! for the canvas color the `*_outline` arrowheads are filled with.
 //!
-//! Left out: embeddable contents and their placeholder label, link icons,
-//! selection rendering (overlay). The sticky note edge is a 0.5px stroke
+//! Embeds (`iframe_like_items`): pages aren't loaded, so one upstream would
+//! load (an iframe, or an embed with an allowed link: `embeddable::
+//! shows_card`) is a card in neutral paints (`Paint::Neutral`, the
+//! backend's theme colors: a muted face with a border, an icon, the site's
+//! name and the address); an embed upstream wouldn't load keeps its
+//! placeholder, the grey box with the link (`createPlaceholderEmbeddableLabel`),
+//! exported or not. Left out: link icons
+//! (the board view draws them over the scene; exports have none, as
+//! upstream's), selection rendering (overlay). The sticky note edge is a 0.5px stroke
 //! inside the paper's outline rather than a 1px one clipped to it. Upstream
 //! divides frame outlines' width and radius by the zoom on the interactive
 //! canvas; here they are in scene units, as exported. Frame names are in
@@ -34,7 +41,25 @@ use super::types::{Element, ElementType, ImageStatus, TextAlign};
 use super::utils::{ElementsMap, is_invisibly_small_element};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Paint { Color(Rgba), CanvasBackground }
+pub enum Paint {
+    Color(Rgba),
+    CanvasBackground,
+    /// A neutral of the app's theme (an embed's card), not dark-filtered.
+    Neutral(Neutral),
+}
+
+/// The theme neutrals an embed's card paints with: the backend picks them
+/// (the app: `design::color` muted, border, foreground, muted foreground).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Neutral { Surface, Border, Text, Muted }
+
+impl Neutral {
+    /// The light theme's values (shadcn neutral 100, 200, 950, 500), for
+    /// backends without the app's theme (SVG export).
+    pub fn light(self) -> Rgba {
+        match self { Neutral::Surface => Rgba::rgb(0xf5, 0xf5, 0xf5), Neutral::Border => Rgba::rgb(0xe5, 0xe5, 0xe5), Neutral::Text => Rgba::rgb(0x0a, 0x0a, 0x0a), Neutral::Muted => Rgba::rgb(0x73, 0x73, 0x73) }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FillRule { NonZero, EvenOdd }
@@ -309,12 +334,114 @@ fn sticky_items(e: &Element) -> Vec<DisplayItem> {
     items
 }
 
+/// An iframe-like: the card, or upstream's placeholder (see the module notes).
+fn iframe_like_items(e: &Element, m: &dyn Measure) -> Vec<DisplayItem> {
+    use super::embeddable::{placeholder_label, shows_card};
+    if !shows_card(e) {
+        let mut items = rough_items(e);
+        if e.width != 0. && e.height != 0. {
+            let (text, size, lh, [_, y, _, _]) = placeholder_label(e, m);
+            let paint = color(if super::utils::is_transparent(&e.stroke_color) { "black" } else { &e.stroke_color }).unwrap_or(Paint::Color(Rgba::BLACK));
+            let mut run = text_run(&text, e.width, super::consts::font_family::HELVETICA, size, lh, TextAlign::Center, paint);
+            for l in &mut run.lines { l.top += y; l.baseline += y; }
+            items.push(DisplayItem::Text(run));
+        }
+        return items;
+    }
+    let (w, h) = (e.width.abs(), e.height.abs());
+    let bare = super::utils::is_transparent(&e.background_color) && super::utils::is_transparent(&e.stroke_color);
+    let mut items = if bare {
+        let r = if e.roundness.is_some() { super::utils::get_corner_radius(w.min(h), e).min(w / 2.).min(h / 2.) } else { 0. };
+        let face = rounded_rect_path(w, h, r);
+        let stroke = Stroke { paint: Paint::Neutral(Neutral::Border), width: 1., dash: None, cap: LineCap::Butt, join: LineJoin::Miter };
+        vec![DisplayItem::Path { cmds: face, fill: Some(Fill { paint: Paint::Neutral(Neutral::Surface), rule: FillRule::NonZero }), stroke: Some(stroke) }]
+    } else { rough_items(e) };
+    items.extend(card_items(e, w, h, m));
+    items
+}
+
+/// A card's content, centered: the icon, the site's name, the address (two
+/// lines at most). What doesn't fit goes: the icon first, then the address.
+fn card_items(e: &Element, w: f64, h: f64, m: &dyn Measure) -> Vec<DisplayItem> {
+    use super::embeddable::{CardIcon, card_text};
+    let ff = super::consts::font_family::HELVETICA;
+    let (title, url, icon) = card_text(e);
+    let t = (w.min(h) * 0.07).clamp(6., 40.);
+    let u = t * 0.72;
+    let pad = (w.min(h) * 0.08).max(4.);
+    let avail = w - 2. * pad;
+    if avail <= t || h <= t * 1.25 { return vec![]; }
+    let fit = |s: &str, size: f64| -> String {
+        let font = Font::new(size, ff);
+        if get_line_width(m, s, font) <= avail { return s.to_string(); }
+        let chars: Vec<char> = s.chars().collect();
+        for n in (0..chars.len()).rev() {
+            let c = format!("{}…", chars[..n].iter().collect::<String>());
+            if get_line_width(m, &c, font) <= avail { return c; }
+        }
+        String::new()
+    };
+    let title = fit(&title, t);
+    // the address: wrapped, two lines, the second cut short
+    let url_lines: Vec<String> = url.map(|url| {
+        let wrapped = super::text_wrapping::wrap_text(m, &url, Font::new(u, ff), avail);
+        let lines: Vec<&str> = wrapped.split('\n').collect();
+        let mut out: Vec<String> = lines.iter().take(2).map(|l| l.to_string()).collect();
+        if lines.len() > 2 && let Some(last) = out.last_mut() { *last = fit(&format!("{last}{}", lines[2]), u); if !last.ends_with('…') { last.push('…'); } }
+        out
+    }).unwrap_or_default();
+    let (lh_t, lh_u) = (t * 1.25, u * 1.25);
+    let icon_size = t * 1.8;
+    let room = h - 2. * pad;
+    let url_h = if url_lines.is_empty() { 0. } else { t * 0.3 + lh_u * url_lines.len() as f64 };
+    let with_icon = icon_size + t * 0.6;
+    let (show_icon, show_url) = if with_icon + lh_t + url_h <= room { (true, true) } else if lh_t + url_h <= room { (false, true) } else { (false, false) };
+    let total = if show_icon { with_icon } else { 0. } + lh_t + if show_url { url_h } else { 0. };
+    let mut y = (h - total) / 2.;
+    let mut items = vec![];
+    if show_icon {
+        let (cx, cy, s) = (w / 2., y + icon_size / 2., icon_size);
+        let stroke = |width: f64| Some(Stroke { paint: Paint::Neutral(Neutral::Muted), width, dash: None, cap: LineCap::Round, join: LineJoin::Round });
+        match icon {
+            CardIcon::Video => {
+                // a play button: a ring and a filled triangle
+                let r = s / 2.;
+                let k = 0.552_284_749_8 * r;
+                let ring = vec![PathCmd::MoveTo([cx + r, cy]), PathCmd::CubicTo([cx + r, cy + k], [cx + k, cy + r], [cx, cy + r]), PathCmd::CubicTo([cx - k, cy + r], [cx - r, cy + k], [cx - r, cy]),
+                    PathCmd::CubicTo([cx - r, cy - k], [cx - k, cy - r], [cx, cy - r]), PathCmd::CubicTo([cx + k, cy - r], [cx + r, cy - k], [cx + r, cy]), PathCmd::Close];
+                items.push(DisplayItem::Path { cmds: ring, fill: None, stroke: stroke(s / 14.) });
+                let tri = vec![PathCmd::MoveTo([cx - r * 0.28, cy - r * 0.4]), PathCmd::LineTo([cx + r * 0.42, cy]), PathCmd::LineTo([cx - r * 0.28, cy + r * 0.4]), PathCmd::Close];
+                items.push(DisplayItem::Path { cmds: tri, fill: Some(Fill { paint: Paint::Neutral(Neutral::Muted), rule: FillRule::NonZero }), stroke: stroke(s / 28.) });
+            }
+            CardIcon::Page => {
+                // upstream's `EmbedIcon`: "< >" in a 20 box
+                let at = |x: f64, y: f64| [cx + (x - 10.) * s / 20., cy + (y - 10.) * s / 20.];
+                for pts in [[at(12., 16.), at(18., 10.), at(12., 4.)], [at(8., 4.), at(2., 10.), at(8., 16.)]] {
+                    items.push(DisplayItem::Path { cmds: vec![PathCmd::MoveTo(pts[0]), PathCmd::LineTo(pts[1]), PathCmd::LineTo(pts[2])], fill: None, stroke: stroke(1.5 * s / 20.) });
+                }
+            }
+        }
+        y += with_icon;
+    }
+    let mut run = text_run(&title, w, ff, t, 1.25, TextAlign::Center, Paint::Neutral(Neutral::Text));
+    for l in &mut run.lines { l.top += y; l.baseline += y; }
+    items.push(DisplayItem::Text(run));
+    y += lh_t;
+    if show_url && !url_lines.is_empty() {
+        y += t * 0.3;
+        let mut run = text_run(&url_lines.join("\n"), w, ff, u, 1.25, TextAlign::Center, Paint::Neutral(Neutral::Muted));
+        for l in &mut run.lines { l.top += y; l.baseline += y; }
+        items.push(DisplayItem::Text(run));
+    }
+    items
+}
+
 /// What `e` paints; None for elements that paint nothing (selection).
 pub fn element_display(e: &Element, map: &dyn ElementsMap, m: &dyn Measure, o: &RenderOpts) -> Option<ElementDisplay> {
     let items = match e.ty() {
         ElementType::Selection => return None,
-        ElementType::Rectangle | ElementType::Diamond | ElementType::Ellipse | ElementType::Iframe | ElementType::Embeddable
-            | ElementType::Line | ElementType::Arrow | ElementType::FreeDraw => rough_items(e),
+        ElementType::Rectangle | ElementType::Diamond | ElementType::Ellipse | ElementType::Line | ElementType::Arrow | ElementType::FreeDraw => rough_items(e),
+        ElementType::Iframe | ElementType::Embeddable => iframe_like_items(e, m),
         ElementType::Text => text_items(e),
         ElementType::Image => image_items(e),
         ElementType::Frame | ElementType::MagicFrame => frame_items(e, m, o),

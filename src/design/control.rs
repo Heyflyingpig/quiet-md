@@ -193,27 +193,41 @@ impl RenderOnce for Radio {
 /// A colour to pick (shadcn has none; ours: the 数据库's option colours and 填色, the board's
 /// colours): `fill` on a square at `rounded-sm` with a 1pt `border` hairline; picked, a 2pt `ring`.
 /// Borders, not a ring in the shadow: GPUI paints a shadow under the box too, and fills may be
-/// translucent. Its children sit on the colour (a ✓, a key, the checker of no colour).
+/// translucent. Its children sit on the colour (a ✓, a key, the checker of no colour). A button: in
+/// the tab order with its ring (`focus::control`), ↩ and space pick it; `focus` hands it a handle its
+/// owner keeps (a picker whose arrows move between colours) and says whether it is a tab stop.
 #[derive(IntoElement)]
-pub struct Swatch { base: Stateful<Div>, fill: Hsla, size: f32, picked: bool }
+pub struct Swatch { base: Stateful<Div>, fill: Hsla, size: f32, picked: bool, focus: Option<(FocusHandle, bool)> }
 element!(Swatch, parent);
 impl Swatch {
-    pub fn new(id: impl Into<ElementId>, fill: Hsla) -> Self { Swatch { base: div().id(id), fill, size: 22., picked: false } }
+    pub fn new(id: impl Into<ElementId>, fill: Hsla) -> Self { Swatch { base: div().id(id), fill, size: 22., picked: false, focus: None } }
     pub fn sized(mut self, s: f32) -> Self { self.size = s; self }
     pub fn selected(mut self, on: bool) -> Self { self.picked = on; self }
+    pub fn focus(mut self, handle: &FocusHandle, tab_stop: bool) -> Self { self.focus = Some((handle.clone(), tab_stop)); self }
 }
 impl RenderOnce for Swatch {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let (fill, size, picked) = (self.fill, self.size, self.picked);
-        under(self.base, |d| d.flex_none().relative().size(px(size)).rounded(px(geo().menu_row_r)).bg(fill).cursor_control()
-            .when(picked, |d| d.border_2().border_color(color::ring())).when(!picked, |d| d.border_1().border_color(color::border())))
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let (fill, size, picked, focus) = (self.fill, self.size, self.picked, self.focus);
+        let r = geo().menu_row_r;
+        under(self.base, |d| {
+            // the edge drawn over the fill, not as the box's border: the focus ring is placed from the
+            // box's padding edge, and a border under it would hide two thirds of it
+            let edge = div().absolute().inset_0().rounded(px(r))
+                .when(picked, |d| d.border_2().border_color(color::ring())).when(!picked, |d| d.border_1().border_color(color::border()));
+            let d = d.flex_none().relative().size(px(size)).rounded(px(r)).bg(fill).cursor_control().child(edge);
+            match focus {
+                Some((h, stop)) => super::focus::control_with(d, h.tab_stop(stop), r, false, false, window),
+                None => super::focus::control(d, r, false, false, window, cx),
+            }
+        })
     }
 }
 
 /// shadcn's `Slider`: a 6pt `muted` track, the part up to the value `primary`, a 16pt thumb
-/// (`background` on a `primary` hairline, shadow-sm) with a 4pt `ring/50` halo under the pointer.
-/// It only draws (`value` 0–1); the caller turns presses and drags on it into a value. `mixed`: no
-/// value to show (a selection that differs), so no range.
+/// (`background` on a `primary` hairline, shadow-sm) with a 4pt `ring/50` halo under the pointer
+/// and while the keyboard has it. It draws `value` (0–1); the caller turns presses and drags on it
+/// into a value. `mixed`: no value to show (a selection that differs), so no range. With `keys`
+/// it is in the tab order and takes Radix's keys.
 #[derive(IntoElement)]
 pub struct Slider { base: Stateful<Div>, value: f32, mixed: bool, disabled: bool, keys: Option<(f32, SliderChange)> }
 /// What a slider's keys set it to (0–1).
@@ -224,13 +238,26 @@ impl Slider {
     pub fn mixed(mut self, on: bool) -> Self { self.mixed = on; self }
     pub fn disabled(mut self, on: bool) -> Self { self.disabled = on; self }
     /// The keyboard (Radix's Slider): in the tab order, the ring round the thumb; ← ↓ and → ↑ move
-    /// it by `step`, Page Down / Up by ten steps, Home and End to the ends; `f` gets the new value.
+    /// it by `step` (⇧ ten), Page Down / Up by ten steps, Home and End to the ends; `f` gets the new value.
     pub fn keys(mut self, step: f32, f: impl Fn(f32, &mut Window, &mut App) + 'static) -> Self { self.keys = Some((step, std::rc::Rc::new(f))); self }
 }
 
 /// Where `key` moves a slider at `v` by `step` (0–1), or none for another key.
-pub fn slider_step(v: f32, step: f32, key: &str) -> Option<f32> {
-    let to = match key { "right" | "up" => v + step, "left" | "down" => v - step, "pageup" => v + 10. * step, "pagedown" => v - 10. * step, "home" => 0., "end" => 1., _ => return None };
+pub fn slider_step(v: f32, step: f32, key: &str) -> Option<f32> { slider_key(key, false, v, step) }
+
+/// The value a key moves a slider to from `v` in steps of `step` (Radix's `Slider` keys, ⇧ with an
+/// arrow ten steps), if it is one of the slider's keys; snapped to the steps, kept in 0–1.
+pub(crate) fn slider_key(key: &str, shift: bool, v: f32, step: f32) -> Option<f32> {
+    let big = 10. * step;
+    let to = match key {
+        "home" => 0.,
+        "end" => 1.,
+        "pageup" => v + big,
+        "pagedown" => v - big,
+        "right" | "up" => v + if shift { big } else { step },
+        "left" | "down" => v - if shift { big } else { step },
+        _ => return None,
+    };
     // whole steps from 0, so a run of keys doesn't drift
     Some(((to / step).round() * step).clamp(0., 1.))
 }
@@ -246,9 +273,10 @@ impl RenderOnce for Slider {
             ringed = super::focus::showing(&id, window, cx);
             self.base = self.base.track_focus(&h).key_context("Slider")
                 .on_key_down(move |ev: &KeyDownEvent, window, cx| {
-                    if ev.keystroke.modifiers.modified() { return }
-                    let Some(to) = slider_step(v, step, ev.keystroke.key.as_str()) else { return };
-                    f(to, window, cx);
+                    let m = &ev.keystroke.modifiers;
+                    if m.platform || m.control || m.alt || m.function { return }
+                    let Some(to) = slider_key(ev.keystroke.key.as_str(), m.shift, v, step) else { return };
+                    if (to - v).abs() > f32::EPSILON || mixed { f(to, window, cx); }
                     super::focus::show(window);
                     cx.stop_propagation();
                 });
@@ -279,6 +307,20 @@ mod tests {
         assert_eq!(slider_step(0.95, 0.1, "pageup"), Some(1.0));
         assert_eq!(slider_step(0.4, 0.1, "end"), Some(1.0));
         assert_eq!(slider_step(0.4, 0.1, "x"), None);
+    }
+
+    #[test]
+    fn slider_keys_step_as_radix() {
+        let k = |key: &str, shift: bool, v: f32| super::slider_key(key, shift, v, 0.1).map(|x| (x * 100.).round() as i32);
+        assert_eq!(k("right", false, 0.5), Some(60));
+        assert_eq!(k("up", false, 0.5), Some(60));
+        assert_eq!(k("left", false, 0.5), Some(40));
+        assert_eq!(k("right", true, 0.2), Some(100), "⇧ ten steps, kept in range");
+        assert_eq!(k("pagedown", false, 0.5), Some(0));
+        assert_eq!(k("home", false, 0.7), Some(0));
+        assert_eq!(k("end", false, 0.2), Some(100));
+        assert_eq!(k("right", false, 0.43), Some(50), "snapped to the steps");
+        assert_eq!(k("enter", false, 0.5), None);
     }
 
     #[test]

@@ -40,5 +40,6 @@ pub(super) fn to_shape(style: CursorStyle) -> Shape {
         CursorStyle::ContextualMenu => Shape::ContextMenu,
         // hiding takes `wl_pointer.set_cursor` with no surface; the crosshair marks the point instead
         CursorStyle::None => Shape::Crosshair,
+        CursorStyle::Move => Shape::Move,
     }
 }

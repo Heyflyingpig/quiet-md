@@ -1986,6 +1986,7 @@ dependencies = [
  "markup5ever_rcdom",
  "miniz_oxide 0.9.1",
  "ml-kem",
+ "pele-rs",
  "pinyin",
  "qrcode",
  "quick-xml 0.37.5",

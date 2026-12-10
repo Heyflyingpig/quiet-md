@@ -981,7 +981,30 @@ fn board_step(c: &mut Core, rng: &mut Rng) -> String {
         return "set_board(none)".into();
     }
     let (id, mut bd) = boards.swap_remove(rng.below(boards.len()));
-    match rng.below(4) {
+    match rng.below(6) {
+        // W (`actionToggleWrap`) or Tab (`convertElementTypes`) on a random selection, as the open board does them
+        k @ (4 | 5) if !bd.elements.is_empty() => {
+            use crate::board::actions::*;
+            let mut a = crate::board::app_state::AppState::default();
+            a.selected_element_ids = bd.elements.iter().filter(|e| !e.is_bound_to_container() && rng.chance(50)).map(|e| e.id.clone()).collect();
+            let (m, hooks) = (&crate::whiteboard::ApproxMeasure, &crate::board::binding::NO_BINDING_HOOKS);
+            let r = if k == 4 {
+                let mut mem = WrapMemory::default();
+                let r = action_toggle_wrap(&bd.elements, &a, &mut mem, m, hooks);
+                // again, with the selection it left: an unwrap comes back
+                match (&r.elements, &r.app_state) {
+                    (Some(els), Some(a2)) if rng.chance(50) => action_toggle_wrap(els, a2, &mut mem, m, hooks),
+                    _ => r,
+                }
+            } else {
+                let sel: Vec<&crate::board::types::Element> = bd.elements.iter().filter(|e| a.selected_element_ids.contains(&e.id)).collect();
+                let t = get_conversion_type_from_elements(&sel);
+                convert_element_types(&bd.elements, &a, t, None, rng.chance(50), &ConversionCache::default(), m, hooks)
+            };
+            if let Some(next) = r.elements { bd.elements = next.into_iter().filter(|e| !e.is_deleted).collect(); }
+            // as saving then loading would leave it (a label's `boundElements: null` reads back as [], as upstream's restore has it)
+            bd = crate::whiteboard::Board::from_scene(&bd.scene_json(), bd.height).unwrap();
+        }
         0 if !bd.elements.is_empty() => {
             let i = rng.below(bd.elements.len());
             let e = &mut bd.elements[i];

@@ -498,6 +498,24 @@ pub fn bind_or_unbind_binding_elements(arrow_ids: &[String], scene: &mut Scene, 
     }
 }
 
+/// `App.tsx` `onKeyUp` after arrow keys moved the selection:
+/// `bindOrUnbindBindingElements` on the selected arrows (no dragged points,
+/// so their bindings stay), then the simple arrows' fixed points re-anchored
+/// at their ends as they now are (`selected`: the selection).
+pub fn rebind_after_nudge(selected: &[String], scene: &mut Scene, ctx: &BindingCtx) {
+    let arrows: Vec<String> = selected.iter().filter(|id| scene.get_non_deleted_element(id).is_some_and(|e| e.is_arrow())).cloned().collect();
+    bind_or_unbind_binding_elements(&arrows, scene, ctx);
+    for id in &arrows {
+        let Some(e) = scene.get_non_deleted_element(id).filter(|e| e.is_simple_arrow()).cloned() else { continue };
+        for s in [StartOrEnd::Start, StartOrEnd::End] {
+            let Some(b) = binding_of(&e, s).cloned() else { continue };
+            let Some(h) = scene.get_non_deleted_element(&b.element_id).cloned() else { continue };
+            let fixed_point = calculate_fixed_point_for_non_elbow_arrow_binding(&e, &h, s, scene, None);
+            scene.mutate_element(id, true, |x| set_binding(x, s, Some(FixedPointBinding { fixed_point, ..b.clone() })));
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // bind / unbind
 // ---------------------------------------------------------------------------

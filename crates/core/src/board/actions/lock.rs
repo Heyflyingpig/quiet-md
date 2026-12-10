@@ -75,3 +75,28 @@ pub fn action_unlock_all_elements(elements: &[Element], a: &AppState) -> ActionR
     app.active_locked_id = None;
     ActionResult::new(Some(next), Some(app), CaptureUpdateAction::Immediately)
 }
+
+/// What a click on a locked element sets `activeLockedId` to (App.tsx
+/// pointer up): its outermost group, or itself.
+pub fn active_locked_id_of(e: &Element) -> String { e.group_ids.last().cloned().unwrap_or_else(|| e.id.clone()) }
+
+/// `UnlockPopup`'s elements: the element `id`, or the members of the group
+/// `id` (non-deleted).
+pub fn unlock_popup_elements<'a>(elements: &'a [Element], id: &str) -> Vec<&'a Element> {
+    match elements.iter().find(|e| e.id == id) {
+        Some(e) if !e.is_deleted => vec![e],
+        _ => crate::board::groups::get_elements_in_group(elements, id).into_iter().filter(|e| !e.is_deleted).collect(),
+    }
+}
+
+/// `UnlockPopup`'s click: select its elements (with their groups), clear
+/// `activeLockedId`, then `actionToggleElementLock` (which unlocks them).
+pub fn action_unlock_popup(elements: &[Element], a: &AppState, id: &str) -> ActionResult {
+    let targets: Vec<Element> = unlock_popup_elements(elements, id).into_iter().cloned().collect();
+    if targets.is_empty() { return ActionResult::none(); }
+    let mut app = a.clone();
+    app.selected_element_ids = targets.iter().map(|e| e.id.clone()).collect();
+    app.selected_group_ids = select_groups_from_given_elements(&targets, &GroupSelection::of(a));
+    app.active_locked_id = None;
+    action_toggle_element_lock(elements, &app)
+}
