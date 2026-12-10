@@ -535,7 +535,7 @@ fn status_and_records_round_trip() {
         sign_ins: vec![api::SignInMethod { provider: "google".into(), email: "a@example.com".into() }, api::SignInMethod { provider: "apple".into(), email: "a@privaterelay.appleid.com".into() }],
         adding: None,
         space: None,
-        e2ee: E2ee { on: true, waiting: false, encrypted: vec!["lib1".into()], devices: vec![E2eeDevice { id: "d1".into(), name: "Mac".into(), here: true }], joins: vec!["p1".into()],
+        e2ee: E2ee { on: true, waiting: false, encrypted: vec!["lib1".into()], devices: vec![E2eeDevice { id: "d1".into(), name: "Mac".into(), here: true, via: "recovery".into() }], joins: vec![E2eeJoin { id: "p1".into(), since: 1 }], password: true,
             pairing: Some(Pairing::Allowing { digits: Some("4729".into()) }), recovery: true, remind: false, request: Some("p2".into()), needs_app: false },
     };
     let j = serde_json::to_string(&s).unwrap();

@@ -440,7 +440,9 @@ pub fn e2ee(act: super::E2eeAct, cx: &mut App) {
         A::ShowQr => rt.e2ee.start(super::e2ee::Start::Show, w),
         A::JoinQr(uri) => rt.e2ee.start(super::e2ee::Start::Join(uri), w),
         A::Recover(words) => rt.e2ee.start(super::e2ee::Start::Recover(words), w),
+        A::RecoverPassword(pw) => rt.e2ee.start(super::e2ee::Start::Password(pw), w),
         A::Remove(id) => super::e2ee::revoke(w, id),
+        A::Ignore(id) => rt.e2ee.ignore(id),
         A::Dismiss => { let home = rt.home.clone(); rt.e2ee.dismiss(&home) }
     }
     changed(cx)
@@ -455,6 +457,17 @@ pub fn new_recovery_words(chinese: bool, cx: &mut App) -> Task<Result<String, St
         let mut api = home.api(http, local::platform());
         api.token = token;
         home.new_recovery_words(&api, chinese).map_err(|e| { runtime::log(&format!("cloud: a new recovery code: {e}")); e.to_string() })
+    })
+}
+
+/// 恢复密码 on, changed or off (§6.4): Argon2id and the account's records off the main thread, then a fresh look.
+pub fn set_recovery_password(password: Option<String>, cx: &mut App) -> Task<Result<(), String>> {
+    let Some(w) = the(cx).and_then(|rt| rt.e2ee_with()) else { return Task::ready(Err(String::new())) };
+    cx.background_spawn(async move {
+        let api = w.api();
+        w.home.set_recovery_password(&api, password.as_deref()).map_err(|e| { runtime::log(&format!("cloud: the recovery password: {e}")); e.to_string() })?;
+        if let Some(l) = super::e2ee::look(&w.home, &api) { let _ = w.tx.send(runtime::Event::E2ee(super::e2ee::News::Look(l))); }
+        Ok(())
     })
 }
 

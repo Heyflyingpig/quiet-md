@@ -79,6 +79,8 @@ pub enum Act {
     ScanPair,
     /// 用恢复码找回…: its dialog, the words to type.
     RecoverWords,
+    /// 恢复密码: its dialog, to turn it on or change it.
+    SetPassword,
     /// Bring back a folder removed from the cloud (library id).
     Restore(String),
     /// Pack every folder in the cloud into a zip (true: with version history).
@@ -349,7 +351,8 @@ impl Workspace {
             Act::Ask(a) => self.confirm = Some(crate::app::Confirm::Space(a)),
             Act::E2ee(a) => Cloud::e2ee(a, cx),
             Act::ScanPair => crate::cloud::scan_pair(cx),
-            Act::RecoverWords => self.open_e2ee_recover(window, cx),
+            Act::RecoverWords => self.open_e2ee_form(e2ee::FormKind::Words, window, cx),
+            Act::SetPassword => self.open_e2ee_form(e2ee::FormKind::SetPassword, window, cx),
             Act::Recovery => self.confirm = Some(crate::app::Confirm::Space(space::Ask::NewRecovery)),
             Act::Menu { id, at, items, danger } => {
                 if self.pref_menu.as_ref().is_some_and(|m| m.id() == &id) { self.pref_menu = None } else {

@@ -36,6 +36,27 @@ fn digits(d: &str) -> AnyElement {
         .child(d.chars().map(|c| c.to_string()).collect::<Vec<_>>().join(" ")).into_any_element()
 }
 
+/// When a request was made, as words: 刚刚, 3 分钟前 (`since`: ms since 1970).
+fn ago(since: u64) -> String {
+    let now = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+    match now.saturating_sub(since) / 60_000 {
+        _ if since == 0 => tr("刚刚", "just now").into(),
+        0 => tr("刚刚", "just now").into(),
+        1 => tr("1 分钟前", "1 minute ago").into(),
+        m => crate::localized_format!("{} 分钟前", "{} minutes ago", m),
+    }
+}
+
+/// How a device came in, when not let in by another: shown on the others so it stands out.
+fn via(v: &str) -> Option<&'static str> {
+    match v {
+        "recovery" => Some(tr("通过恢复码加入", "Joined with the recovery code")),
+        "password" => Some(tr("通过恢复密码加入", "Joined with the recovery password")),
+        "escrow" => Some(if cfg!(target_os = "android") { tr("从 Google 备份恢复", "Restored from a Google backup") } else { tr("从 iCloud 钥匙串恢复", "Restored from iCloud Keychain") }),
+        _ => None,
+    }
+}
+
 /// The home's 端到端加密 row's note: the lock, and a word when this device waits.
 pub fn note(e: &E2ee) -> (Option<AnyElement>, String) {
     let lock = icon("lock", 14., color::muted_foreground()).into_any_element();
@@ -79,9 +100,18 @@ pub fn alerts(e: &E2ee, on: &OnAct) -> Vec<AnyElement> {
         (Some(Pairing::Allowing { digits: None }), false) => out.push(Notice::new(tr("正在连接新设备…", "Connecting to the new device…")).title(tr("新设备请求接入", "A new device is asking to join"))
             .action(Spinner::new(14.).id("sync-e2ee-connecting")).action(sm("sync-e2ee-cancel", tr("取消", "Cancel")).on_click(act(on, E2eeAct::Cancel))).into_any_element()),
         (Some(Pairing::Stopped(why)), false) => out.push(Notice::new(why.clone()).action(sm("sync-e2ee-ok", tr("好", "OK")).on_click(act(on, E2eeAct::Cancel))).into_any_element()),
-        (_, false) if !e.joins.is_empty() && !matches!(e.pairing, Some(Pairing::Showing { .. })) => out.push(Notice::new(tr("一台刚登录的设备想打开你同步的文件夹。允许前会核对两边显示的四位数。", "A device that just signed in wants to open your synced folders. You’ll check four digits on both before it’s let in."))
+        // Two or more at once: one may be forged by someone holding this account's session (they can ask, not
+        // let in), so none is offered; the real new device asks again on its own.
+        (_, false) if e.joins.len() > 1 && !matches!(e.pairing, Some(Pairing::Showing { .. })) => out.push(Notice::new(tr("有多个设备同时请求加入，为了安全，现在不能允许。请在新设备上取消，再重新发起。", "Several devices are asking to join at once, so none can be allowed right now, to be safe. Cancel on the new device and ask again."))
+            .title(tr("多个设备同时请求加入", "Several devices are asking to join"))
+            .action(sm("sync-e2ee-ignore-all", tr("忽略", "Ignore")).on_click({ let ids: Vec<String> = e.joins.iter().map(|j| j.id.clone()).collect(); let on = on.clone(); move |_, w, cx| for id in &ids { on(Act::E2ee(E2eeAct::Ignore(id.clone())), w, cx) } }))
+            .into_any_element()),
+        // One: when it was made (the service's clock) and how to judge it: by whether you just asked on a new
+        // device, not by a name (the asking device names itself).
+        (_, false) if !e.joins.is_empty() && !matches!(e.pairing, Some(Pairing::Showing { .. })) => out.push(Notice::new(crate::localized_format!("{}发起。如果不是你刚在新设备上发起的，请不要允许。允许前会核对两边显示的四位数。", "Asked {}. If you didn’t just ask on a new device, don’t allow it. You’ll check four digits on both before it’s let in.", ago(e.joins[0].since)))
             .title(tr("新设备请求接入", "A new device is asking to join"))
-            .action(primary("sync-e2ee-allow", tr("允许…", "Allow…")).on_click(act(on, E2eeAct::Allow(e.joins[0].clone()))).relative().children(crate::devtools::anchor_probe("sync-e2ee-allow"))).relative().into_any_element()),
+            .action(primary("sync-e2ee-allow", tr("允许…", "Allow…")).on_click(act(on, E2eeAct::Allow(e.joins[0].id.clone()))).relative().children(crate::devtools::anchor_probe("sync-e2ee-allow")))
+            .action(Button::ghost("sync-e2ee-ignore").sized(ButtonSize::Sm).label(tr("忽略", "Ignore")).on_click(act(on, E2eeAct::Ignore(e.joins[0].id.clone())))).relative().into_any_element()),
         _ => {}
     }
     if e.remind && !e.waiting && e.pairing.is_none() && e.joins.is_empty() {
@@ -107,7 +137,8 @@ pub fn page(e: &E2ee, on: &OnAct) -> Vec<AnyElement> {
     if !e.devices.is_empty() {
         let rows = e.devices.iter().map(|d| {
             let name = if d.name.is_empty() { tr("未命名设备", "Unnamed device").to_string() } else { d.name.clone() };
-            let mut item = Item::new(name).description(d.here.then(|| here().to_string()));
+            let desc = [d.here.then(here), via(&d.via)].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+            let mut item = Item::new(name).description((!desc.is_empty()).then_some(desc));
             if !d.here {
                 item = item.child(Button::outline(SharedString::from(format!("sync-e2ee-remove-{}", d.id))).sized(ButtonSize::Sm).label(tr("移除…", "Remove…"))
                     .on_click(send(on, Act::Ask(super::space::Ask::RemoveDevice { id: d.id.clone(), name: d.name.clone() }))));
@@ -126,6 +157,12 @@ pub fn page(e: &E2ee, on: &OnAct) -> Vec<AnyElement> {
         out.push(group("sync-e2ee-recovery", None, vec![div().w_full().child(Item::new(tr("恢复码（可选）", "Recovery code (optional)").to_string())
             .description(Some(tr("所有设备都丢了时，用它找回云端的文件。抄下来放在安全的地方。", "If you ever lose every device, it gets your files back from the cloud. Write it down and keep it somewhere safe.").to_string()))
             .child(Button::outline("sync-e2ee-export").sized(ButtonSize::Sm).label(tr("导出恢复码…", "Export Recovery Code…")).on_click(send(on, Act::Recovery)))).into_any_element()]).into_any_element());
+        // §6.4: off by default, out of the way; turning it on lowers the protection to the password's strength
+        let toggle = { let on = on.clone(); let pw = e.password; crate::settings::switch("sync-e2ee-password", e.password).on_click(move |_, w, cx| on(if pw { Act::Ask(super::space::Ask::PasswordOff) } else { Act::SetPassword }, w, cx)) };
+        let mut item = Item::new(tr("恢复密码", "Recovery password").to_string())
+            .description(Some(tr("只有一台设备时的兜底：设备丢了、恢复码也找不到时，用密码找回。打开后，安全程度就取决于这个密码。", "A fallback if you have only one device: if it’s lost and the recovery code can’t be found, a password gets your files back. With it on, your files are only as safe as the password.").to_string()));
+        if e.password { item = item.child(Button::outline("sync-e2ee-password-change").sized(ButtonSize::Sm).label(tr("更换…", "Change…")).on_click(send(on, Act::SetPassword))) }
+        out.push(group("sync-e2ee-advanced", Some(tr("高级", "Advanced")), vec![div().w_full().child(item.child(div().relative().child(toggle).children(crate::devtools::anchor_probe("sync-e2ee-password")))).into_any_element()]).into_any_element());
     }
     out
 }
@@ -169,51 +206,110 @@ pub fn qr(code: &str) -> AnyElement {
         .into_any_element()
 }
 
-// ---- 用恢复码找回: the dialog
+// ---- the dialogs: 用恢复码找回 (or the recovery password), and setting the recovery password
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum FormKind { Words, Password, SetPassword }
+
+pub struct Form { kind: FormKind, a: Entity<crate::input::TextField>, b: Entity<crate::input::TextField>, busy: bool, error: Option<String> }
+
+/// Why a new recovery password isn't taken yet, if not (§6.4: 12 or more, zxcvbn 3 or more).
+fn weak(pw: &str, again: &str) -> Option<&'static str> {
+    if pw.chars().count() < fdl_core::remote::cloud::e2ee::recovery::MIN_PASSWORD { return Some(tr("至少要 12 位。", "Use at least 12 characters.")) }
+    #[cfg(not(target_family = "wasm"))]
+    if zxcvbn::zxcvbn(pw, &[]).score() < zxcvbn::Score::Three { return Some(tr("这个密码太容易被猜出，换一个更长、更不常见的。", "That password is too easy to guess. Try a longer, less common one.")) }
+    if pw != again { return Some(tr("两次输入的不一样。", "The two don’t match.")) }
+    None
+}
 
 impl Workspace {
-    pub(crate) fn open_e2ee_recover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let f = cx.new(|cx| { let mut f = crate::input::TextField::new(tr("24 个词，用空格隔开", "24 words, separated by spaces"), cx); f.max_len = Some(400); f.size = 14.; f });
-        cx.subscribe_in(&f, window, |w, _, ev: &crate::input::TextFieldEvent, window, cx| match ev {
-            crate::input::TextFieldEvent::Submit => w.submit_e2ee_recover(window, cx),
-            crate::input::TextFieldEvent::Cancel => w.close_e2ee_recover(window, cx),
-            _ => {}
-        }).detach();
-        let h = f.focus_handle(cx);
+    pub(crate) fn open_e2ee_form(&mut self, kind: FormKind, window: &mut Window, cx: &mut Context<Self>) {
+        let field = |hint: &str, masked: bool, cx: &mut Context<Self>| cx.new(|cx| { let mut f = crate::input::TextField::new(hint.to_string(), cx); f.max_len = Some(400); f.size = 14.; f.masked = masked; f });
+        let (a, b) = match kind {
+            FormKind::Words => (field(tr("24 个词，用空格隔开", "24 words, separated by spaces"), false, cx), field("", true, cx)),
+            FormKind::Password => (field(tr("恢复密码", "Recovery password"), true, cx), field("", true, cx)),
+            FormKind::SetPassword => (field(tr("至少 12 位", "At least 12 characters"), true, cx), field(tr("再输一次", "Type it again"), true, cx)),
+        };
+        for f in [&a, &b] {
+            cx.subscribe_in(f, window, |w, _, ev: &crate::input::TextFieldEvent, window, cx| match ev {
+                crate::input::TextFieldEvent::Submit => w.submit_e2ee_form(window, cx),
+                crate::input::TextFieldEvent::Cancel => w.close_e2ee_form(window, cx),
+                crate::input::TextFieldEvent::Changed => if let Some(f) = &mut w.e2ee_recover && f.error.is_some() { f.error = None; cx.notify() },
+                _ => {}
+            }).detach();
+        }
+        let h = a.focus_handle(cx);
         window.focus(&h, cx);
-        self.e2ee_recover = Some(f);
+        self.e2ee_recover = Some(Form { kind, a, b, busy: false, error: None });
         cx.notify();
     }
 
-    fn close_e2ee_recover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn close_e2ee_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.e2ee_recover = None;
         window.dismiss_virtual_keyboard();
         cx.notify();
     }
 
-    /// The words go to the runtime; how it went shows on the page (a wrong code says so there, with 用恢复码找回… again).
-    fn submit_e2ee_recover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Finding the keys again goes to the runtime (how it went shows on the page, with 用恢复码找回… again); a new
+    /// password is set here, and the dialog waits for it (Argon2id, about a second).
+    fn submit_e2ee_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(f) = &mut self.e2ee_recover else { return };
+        if f.busy { return }
+        let text = f.a.read(cx).text.clone();
+        match f.kind {
+            FormKind::Words => { if text.trim().is_empty() { return } Cloud::e2ee(E2eeAct::Recover(text.trim().to_string()), cx); self.close_e2ee_form(window, cx) }
+            FormKind::Password => { if text.is_empty() { return } Cloud::e2ee(E2eeAct::RecoverPassword(text), cx); self.close_e2ee_form(window, cx) }
+            FormKind::SetPassword => {
+                let again = f.b.read(cx).text.clone();
+                if let Some(why) = weak(&text, &again) { f.error = Some(why.into()); cx.notify(); return }
+                f.busy = true;
+                let task = Cloud::set_recovery_password(Some(text), cx);
+                cx.spawn_in(window, async move |this, cx| {
+                    let r = task.await;
+                    let _ = this.update_in(cx, |w, window, cx| match r {
+                        Ok(()) => w.close_e2ee_form(window, cx),
+                        Err(e) => if let Some(f) = &mut w.e2ee_recover { f.busy = false; f.error = Some(crate::localized_format!("没能设置：{}", "Couldn’t set it: {}", e)); cx.notify() },
+                    });
+                }).detach();
+                cx.notify();
+            }
+        }
+    }
+
+    /// 改用恢复密码 / 改用恢复码 in the finding dialog.
+    fn switch_e2ee_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(f) = &self.e2ee_recover else { return };
-        let text = f.read(cx).text.trim().to_string();
-        if text.is_empty() { return }
-        Cloud::e2ee(E2eeAct::Recover(text), cx);
-        self.close_e2ee_recover(window, cx);
+        let kind = if f.kind == FormKind::Words { FormKind::Password } else { FormKind::Words };
+        self.open_e2ee_form(kind, window, cx);
     }
 
     pub(crate) fn render_e2ee_recover(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let f = self.e2ee_recover.clone()?;
-        let focused = f.read(cx).is_focused(window);
+        let f = self.e2ee_recover.as_ref()?;
         let vw = f32::from(window.viewport_size().width);
+        let phone = crate::cloud::sync_first();
+        let (title, lede, go) = match f.kind {
+            FormKind::Words => (tr("用恢复码找回", "Use a Recovery Code"), if phone { tr("输入导出过的恢复码，这台设备就能打开同步的文件夹。", "Enter a recovery code you exported, and this device can open your synced folders.") } else { tr("输入导出过的恢复码，这台电脑就能打开同步的文件夹。", "Enter a recovery code you exported, and this computer can open your synced folders.") }.to_string(), tr("找回", "Recover")),
+            FormKind::Password => (tr("用恢复密码找回", "Use the Recovery Password"), if phone { tr("输入设置过的恢复密码，这台设备就能打开同步的文件夹。", "Enter the recovery password you set, and this device can open your synced folders.") } else { tr("输入设置过的恢复密码，这台电脑就能打开同步的文件夹。", "Enter the recovery password you set, and this computer can open your synced folders.") }.to_string(), tr("找回", "Recover")),
+            FormKind::SetPassword => (tr("设置恢复密码", "Set a Recovery Password"), tr("服务器会保存一份用这个密码加密的副本：密码越弱，越容易被猜出。设备丢了、恢复码也找不到时，用它找回文件。", "The server keeps a copy locked with this password: the weaker it is, the easier it is to guess. If your device is lost and the recovery code can’t be found, it gets your files back.").to_string(), tr("设置密码", "Set Password")),
+        };
+        let input = |id: &'static str, e: &Entity<crate::input::TextField>| div().w_full().relative().child(crate::design::Field::new(id).focused(e.read(cx).is_focused(window)).invalid(f.error.is_some()).child(div().flex_1().min_w_0().child(e.clone()))).children(crate::devtools::anchor_probe(id));
+        let body = div().w_full().flex().flex_col().gap(px(8.)).child(input("e2ee-form-a", &f.a))
+            .when(f.kind == FormKind::SetPassword, |d| d.child(input("e2ee-form-b", &f.b)))
+            .children(f.error.clone().map(|e| div().text_size(px(13.)).line_height(px(18.)).text_color(color::destructive()).child(crate::ui::ui_para(SharedString::from(e)))));
+        let other = (f.kind != FormKind::SetPassword).then(|| div().relative().child(Button::link("e2ee-form-switch").sized(ButtonSize::Sm)
+            .label(if f.kind == FormKind::Words { tr("改用恢复密码", "Use the Recovery Password Instead") } else { tr("改用恢复码", "Use the Recovery Code Instead") })
+            .on_click(cx.listener(|w, _, window, cx| w.switch_e2ee_form(window, cx)))).children(crate::devtools::anchor_probe("e2ee-form-switch")));
         let dialog = crate::design::Dialog::new("e2ee-recover")
             .w(px(if crate::theme::compact(vw) { (vw - 32.).min(460.) } else { 460. }))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .closable(cx.listener(|w, _, window, cx| w.close_e2ee_recover(window, cx)))
-            .title(tr("用恢复码找回", "Use a Recovery Code"))
-            .description(if crate::cloud::sync_first() { tr("输入导出过的恢复码，这台设备就能打开同步的文件夹。", "Enter a recovery code you exported, and this device can open your synced folders.") } else { tr("输入导出过的恢复码，这台电脑就能打开同步的文件夹。", "Enter a recovery code you exported, and this computer can open your synced folders.") })
-            .child(crate::design::Field::new("e2ee-recover-words").focused(focused).child(div().flex_1().min_w_0().child(f)))
-            .footer(div().w_full().flex().justify_end().gap(px(8.))
-                .child(Button::outline("e2ee-recover-cancel").label(tr("取消", "Cancel")).on_click(cx.listener(|w, _, window, cx| w.close_e2ee_recover(window, cx))))
-                .child(Button::primary("e2ee-recover-go").label(tr("找回", "Recover")).on_click(cx.listener(|w, _, window, cx| w.submit_e2ee_recover(window, cx)))
+            .closable(cx.listener(|w, _, window, cx| w.close_e2ee_form(window, cx)))
+            .title(title)
+            .description(lede)
+            .child(body)
+            .footer(div().w_full().flex().items_center().gap(px(8.)).child(div().flex_1().children(other))
+                .children(f.busy.then(|| Spinner::new(16.).id("e2ee-form-busy")))
+                .child(Button::outline("e2ee-recover-cancel").label(tr("取消", "Cancel")).on_click(cx.listener(|w, _, window, cx| w.close_e2ee_form(window, cx))))
+                .child(Button::primary("e2ee-recover-go").label(go).disabled(f.busy).on_click(cx.listener(|w, _, window, cx| w.submit_e2ee_form(window, cx)))
                     .relative().children(crate::devtools::anchor_probe("e2ee-recover-go"))));
         Some(crate::design::scrim().child(dialog).into_any_element())
     }

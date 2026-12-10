@@ -64,9 +64,9 @@ pub struct E2ee {
     /// The devices that can open them, this one first.
     #[serde(default)]
     pub devices: Vec<E2eeDevice>,
-    /// New devices asking to be let in (pairing ids, `local::Home::join_requests`).
+    /// New devices asking to be let in (`local::Home::join_requests`): 允许… only while there is one.
     #[serde(default)]
-    pub joins: Vec<String>,
+    pub joins: Vec<E2eeJoin>,
     /// A pairing under way, or how the last one ended.
     #[serde(default)]
     pub pairing: Option<Pairing>,
@@ -85,6 +85,9 @@ pub struct E2ee {
     /// client: its code comes from the server): Quiet on a computer or phone goes first.
     #[serde(default)]
     pub needs_app: bool,
+    /// The recovery password is on (设置 › 同步 › 端到端加密 › 高级, §6.4).
+    #[serde(default)]
+    pub password: bool,
 }
 
 impl E2ee {
@@ -92,7 +95,20 @@ impl E2ee {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct E2eeDevice { pub id: String, pub name: String, pub here: bool }
+pub struct E2eeDevice {
+    pub id: String,
+    pub name: String,
+    pub here: bool,
+    /// How it came in when not let in by another device: `recovery`, `escrow` or `password` (shown, so a device
+    /// that came in another way stands out on the others).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub via: String,
+}
+
+/// A new device asking to be let in: its pairing, and when the service opened it (ms since 1970; the
+/// service's clock, not one the asking device names).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct E2eeJoin { pub id: String, pub since: u64 }
 
 /// A pairing (cloud-e2ee.md §6.3); `digits`: the four both screens show, once both sides have them.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -9,7 +9,7 @@ use super::runtime::{Event, background, log};
 use fdl_core::remote::cloud::api::Library;
 use fdl_core::remote::cloud::e2ee::account::{self as acc, DeviceKeys, Hold, Join, PairUi, Unlocked};
 use fdl_core::remote::cloud::local::{self, Api, Device, Home, Keys};
-use fdl_core::remote::cloud::status::{E2ee, E2eeDevice, Pairing};
+use fdl_core::remote::cloud::status::{E2ee, E2eeDevice, E2eeJoin, Pairing};
 use fdl_core::remote::Http;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -26,7 +26,7 @@ fn reminded_file(home: &Home) -> std::path::PathBuf { home.data.join("cloud").jo
 
 /// What a look at the account found (off the main thread, with the account's own).
 #[derive(Clone, Debug, Default)]
-pub struct Look { pub on: bool, pub waiting: bool, pub devices: Vec<E2eeDevice>, pub recovery: bool, pub escrowed: bool, pub reminded: bool, pub joins: Vec<String> }
+pub struct Look { pub on: bool, pub waiting: bool, pub devices: Vec<E2eeDevice>, pub recovery: bool, pub escrowed: bool, pub reminded: bool, pub joins: Vec<E2eeJoin>, pub password: bool }
 
 /// A request not made: this device has the keys already.
 const HAVE_KEYS: &str = "this device has the keys already";
@@ -35,7 +35,7 @@ const HAVE_KEYS: &str = "this device has the keys already";
 #[derive(Debug)]
 pub enum News {
     Look(Look),
-    Joins(Vec<String>),
+    Joins(Vec<E2eeJoin>),
     /// Pairing number `.0` got this far.
     Pairing(u64, Pairing),
     /// Pairing number `.0` ended: the device let in (its name; empty for this one), or why not.
@@ -51,17 +51,20 @@ pub fn look(home: &Home, api: &Api) -> Option<Look> {
         Ok(Keys::Off) => Some(Look::default()),
         Ok(Keys::NeedsDevice) => Some(Look { on: true, waiting: true, reminded, ..Default::default() }),
         Ok(Keys::Ready) => {
-            let devices = home.unlocked(api).ok().flatten().map(|u| devices(&u.lock().unwrap_or_else(|e| e.into_inner()))).unwrap_or_default();
-            Some(Look { on: true, waiting: false, devices, recovery: true, escrowed: home.escrowed(), reminded, joins: home.join_requests(api) })
+            let (devices, password) = home.unlocked(api).ok().flatten().map(|u| { let u = u.lock().unwrap_or_else(|e| e.into_inner()); (devices(&u), u.has_password()) }).unwrap_or_default();
+            Some(Look { on: true, waiting: false, devices, recovery: true, escrowed: home.escrowed(), reminded, joins: joins(home, api), password })
         }
         Err(e) => { log(&format!("cloud: end-to-end keys: {e}")); None }
     }
 }
 
 /// The devices that can open the files, this one first.
+/// New devices asking, with when the service opened each request.
+pub fn joins(home: &Home, api: &Api) -> Vec<E2eeJoin> { home.join_requests_at(api).into_iter().map(|(id, since)| E2eeJoin { id, since }).collect() }
+
 fn devices(u: &Unlocked) -> Vec<E2eeDevice> {
     let mut out: Vec<E2eeDevice> = u.members.devices.iter().filter(|(_, d)| d.revoked.is_none())
-        .map(|(id, _)| E2eeDevice { id: id.clone(), name: u.device_name(id).unwrap_or_default(), here: *id == u.device.id }).collect();
+        .map(|(id, d)| E2eeDevice { id: id.clone(), name: u.device_name(id).unwrap_or_default(), here: *id == u.device.id, via: if d.via == "device" { String::new() } else { d.via.to_string() } }).collect();
     out.sort_by_key(|d| !d.here);
     out
 }
@@ -75,9 +78,14 @@ fn fresh(home: &Home, api: &Api) -> Result<Unlocked, String> {
 }
 
 /// What a pairing that stopped says to the person (the core's reasons are for logs).
+/// Two or more devices asking at once: none is let in (one may be forged), the new device asks again.
+pub fn several_text() -> String { crate::settings::tr("有多个设备同时请求加入，为了安全没有允许。请在新设备上取消，再重新发起。", "Several devices are asking to join at once, so none was let in, to be safe. Cancel on the new device and ask again.").into() }
+
 fn stopped_text(e: &str) -> String {
     use crate::settings::tr;
-    if e.starts_with("recovery: ") { tr("恢复码不对，请对照着再输一次。", "That recovery code isn’t right. Check it and try again.").into() }
+    if e.starts_with("password: ") { tr("恢复密码不对，请再输一次。", "That recovery password isn’t right. Try again.").into() }
+    else if e == "several asking" { several_text() }
+    else if e.starts_with("recovery: ") { tr("恢复码不对，请对照着再输一次。", "That recovery code isn’t right. Check it and try again.").into() }
     else if e.contains("didn't match") && e.contains("digits") { tr("数字不一样，已经取消，没有共享任何内容。", "The digits didn’t match, so it stopped. Nothing was shared.").into() }
     else if e.contains("stopped the pairing") { tr("另一台设备没有允许。", "The other device didn’t allow it.").into() }
     else if e.contains("not asking") { tr("这个二维码已经失效，请在另一台设备上重新打开。", "This code is no longer valid. Open it again on the other device.").into() }
@@ -122,7 +130,7 @@ impl PairUi for Ui {
 /// What starts a pairing. `Join`: this device scanned another's QR code (`quietmd://pair?…`, a phone's camera or the
 /// link opened): it joins through it, its digits shown as when asking.
 #[derive(Clone, Debug)]
-pub enum Start { Allow(String), Ask, Show, Join(String), Recover(String) }
+pub enum Start { Allow(String), Ask, Show, Join(String), Recover(String), Password(String) }
 
 /// End-to-end encryption as the runtime keeps it.
 #[derive(Default)]
@@ -137,6 +145,8 @@ pub struct State {
     held: bool,
     /// New devices already told of in a toast.
     told: HashSet<String>,
+    /// Requests put aside with 忽略 (not this person's): not offered again (they run out in ten minutes).
+    ignored: HashSet<String>,
     pub last_joins: Option<Instant>,
 }
 
@@ -144,7 +154,7 @@ pub struct State {
 pub struct With { pub home: Home, pub http: Arc<dyn Http + Send + Sync>, pub token: String, pub device: Device, pub tx: Sender<Event> }
 
 impl With {
-    fn api(&self) -> Api { let mut api = self.home.api(self.http.clone(), local::platform()); api.token = Some(self.token.clone()); api }
+    pub fn api(&self) -> Api { let mut api = self.home.api(self.http.clone(), local::platform()); api.token = Some(self.token.clone()); api }
 }
 
 /// What the main thread does after news: a toast, and whether to look at the account again (and sync).
@@ -162,10 +172,11 @@ impl State {
             // the list as last fetched, and what this device has marked since (a folder it just encrypted)
             encrypted: libraries.iter().filter(|x| x.encrypted() || known.contains(&x.id)).map(|x| x.id.clone()).chain(known.iter().filter(|k| !libraries.iter().any(|x| &x.id == *k)).cloned()).collect(),
             devices: l.devices.clone(),
-            joins: l.joins.clone(),
+            joins: l.joins.iter().filter(|j| !self.ignored.contains(&j.id)).cloned().collect(),
             pairing: self.pairing.clone(),
             recovery: l.recovery,
             remind: l.recovery && !l.escrowed && !l.reminded && l.devices.len() == 1,
+            password: l.password,
             ..Default::default()
         }
     }
@@ -180,7 +191,7 @@ impl State {
         let mut after = After::default();
         match n {
             News::Look(l) => {
-                let fresh: Vec<String> = l.joins.iter().filter(|j| !self.told.contains(*j)).cloned().collect();
+                let fresh: Vec<String> = l.joins.iter().filter(|j| !self.told.contains(&j.id)).map(|j| j.id.clone()).collect();
                 if !fresh.is_empty() && !self.running() {
                     after.toast = Some(crate::settings::tr("有一台新设备请求打开你同步的文件夹，可以在 设置 › 同步 里允许。", "A new device is asking to open your synced folders. You can allow it in Settings › Sync.").into());
                 }
@@ -192,7 +203,7 @@ impl State {
                 if self.look.waiting && !self.running() && !self.held && let Some(w) = with { self.start(Start::Ask, w) }
             }
             News::Joins(j) => {
-                let fresh: Vec<String> = j.iter().filter(|x| !self.told.contains(*x)).cloned().collect();
+                let fresh: Vec<String> = j.iter().filter(|x| !self.told.contains(&x.id)).map(|x| x.id.clone()).collect();
                 if !fresh.is_empty() && !self.running() {
                     after.toast = Some(crate::settings::tr("有一台新设备请求打开你同步的文件夹，可以在 设置 › 同步 里允许。", "A new device is asking to open your synced folders. You can allow it in Settings › Sync.").into());
                 }
@@ -224,8 +235,8 @@ impl State {
                     (Some((Kind::Ask, _)), Err(e)) if e.contains("ran out of time") => { self.pairing = None; after.refresh = true }
                     (Some((k, _)), Err(e)) => {
                         log(&format!("cloud: end-to-end pairing: {e}"));
-                        // the other device said no: this one waits for 再试一次; a mistyped recovery code doesn't stop the asking
-                        if k == Kind::Ask && !e.starts_with("recovery: ") { self.held = true }
+                        // the other device said no: this one waits for 再试一次; a mistyped recovery code or password doesn't stop the asking
+                        if k == Kind::Ask && !e.starts_with("recovery: ") && !e.starts_with("password: ") { self.held = true }
                         self.pairing = Some(Pairing::Stopped(stopped_text(&e)));
                     }
                 }
@@ -239,7 +250,7 @@ impl State {
         // its thread ends by itself (stopped); what it says then carries an older turn and is dropped
         if matches!(self.running, Some((Kind::Ask, _))) && !matches!(what, Start::Ask) { self.cancel(); self.running = None }
         if self.running() { return }
-        let kind = match what { Start::Allow(_) => Kind::Allow, Start::Ask | Start::Join(_) | Start::Recover(_) => Kind::Ask, Start::Show => Kind::Show };
+        let kind = match what { Start::Allow(_) => Kind::Allow, Start::Ask | Start::Join(_) | Start::Recover(_) | Start::Password(_) => Kind::Ask, Start::Show => Kind::Show };
         self.turn += 1;
         let turn = self.turn;
         let stop = Arc::new(AtomicBool::new(false));
@@ -255,7 +266,11 @@ impl State {
                 Start::Allow(id) => {
                     // A code scanned off another screen (a browser's `quietmd://allow?p=`) names a pairing: only one
                     // of this account's devices asking is let in, else nothing is done.
-                    if !acc::pending(&api).map_err(|e| e.0)?.contains(&id) { return Err("not asking: the code is no longer valid".to_string()) }
+                    let asking = acc::pending(&api).map_err(|e| e.0)?;
+                    if !asking.contains(&id) { return Err("not asking: the code is no longer valid".to_string()) }
+                    // two asking at once: one may be forged by someone holding this account's session (a stolen
+                    // login can open a request, not let it in); none is let in until only one asks
+                    if asking.len() > 1 { return Err("several asking".to_string()) }
                     let mut u = fresh(&w.home, &api)?;
                     let new = acc::allow(&api, &mut u, &id, &ui).map_err(|e| e.0)?;
                     let name = u.device_name(&new).unwrap_or_default();
@@ -277,6 +292,11 @@ impl State {
                     let rk = fdl_core::remote::cloud::e2ee::recovery::RecoveryKey::parse(&text).map_err(|e| format!("recovery: {}", e.0))?;
                     let u = acc::recover(&api, &rk, DeviceKeys::generate(&w.device.id), &w.device.name).map_err(|e| format!("recovery: {}", e.0))?;
                     w.home.keep_unlocked(u);
+                    Ok(String::new())
+                }
+                // 用恢复密码找回 (§6.4): Argon2id, about a second, then the device added under the password
+                Start::Password(pw) => {
+                    w.home.recover_with_password(&api, &w.device, &pw).map_err(|e| format!("password: {e}"))?;
                     Ok(String::new())
                 }
                 Start::Ask | Start::Join(_) => {
@@ -303,6 +323,9 @@ impl State {
     /// Ask to be let in again after the other device said no.
     pub fn retry(&mut self, w: With) { self.held = false; self.pairing = None; self.start(Start::Ask, w) }
 
+    /// 忽略 on a request to join (it wasn't this person's).
+    pub fn ignore(&mut self, id: String) { self.ignored.insert(id); }
+
     /// 导出恢复码's reminder exported or waved away: not shown again.
     pub fn dismiss(&mut self, home: &Home) {
         let f = reminded_file(home);
@@ -327,5 +350,5 @@ pub fn revoke(w: With, device: String) {
 
 /// New devices asking to be let in, looked for off the main thread.
 pub fn look_for_joins(w: With) {
-    background("cloud-e2ee-joins", move || { let api = w.api(); let _ = w.tx.send(Event::E2ee(News::Joins(w.home.join_requests(&api)))); });
+    background("cloud-e2ee-joins", move || { let api = w.api(); let _ = w.tx.send(Event::E2ee(News::Joins(joins(&w.home, &api)))); });
 }

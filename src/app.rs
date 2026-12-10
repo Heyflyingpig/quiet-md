@@ -549,8 +549,8 @@ pub struct Workspace {
     pub comments_page: Option<crate::comments_page::CommentsPage>,
     /// 用邮箱登录 under way (`cloud::ui::email`).
     pub email_login: Option<crate::cloud::ui::email::EmailLogin>,
-    /// 用恢复码找回: the words' field, while its dialog is open (`cloud::ui::e2ee`).
-    pub e2ee_recover: Option<Entity<crate::input::TextField>>,
+    /// 用恢复码找回 or 设置恢复密码, while its dialog is open (`cloud::ui::e2ee`).
+    pub e2ee_recover: Option<crate::cloud::ui::e2ee::Form>,
     /// 版本历史 drawer, open for `HistoryView::id`.
     pub history: Option<crate::history::HistoryView>,
     /// A snapshot is on screen: the editor state to put back, and which one.

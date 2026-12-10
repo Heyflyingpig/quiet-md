@@ -33,6 +33,8 @@ pub const BATCH_BYTES: u64 = 200 * 1024 * 1024;
 const KEYCHAIN_SERVICE: &str = "md.quiet.cloud";
 /// A folder that is end-to-end encrypted, on a device without the account's keys.
 pub const LOCKED: &str = "this folder is end-to-end encrypted: unlock it on this device (pair it with another device, or enter the recovery key)";
+/// How long the service keeps a pairing open from when it is made (cloud/api/src/keys.ts `PAIR_MS`).
+const PAIR_MS: u64 = 10 * 60_000;
 /// Writes a secret file only this user can read, from the start (not chmod after the rename).
 fn write_private(p: &Path, b: &[u8]) -> Result<()> {
     #[cfg(unix)]
@@ -525,6 +527,15 @@ impl Home {
     pub fn join_requests(&self, api: &Api) -> Vec<String> {
         if self.device_keys().is_none() { return vec![] }
         super::e2ee::account::pending(api).unwrap_or_default()
+    }
+
+    /// [`Home::join_requests`], each with when the service opened its pairing (ms; the service's clock, not
+    /// one the asking device names: a pairing lasts ten minutes from then).
+    pub fn join_requests_at(&self, api: &Api) -> Vec<(String, u64)> {
+        let ids = self.join_requests(api);
+        if ids.is_empty() { return vec![] }
+        let opened = api.call::<api::PairBoxes>("GET", "/v1/keys/pair", None).map(|b| b.pairings).unwrap_or_default();
+        ids.into_iter().map(|id| { let since = opened.iter().find(|p| p.id == id).map_or(0, |p| p.expires.saturating_sub(PAIR_MS)); (id, since) }).collect()
     }
 
     /// The account calls with this home's session.

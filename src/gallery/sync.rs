@@ -11,7 +11,7 @@ use fdl_core::remote::cloud::status::*;
 
 type Cx<'a> = Context<'a, Gallery>;
 
-const STATES: [(&str, &str); 15] = [("signed-out", "未登录"), ("closed-beta", "不在测试名单"), ("signing-in", "登录中"), ("synced", "已同步"), ("syncing", "同步中"), ("attention", "需要处理"), ("offline", "离线"), ("full", "空间满"), ("expired", "登录过期"), ("e2ee", "新设备请求"), ("e2ee-allowing", "核对数字"), ("e2ee-qr", "显示二维码"), ("e2ee-waiting", "本机等待允许"), ("e2ee-browser", "网页等待允许"), ("e2ee-first", "网页先开应用")];
+const STATES: [(&str, &str); 16] = [("signed-out", "未登录"), ("closed-beta", "不在测试名单"), ("signing-in", "登录中"), ("synced", "已同步"), ("syncing", "同步中"), ("attention", "需要处理"), ("offline", "离线"), ("full", "空间满"), ("expired", "登录过期"), ("e2ee", "新设备请求"), ("e2ee-allowing", "核对数字"), ("e2ee-qr", "显示二维码"), ("e2ee-waiting", "本机等待允许"), ("e2ee-browser", "网页等待允许"), ("e2ee-first", "网页先开应用"), ("e2ee-several", "多个请求")];
 
 fn sample(state: &str) -> CloudStatus {
     if state == "expired" {
@@ -120,7 +120,7 @@ pub fn sync(g: &mut Gallery, _w: &mut Window, cx: &mut Cx) -> Div {
 
     // end-to-end encryption's notices, each state of a pairing
     let base = Cloud::sample("synced").e2ee;
-    let with = |p: Option<Pairing>, waiting: bool, joins: bool, remind: bool| E2ee { pairing: p, waiting, joins: if joins { vec!["p1".into()] } else { vec![] }, remind, ..base.clone() };
+    let with = |p: Option<Pairing>, waiting: bool, joins: bool, remind: bool| E2ee { pairing: p, waiting, joins: if joins { vec![fdl_core::remote::cloud::status::E2eeJoin { id: "p1".into(), since: 0 }] } else { vec![] }, remind, ..base.clone() };
     let e2ee_states = [
         ("新设备请求接入（轮询到 join_requests）", with(None, false, true, false)),
         ("允许后连接中", with(Some(Pairing::Allowing { digits: None }), false, false, false)),
@@ -130,6 +130,8 @@ pub fn sync(g: &mut Gallery, _w: &mut Window, cx: &mut Cx) -> Div {
         ("本机等待：显示四位数", with(Some(Pairing::Asking { digits: Some("4729".into()) }), true, false, false)),
         ("本机等待：对方没允许", with(Some(Pairing::Stopped("The other device didn’t allow it.".into())), true, false, false)),
         ("只剩一台设备、无系统托管：提醒一次", with(None, false, false, true)),
+        ("同时有两条请求：都不给允许", E2ee { joins: vec![fdl_core::remote::cloud::status::E2eeJoin { id: "p1".into(), since: 0 }, fdl_core::remote::cloud::status::E2eeJoin { id: "p2".into(), since: 0 }], ..base.clone() }),
+        ("恢复码不对（本机等待）", with(Some(Pairing::Stopped("That recovery code isn’t right. Check it and try again.".into())), true, false, false)),
     ];
     let e2ee_alerts = div().w(px(640.)).flex().flex_col().gap(px(12.)).children(e2ee_states.into_iter().map(|(label, e)| item(label, div().w(px(640.)).flex().flex_col().gap(px(8.)).children(e2ee::alerts(&e, &on)))));
 

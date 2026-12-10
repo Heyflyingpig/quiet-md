@@ -71,6 +71,10 @@ pub enum E2eeAct {
     Dismiss,
     /// 用恢复码找回: this device gets the keys with the account's recovery words.
     Recover(String),
+    /// 忽略 a request to join that isn't the person's.
+    Ignore(String),
+    /// 用恢复密码找回 (§6.4, when it was turned on).
+    RecoverPassword(String),
     /// Join through another device's QR code (`quietmd://pair?…`): a phone's scan or the link opened.
     #[cfg_attr(not(mobile), allow(dead_code))] // open_link sends it, a scanned code's or the system camera's (领域 12)
     JoinQr(String),
@@ -244,12 +248,19 @@ impl Cloud {
                 E2eeAct::Answer(_) | E2eeAct::Cancel | E2eeAct::Retry => { s.e2ee.pairing = None; s.e2ee.joins.clear() }
                 E2eeAct::Remove(id) => s.e2ee.devices.retain(|d| d.id != id),
                 E2eeAct::Dismiss => s.e2ee.remind = false,
-                E2eeAct::Recover(_) => { s.e2ee.waiting = false; s.e2ee.pairing = None }
+                E2eeAct::Ignore(id) => s.e2ee.joins.retain(|j| j.id != id),
+                E2eeAct::Recover(_) | E2eeAct::RecoverPassword(_) => { s.e2ee.waiting = false; s.e2ee.pairing = None }
                 E2eeAct::JoinQr(_) => s.e2ee.pairing = Some(Pairing::Asking { digits: Some("4729".into()) }),
             });
             return
         }
         real!(cx, backend::e2ee(act, cx));
+    }
+    /// 恢复密码 on (or changed) or off (§6.4): Argon2id off the main thread (about a second); done when the task is.
+    pub fn set_recovery_password(password: Option<String>, cx: &mut App) -> Task<Result<(), String>> {
+        if cx.global::<Cloud>().fake { Self::set(cx, |s| s.e2ee.password = password.is_some()); return Task::ready(Ok(())) }
+        if cx.global::<Cloud>().off { return Task::ready(Err(String::new())) }
+        backend::set_recovery_password(password, cx)
     }
     /// 导出恢复码, once asked (each export makes a new code; the one before stops working): the words in a dialog to
     /// copy, in the first window, when the service has made them.
@@ -427,9 +438,14 @@ fn fake_status(state: &str) -> CloudStatus {
             folder("k2", "Notes", SyncState::Attention(Reason::FirstChoice), true),
             folder("k3", "Archive", SyncState::Off, false),
         ], elsewhere, ..Default::default() },
+        "e2ee-several" => {
+            let mut s = fake_status("synced");
+            s.e2ee.joins = vec![fake_join("p1", 2), fake_join("p2", 1)];
+            s
+        }
         "e2ee" | "e2ee-allowing" | "e2ee-qr" => {
             let mut s = fake_status("synced");
-            s.e2ee.joins = vec!["p1".into()];
+            s.e2ee.joins = vec![fake_join("p1", 2)];
             s.e2ee.pairing = match state { "e2ee-allowing" => Some(Pairing::Allowing { digits: Some("4729".into()) }), "e2ee-qr" => Some(Pairing::Showing { code: "quietmd://pair?p=demo&k=0123456789abcdef".into(), digits: None }), _ => None };
             if state == "e2ee" { s.e2ee.devices.truncate(1); s.e2ee.remind = true }
             s
@@ -484,7 +500,7 @@ fn fake_status(state: &str) -> CloudStatus {
             export: Some(fdl_core::remote::cloud::api::Export { id: "x1".into(), status: "ready".into(), history: false, created: now - 600_000, ready: Some(now - 300_000), expires: Some(now + 86_400_000 - 300_000), bytes: 48 << 20, files: 2310, url: None }),
             sign_ins: vec![fdl_core::remote::cloud::api::SignInMethod { provider: "google".into(), email: "han.meimei@example.com".into() }],
             e2ee: fdl_core::remote::cloud::status::E2ee { on: true, encrypted: vec!["lib-k1".into()], recovery: true,
-                devices: vec![E2eeDevice { id: "e1".into(), name: "Han’s MacBook Pro".into(), here: true }, E2eeDevice { id: "e2".into(), name: "Han’s iPhone".into(), here: false }], ..Default::default() },
+                devices: vec![E2eeDevice { id: "e1".into(), name: "Han’s MacBook Pro".into(), here: true, via: String::new() }, E2eeDevice { id: "e2".into(), name: "Han’s iPhone".into(), here: false, via: "recovery".into() }], ..Default::default() },
             ..Default::default() },
     }
 }
@@ -512,4 +528,13 @@ pub(crate) fn default_place(name: &str, cx: &App) -> PathBuf {
     }
     (1..).map(|n| docs.join(if n == 1 { clean.clone() } else { format!("{clean} ({n})") }))
         .find(|p| !p.exists() || std::fs::read_dir(p).is_ok_and(|mut d| d.next().is_none())).unwrap()
+}
+
+/// A toast saying what didn't work (an error the page can't show itself).
+pub fn failed(m: String, cx: &mut App) { backend::failed(m, cx) }
+
+/// A fake request to join, opened `minutes` ago.
+fn fake_join(id: &str, minutes: u64) -> fdl_core::remote::cloud::status::E2eeJoin {
+    let now = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+    fdl_core::remote::cloud::status::E2eeJoin { id: id.into(), since: now.saturating_sub(minutes * 60_000) }
 }

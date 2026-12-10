@@ -34,6 +34,8 @@ pub enum Ask {
     RemoveDevice { id: String, name: String },
     /// 导出恢复码, asked first: each export makes a new code, and the one exported before stops working.
     NewRecovery,
+    /// 恢复密码 off: asked first.
+    PasswordOff,
     /// 导出恢复码: the words shown, 拷贝 puts them on the clipboard (and the reminder goes).
     Recovery { words: String },
 }
@@ -51,6 +53,10 @@ impl Ask {
                 tr("导出新的恢复码？", "Export a new recovery code?").to_string(),
                 tr("每次导出都会生成一份新的恢复码，之前导出的那份会失效。", "Each export makes a new recovery code, and the one you exported before stops working.").to_string(),
                 tr("导出", "Export"), false),
+            Ask::PasswordOff => (
+                tr("关闭恢复密码？", "Turn off the recovery password?").to_string(),
+                tr("关闭后，这个密码就不能再用来找回文件了。恢复码和你的设备不受影响。", "Once it’s off, the password can no longer get your files back. Your recovery code and devices aren’t affected.").to_string(),
+                tr("关闭密码", "Turn Off"), false),
             Ask::Recovery { words } => (
                 tr("恢复码", "Recovery code").to_string(),
                 format!("{words}\n\n{}", tr("所有设备都丢了时，在新设备上用它找回云端的文件。抄下来放在安全的地方，不要给别人看。", "If you ever lose every device, use it on a new one to get your files back from the cloud. Write it down, keep it somewhere safe, and don’t show it to anyone.")),
@@ -113,6 +119,10 @@ impl Ask {
             Ask::Unsync { key, .. } => Cloud::set_folder(&key, false, cx),
             Ask::RemoveDevice { id, .. } => Cloud::e2ee(crate::cloud::E2eeAct::Remove(id), cx),
             Ask::NewRecovery => Cloud::export_recovery(cx),
+            Ask::PasswordOff => {
+                let t = Cloud::set_recovery_password(None, cx);
+                cx.spawn(async move |cx| if let Err(e) = t.await { cx.update(|cx| crate::cloud::failed(crate::localized_format!("没能关闭恢复密码：{}", "Couldn’t turn off the recovery password: {}", e), cx)); }).detach();
+            }
             Ask::Recovery { words } => { cx.write_to_clipboard(ClipboardItem::new_string(words)); Cloud::e2ee(crate::cloud::E2eeAct::Dismiss, cx) }
         }
     }

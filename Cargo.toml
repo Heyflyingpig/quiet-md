@@ -73,6 +73,8 @@ pele-rs = { path = "vendor/pele-rs", default-features = false, features = ["flow
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 # Cloud sync watches synced folders.
 notify = { version = "=8.2.1", default-features = false, features = ["macos_fsevent"] }
+# The recovery password's strength (cloud-e2ee.md §6.4); the web client sets none.
+zxcvbn = { version = "3", default-features = false }
 
 [target.'cfg(not(any(target_family = "wasm", target_os = "android")))'.dependencies]
 gpui_platform = { path = "vendor/zed/crates/gpui_platform", features = ["font-kit", "wayland", "x11"] }
