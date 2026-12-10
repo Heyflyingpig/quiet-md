@@ -516,9 +516,8 @@ impl Workspace {
         let ok = { let _ = text; true };
         let field = crate::design::Field::new("sync-proxy").sized(crate::design::FieldSize::Sm).invalid(!ok).w(px(200.))
             .child(div().flex_1().min_w_0().child(self.sync_proxy_field.clone()));
-        group("privacy-proxy", None, vec![div().w_full().child(Item::new(tr("网络代理", "Proxy").to_string())
-            .description(Some(tr("留空则跟随系统代理。连不上时填代理地址，如 127.0.0.1:7890。", "Empty follows the system proxy. Can’t connect? Enter your proxy’s address, like 127.0.0.1:7890.").to_string()))
-            .child(field)).into_any_element()])
+        // a field: under the words on a phone, as `settings::row` lays one out
+        group("privacy-proxy", None, vec![crate::settings::row(tr("网络代理", "Proxy"), Some(tr("留空则跟随系统代理。连不上时填代理地址，如 127.0.0.1:7890。", "Empty follows the system proxy. Can’t connect? Enter your proxy’s address, like 127.0.0.1:7890.").into()), field).into_any_element()])
     }
 }
 

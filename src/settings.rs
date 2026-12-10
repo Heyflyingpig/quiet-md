@@ -658,9 +658,48 @@ pub(crate) fn caption(t: &'static str) -> Div {
     div().px(px(4.)).text_size(px(theme::ui_font())).line_height(px(theme::ui_font() + 5.)).font_weight(FontWeight::SEMIBOLD).text_color(Theme::sidebar_section()).child(t)
 }
 
-/// One setting: `design::Item`, its control on the right.
-pub(crate) fn row(title: impl Into<SharedString>, desc: Option<SharedString>, control: impl IntoElement) -> Div {
-    div().w_full().child(crate::design::Item::new(title).description(desc).child(control))
+thread_local! {
+    /// The settings page being drawn is a phone's (`render_settings`): a field's or a choice's row stacks.
+    static NARROW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// A setting's control, as `row` lays it out on a phone: a field, a dropdown or a segmented choice
+/// goes under the words, the card's width; a switch or a button stays at the right.
+pub(crate) trait RowControl: IntoElement + Sized {
+    fn stacks(&self) -> bool { false }
+    fn fill(self) -> AnyElement { self.into_any_element() }
+}
+impl RowControl for Field {
+    fn stacks(&self) -> bool { true }
+    fn fill(self) -> AnyElement { self.w_full().max_w_full().into_any_element() }
+}
+impl RowControl for Segmented { fn stacks(&self) -> bool { true } }
+impl RowControl for crate::design::focus::Focusable {}
+impl RowControl for crate::design::Button {}
+impl RowControl for Div {}
+impl RowControl for Stateful<Div> {}
+impl RowControl for AnyElement {}
+
+/// A control of a few parts holding a field (a field and its 添加): stacks as a field does, `0` laid
+/// out to the card's width (`narrow`).
+#[derive(IntoElement)]
+pub(crate) struct Wide(pub Div);
+impl RenderOnce for Wide { fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement { self.0 } }
+impl RowControl for Wide {
+    fn stacks(&self) -> bool { true }
+    fn fill(self) -> AnyElement { self.0.w_full().into_any_element() }
+}
+
+/// The settings page being drawn is a phone's: what stacks goes under the words.
+pub(crate) fn narrow() -> bool { NARROW.get() }
+
+/// One setting: `design::Item`, its control on the right; on a phone a field's, a dropdown's or a
+/// segmented choice's under the words instead, the card's width, so the words keep the width to read
+/// in (in 0.2.5 a 200pt field beside them left four characters to a line).
+pub(crate) fn row(title: impl Into<SharedString>, desc: Option<SharedString>, control: impl RowControl) -> Div {
+    let stack = NARROW.get() && control.stacks();
+    let control = if stack { control.fill() } else { control.into_any_element() };
+    div().w_full().child(crate::design::Item::new(title).description(desc).stacked(stack).child(control))
 }
 
 fn desc(s: &'static str) -> Option<SharedString> { Some(s.into()) }
@@ -1803,6 +1842,7 @@ impl Workspace {
     pub(crate) fn render_settings(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let phone = phone(window);
         self.settings_phone.set(phone);
+        NARROW.set(phone);
         if phone && self.settings_index { return self.render_settings_index(cx) }
         let page = self.settings_page;
         let sync_sub = if page == Page::Sync { crate::cloud::Cloud::view(cx).sub } else { None };

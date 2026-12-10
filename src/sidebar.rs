@@ -220,8 +220,8 @@ impl Workspace {
 
     pub(crate) fn sidebar_w(&self, window: &Window) -> f32 {
         let vw = f32::from(window.viewport_size().width);
-        // A phone's drawer: most of the width, for its 17pt rows.
-        if self.drawer(window) { return (vw * 0.8).min(300.) }
+        // A phone's drawer, as Material's and iOS's: 56 of the page left showing beside it, 320 at most.
+        if self.drawer(window) { return (vw - 56.).min(320.) }
         let max = theme::SIDEBAR_MAX.min(vw - theme::SIDEBAR_MIN_CONTENT).max(theme::SIDEBAR_MIN);
         self.sidebar_width.clamp(theme::SIDEBAR_MIN, max)
     }
