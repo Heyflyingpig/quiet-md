@@ -127,7 +127,7 @@ impl Editor {
             let v = view.read(cx);
             if !standalone && v.state.read(cx).read_only != preview { return false; }
             let child = t.child.as_ref().map(|c| &c.link.id);
-            if v.child_database.as_ref() != child { return false; }
+            if v.child_database.as_ref().map(|(id, _)| id) != child { return false; }
             let live = root.join(&t.src);
             if *path != live {
                 if child.is_none() { return false; }
@@ -149,7 +149,7 @@ impl Editor {
             let path = root.join(&t.src);
             let state = if preview { BaseState::open_read_only(path.clone(), cx) } else { BaseState::open(&path, cx) };
             let view = cx.new(|cx| TableView::new(state, &t, standalone, standalone, window, cx));
-            view.update(cx, |v, _| v.child_database = t.child.map(|c| c.link.id));
+            view.update(cx, |v, _| v.child_database = t.child.map(|c| (c.link.id, self.focus.clone())));
             let sub = cx.subscribe_in(&view, window, move |e, view, ev: &TableEvent, window, cx| match ev {
                 TableEvent::Expand => e.open_table(id, window, cx),
                 TableEvent::Close => e.close_table(window, cx),

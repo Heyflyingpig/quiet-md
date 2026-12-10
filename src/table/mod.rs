@@ -275,7 +275,7 @@ pub struct TableView {
     pub full: bool,
     /// A table file's own view: there is no page to go back to.
     pub standalone: bool,
-    pub child_database: Option<String>,
+    pub child_database: Option<(String, FocusHandle)>,
     /// The block's height in a page.
     pub height: f32,
     /// The view's rows, computed against `Doc::rev`.
@@ -597,9 +597,13 @@ impl TableView {
 
     fn aux_event(&mut self, ev: TextFieldEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.rename.is_some() {
+            let focus = match (&self.rename, &self.child_database) {
+                (Some(Rename::ChildDatabase), Some((_, parent))) => parent.clone(),
+                _ => self.focus.clone(),
+            };
             match ev {
-                TextFieldEvent::Submit => { self.finish_rename(true, cx); window.focus(&self.focus, cx); }
-                TextFieldEvent::Cancel => { self.finish_rename(false, cx); window.focus(&self.focus, cx); }
+                TextFieldEvent::Submit => { self.finish_rename(true, cx); window.focus(&focus, cx); }
+                TextFieldEvent::Cancel => { self.finish_rename(false, cx); window.focus(&focus, cx); }
                 _ => {}
             }
             cx.notify();
