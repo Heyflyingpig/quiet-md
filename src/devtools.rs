@@ -166,7 +166,7 @@ thread_local! { static WINDOWS: std::cell::RefCell<Vec<(AnyWindowHandle, usize)>
 /// own window): parked like it, and reachable with `window <n>`.
 pub fn opened(window: &mut Window, cx: &mut App) {
     if std::env::var_os("FDL_SCRIPT").is_none() { return }
-    // The first window shown (a file's own, the main one closed unseen, #523): the script plays here.
+    // The first window shown: the script plays here.
     if !RUNNING.load(std::sync::atomic::Ordering::Relaxed) { return start(window, cx) }
     #[cfg(target_os = "macos")]
     let Some(ns_view) = ns_view_of(window) else { return };
@@ -331,6 +331,26 @@ pub fn start(window: &mut Window, cx: &mut App) {
                     }).ok().flatten();
                     eprintln!("devtools: url selected {picked:?}");
                     continue
+                }
+                // `openfile <path>`: a file handed over as the Finder's Open With hands one (`on_open_urls`);
+                // a moment later it is open (`Incoming::deliver`).
+                "openfile" => {
+                    let path = std::path::absolute(rest.trim()).unwrap_or_else(|_| rest.trim().into());
+                    crate::local_files::hand_over(vec![format!("file://{}", path.display())]);
+                    eprintln!("devtools: openfile {}", path.display());
+                    continue
+                }
+                // `tabs <n>`: the window has that many tabs (logged with whether the page's text has
+                // the keyboard); else stop as `windows` does.
+                "tabs" => {
+                    let n: usize = rest.trim().parse().unwrap_or(usize::MAX);
+                    let (have, typing) = handle.update(cx, |root, window, cx| root.downcast::<crate::app::Workspace>().ok().map(|ws| {
+                        let w = ws.read(cx);
+                        (w.tabs.count(), w.editor.as_ref().is_some_and(|e| e.read(cx).focus.is_focused(window)))
+                    })).ok().flatten().unwrap_or((0, false));
+                    if have == n { eprintln!("devtools: tabs {n}, typing {typing}"); continue }
+                    eprintln!("devtools: tabs: wanted {n}, {have} open");
+                    std::process::exit(3);
                 }
                 // `showing <title>`: the document (or folder page) in front has that title; else stop as `row` does.
                 "showing" => {

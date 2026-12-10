@@ -219,18 +219,6 @@ pub(crate) fn open_main_window(scripted: bool, at: Option<Bounds<Pixels>>, cx: &
     .expect("open window");
 }
 
-/// A main window that isn't shown, to take Markdown files from outside the library: each opens in a
-/// window of its own and this one closes, so opening a file from the Finder brings up that file
-/// alone (#523).
-pub(crate) fn open_main_window_for_files(scripted: bool, cx: &mut App) {
-    let options = devtools::parked(WindowOptions { show: false, focus: false, ..main_window_options(scripted, None, cx) }, cx);
-    // A script plays in the window that shows (`devtools::opened`, or this one once it does): this one may close unseen.
-    cx.open_window(options, |window, cx| {
-        cx.new(|cx| { let mut w = app::Workspace::new(window, cx); w.for_files = true; w })
-    })
-    .expect("open window");
-}
-
 /// Everything that needs the library, then the main window.
 /// `opening` hands over the top-level folders: the desktop's waits for its thread.
 fn start(existed: bool, scripted: bool, opening: impl FnOnce() -> fdl_core::top_folders::TopFolders, incoming: local_files::Incoming, cx: &mut App) {
@@ -251,8 +239,8 @@ fn start(existed: bool, scripted: bool, opening: impl FnOnce() -> fdl_core::top_
     cloud::init(cx);
     usage::init(cx);
     devtools::before_windows();
-    // Started to open Markdown files: they may all be outside the library, each in a window of its own (#523).
-    if incoming.only_markdown() { open_main_window_for_files(scripted, cx) } else { open_main_window(scripted, None, cx) }
+    // Started to open files too: they come in its tabs once it has listed its folders (`Incoming::deliver`).
+    open_main_window(scripted, None, cx);
     // A synced library (or one used elsewhere) moves to real folders only once the user agrees.
     if let store::MigrationState::NeedsConsent(r) = store::Store::migration_state(&store::Store::active_dir()) && settings::migrate_ask_due()
         && let Some(ws) = cx.windows().into_iter().find_map(|w| w.downcast::<app::Workspace>()) {
@@ -349,7 +337,7 @@ fn main() {
     app.on_open_urls(move |u| urls.push_urls(u));
     // macOS keeps running after ⌘W closes the last window (quick notes stay
     // available); clicking the Dock icon then brings the main window back.
-    // A file opened from the Finder may come with the reopen: a moment later it has its window (#523).
+    // A file opened from the Finder may come with the reopen: `Incoming::deliver` opens the window then.
     app.on_reopen(|cx| {
         cx.spawn(async |cx| {
             cx.background_executor().timer(std::time::Duration::from_millis(300)).await;

@@ -399,6 +399,21 @@ impl Workspace {
         self.try_open(id, window, cx)
     }
 
+    /// The tab showing page `id`, in front or behind (or about to: restored, opened in the background).
+    pub(crate) fn tab_showing(&self, id: &str) -> Option<u64> {
+        let front = self.tabs.front();
+        if self.target_now().or_else(|| self.tab_pending.clone()).as_deref() == Some(id) { return Some(front) }
+        self.tabs.panes.iter().flat_map(|p| p.tabs.iter()).find(|t| t.id != front && t.state.as_ref().and_then(|s| s.target()).as_deref() == Some(id)).map(|t| t.id)
+    }
+
+    /// The keyboard to the page in front: its document's text, else the window.
+    pub(crate) fn focus_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match &self.editor {
+            Some(ed) if self.view == View::Doc && !cfg!(mobile) => { let f = ed.read(cx).focus.clone(); window.focus(&f, cx); }
+            _ => window.focus(&self.focus, cx),
+        }
+    }
+
     /// ⌘-click, a middle click, 在新标签页中打开: a new tab after the one in front, brought forward or not.
     pub(crate) fn open_in_new_tab(&mut self, id: &str, front: bool, window: &mut Window, cx: &mut Context<Self>) {
         if !self.tabs_on() { self.open(id, window, cx); return }
@@ -663,7 +678,7 @@ impl Workspace {
 
     /// The layout changed: written down shortly (the main window's alone).
     pub(crate) fn tabs_changed(&mut self, cx: &mut Context<Self>) {
-        if self.frame != crate::quick_note::Frame::Main || self.for_files { return }
+        if self.frame != crate::quick_note::Frame::Main { return }
         self.tabs.save_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(std::time::Duration::from_millis(600)).await;
             let _ = this.update(cx, |w, _| w.save_tabs());
@@ -672,7 +687,7 @@ impl Workspace {
 
     /// The layout into `Settings::tabs`.
     pub(crate) fn save_tabs(&mut self) {
-        if self.frame != crate::quick_note::Frame::Main || self.for_files { return }
+        if self.frame != crate::quick_note::Frame::Main { return }
         self.tabs.save_task = None;
         let saved = self.saved_node(&self.tabs.root);
         let mut s = self.store.settings();
@@ -697,7 +712,7 @@ impl Workspace {
     /// The layout written down last time, back: each pane's tab in front opened (it is drawn), the
     /// others when they come forward. False when there was none, or nothing of it is still there.
     pub(crate) fn restore_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.frame != crate::quick_note::Frame::Main || self.for_files { return false }
+        if self.frame != crate::quick_note::Frame::Main { return false }
         let Some(saved) = self.store.settings().tabs.and_then(|v| serde_json::from_value::<SavedNode>(v).ok()) else { return false };
         let mut panes = vec![];
         let mut focus = None;

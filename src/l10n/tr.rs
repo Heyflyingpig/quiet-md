@@ -1764,7 +1764,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("行内代码和代码块用这个字体，建议选等宽字体。", "Satır içi kod ve kod blokları bunu kullanır; eş aralıklı bir yazı tipi en uygunudur."),
     ("正文和标题用这个字体；代码用下面的「代码字体」。", "Gövde metni ve başlıklar bunu kullanır; kodun kendi yazı tipi aşağıdadır."),
     ("单独打开的文件收起侧栏", "Tek açılan dosyalarda kenar çubuğu yok"),
-    ("用「打开文件…」或系统的打开方式打开的 Markdown 文件，在新窗口里不显示侧栏。", "Dosya Aç… veya sistemin Birlikte Aç komutuyla açılan Markdown dosyaları kenar çubuğu olmayan bir pencerede açılır."),
+    ("从文档里打开的 Markdown 附件，在新窗口里不显示侧栏。", "Bir belgeden açılan Markdown ekleri kenar çubuğu olmadan yeni bir pencerede açılır."),
     ("左侧", "Sol"),
     ("右侧", "Sağ"),
     ("在正文旁显示标题目录。", "Başlıkları metnin yanında gösterir."),

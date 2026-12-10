@@ -1689,7 +1689,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("行内代码和代码块用这个字体，建议选等宽字体。", "Dùng cho mã trong dòng và khối mã; nên chọn phông chữ đơn cách."),
     ("正文和标题用这个字体；代码用下面的「代码字体」。", "Dùng cho văn bản và tiêu đề; mã có phông chữ riêng ở bên dưới."),
     ("单独打开的文件收起侧栏", "Ẩn thanh bên cho tệp mở riêng"),
-    ("用「打开文件…」或系统的打开方式打开的 Markdown 文件，在新窗口里不显示侧栏。", "Các tệp Markdown mở bằng Mở tệp… hoặc Mở bằng của hệ thống sẽ mở trong cửa sổ không có thanh bên."),
+    ("从文档里打开的 Markdown 附件，在新窗口里不显示侧栏。", "Các tệp đính kèm Markdown mở từ một tài liệu sẽ mở trong cửa sổ mới không có thanh bên."),
     ("左侧", "Trái"),
     ("右侧", "Phải"),
     ("在正文旁显示标题目录。", "Hiển thị các tiêu đề bên cạnh văn bản."),

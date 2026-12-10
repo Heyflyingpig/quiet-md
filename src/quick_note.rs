@@ -56,8 +56,8 @@ pub enum Frame {
     Main,
     /// 快速笔记 / 快捷新建: `quick_note_size`.
     Quick,
-    /// A document in a window of its own: sized after the main window it was opened from, else
-    /// as one was last (`document_window_size`, #572).
+    /// A document in a window of its own: sized after the main window it was opened from; its own
+    /// size is written down too (#572).
     Document,
 }
 
@@ -91,14 +91,6 @@ pub(crate) fn new_window_sidebar(opener: Option<Opener>, width: f32) -> (bool, f
 /// window's last (`main`); a quick note's its own last (`quick`), first 640 × 800.
 fn new_window_size(document: bool, opener: Option<Opener>, main: [f32; 2], quick: Option<[f32; 2]>) -> [f32; 2] {
     if document { opener.map_or(main, |o| o.size) } else { quick.unwrap_or([640., 800.]) }
-}
-
-/// A document's own window opened from outside (a Markdown file from the Finder or Explorer, #572):
-/// the size one was last resized to, else the main window's.
-pub fn document_window_size(cx: &App) -> gpui::Size<Pixels> {
-    let s = cx.try_global::<Sizes>().and_then(|s| s.document)
-        .or_else(|| cx.try_global::<crate::shared_store::SharedStore>().and_then(|s| s.settings().document_window_size)).and_then(sane);
-    match s { Some(s) => size(px(s[0].max(480.)), px(s[1].max(480.))), None => main_window_size(cx) }
 }
 
 /// `document` in a window of its own (`None`: a new quick note).
