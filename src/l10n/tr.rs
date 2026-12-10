@@ -2231,4 +2231,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("这个密码太容易被猜出，换一个更长、更不常见的。", "Bu parola çok kolay tahmin edilir. Daha uzun ve daha az yaygın bir tane deneyin."),
     ("通过恢复密码加入", "Kurtarma parolasıyla katıldı"),
     ("通过恢复码加入", "Kurtarma koduyla katıldı"),
+    ("你的文件夹是端到端加密的。在已登录的电脑或手机上打开 设置 › 同步，点「允许」，这里就能打开它们。", "Klasörleriniz uçtan uca şifreli. Oturum açık bir bilgisayarda veya telefonda Ayarlar › Eşitleme’yi açıp İzin ver’i seçin; burada açılırlar."),
+    ("打开同步设置", "Eşitleme ayarlarını aç"),
+    ("这个浏览器还没加入，加入后才能打开加密的文件夹。", "Bu tarayıcı henüz katılmadı. Katıldığında şifreli klasörlerinizi açabilir."),
 ];

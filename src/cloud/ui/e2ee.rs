@@ -63,6 +63,22 @@ pub fn note(e: &E2ee) -> (Option<AnyElement>, String) {
     if e.waiting { (Some(lock), tr("等待允许", "Waiting to be allowed").into()) } else { (Some(lock), tr("已开启", "On").into()) }
 }
 
+/// The main area's note while this device (a browser above all) waits to be let in and no folder is open: what
+/// to do and, with 打开同步设置, where; None when it doesn't wait.
+pub fn waiting_note(e: &E2ee) -> Option<Notice> {
+    if !e.on || !e.waiting { return None }
+    if e.needs_app {
+        return Some(Notice::new(tr("这个账号的文件夹是端到端加密的。在电脑或手机上登录 Quiet 之后，就能在那里允许这个浏览器。", "This account’s folders are end-to-end encrypted. Once you sign in to Quiet on a computer or phone, you can allow this browser from there."))
+            .title(tr("先在电脑或手机上打开 Quiet", "Open Quiet on a computer or phone first")))
+    }
+    Some(match &e.pairing {
+        Some(Pairing::Asking { digits: Some(d) }) => Notice::new(tr("在另一台设备上核对这四位数，一样就点「允许」。", "Check these four digits on the other device, then tap Allow there.")).action(digits(d))
+            .title(if crate::cloud::web_client() { tr("让这个浏览器加入", "Let this browser in") } else { join_title() }),
+        _ if crate::cloud::web_client() => Notice::new(tr("这个浏览器还没加入，加入后才能打开加密的文件夹。", "This browser hasn’t joined yet. Once it has, it can open your encrypted folders.")),
+        _ => Notice::new(tr("你的文件夹是端到端加密的。在已登录的电脑或手机上打开 设置 › 同步，点「允许」，这里就能打开它们。", "Your folders are end-to-end encrypted. Open Settings › Sync on a computer or phone that’s signed in and choose Allow, and they’ll open here.")).title(join_title()),
+    })
+}
+
 /// On top of the home, only what needs the person.
 pub fn alerts(e: &E2ee, on: &OnAct) -> Vec<AnyElement> {
     if !e.on { return vec![] }

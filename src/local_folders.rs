@@ -407,7 +407,11 @@ impl Workspace {
 
     /// The main area with no top-level folder open (2.8), centred: what to do first.
     pub(crate) fn empty_main(&self, cx: &mut Context<Self>) -> Div {
-        div().flex_1().flex().flex_col().items_center().justify_center().pb(px(64.))
+        // waiting to be let into the account's encrypted folders (a browser above all): say so first, and where
+        let waiting = crate::cloud::ui::e2ee::waiting_note(&crate::cloud::Cloud::status(cx).e2ee).map(|n| div().w(px(440.)).max_w_full().mb(px(32.)).child(n
+            .action(crate::design::Button::outline("empty-e2ee-sync").sized(crate::design::ButtonSize::Sm).label(if crate::cloud::web_client() { tr("让这个浏览器加入", "Let This Browser In") } else { tr("打开同步设置", "Open Sync Settings") })
+                .on_click(cx.listener(|w, _, _, cx| w.open_settings(crate::settings::Page::Sync, cx))))));
+        div().flex_1().flex().flex_col().items_center().justify_center().pb(px(64.)).px(px(16.)).children(waiting)
             .child(img(crate::trash::illus_for("illus/empty-list.svg")).size(px(120.)))
             .child(div().mt(px(16.)).text_size(px(13.)).line_height(px(20.)).text_color(Theme::text_caption()).child(tr("还没有打开任何文件夹。笔记就是文件夹里的文件。", "No folder is open yet. Your notes are the files in a folder.")))
             .child(div().mt(px(20.)).flex().gap(px(8.))

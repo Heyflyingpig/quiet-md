@@ -149,6 +149,8 @@ pub fn sync(g: &mut Gallery, _w: &mut Window, cx: &mut Cx) -> Div {
         .child(group("状态对照：文件夹的各种同步状态", div().child(rows(states, "g-sync-states"))))
         .child(group("状态对照：需要处理的每种原因（页顶的提示，一句话加按钮）", div().w(px(640.)).flex().flex_col().gap(px(12.)).children(page::alerts(&CloudStatus { folders: attention, usage: Some(fdl_core::remote::cloud::api::Usage { current: 1 << 30, history: 0, quota }), ..Default::default() }, &on))))
         .child(group("状态对照：端到端加密的提示（页顶，只在需要时）", e2ee_alerts))
+        .child(group("端到端加密：没有文件夹时页面中间的提示（网页等待允许 / 显示四位数 / 先开应用）", div().w(px(440.)).flex().flex_col().gap(px(12.))
+            .children(["e2ee-browser", "e2ee-asking", "e2ee-first"].into_iter().filter_map(|st| e2ee::waiting_note(&Cloud::sample(st).e2ee)))))
         .child(group("端到端加密：给手机扫的二维码", div().child(e2ee::qr("quietmd://pair?p=demo&k=0123456789abcdef"))))
         .child(group("状态对照：侧栏标记", marks))
         .child(group("状态对照：点黄点打开的说明", div().child(pop)))

@@ -2219,4 +2219,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("这个密码太容易被猜出，换一个更长、更不常见的。", "Mật khẩu này quá dễ đoán. Hãy thử một mật khẩu dài hơn, ít phổ biến hơn."),
     ("通过恢复密码加入", "Tham gia bằng mật khẩu khôi phục"),
     ("通过恢复码加入", "Tham gia bằng mã khôi phục"),
+    ("你的文件夹是端到端加密的。在已登录的电脑或手机上打开 设置 › 同步，点「允许」，这里就能打开它们。", "Thư mục của bạn được mã hóa đầu cuối. Mở Cài đặt › Đồng bộ trên máy tính hoặc điện thoại đã đăng nhập và chọn Cho phép, chúng sẽ mở được ở đây."),
+    ("打开同步设置", "Mở cài đặt đồng bộ"),
+    ("这个浏览器还没加入，加入后才能打开加密的文件夹。", "Trình duyệt này chưa tham gia. Sau khi tham gia, nó sẽ mở được các thư mục đã mã hóa."),
 ];

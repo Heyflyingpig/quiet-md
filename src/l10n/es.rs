@@ -2228,4 +2228,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("这个密码太容易被猜出，换一个更长、更不常见的。", "Esa contraseña es demasiado fácil de adivinar. Prueba una más larga y menos común."),
     ("通过恢复密码加入", "Se unió con la contraseña de recuperación"),
     ("通过恢复码加入", "Se unió con el código de recuperación"),
+    ("你的文件夹是端到端加密的。在已登录的电脑或手机上打开 设置 › 同步，点「允许」，这里就能打开它们。", "Tus carpetas están cifradas de extremo a extremo. Abre Ajustes › Sincronización en un ordenador o teléfono con la sesión iniciada y elige Permitir, y se abrirán aquí."),
+    ("打开同步设置", "Abrir ajustes de sincronización"),
+    ("这个浏览器还没加入，加入后才能打开加密的文件夹。", "Este navegador aún no se ha unido. Cuando lo haga, podrá abrir tus carpetas cifradas."),
 ];
