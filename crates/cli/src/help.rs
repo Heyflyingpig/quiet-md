@@ -568,6 +568,7 @@ quiet sync list-remote | clone LIBRARY DEST | history DOC | restore DOC VERSION 
 quiet sync space [LIBRARY [--history | --duplicates] [--type T] [--sort S] [--limit N] [--offset N]] [--json]
 quiet sync space clear LIBRARY [--older-than 30d | --deleted | --internal | --path P…] | remove LIBRARY | purge LIBRARY
 quiet sync mirror [URL --in FOLDER [--branch B] [--token -]] [--now] [--off] [--force]
+quiet sync e2ee [status] | setup [--chinese] | recover [--words W] | pair | join [CODE] | remove DEVICE | encrypt FOLDER
 
 Quiet's cloud sync. This computer's CLI and app are one device: one sign-in
 (kept in the system keychain), one set of synced folders. `login` opens the
@@ -610,6 +611,16 @@ kept in the system keychain; files over 100 MB stay out on GitHub. Without
 URL it lists the mirrors; --now pushes them now; --off stops (the repository
 stays); --force overwrites a branch something else pushed to, or starts over
 when the folder's history changed (a folder synced with another library).
+`e2ee` is end-to-end encryption: contents, names and history encrypted on
+the devices, the service holding only what it can't read. `setup` makes the
+account's keys on the first device and prints the 24-word recovery key, once
+(--chinese: Chinese words); `pair` on a device with the keys shows a code,
+`join CODE` on the new one takes it (both show four digits to compare);
+`recover` gets the keys back on this device with the words; `remove DEVICE`
+takes a device off the list (what is written from then on it can't read);
+`encrypt FOLDER` encrypts a synced folder's cloud copy with its whole history
+(resumable), after which the service keeps none of it readable. With
+QUIET_E2EE=1, folders turned on from then are encrypted from the start.
 `check` says which proxy sync goes through and whether Quiet's server and
 Google's sign-in can be reached. The proxy is HTTPS_PROXY or ALL_PROXY when
 set, else the system's (Windows's and macOS's proxy settings, an automatic
