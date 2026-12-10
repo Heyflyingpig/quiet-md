@@ -99,7 +99,22 @@ pub struct CommentUi {
     tools_box: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// The cards' anchors last frame (`comment_layer`).
     anchors_seen: RefCell<Vec<i32>>,
+    /// A card picked by a click on it: where it stood below its anchor then. It stays there (it
+    /// only opens its reply box); picked another way (its words, ↓ ↑, a link) it goes to its anchor.
+    pin_off: Option<(String, f32)>,
+    /// Each card's distance below its anchor as last drawn.
+    shown_off: Rc<HashMap<String, f32>>,
+    /// Each card's distance below its anchor, sliding: (from, to, since). A card moved by the layout
+    /// (another picked, one grown) eases there over `SLIDE` (飞书's transform 0.3s); kept relative
+    /// to the anchor, the page scrolling moves it at once.
+    slide: RefCell<HashMap<String, (f32, f32, web_time::Instant)>>,
 }
+
+/// How long a card takes to slide to its new place (飞书: `transform 0.3s cubic-bezier(0, 0, 0.52, 1)`).
+const SLIDE: f32 = 0.3;
+
+/// Where along a slide `t` (0–1) of `SLIDE` a card is: ease-out, near 飞书's curve.
+fn ease(t: f32) -> f32 { 1. - (1. - t.clamp(0., 1.)).powi(3) }
 
 /// The boxes a comment is typed in.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
@@ -166,7 +181,7 @@ impl CommentUi {
         (CommentUi {
             hidden: false, active: None, hover: None, draft: None, page_open: false, page_field, page_box: 1, history: false, reacting: None, new_field, reply_field, editing: None, edit_field, menu: None, menu_at: None, ctx_thread: None, removed: None,
             heights: Rc::default(), sel_seen: None, spans: Rc::default(), live: Rc::default(), generation: None, sheet: false,
-            at: None, picked: vec![], at_box: Rc::default(), tools_box: Rc::default(), anchors_seen: RefCell::default(),
+            at: None, picked: vec![], at_box: Rc::default(), tools_box: Rc::default(), anchors_seen: RefCell::default(), pin_off: None, shown_off: Rc::default(), slide: RefCell::default(),
         }, subs)
     }
 }
@@ -195,6 +210,8 @@ impl Editor {
             self.cm.sel_seen = Some(sel);
             if sel.is_collapsed() && !self.core.in_block_mode() {
                 self.cm.active = self.comment_at(sel.head);
+                // picked from its words: the card goes to them
+                self.cm.pin_off = None;
             }
         }
     }
@@ -496,12 +513,21 @@ impl Editor {
         // the caret first: a page just opened would otherwise pick what is under it next frame
         self.sync_comments();
         self.cm.active = Some(id.to_string());
+        self.cm.pin_off = None;
         self.cm.hidden = false;
         self.cm.sheet = false;
         self.cm.history = false;
         // 飞书: a card picked brings its text into view, unless it is in view.
         if let Some(s) = self.cm.spans.iter().find(|s| s.id == id) && self.block_rect(s.block).is_none() { self.reveal = Some((super::render::Reveal::Block(s.block), 0)); }
         cx.notify();
+    }
+
+    /// A thread picked from its card (a click on it, its 回复, its menu): the card stays where it
+    /// stands, opening in place (飞书 slides it to its words; maintainer 2026-12-10: not under the pointer).
+    fn pick_card(&mut self, id: &str, cx: &mut Context<Self>) {
+        let off = self.cm.shown_off.get(id).copied();
+        self.show_comment(id, cx);
+        if let Some(off) = off { self.cm.pin_off = Some((id.to_string(), off)) }
     }
 
     /// Where a thread's card wants its top (page coordinates), from last frame's layout.
@@ -563,15 +589,42 @@ impl Editor {
         let pin = self.cm.active.as_ref().and_then(|a| cards.iter().position(|(id, _)| id == a))
             .or_else(|| if typing || self.cm.active.is_none() { cards.iter().position(|(id, _)| id == DRAFT) } else { None });
         let mut ys: Vec<f32> = cards.iter().map(|c| c.1).collect();
+        // a card clicked stays where it stood
+        if let Some(i) = pin && let Some((pid, off)) = &self.cm.pin_off && &cards[i].0 == pid { ys[i] += off; }
         let start = pin.unwrap_or(0);
         for i in start + 1..ys.len() { ys[i] = ys[i].max(ys[i - 1] + h(&cards[i - 1].0) + CARD_GAP); }
         for i in (0..start).rev() { ys[i] = ys[i].min(ys[i + 1] - h(&cards[i].0) - CARD_GAP); }
         let view_h = pane.height.as_f32();
         // Cards scroll under the head (飞书). The clip reaches SHADE past the column's sides: the picked
-        // card's lift (`shadow::popover`, 18 out) is not cut along the column's edge, 12 from the card
-        // (the column has the page's ground, nothing to keep apart); above, the head covers what scrolls under it.
+        // card's lift is never cut along the column's edge, 12 from the card (the column has the page's
+        // ground, nothing to keep apart); above, the head covers what scrolls under it.
         let mut body = div().absolute().top(px(HEAD)).left(px(-SHADE)).right(px(-SHADE)).bottom_0().overflow_hidden();
         let heights_rc = self.cm.heights.clone();
+        // slid there: each card's distance below its anchor eases to the new one; a card's height not
+        // measured yet (just shown) puts every card straight where it goes, as the frame after will
+        let now = web_time::Instant::now();
+        let settled = cards.iter().all(|(id, _)| heights.contains_key(id));
+        let mut moving = false;
+        let ys: Vec<f32> = {
+            let mut slide = self.cm.slide.borrow_mut();
+            cards.iter().zip(ys).map(|((id, anchor), y)| {
+                let to = y - anchor;
+                let at = |&(a, b, since): &(f32, f32, web_time::Instant)| { let t = now.duration_since(since).as_secs_f32() / SLIDE; if t >= 1. { b } else { a + (b - a) * ease(t) } };
+                let e = match slide.get(id) {
+                    Some(e) if (e.1 - to).abs() < 0.5 => *e,
+                    Some(e) if settled => (at(e), to, now),
+                    _ => (to, to, now),
+                };
+                slide.insert(id.clone(), e);
+                let off = at(&e);
+                if (off - to).abs() > 0.25 { moving = true }
+                anchor + off
+            }).collect()
+        };
+        if moving { window.request_animation_frame(); }
+        // what a click on a card keeps: where it stands below its anchor
+        let offs: HashMap<String, f32> = cards.iter().zip(&ys).map(|((id, a), y)| (id.clone(), y - a)).collect();
+        self.cm.shown_off = Rc::new(offs);
         for ((id, _), y) in cards.iter().zip(ys) {
             if y > view_h + 40. || y + h(id) < -40. { continue }
             let card = if id == DRAFT { self.draft_card(typing, cx) } else {
@@ -759,7 +812,7 @@ impl Editor {
             let id = tid.clone();
             c = c.child(div().id(SharedString::from(format!("cm-expand-{}", t.id))).pl(px(36.)).text_size(px(12.)).text_color(color::muted_foreground()).cursor_pointer()
                 .child({ let n = t.replies.len() - 1; crate::localized_count!(n, "展开 {} 条回复", "Show {} reply", "Show {} replies", n) })
-                .on_click(cx.listener(move |e, _, _, cx| { e.cm.active = Some(id.clone()); cx.notify() })));
+                .on_click(cx.listener(move |e, _, _, cx| { e.pick_card(&id, cx) })));
         }
         if active || sheet {
             let f = self.cm.reply_field.clone();
@@ -767,11 +820,6 @@ impl Editor {
             let empty = f.read(cx).text.trim().is_empty();
             c = c.child(self.typed_box(Which::Reply, "cm-reply-box", &f, focused, cx))
                 .when(!empty, |c| c.child(send_row("cm-reply", cx.listener(|e, _, _, cx| { e.cm.reply_field.update(cx, |f, cx| f.set_text("", cx)); }), cx.listener(|e, _, window, cx| e.send_reply(window, cx)), tr("发送", "Send"))));
-        } else {
-            // 飞书's 回复 line keeps its room on every card: shown under the pointer, else empty, the card
-            // as tall either way and the cards below it where they were
-            c = c.child(div().h(px(REPLY_H)).pl(px(36.)).flex().items_center().text_size(px(12.)).text_color(color::muted_foreground())
-                .when(hovered, |d| d.child(tr("回复...", "Reply..."))));
         }
         let (id, hid, rid) = (tid.clone(), tid.clone(), tid.clone());
         c.when(menu_open, |c| c.child(self.thread_menu(&tid, cx)))
@@ -790,7 +838,7 @@ impl Editor {
                 if was != e.cm.hover { cx.notify() }
             }))
             .on_click(cx.listener(move |e, _, window, cx| {
-                if e.cm.active.as_ref() != Some(&id) { e.cm.reply_field.update(cx, |f, cx| f.set_text("", cx)); e.show_comment(&id, cx); }
+                if e.cm.active.as_ref() != Some(&id) { e.cm.reply_field.update(cx, |f, cx| f.set_text("", cx)); e.pick_card(&id, cx); }
                 let f = e.cm.reply_field.clone();
                 if e.cm.editing.is_none() { window.focus(&f.focus_handle(cx), cx); }
             }))
@@ -840,7 +888,7 @@ impl Editor {
         p = p.child(MenuItem::new("cm-t-reply").label(tr("回复", "Reply")).on_click(cx.listener(move |e, _, window, cx| {
             cx.stop_propagation();
             (e.cm.menu, e.cm.menu_at) = (None, None);
-            if e.cm.active.as_ref() != Some(&t2) { e.cm.reply_field.update(cx, |f, cx| f.set_text("", cx)); e.show_comment(&t2, cx); }
+            if e.cm.active.as_ref() != Some(&t2) { e.cm.reply_field.update(cx, |f, cx| f.set_text("", cx)); e.pick_card(&t2, cx); }
             let f = e.cm.reply_field.clone();
             window.focus(&f.focus_handle(cx), cx);
         })));
@@ -850,7 +898,7 @@ impl Editor {
             p = p.child(MenuItem::new("cm-t-edit").label(tr("编辑", "Edit")).on_click(cx.listener(move |e, _, window, cx| {
                 cx.stop_propagation();
                 (e.cm.menu, e.cm.menu_at) = (None, None);
-                if e.cm.active.as_ref() != Some(&t2) { e.show_comment(&t2, cx); }
+                if e.cm.active.as_ref() != Some(&t2) { e.pick_card(&t2, cx); }
                 e.start_edit(&t2, &r, window, cx);
             })));
             rows += 1;
@@ -956,7 +1004,7 @@ impl Editor {
                 icon_btn(SharedString::from(format!("cm-quote-{}", r.id)), "quote", 0.).tip(tr("回复", "Reply"), None)
                     .on_click(cx.listener(move |e, _, window, cx| {
                         cx.stop_propagation();
-                        if e.cm.active.as_ref() != Some(&t2) { e.show_comment(&t2, cx); }
+                        if e.cm.active.as_ref() != Some(&t2) { e.pick_card(&t2, cx); }
                         let f = e.cm.reply_field.clone();
                         f.update(cx, |f, cx| f.set_text(&format!("{}{name}：", tr("回复 ", "Re ")), cx));
                         window.focus(&f.focus_handle(cx), cx);
@@ -1312,7 +1360,7 @@ fn card(id: impl Into<ElementId>, active: bool) -> Stateful<Div> {
         .text_color(color::foreground()).cursor_default()
         // the edge stays when picked, unseen, for the card to keep its height; the bar lies over it,
         // flush with the card's outer edge and corners
-        .border_1().map(|d| if active { d.bg(color::popover()).border_color(gpui::transparent_black()).shadow(crate::design::shadow::popover()) } else { d.bg(color::card()).border_color(color::border()) })
+        .border_1().map(|d| if active { d.bg(color::popover()).border_color(gpui::transparent_black()).shadow(crate::design::shadow::picked()) } else { d.bg(color::card()).border_color(color::border()) })
 }
 
 /// The 评论 column's ground: the page's own (maintainer 2026-12-10: no grey, no rule, no edge);
