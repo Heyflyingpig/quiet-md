@@ -1,0 +1,7 @@
+{
+  "name": "quiet",
+  "owner": { "name": "Quiet", "url": "https://quiet.md" },
+  "plugins": [
+    { "name": "quiet", "source": "./integrations/claude/plugins/quiet", "description": "Quiet, your notes app, in Claude: read and edit your notes and tables with the quiet tools, and Quiet itself as a panel where the host shows MCP Apps." }
+  ]
+}

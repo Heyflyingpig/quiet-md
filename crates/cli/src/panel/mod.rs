@@ -4,6 +4,7 @@
 
 mod http;
 mod mirror;
+mod web;
 
 use std::net::TcpListener;
 use std::path::PathBuf;
@@ -40,8 +41,14 @@ fn token() -> String { uuid::Uuid::new_v4().simple().to_string() }
 /// Start the HTTP server and the rescans. `args`: `quiet mcp`'s; `library`: its `--library DIR` for every call.
 pub fn start(args: &[String], library: &[String]) -> std::io::Result<Arc<Panel>> {
     let opt = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).cloned();
-    let web = opt("--web").map(PathBuf::from).or_else(|| std::env::var_os("QUIET_WEB_DIR").map(PathBuf::from))
-        .or_else(|| std::env::current_exe().ok().and_then(|e| Some(e.parent()?.join("../Resources/web"))));
+    // Given, or beside the program (a Mac app's Resources, `web` next to quiet.exe or in an AppImage's tree; the
+    // ~/.local/bin link followed); else fetched once per version (web.rs), started now so the panel finds it ready.
+    let beside = std::env::current_exe().ok().map(|e| e.canonicalize().unwrap_or(e)).and_then(|e| {
+        let d = e.parent()?.to_path_buf();
+        [d.join("../Resources/web"), d.join("web"), d.join("../share/quiet/web")].into_iter().find(|w| web::whole(w))
+    });
+    let web = opt("--web").map(PathBuf::from).or_else(|| std::env::var_os("QUIET_WEB_DIR").map(PathBuf::from)).or(beside);
+    if web.is_none() { std::thread::spawn(|| if let Err(e) = web::fetch() { eprintln!("quiet: the panel's web build: {e}") }); }
     // As `Session::open` finds them: `--library DIR` alone, else the app's list (`QUIET_MD_HOME`, `QUIET_MD_FOLDERS`).
     let tops: Vec<(String, PathBuf)> = match library.get(1) {
         Some(d) => vec![("library".into(), std::path::absolute(d).unwrap_or_else(|_| PathBuf::from(d)))],

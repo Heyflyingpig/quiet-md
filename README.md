@@ -155,6 +155,17 @@ Two pieces: the `quiet` command line tool, which ships inside the Quiet app, and
 
 An agent can do all of this for you. Tell it: *Install the Quiet skill and CLI by following https://github.com/s1dashu/quiet-md/blob/main/docs/AGENT_INSTALL.md*. That page gives each agent (Claude Code, Codex, others) the exact commands.
 
+### Quiet in Codex's side panel
+
+The Quiet plugin opens Quiet itself in a Codex thread's side panel (the ChatGPT app), editing the same files as the desktop app: documents, data tables and boards. Select a passage, table rows or shapes on a board and press **Ask Codex** to quote them in the composer with where they are. Needs `quiet` on your PATH (step 2 above):
+
+```sh
+codex plugin marketplace add s1dashu/quiet-md
+codex plugin add quiet@quiet
+```
+
+Claude Code: `claude plugin marketplace add s1dashu/quiet-md`, then `claude plugin install quiet@quiet` (the tools; the panel shows where a host renders MCP Apps). The first panel downloads a signed web build of Quiet (about 30 MB) once per version. Details: [integrations/codex](integrations/codex/README.md), [integrations/claude](integrations/claude/README.md).
+
 ## Sync through your own server
 
 Prefer not to use a Quiet account? Put Quiet's sync service on your own Cloudflare account. The free plan is enough, there's no Quiet account or Google sign-in, and your files only pass through your account.

@@ -137,7 +137,7 @@ fn route(panel: &Panel, req: &Req) -> Reply {
     let p = req.path.as_str();
     if p == "/ping" { return reply(200, "pong"); }
     if let Some(rest) = p.strip_prefix("/web/") {
-        let Some(dir) = &panel.web else { return reply(404, "no web build: pass --web DIR or set QUIET_WEB_DIR") };
+        let dir = match &panel.web { Some(d) => d.clone(), None => match super::web::fetch() { Ok(d) => d, Err(e) => return reply(503, format!("no web build ({e}): pass --web DIR or set QUIET_WEB_DIR")) } };
         if rest.split(['/', '\\']).any(|s| s == ".." || s.is_empty() || s.contains(':')) { return reply(403, "no"); }
         return match std::fs::read(dir.join(rest)) { Ok(b) => Reply { status: 200, ctype: content_type(rest), headers: vec![], body: b }, Err(_) => reply(404, "not found") };
     }

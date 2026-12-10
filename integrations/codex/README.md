@@ -1,9 +1,40 @@
-# Quiet in Codex's side panel
+# Quiet in Codex
 
-A Codex plugin (local marketplace) whose MCP server is `quiet mcp --app`: Quiet itself (the wasm web
-build) in the thread's side panel as an MCP App (`openai/ui` entrypoint `thread`, display mode
-`fullscreen` = the side panel), editing the user's real library. Not published anywhere. How it works:
-[PANEL.md](PANEL.md).
+A Codex plugin: Quiet itself in the thread's side panel (the ChatGPT app's Codex), editing your real notes
+beside the conversation. Select a passage, table rows or cells, or shapes on a board and press **问 Codex**
+(Ask Codex): it goes into the composer as a quote with where it is, so Codex can find it with `quiet`.
+Codex also gets the `quiet` and `quiet_run` tools, and changes it makes show in the panel as they land.
+
+## Install
+
+You need Quiet with its `quiet` command on your PATH (macOS: 设置 › Agent › 安装命令行工具, Settings › Agent ›
+Install Command; Windows: the installer's PATH option; Linux: a link named `quiet` to the AppImage).
+
+```sh
+codex plugin marketplace add s1dashu/quiet-md
+codex plugin add quiet@quiet
+```
+
+Or add the marketplace, then install **Quiet** from the ChatGPT app's Plugins page. Start a **new** thread
+(a thread keeps the tools it started with) and ask "Open my Quiet notes".
+
+The first time the panel opens, `quiet` downloads the matching web build of Quiet (about 30 MB, signed,
+kept in Quiet's local data for that version). After that it works offline. Everything stays on your
+computer: the panel talks only to `quiet` on 127.0.0.1, and nothing reaches the conversation unless you
+press 问 Codex or Codex reads it with its tools.
+
+Update: `codex plugin marketplace upgrade quiet`. Uninstall: `codex plugin remove quiet@quiet`,
+`codex plugin marketplace remove quiet`.
+
+## Not yet
+
+- Windows: the plugin starts `quiet` through `/bin/sh`, so it doesn't start there yet.
+- Codex in the terminal has no side panel: there you get the `quiet` tools only.
+- Not in OpenAI's public plugin directory, which takes only remote servers.
+
+## Development
+
+How it works: [PANEL.md](PANEL.md).
 
 - `plugins/quiet/`: the plugin. `launch.sh` finds the `quiet` command (`QUIET_BIN`, PATH,
   `~/.local/bin`, the app) and runs `quiet mcp --app`; no Node.
@@ -30,6 +61,12 @@ build) in the thread's side panel as an MCP App (`openai/ui` entrypoint `thread`
 6. Ask "Open my Quiet notes" (the `open_quiet` tool).
 
 Uninstall: `codex plugin remove quiet@quiet-local`, `codex plugin marketplace remove quiet-local`.
+
+Testing a build: give the server an `env` in `plugins/quiet/.mcp.json` before installing from a local
+checkout (`codex plugin marketplace add <checkout>`): `QUIET_BIN` (a built `quiet`), `QUIET_WEB_DIR` (a
+`web/build.sh` folder; or `QUIET_WEB_URL`, a server laid out as `scripts/publish-downloads.sh --web` does),
+`QUIET_MD_HOME` (a test library). The plugin is copied into `~/.codex/plugins/cache`: after changing it,
+remove and add it again, end the old `quiet mcp --app` processes, start a new thread.
 
 ## What the panel allows (measured 2026-11-29, ChatGPT app 26.1120)
 

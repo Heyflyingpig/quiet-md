@@ -50,7 +50,8 @@ cp "$binary" "$cli" "$app/Contents/MacOS/"
 ditto -c -k --norsrc --noextattr --noqtn --keepParent "$binary.dSYM/" "$out/dSYM-quiet-md-$version-macos-$arch.zip"
 cp LICENSE THIRD_PARTY.md "$app/Contents/Resources/"
 # WEB_PANEL=1: the web build in Resources/web too, for Quiet in an agent's side panel
-# (`quiet mcp --app`, integrations/codex/PANEL.md). Off until the panel ships: about 22 MB.
+# (`quiet mcp --app`, integrations/codex/PANEL.md). Off: about 30 MB, and `quiet` fetches the
+# signed build that `scripts/publish-downloads.sh` puts on download.quiet.md the first time a panel opens.
 if [ -n "${WEB_PANEL:-}" ]; then
   web/build.sh "$out/web"
   rm -rf "$out/web/libraries" "$out/web/index.html"

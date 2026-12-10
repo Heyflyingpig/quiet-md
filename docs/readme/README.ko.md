@@ -86,6 +86,7 @@
 - **모양**: Craft, Feishu, Notion, Obsidian 네 가지 기본 스타일에 각각 다크 모드가 있고, CSS로 직접 만들 수도 있습니다([docs/THEMES.md](../../docs/THEMES.md)). 인터페이스 글꼴과 문서 글꼴도 고를 수 있습니다.
 - **단축키**: `⌘ /`를 누르면 모든 단축키가 보이고, 무엇이든 바꾸거나 지울 수 있습니다. Windows와 Linux에서는 ⌘ 대신 Ctrl, ⌥ 대신 Alt를 씁니다.
 - **명령줄과 에이전트**: 앱에 함께 들어 있는 명령줄 도구 `quiet`로 Claude Code, Codex 같은 AI 에이전트가 앱과 같은 엔진으로 라이브러리를 읽고 씁니다. ‘설정 › 에이전트’에는 에이전트에게 붙여 넣을 한 줄이 있어 에이전트가 스스로 설치하고, macOS에서는 명령줄 도구를 한 번에 설치합니다. 자세한 내용은 [영어 README](../../README.md#work-with-agents)를 보세요.
+- **Codex와 Claude에서 Quiet 사용**: Quiet 플러그인(`codex plugin marketplace add s1dashu/quiet-md`, Claude Code는 `claude plugin marketplace add s1dashu/quiet-md`)을 설치하면 Quiet 자체가 Codex 대화의 사이드 패널에서 열리고 데스크톱 앱과 같은 파일을 편집합니다. 문서, 데이터 테이블, 보드를 바로 편집하고, 문장이나 표의 행, 보드의 도형을 선택해 「Codex에 묻기」를 누르면 위치가 담긴 인용이 입력창에 들어갑니다. 자세한 내용은 [integrations/codex](../../integrations/codex/README.md).
 - **언어**: 영어, 중국어 간체, 중국어 번체, 일본어, 한국어, 스페인어, 프랑스어, 아랍어, 튀르키예어. 아랍어는 글자가 제대로 이어지고 오른쪽에서 왼쪽으로 표시됩니다.
 - **정리**: **설정 › 동기화**에서 폴더마다 있는 ⋯ 메뉴로 어떤 노트도 더 이상 쓰지 않는 이미지와 파일을 찾아, 확인한 뒤에 옮깁니다.
 - **업데이트**: 새 버전은 서명을 검증한 뒤 앱 안에서 설치됩니다. 자동 확인은 끌 수 있습니다.

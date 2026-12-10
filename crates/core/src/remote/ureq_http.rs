@@ -15,8 +15,9 @@ use std::time::Duration;
 #[derive(Clone)]
 pub struct UreqHttp { fixed: Option<Route>, local: bool, agents: Arc<Mutex<HashMap<Option<String>, ureq::Agent>>>, good: Arc<Mutex<Option<Option<String>>>> }
 
-/// The largest body read back: one object or batch is at most 32 MB.
-const MAX_BODY: u64 = 40 * 1024 * 1024;
+/// The largest body read back: one object or batch is at most 32 MB, the panel's web build (`quiet`'s
+/// panel/web.rs) about 35.
+const MAX_BODY: u64 = 64 * 1024 * 1024;
 
 impl UreqHttp {
     /// `proxy`: that proxy alone (`http://host:port`, `socks5h://…`); None follows the

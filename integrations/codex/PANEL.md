@@ -60,6 +60,18 @@ What the snapshot and the rescans list (writes go anywhere in a rw mount):
   data of a test run (the temporary one) holds tens of thousands of other libraries' files.
 - the settings: everything.
 
+## The web build
+
+`quiet mcp --app` serves the first of: `--web <dir>`, `QUIET_WEB_DIR`, a build beside the executable
+(`../Resources/web` in the macOS app, `web`, `../share/quiet/web`), the one fetched earlier for this version
+(`<local data>/web/<version>`). Without any, it fetches one in the background at start (a `/web/` request
+waits for it): `quiet-web-<version>.json` and its `.minisig` from `https://download.quiet.md/web/v<version>/`
+(`QUIET_WEB_URL` for another base; plain http only on 127.0.0.1 / localhost), the signature checked with the
+update key (`packaging/update-key.pub`) and its trusted comment equal to the file name, then each file it
+lists, checked against its SHA-256, into a temporary folder renamed into place. The manifest's paths must be
+plain relative paths. `scripts/publish-downloads.sh` publishes the build with each release (`--web` alone).
+A failed fetch answers `/web/*` with 503 and the reason; the next request tries again.
+
 ## HTTP
 
 All on `http://127.0.0.1:<port>`. Every route but `/web/*` and `/ping` needs `t=<token>` in the

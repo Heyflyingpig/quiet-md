@@ -24,6 +24,8 @@ sha1_smol = "1.0"
 rquickjs = "0.14"
 dirs = "7.0.0"
 uuid = { version = "1.28.0", features = ["v4"] }
+minisign-verify = "0.3.0"
+sha2 = "0.10.9"
 
 [lints]
 workspace = true

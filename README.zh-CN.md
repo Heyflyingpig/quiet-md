@@ -86,6 +86,7 @@
 - **外观**：内置 Craft、飞书、Notion、Obsidian 四种风格，每种都有由它的配色推算出的深色效果，也可以用 CSS 自己写（见 [docs/THEMES.md](docs/THEMES.md)）。界面字体和文档字体都能选。
 - **快捷键**：按 `⌘ /` 查看全部快捷键，每一个都能改，也能清除。在 Windows 和 Linux 上，Ctrl 代替 ⌘，Alt 代替 ⌥。
 - **命令行和 Agent**：随应用附带的命令行工具 `quiet` 让 Claude Code、Codex 等 AI Agent 读写你的文档库，和你用的是同一个引擎。「设置 › Agent」给出一句话发给 Agent，它会自己装好；macOS 上一键安装命令行工具。详见[英文 README](README.md#work-with-agents)。
+- **在 Codex 和 Claude 里用 Quiet**：装上 Quiet 插件（`codex plugin marketplace add s1dashu/quiet-md`，Claude Code 用 `claude plugin marketplace add s1dashu/quiet-md`），Quiet 本身就开在 Codex 对话的侧栏里，和桌面版改的是同一批文件：文档、数据表、画板都能直接编辑；选中一段文字、几行表格或画板上的图形点「问 Codex」，带着位置引用进输入框。说明见 [integrations/codex](integrations/codex/README.md)。
 - **语言**：英文、简体中文、繁体中文、日文、韩文、西班牙文、法文、阿拉伯文和土耳其文。阿拉伯文正确连写，从右往左排。
 - **清理**：「设置 › 同步」里每个文件夹的 ⋯ 菜单能找出已经没有笔记在用的图片和文件，确认后才移出。
 - **更新**：新版本在应用内安装，安装前会校验签名。自动检查可以关闭。

@@ -1,23 +1,22 @@
 # Quiet in Claude
 
-The same MCP server as the Codex plugin, `quiet mcp --app` ([../codex/PANEL.md](../codex/PANEL.md)): an MCP App
-(`ui://quiet/panel`) running Quiet itself, editing the user's library, plus the `quiet` and `quiet_run` tools. Not
-published anywhere.
+The same MCP server as the [Codex plugin](../codex/README.md), `quiet mcp --app`: the `quiet` and `quiet_run`
+tools (read, search and edit your notes, tables and boards through Quiet's engine), and Quiet itself as an MCP
+App (`ui://quiet/panel`) where the host shows MCP Apps.
 
-The server lets a page call it from Claude's MCP App sandbox (`https://*.claudemcpcontent.com`) as well as Codex's.
+## Claude Code
 
-## Claude Code (plugin)
+You need Quiet with its `quiet` command on your PATH (设置 › Agent › 安装命令行工具 on macOS).
 
 ```sh
-claude plugin marketplace add <this folder>          # --scope local to keep it to one project
-claude plugin install quiet@quiet-local
+claude plugin marketplace add s1dashu/quiet-md
+claude plugin install quiet@quiet
 ```
 
-`launch.sh` finds `quiet` (`QUIET_BIN`, PATH, `~/.local/bin`, the app). The web build comes from Quiet.app
-(`Contents/Resources/web`, a `WEB_PANEL=1` build) or `QUIET_WEB_DIR`. To try it on a test library, add an `env` to
-the server in `plugins/quiet/.mcp.json` before installing: `QUIET_BIN`, `QUIET_WEB_DIR`, `QUIET_MD_HOME`.
+(In a session: `/plugin marketplace add s1dashu/quiet-md`, then `/plugin install quiet@quiet`.) Claude Code
+in the terminal has no panel: it uses the tools. For the panel, use the Claude app.
 
-## Claude Desktop (chat)
+## Claude app (chat)
 
 Add the server to `~/Library/Application Support/Claude/claude_desktop_config.json` and restart Claude:
 
@@ -25,11 +24,18 @@ Add the server to `~/Library/Application Support/Claude/claude_desktop_config.js
 { "mcpServers": { "quiet": { "command": "/Users/<you>/.local/bin/quiet", "args": ["mcp", "--app"] } } }
 ```
 
-Claude's documentation: a local server's MCP App renders in the conversation; the side panel and the sidebar entry
-need a remote server and organization access.
+A local server's MCP App shows inside the conversation; the side panel needs a remote server and
+organization access (Claude's documentation). The first time it opens, `quiet` downloads the matching web
+build (about 30 MB, signed) as for Codex.
 
 ## Differences from Codex
 
 - `ui/message` drafts (`send: false`) are OpenAI's extension. In a host that does not advertise
-  `openai/message`, 问 Codex / 批注 say the host did not take the draft instead of sending.
+  `openai/message`, 问 Claude says the host did not take the draft instead of sending.
 - The thread / global entrypoints and @-mentions are Codex extensions; Claude ignores them.
+
+## Development
+
+`launch.sh` finds `quiet` (`QUIET_BIN`, PATH, `~/.local/bin`, the app). To try a build, add an `env` to the
+server in `plugins/quiet/.mcp.json` before installing from a local checkout (`claude plugin marketplace add
+<checkout>`): `QUIET_BIN`, `QUIET_WEB_DIR` or `QUIET_WEB_URL`, `QUIET_MD_HOME`.

@@ -1,6 +1,6 @@
 {
   "name": "quiet",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Quiet itself in the side panel: your notes, editable, beside the conversation; send a selection or a comment to the thread.",
   "mcpServers": "./.mcp.json",
   "interface": {
