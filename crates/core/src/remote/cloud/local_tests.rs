@@ -1457,6 +1457,31 @@ fn a_device_with_keys_never_uploads_plaintext() {
     for s in ["不该明文上传-5d2e", "秘密"] { assert!(!stored.windows(s.len()).any(|w| w == s.as_bytes()), "{s} is on the service") }
 }
 
+/// A service passing an encrypted library off as plaintext to a device joining it: the library's
+/// keys give it away, so the device syncs it encrypted and never starts encrypting it over again.
+#[test]
+fn an_encrypted_library_passed_off_as_plaintext_stays_encrypted() {
+    let cloud = Arc::new(FakeCloud::new());
+    cloud.set_e2ee("default");
+    let a = Pc::new(&cloud, "Mac");
+    assert_eq!(a.home.ensure_keys(&a.api(), &Device { id: a.id.clone(), name: a.name.clone() }).unwrap(), Keys::Ready);
+    let lib = a.api().create("Notes").unwrap();
+    a.write("a.md", "加密的-91c4");
+    a.on(Some(&format!("+{}", lib.id)));
+    assert!(synced(&a.state()) && a.home.is_encrypted(&lib.id));
+    let commits = a.api().libraries().unwrap().into_iter().find(|l| l.id == lib.id).unwrap().head;
+    // Another folder on this device joins it, the service now saying it is plaintext.
+    a.home.update(|c| c.encrypted.remove(&lib.id)).unwrap();
+    cloud.hide_enc(true);
+    let root = temp("joined-lied-to");
+    let link = turn_on(&a.home, &a.api(), "j", &root, "Notes", Some(&lib.id)).unwrap();
+    let r = sync_folder(&a.run(), &link, &|| false, &|_, _, _, _| {});
+    assert!(synced(&folder_state(&SyncState::Off, &r)), "{r:?}");
+    assert!(a.home.is_encrypted(&lib.id));
+    assert_eq!(std::fs::read_to_string(root.join("a.md")).unwrap(), "加密的-91c4");
+    assert_eq!(a.api().libraries().unwrap().into_iter().find(|l| l.id == lib.id).unwrap().head, commits, "not encrypted over again");
+}
+
 /// Keys kept without the log entry they were checked against (a reinstall that kept the Keychain):
 /// not trusted to unlock (finding 4); the device is let in again like a new one.
 #[test]

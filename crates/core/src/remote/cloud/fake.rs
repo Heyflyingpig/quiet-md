@@ -42,6 +42,8 @@ struct Inner {
     next_id: u64,
     /// Plays a service from before `/commit` and `/changes` (`no route`).
     legacy: bool,
+    /// Lists every library as plaintext (a service lying to a device joining an encrypted one).
+    hide_enc: bool,
     /// End-to-end encryption's keys (cloud-e2ee.md §7): each account's device log and root key
     /// boxes, each library's key boxes, the pairing mailboxes (id → account, messages).
     key_log: HashMap<String, Vec<String>>,
@@ -92,6 +94,7 @@ impl FakeCloud {
 
     /// Answers `/commit` and `/changes` as a service from before them does.
     pub fn set_legacy(&self, legacy: bool) { self.inner.lock().unwrap().legacy = legacy }
+    pub fn hide_enc(&self, hide: bool) { self.inner.lock().unwrap().hide_enc = hide }
 
     /// The email of the account `token` is signed in to.
     pub fn inner_email(&self, token: &str) -> String { let i = self.inner.lock().unwrap(); i.users[&i.sessions[token]].email.clone() }
@@ -239,7 +242,7 @@ impl Inner {
 
     fn library(&self, id: &str) -> Library {
         let l = &self.libraries[id];
-        Library { id: id.into(), name: l.name.clone(), format: l.format, head: l.head.clone(), created: l.created, updated: l.updated, bytes: 0, files: 0, enc: l.enc.clone(), meta: l.meta.clone(), plaintext_purged: None }
+        Library { id: id.into(), name: l.name.clone(), format: l.format, head: l.head.clone(), created: l.created, updated: l.updated, bytes: 0, files: 0, enc: if self.hide_enc { None } else { l.enc.clone() }, meta: l.meta.clone(), plaintext_purged: None }
     }
 
     fn used(&self, user: &str) -> u64 { self.objects.iter().filter(|((u, _), _)| u == user).map(|(_, (_, b))| b.len() as u64).sum() }

@@ -888,7 +888,10 @@ pub fn sync_in(run: &Run, link: &Link, folder: &dyn Folder, assume: bool, paused
     // folder goes up, whatever the service says of end-to-end encryption (finding 3).
     if !run.home.is_encrypted(&link.library) && run.home.device_keys().is_some() && run.home.e2ee_mode(&run.api()) == "default" {
         let l = run.api().libraries()?.into_iter().find(|l| l.id == link.library).ok_or_else(|| Error::NotFound("the folder's library is gone from the cloud".into()))?;
-        if l.encrypted() { run.home.update(|c| c.encrypted.insert(link.library.clone()))?; }
+        // Keys for it mean it was encrypted, whatever the list says (a service passing an encrypted
+        // library off as plaintext to a device joining it, cloud-sec-review).
+        let keyed = l.encrypted() || super::e2ee::account::KeyService::library_keys(&run.api(), &link.library).is_ok_and(|k| !k.is_empty());
+        if keyed { run.home.update(|c| c.encrypted.insert(link.library.clone()))?; }
         else { encrypt_folder(run, link, &l.name, &|d, t| progress(Phase::Encrypting, d, t, None))?; }
     }
     let mut r = sync_inner(run, link, folder, assume, paused, &told);
