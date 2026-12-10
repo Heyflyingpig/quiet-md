@@ -24,6 +24,8 @@ mod desktop;
 mod runtime;
 #[cfg(not(target_family = "wasm"))]
 mod twins;
+#[cfg(not(target_family = "wasm"))]
+mod e2ee;
 #[cfg(target_family = "wasm")]
 pub mod web;
 #[cfg(not(target_family = "wasm"))]
@@ -49,6 +51,25 @@ use fdl_core::remote::cloud::status::*;
 use gpui::{App, AppContext as _, BorrowAppContext as _, Global, Task};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+
+/// What the person does about end-to-end encryption (设置 › 同步 › 端到端加密, and the home's notices).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum E2eeAct {
+    /// 允许 a new device that asked (pairing id): the digits come next.
+    Allow(String),
+    /// The digits match (允许) or not.
+    Answer(bool),
+    /// Stop the pairing under way, or put away how the last one ended.
+    Cancel,
+    /// This device asks to be let in again.
+    Retry,
+    /// A QR code for a phone to scan.
+    ShowQr,
+    /// Take a device off the ones that can open the files.
+    Remove(String),
+    /// 导出恢复码's reminder waved away.
+    Dismiss,
+}
 
 /// Which side a conflict bar's button keeps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -202,6 +223,28 @@ impl Cloud {
     pub fn forget_browser(_cx: &mut App) {
         #[cfg(target_family = "wasm")] web::sign_out(false, _cx);
     }
+    /// End-to-end encryption's pairings, devices and reminder.
+    pub fn e2ee(act: E2eeAct, cx: &mut App) {
+        if cx.global::<Cloud>().fake {
+            Self::set(cx, |s| match act {
+                E2eeAct::Allow(_) => s.e2ee.pairing = Some(Pairing::Allowing { digits: Some("4729".into()) }),
+                E2eeAct::ShowQr => s.e2ee.pairing = Some(Pairing::Showing { code: "quietmd://pair?p=demo&k=0123456789abcdef".into(), digits: None }),
+                E2eeAct::Answer(_) | E2eeAct::Cancel | E2eeAct::Retry => { s.e2ee.pairing = None; s.e2ee.joins.clear() }
+                E2eeAct::Remove(id) => s.e2ee.devices.retain(|d| d.id != id),
+                E2eeAct::Dismiss => s.e2ee.remind = false,
+            });
+            return
+        }
+        real!(cx, backend::e2ee(act, cx));
+    }
+    /// The recovery words (导出恢复码), Chinese ones when the interface is in Chinese.
+    pub fn recovery_words(cx: &mut App) -> Option<String> {
+        let chinese = matches!(crate::settings::lang(), crate::settings::Lang::Zh | crate::settings::Lang::ZhTw);
+        if cx.global::<Cloud>().fake { return Some(if chinese { "安 静 笔 记 云 端 加 密 恢 复 码 示 例 文 字 二 十 四 个 字 词 用 来 演 示" } else { "quiet notes cloud end to end recovery words sample shown here only for the panel twenty four words in all" }.into()) }
+        if cx.global::<Cloud>().off { return None }
+        backend::recovery_words(chinese, cx)
+    }
+
     /// Signs another device out (Settings › Sync's list of where the account is signed in).
     pub fn revoke_session(id: &str, cx: &mut App) {
         if cx.global::<Cloud>().fake { Self::set(cx, |s| s.devices.retain(|d| d.id != id)); return }
@@ -359,6 +402,18 @@ fn fake_status(state: &str) -> CloudStatus {
             folder("k2", "Notes", SyncState::Attention(Reason::FirstChoice), true),
             folder("k3", "Archive", SyncState::Off, false),
         ], elsewhere, ..Default::default() },
+        "e2ee" | "e2ee-allowing" | "e2ee-qr" => {
+            let mut s = fake_status("synced");
+            s.e2ee.joins = vec!["p1".into()];
+            s.e2ee.pairing = match state { "e2ee-allowing" => Some(Pairing::Allowing { digits: Some("4729".into()) }), "e2ee-qr" => Some(Pairing::Showing { code: "quietmd://pair?p=demo&k=0123456789abcdef".into(), digits: None }), _ => None };
+            if state == "e2ee" { s.e2ee.devices.truncate(1); s.e2ee.remind = true }
+            s
+        }
+        "e2ee-waiting" | "e2ee-asking" => {
+            let mut s = fake_status("synced");
+            s.e2ee = fdl_core::remote::cloud::status::E2ee { on: true, waiting: true, encrypted: vec!["lib-k1".into()], pairing: Some(Pairing::Asking { digits: (state == "e2ee-asking").then(|| "4729".into()) }), ..Default::default() };
+            s
+        }
         "offline" => CloudStatus { account, usage, folders: vec![folder("k1", "Quiet.md", SyncState::Offline, true)], elsewhere: vec![], ..Default::default() },
         "full" => {
             // 管理空间 open: a folder whose deleted pages left their pictures behind, and one removed from the cloud
@@ -395,7 +450,10 @@ fn fake_status(state: &str) -> CloudStatus {
                 library: Library { id: "lib-old".into(), name: "Old drafts".into(), format: 6, head: None, created: now - 90 * 86_400_000, updated: now - 3 * 86_400_000, bytes: 3 << 20, files: 214 , ..Default::default() },
                 deleted: now - 2 * 86_400_000, purge_at: now + 28 * 86_400_000 }],
             export: Some(fdl_core::remote::cloud::api::Export { id: "x1".into(), status: "ready".into(), history: false, created: now - 600_000, ready: Some(now - 300_000), expires: Some(now + 86_400_000 - 300_000), bytes: 48 << 20, files: 2310, url: None }),
-            sign_ins: vec![fdl_core::remote::cloud::api::SignInMethod { provider: "google".into(), email: "han.meimei@example.com".into() }], ..Default::default() },
+            sign_ins: vec![fdl_core::remote::cloud::api::SignInMethod { provider: "google".into(), email: "han.meimei@example.com".into() }],
+            e2ee: fdl_core::remote::cloud::status::E2ee { on: true, encrypted: vec!["lib-k1".into()], recovery: true,
+                devices: vec![E2eeDevice { id: "e1".into(), name: "Han’s MacBook Pro".into(), here: true }, E2eeDevice { id: "e2".into(), name: "Han’s iPhone".into(), here: false }], ..Default::default() },
+            ..Default::default() },
     }
 }
 

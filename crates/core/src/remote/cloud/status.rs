@@ -45,6 +45,60 @@ pub struct CloudStatus {
     /// 管理空间, once asked for (desktop).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub space: Option<SpaceView>,
+    /// End-to-end encryption on this device (desktop; cloud-e2ee.md §6, §15).
+    #[serde(default, skip_serializing_if = "E2ee::is_off")]
+    pub e2ee: E2ee,
+}
+
+/// End-to-end encryption as 设置 › 同步 shows it (cloud-e2ee.md §15: one quiet 端到端加密 and a lock, no
+/// warnings, nothing to fill in, never the word 密钥). Off: nothing shown.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct E2ee {
+    pub on: bool,
+    /// This device doesn't have the account's keys yet: it waits for another's 允许 (`local::Keys::NeedsDevice`).
+    #[serde(default)]
+    pub waiting: bool,
+    /// The cloud folders encrypted end to end (library ids): a lock beside them.
+    #[serde(default)]
+    pub encrypted: Vec<String>,
+    /// The devices that can open them, this one first.
+    #[serde(default)]
+    pub devices: Vec<E2eeDevice>,
+    /// New devices asking to be let in (pairing ids, `local::Home::join_requests`).
+    #[serde(default)]
+    pub joins: Vec<String>,
+    /// A pairing under way, or how the last one ended.
+    #[serde(default)]
+    pub pairing: Option<Pairing>,
+    /// This device can show the recovery words (导出恢复码).
+    #[serde(default)]
+    pub recovery: bool,
+    /// Only this device can open the files and the system's sync holds no copy of the recovery key:
+    /// 导出恢复码 is suggested, once (until it is exported or waved away).
+    #[serde(default)]
+    pub remind: bool,
+}
+
+impl E2ee {
+    pub fn is_off(&self) -> bool { !self.on }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct E2eeDevice { pub id: String, pub name: String, pub here: bool }
+
+/// A pairing (cloud-e2ee.md §6.3); `digits`: the four both screens show, once both sides have them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Pairing {
+    /// Letting in a new device that asked.
+    Allowing { digits: Option<String> },
+    /// This device asking to be let in.
+    Asking { digits: Option<String> },
+    /// Showing a QR code (`quietmd://pair?…`) for a new device to scan.
+    Showing { code: String, digits: Option<String> },
+    /// Done: the device let in (its name), or this one now in (empty).
+    Done(String),
+    /// Stopped, and why (said to the person).
+    Stopped(String),
 }
 
 /// Where the account's space goes: None while it is being asked; `busy`, the folder whose

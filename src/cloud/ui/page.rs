@@ -25,11 +25,11 @@ pub struct Local { pub rows: std::collections::HashMap<String, String>, pub add:
 /// 设置 › 同步's own pages, each behind a row of the home (2026-12-09: the home keeps the account, the folders
 /// and these rows; what is rarely needed, or dangerous, is a page away).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Sub { SignIns, Devices, Space, Export, Conflicts }
+pub enum Sub { SignIns, Devices, Space, Export, Conflicts, Encryption }
 
 impl Sub {
     pub fn title(self) -> &'static str {
-        match self { Sub::SignIns => tr("登录方式", "Ways to sign in"), Sub::Devices => tr("登录的设备", "Where you’re signed in"), Sub::Space => tr("云端空间", "Cloud storage"), Sub::Export => tr("导出数据", "Export your data"), Sub::Conflicts => tr("待确认的改动", "Edits to review") }
+        match self { Sub::SignIns => tr("登录方式", "Ways to sign in"), Sub::Devices => tr("登录的设备", "Where you’re signed in"), Sub::Space => tr("云端空间", "Cloud storage"), Sub::Export => tr("导出数据", "Export your data"), Sub::Conflicts => tr("待确认的改动", "Edits to review"), Sub::Encryption => tr("端到端加密", "End-to-end encryption") }
     }
 }
 
@@ -83,6 +83,7 @@ pub fn page(s: &CloudStatus, view: View, on: &OnAct, local: Option<Local>) -> Di
             Some(Sub::Space) => body.child(storage(s)).children(super::space::space(s.space.as_ref().unwrap_or(&Default::default()), s, on)),
             Some(Sub::Export) => body.child(data(s.export.as_ref(), on)),
             Some(Sub::Conflicts) => body.child(conflicts(s, on)),
+            Some(Sub::Encryption) => body.children(super::e2ee::alerts(&s.e2ee, on)).children(super::e2ee::page(&s.e2ee, on)),
         },
         AccountState::Expired { email } => body.child(account("", email, None, s, on)).child(folders(s, view, on, local)).child(footer(on)),
     }
@@ -92,13 +93,14 @@ pub fn page(s: &CloudStatus, view: View, on: &OnAct, local: Option<Local>) -> Di
 /// the cloud space full or nearly so (to 云端空间).
 pub fn alerts(s: &CloudStatus, on: &OnAct) -> Vec<AnyElement> {
     let quota = s.usage.map(|u| u.quota);
-    let mut out: Vec<AnyElement> = s.folders.iter().filter_map(|f| {
+    let mut out: Vec<AnyElement> = super::e2ee::alerts(&s.e2ee, on);
+    out.extend(s.folders.iter().filter_map(|f| {
         let (text, fixes) = attention(f, quota)?;
         let id = format!("sync-alert-{}", f.key);
         let mut n = Notice::new(text).title(f.name.clone());
         for b in fix_buttons(&id, fixes, on) { n = n.action(b) }
         Some(n.into_any_element())
-    }).collect();
+    }));
     let full_named = s.folders.iter().any(|f| matches!(f.state, SyncState::Attention(Reason::QuotaFull)));
     if let Some(u) = s.usage && u.quota > 0 && !full_named {
         let share = (u.current + u.history) as f64 / u.quota as f64;
@@ -150,13 +152,16 @@ fn links(s: &CloudStatus, on: &OnAct) -> Div {
         _ => String::new(),
     };
     let devices = if s.devices.is_empty() { String::new() } else { crate::localized_count!(s.devices.len(), "{} 台", "{}", "{}", s.devices.len()) };
-    let rows = [(Sub::SignIns, ways.join(tr("、", ", "))), (Sub::Devices, devices), (Sub::Export, export)];
+    let mut rows: Vec<(Sub, String, Option<AnyElement>)> = vec![(Sub::SignIns, ways.join(tr("、", ", ")), None), (Sub::Devices, devices, None), (Sub::Export, export, None)];
+    // the one quiet word on end-to-end encryption, with its lock (cloud-e2ee.md §15)
+    if s.e2ee.on { let (lock, note) = super::e2ee::note(&s.e2ee); rows.insert(2, (Sub::Encryption, note, lock)) }
     let g = geo();
     let n = rows.len();
-    group("sync-links", None, rows.into_iter().enumerate().map(|(i, (sub, note))| {
+    group("sync-links", None, rows.into_iter().enumerate().map(|(i, (sub, note, lead))| {
         crate::settings::card_edges(div(), i == 0, i + 1 == n).id(SharedString::from(format!("sync-go-{sub:?}"))).w_full().px(px(g.item_px)).py(px(g.item_py)).flex().items_center().gap(px(12.)).cursor_pointer()
             .hover(|d| d.bg(color::accent())).active(|d| d.bg(color::accent()))
             .child(div().flex_1().min_w_0().truncate().text_size(px(g.text)).line_height(px(g.text * 1.375)).text_color(color::foreground()).child(sub.title()))
+            .children(lead)
             .child(div().flex_none().text_size(px(g.text)).line_height(px(g.text * 1.5)).text_color(color::muted_foreground()).child(note))
             .child(icon("chevron-right", 16., color::muted_foreground()))
             .relative().children(crate::devtools::anchor_probe(format!("sync-go-{sub:?}")))
@@ -284,7 +289,8 @@ pub fn link_error_text(code: &str) -> String {
 /// dot and a word (同步中 with its progress, 已同步, 已暂停, 离线, 有冲突, 出错 — what to do on top of the page —
 /// or, not syncing, nothing; 云端有，未同步 for one the cloud has, `paired`), and a word to act on: 同步, or
 /// 取消同步 (asked first). ⋯ on a synced one: 暂停 or 继续 a first upload, 检查未使用资源, 和云端那个分开.
-pub fn folder_row(f: &FolderSync, signed_in: bool, on: &OnAct, place: Option<String>, drive: Option<&str>, paired: bool) -> Div {
+/// `locked`: encrypted end to end (a lock beside the name).
+pub fn folder_row(f: &FolderSync, signed_in: bool, on: &OnAct, place: Option<String>, drive: Option<&str>, paired: bool, locked: bool) -> Div {
     let g = geo();
     let synced = f.library.is_some();
     let id = SharedString::from(format!("sync-folder-{}", f.key));
@@ -333,7 +339,9 @@ pub fn folder_row(f: &FolderSync, signed_in: bool, on: &OnAct, place: Option<Str
     };
     let name = div().id(SharedString::from(format!("{id}-name"))).min_w_0().flex().items_center().gap(px(6.))
         .child(div().min_w_0().truncate().text_size(px(g.text)).line_height(px(g.text * 1.375)).text_color(color::foreground()).child(crate::ui::ui_text(f.name.clone())))
-        .children(drive.map(|_| icon("info", 12., color::muted_foreground())));
+        .children(drive.map(|_| icon("info", 12., color::muted_foreground())))
+        .children(locked.then(|| icon("lock", 12., color::muted_foreground())));
+    let tip = match (tip, locked) { (Some(t), true) => Some(format!("{t}\n{}", tr("端到端加密", "End-to-end encrypted"))), (None, true) => Some(tr("端到端加密", "End-to-end encrypted").to_string()), (t, false) => t };
     let name = match &tip { Some(t) => name.tip(t, None).into_any_element(), None => name.into_any_element() };
     div().w_full().flex().flex_col()
         .child(div().w_full().px(px(g.item_px)).py(px(g.item_py)).flex().items_center().gap(px(10.))
@@ -366,7 +374,7 @@ pub fn folders(s: &CloudStatus, view: View, on: &OnAct, local: Option<Local>) ->
     let (mut places, add, drives, mut under) = local.map_or((Default::default(), None, Default::default(), Default::default()), |l| (l.rows, Some(l.add), l.drives, l.under));
     let mut rows: Vec<AnyElement> = if s.folders.is_empty() {
         vec![div().px(px(g.item_px)).py(px(g.item_py)).text_size(px(g.text)).text_color(color::muted_foreground()).child(if web() { tr("这个浏览器里还没有打开文件夹。", "No folders are open in this browser yet.") } else if phone_like() { tr("这台设备上还没有文件夹。", "There are no folders on this device yet.") } else { tr("这台电脑上还没有文件夹。", "There are no folders on this computer yet.") }).into_any_element()]
-    } else { s.folders.iter().map(|f| folder_row(f, signed_in, on, places.remove(&f.key), drives.get(&f.key).map(String::as_str), s.paired.contains_key(&f.key)).children(under.remove(&f.key)).into_any_element()).collect() };
+    } else { s.folders.iter().map(|f| folder_row(f, signed_in, on, places.remove(&f.key), drives.get(&f.key).map(String::as_str), s.paired.contains_key(&f.key), f.library.as_ref().is_some_and(|l| s.e2ee.encrypted.contains(l))).children(under.remove(&f.key)).into_any_element()).collect() };
     rows.extend(add);
     // a fold row closed at the end of the card is its last row
     let fold = |which: Fold, open: bool, label: String, last: bool| crate::settings::card_edges(div(), false, last && !open).id(SharedString::from(format!("sync-fold-{which:?}"))).w_full().px(px(g.item_px)).py(px(g.item_py)).flex().items_center().gap(px(8.)).cursor_pointer()

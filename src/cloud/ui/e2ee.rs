@@ -1,0 +1,144 @@
+//! End-to-end encryption in 设置 › 同步 (docs/design/cloud-e2ee.md §15; the user, 2026-12-10: 足够安全，又不给用户增加
+//! 心智负担): one quiet 端到端加密 row with a lock on the home and its page (what it means in a sentence, the devices
+//! that can open the files with 移除, a QR code for a phone, the recovery words, optional), a lock beside each
+//! encrypted folder, and on top of the home only what needs the person: a new device asking (允许, after the four
+//! digits match), this device waiting to be let in, how a pairing ended, and once, 导出恢复码 while only this
+//! device can open the files. No warnings, nothing to fill in, never the word 密钥.
+
+use super::*;
+use crate::cloud::E2eeAct;
+use crate::design::{Button, ButtonSize, Card, Item, Notice, Spinner, color, geo, icon};
+use crate::settings::group;
+use gpui::FontWeight;
+
+fn act(on: &OnAct, a: E2eeAct) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static { send(on, Act::E2ee(a)) }
+
+/// What this device is called in the lists.
+fn here() -> &'static str { if crate::cloud::web_client() { tr("这个浏览器", "This browser") } else if crate::cloud::sync_first() { tr("这台设备", "This device") } else { tr("这台电脑", "This computer") } }
+
+fn join_title() -> &'static str { if crate::cloud::sync_first() { tr("让这台设备加入", "Let this device in") } else { tr("让这台电脑加入", "Let this computer in") } }
+
+/// The four digits both screens show, large enough to compare at a glance.
+fn digits(d: &str) -> AnyElement {
+    div().h(px(32.)).flex().items_center().px(px(4.)).text_size(px(22.)).font_weight(FontWeight::SEMIBOLD).text_color(color::foreground())
+        .child(d.chars().map(|c| c.to_string()).collect::<Vec<_>>().join(" ")).into_any_element()
+}
+
+/// The home's 端到端加密 row's note: the lock, and a word when this device waits.
+pub fn note(e: &E2ee) -> (Option<AnyElement>, String) {
+    let lock = icon("lock", 14., color::muted_foreground()).into_any_element();
+    if e.waiting { (Some(lock), tr("等待允许", "Waiting to be allowed").into()) } else { (Some(lock), tr("已开启", "On").into()) }
+}
+
+/// On top of the home, only what needs the person.
+pub fn alerts(e: &E2ee, on: &OnAct) -> Vec<AnyElement> {
+    if !e.on { return vec![] }
+    let mut out: Vec<AnyElement> = vec![];
+    let sm = |id: &str, label: &str| Button::outline(SharedString::from(id.to_string())).sized(ButtonSize::Sm).label(label.to_string());
+    let primary = |id: &str, label: &str| Button::primary(SharedString::from(id.to_string())).sized(ButtonSize::Sm).label(label.to_string());
+    match (&e.pairing, e.waiting) {
+        // this device asking to be let in (it does so by itself)
+        (Some(Pairing::Asking { digits: Some(d) }), true) => out.push(Notice::new(tr("在另一台设备上核对这四位数，一样就点「允许」。", "Check these four digits on the other device, then tap Allow there."))
+            .title(join_title()).action(digits(d)).into_any_element()),
+        (Some(Pairing::Stopped(why)), true) => out.push(Notice::new(why.clone()).title(join_title())
+            .action(sm("sync-e2ee-retry", tr("再试一次", "Try Again")).on_click(act(on, E2eeAct::Retry))).into_any_element()),
+        (_, true) => out.push(Notice::new(if crate::cloud::sync_first() { tr("打开同步的文件夹之前，要在一台已经登录的设备上允许这台设备：在那台设备上打开 设置 › 同步，点「允许」。", "Before it can open your synced folders, allow this device on one that’s already signed in: open Settings › Sync there and choose Allow.") }
+                else { tr("打开同步的文件夹之前，要在一台已经登录的设备上允许这台电脑：在那台设备上打开 设置 › 同步，点「允许」。", "Before it can open your synced folders, allow this computer on a device that’s already signed in: open Settings › Sync there and choose Allow.") })
+            .title(join_title()).into_any_element()),
+        // a new device asking, here
+        (Some(Pairing::Allowing { digits: Some(d) }), false) => out.push(Notice::new(tr("新设备上显示的也是这四位数吗？一样就允许，它就能打开你同步的文件夹。", "Does the new device show the same four digits? If so, allow it, and it can open your synced folders."))
+            .title(tr("核对数字", "Check the digits")).action(digits(d))
+            .action(primary("sync-e2ee-yes", tr("一样，允许", "They Match, Allow")).on_click(act(on, E2eeAct::Answer(true))))
+            .action(sm("sync-e2ee-no", tr("不一样", "They Don’t Match")).on_click(act(on, E2eeAct::Answer(false)))).into_any_element()),
+        (Some(Pairing::Allowing { digits: None }), false) => out.push(Notice::new(tr("正在连接新设备…", "Connecting to the new device…")).title(tr("新设备请求接入", "A new device is asking to join"))
+            .action(Spinner::new(14.).id("sync-e2ee-connecting")).action(sm("sync-e2ee-cancel", tr("取消", "Cancel")).on_click(act(on, E2eeAct::Cancel))).into_any_element()),
+        (Some(Pairing::Stopped(why)), false) => out.push(Notice::new(why.clone()).action(sm("sync-e2ee-ok", tr("好", "OK")).on_click(act(on, E2eeAct::Cancel))).into_any_element()),
+        (_, false) if !e.joins.is_empty() && !matches!(e.pairing, Some(Pairing::Showing { .. })) => out.push(Notice::new(tr("一台刚登录的设备想打开你同步的文件夹。允许前会核对两边显示的四位数。", "A device that just signed in wants to open your synced folders. You’ll check four digits on both before it’s let in."))
+            .title(tr("新设备请求接入", "A new device is asking to join"))
+            .action(primary("sync-e2ee-allow", tr("允许…", "Allow…")).on_click(act(on, E2eeAct::Allow(e.joins[0].clone())))).relative().into_any_element()),
+        _ => {}
+    }
+    if e.remind && !e.waiting && e.pairing.is_none() && e.joins.is_empty() {
+        out.push(Notice::new(if crate::cloud::sync_first() { tr("现在只有这台设备能打开同步的文件夹。导出一份恢复码收好，万一它丢了，也能找回云端的文件。", "Only this device can open your synced folders right now. Export a recovery code and keep it safe, so you can get your files back from the cloud if it’s ever lost.") }
+                else { tr("现在只有这台电脑能打开同步的文件夹。导出一份恢复码收好，万一它丢了，也能找回云端的文件。", "Only this computer can open your synced folders right now. Export a recovery code and keep it safe, so you can get your files back from the cloud if it’s ever lost.") })
+            .title(tr("备一份恢复码（可选）", "Keep a recovery code (optional)"))
+            .action(sm("sync-e2ee-remind-export", tr("导出恢复码…", "Export Recovery Code…")).on_click(send(on, Act::Recovery)))
+            .action(Button::ghost("sync-e2ee-remind-no").sized(ButtonSize::Sm).label(tr("不用了", "No Thanks")).on_click(act(on, E2eeAct::Dismiss))).into_any_element());
+    }
+    out
+}
+
+/// The page: what it means, a QR code being shown, the devices, adding one, the recovery words.
+pub fn page(e: &E2ee, on: &OnAct) -> Vec<AnyElement> {
+    let g = geo();
+    let mut out: Vec<AnyElement> = vec![];
+    out.push(group("sync-e2ee-about", None, vec![div().w_full().px(px(g.item_px)).py(px(g.item_py)).flex().items_start().gap(px(12.))
+        .child(div().h(px(g.text * 1.5)).flex().items_center().child(icon("lock", 16., color::foreground())))
+        .child(div().flex_1().min_w_0().text_size(px(g.text)).line_height(px(g.text * 1.5)).text_color(color::muted_foreground())
+            .child(crate::ui::ui_para(SharedString::from(tr("文件在你的设备上加密后才上传。Quiet 的服务器只存加密后的内容，只有你允许过的设备能打开。", "Files are encrypted on your devices before they upload. Quiet’s servers keep only the encrypted copy; only devices you’ve allowed can open it.")))))
+        .into_any_element()]).into_any_element());
+    if let Some(Pairing::Showing { code, digits: d }) = &e.pairing { out.push(showing(code, d.as_deref(), on)) }
+    if !e.devices.is_empty() {
+        let rows = e.devices.iter().map(|d| {
+            let name = if d.name.is_empty() { tr("未命名设备", "Unnamed device").to_string() } else { d.name.clone() };
+            let mut item = Item::new(name).description(d.here.then(|| here().to_string()));
+            if !d.here {
+                item = item.child(Button::outline(SharedString::from(format!("sync-e2ee-remove-{}", d.id))).sized(ButtonSize::Sm).label(tr("移除…", "Remove…"))
+                    .on_click(send(on, Act::Ask(super::space::Ask::RemoveDevice { id: d.id.clone(), name: d.name.clone() }))));
+            }
+            div().w_full().child(item).into_any_element()
+        }).collect();
+        out.push(group("sync-e2ee-devices", Some(tr("能打开文件的设备", "Devices that can open your files")), rows).into_any_element());
+    }
+    if !e.waiting {
+        let showing = matches!(e.pairing, Some(Pairing::Showing { .. }));
+        out.push(group("sync-e2ee-add", None, vec![div().w_full().child(Item::new(tr("添加设备", "Add a device").to_string())
+            .description(Some(tr("新设备登录后会自己请求接入，在这里允许就好；手机也可以扫码加入。", "A new device asks to join once it’s signed in; allow it here. A phone can also scan a code.").to_string()))
+            .child(Button::outline("sync-e2ee-qr").sized(ButtonSize::Sm).label(tr("显示二维码", "Show QR Code")).disabled(showing).on_click(act(on, E2eeAct::ShowQr)))).into_any_element()]).into_any_element());
+    }
+    if e.recovery {
+        out.push(group("sync-e2ee-recovery", None, vec![div().w_full().child(Item::new(tr("恢复码（可选）", "Recovery code (optional)").to_string())
+            .description(Some(tr("所有设备都丢了时，用它找回云端的文件。抄下来放在安全的地方。", "If you ever lose every device, it gets your files back from the cloud. Write it down and keep it somewhere safe.").to_string()))
+            .child(Button::outline("sync-e2ee-export").sized(ButtonSize::Sm).label(tr("导出恢复码…", "Export Recovery Code…")).on_click(send(on, Act::Recovery)))).into_any_element()]).into_any_element());
+    }
+    out
+}
+
+/// The QR code for a phone, then, once it has answered, the digits to compare.
+fn showing(code: &str, d: Option<&str>, on: &OnAct) -> AnyElement {
+    let g = geo();
+    let body: AnyElement = match d {
+        Some(d) => div().flex().flex_col().items_center().gap(px(12.))
+            .child(div().text_size(px(g.text)).line_height(px(g.text * 1.5)).text_color(color::muted_foreground()).child(tr("手机上显示的也是这四位数吗？", "Does the phone show the same four digits?")))
+            .child(digits(d))
+            .child(div().flex().gap(px(8.))
+                .child(Button::primary("sync-e2ee-qr-yes").sized(ButtonSize::Sm).label(tr("一样，允许", "They Match, Allow")).on_click(act(on, E2eeAct::Answer(true))))
+                .child(Button::outline("sync-e2ee-qr-no").sized(ButtonSize::Sm).label(tr("不一样", "They Don’t Match")).on_click(act(on, E2eeAct::Answer(false)))))
+            .into_any_element(),
+        None if code.is_empty() => div().h(px(QR + 40.)).flex().items_center().justify_center().child(Spinner::new(16.).id("sync-e2ee-qr-wait")).into_any_element(),
+        None => div().flex().flex_col().items_center().gap(px(12.))
+            .child(qr(code))
+            .child(div().text_size(px(g.text)).line_height(px(g.text * 1.5)).text_color(color::muted_foreground()).child(tr("在手机上登录 Quiet，扫这个码。", "Sign in to Quiet on your phone and scan this code.")))
+            .child(Button::outline("sync-e2ee-qr-cancel").sized(ButtonSize::Sm).label(tr("取消", "Cancel")).on_click(act(on, E2eeAct::Cancel)))
+            .into_any_element(),
+    };
+    Card::new("sync-e2ee-showing").w_full().items_center().py(px(24.)).child(body).into_any_element()
+}
+
+/// The QR code's side.
+const QR: f32 = 176.;
+
+/// `code` as a QR code: dark modules on white with a quiet zone, white in the dark look too (scanners want it).
+pub fn qr(code: &str) -> AnyElement {
+    let Ok(q) = qrcode::QrCode::new(code.as_bytes()) else { return div().into_any_element() };
+    let n = q.width();
+    let dark: Vec<bool> = q.to_colors().into_iter().map(|c| c == qrcode::Color::Dark).collect();
+    div().size(px(QR + 24.)).p(px(12.)).rounded(px(crate::design::R)).bg(gpui::white())
+        .child(canvas(|_, _, _| {}, move |b, _, window, _| {
+            let m = b.size.width / n as f32;
+            for y in 0..n { for x in 0..n {
+                if dark[y * n + x] { window.paint_quad(fill(Bounds::new(point(b.left() + m * x as f32, b.top() + m * y as f32), gpui::size(m, m)), gpui::black())) }
+            } }
+        }).size(px(QR)))
+        .into_any_element()
+}

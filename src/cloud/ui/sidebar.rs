@@ -42,6 +42,12 @@ pub fn mark(f: &FolderSync, open: impl Fn(Point<Pixels>, &mut Window, &mut App) 
     })
 }
 
+/// An encrypted folder that is up to date: a lock, the tooltip saying so after where its sync stands.
+pub fn lock(f: &FolderSync) -> AnyElement {
+    div().id(SharedString::from(format!("sync-mark-{}", f.key))).size(px(SLOT)).flex_none().flex().items_center().justify_center()
+        .child(icon("lock", 11., color::muted_foreground())).tip(&format!("{} · {}", state_line(f), tr("端到端加密", "End-to-end encrypted")), None).into_any_element()
+}
+
 /// The explanation the dot opens: the folder, the sentence, its buttons.
 pub fn explain(f: &FolderSync, quota: Option<u64>, on: &OnAct) -> Popover {
     let (text, fixes) = attention(f, quota).unwrap_or_default();
@@ -69,6 +75,9 @@ impl Workspace {
         let f = Cloud::status(cx).folders.iter().find(|f| f.key == key && (f.library.is_some() || matches!(f.state, SyncState::Attention(Reason::LocalOnly)))).cloned()?;
         let k = f.key.clone();
         let me = cx.entity().downgrade();
+        // up to date and encrypted end to end: a lock in the slot, quiet (cloud-e2ee.md §15)
+        let e = &Cloud::status(cx).e2ee;
+        if matches!(f.state, SyncState::Synced { .. }) && f.library.as_ref().is_some_and(|l| e.encrypted.contains(l)) { return Some(lock(&f)) }
         mark(&f, move |pos, _, cx| { let _ = me.update(cx, |w, cx| { w.cloud_pop = if w.cloud_pop.as_ref().is_some_and(|p| p.0 == k) { None } else { Some((k.clone(), pos)) }; cx.notify(); }); })
     }
 }

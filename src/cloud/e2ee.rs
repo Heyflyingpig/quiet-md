@@ -1,0 +1,306 @@
+//! End-to-end encryption on the desktop (docs/design/cloud-e2ee.md §6, §15; the user, 2026-12-10: 足够安全，又不
+//! 给用户增加心智负担): what [`super::Cloud`]'s status says of it and the pairings behind 允许. The keys are set up,
+//! brought back and migrated to by the runtime with nothing asked (`local::Home::ensure_keys`); what is left for
+//! the person: a new device asking to be let in (允许, after both screens show the same four digits), this one
+//! asking (it does so by itself, and waits), a QR code for a phone, the devices that can open the files (移除),
+//! and the recovery words, optional.
+
+use super::runtime::{Event, background, log};
+use fdl_core::remote::cloud::api::Library;
+use fdl_core::remote::cloud::e2ee::account::{self as acc, DeviceKeys, Hold, PairUi, Unlocked};
+use fdl_core::remote::cloud::local::{self, Api, Device, Home, Keys};
+use fdl_core::remote::cloud::status::{E2ee, E2eeDevice, Pairing};
+use fdl_core::remote::Http;
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// How long 允许's digits wait for the person before the pairing stops (nothing shared).
+const CONFIRM_WAIT: Duration = Duration::from_secs(180);
+/// New devices asking, looked for this often while signed in with the keys.
+pub const JOINS_EVERY: Duration = Duration::from_secs(30);
+/// The one reminder to 导出恢复码 was exported or waved away (a file in the app's data, per service).
+fn reminded_file(home: &Home) -> std::path::PathBuf { home.data.join("cloud").join(format!("e2ee-reminded-{}", fdl_core::remote::cloud::local::host(&home.base))) }
+
+/// What a look at the account found (off the main thread, with the account's own).
+#[derive(Clone, Debug, Default)]
+pub struct Look { pub on: bool, pub waiting: bool, pub devices: Vec<E2eeDevice>, pub recovery: bool, pub escrowed: bool, pub reminded: bool, pub joins: Vec<String> }
+
+/// What the threads tell the runtime.
+#[derive(Debug)]
+pub enum News {
+    Look(Look),
+    Joins(Vec<String>),
+    /// Pairing number `.0` got this far.
+    Pairing(u64, Pairing),
+    /// Pairing number `.0` ended: the device let in (its name; empty for this one), or why not.
+    Ended(u64, Result<String, String>),
+}
+
+/// Sets the keys up or brings them back as needed, then what 设置 › 同步 shows; None when the service
+/// couldn't be asked (what was known stays).
+pub fn look(home: &Home, api: &Api) -> Option<Look> {
+    let d = home.device().ok()?;
+    let reminded = reminded_file(home).exists();
+    match home.ensure_keys(api, &d) {
+        Ok(Keys::Off) => Some(Look::default()),
+        Ok(Keys::NeedsDevice) => Some(Look { on: true, waiting: true, reminded, ..Default::default() }),
+        Ok(Keys::Ready) => {
+            let devices = home.unlocked(api).ok().flatten().map(|u| devices(&u.lock().unwrap_or_else(|e| e.into_inner()))).unwrap_or_default();
+            Some(Look { on: true, waiting: false, devices, recovery: home.recovery_words(false).is_some(), escrowed: home.escrowed(), reminded, joins: home.join_requests(api) })
+        }
+        Err(e) => { log(&format!("cloud: end-to-end keys: {e}")); None }
+    }
+}
+
+/// The devices that can open the files, this one first.
+fn devices(u: &Unlocked) -> Vec<E2eeDevice> {
+    let mut out: Vec<E2eeDevice> = u.members.devices.iter().filter(|(_, d)| d.revoked.is_none())
+        .map(|(id, _)| E2eeDevice { id: id.clone(), name: u.device_name(id).unwrap_or_default(), here: *id == u.device.id }).collect();
+    out.sort_by_key(|d| !d.here);
+    out
+}
+
+/// The account's keys as this device holds them, read afresh: a pairing can wait minutes for the person, and
+/// the copy the folders' syncs share stays free meanwhile (it is replaced by this one once the pairing is done).
+fn fresh(home: &Home, api: &Api) -> Result<Unlocked, String> {
+    let dk = home.device_keys().ok_or_else(|| "this device doesn't have the keys".to_string())?;
+    acc::unlock(api, dk, home.trusted().as_ref()).map_err(|e| e.0)
+}
+
+/// What a pairing that stopped says to the person (the core's reasons are for logs).
+fn stopped_text(e: &str) -> String {
+    use crate::settings::tr;
+    if e.contains("didn't match") && e.contains("digits") { tr("数字不一样，已经取消，没有共享任何内容。", "The digits didn’t match, so it stopped. Nothing was shared.").into() }
+    else if e.contains("stopped the pairing") { tr("另一台设备没有允许。", "The other device didn’t allow it.").into() }
+    else if e.contains("ran out of time") { tr("等了太久，已经取消。", "It waited too long and stopped.").into() }
+    else { crate::localized_format!("没有完成：{}", "It didn’t finish: {}", e) }
+}
+
+/// What the screens do during a pairing: show its code and digits through the status; 允许's digits wait for
+/// the person's answer (the new device's side just shows them: the device letting it in decides).
+struct Ui { tx: Sender<Event>, turn: u64, stop: Arc<AtomicBool>, answer: Option<Mutex<Receiver<bool>>>, code: Mutex<Option<String>>, kind: Kind }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind { Allow, Ask, Show }
+
+impl PairUi for Ui {
+    fn show(&self, code: &str) {
+        *self.code.lock().unwrap_or_else(|e| e.into_inner()) = Some(code.to_string());
+        let _ = self.tx.send(Event::E2ee(News::Pairing(self.turn, Pairing::Showing { code: code.into(), digits: None })));
+    }
+    fn confirm(&self, digits: &str) -> bool {
+        let digits = Some(digits.to_string());
+        let p = match self.kind {
+            Kind::Allow => Pairing::Allowing { digits },
+            Kind::Ask => Pairing::Asking { digits },
+            Kind::Show => Pairing::Showing { code: self.code.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default(), digits },
+        };
+        let _ = self.tx.send(Event::E2ee(News::Pairing(self.turn, p)));
+        let Some(rx) = &self.answer else { return true };
+        let rx = rx.lock().unwrap_or_else(|e| e.into_inner());
+        let start = Instant::now();
+        loop {
+            match rx.recv_timeout(Duration::from_millis(400)) {
+                Ok(yes) => return yes,
+                Err(RecvTimeoutError::Timeout) if !self.cancelled() && start.elapsed() < CONFIRM_WAIT => {}
+                Err(_) => return false,
+            }
+        }
+    }
+    fn cancelled(&self) -> bool { self.stop.load(Ordering::SeqCst) }
+}
+
+/// What starts a pairing.
+#[derive(Clone, Debug)]
+pub enum Start { Allow(String), Ask, Show }
+
+/// End-to-end encryption as the runtime keeps it.
+#[derive(Default)]
+pub struct State {
+    look: Look,
+    pairing: Option<Pairing>,
+    /// The pairing thread's number (an older one's news is dropped), its stop flag, and where 允许's answer goes.
+    turn: u64,
+    running: Option<(Kind, Arc<AtomicBool>)>,
+    answer: Option<Sender<bool>>,
+    /// This device's own asking stopped (the other device said no): asked again on 再试一次.
+    held: bool,
+    /// New devices already told of in a toast.
+    told: HashSet<String>,
+    pub last_joins: Option<Instant>,
+}
+
+/// What the runtime gives a pairing or an action to run with.
+pub struct With { pub home: Home, pub http: Arc<dyn Http + Send + Sync>, pub token: String, pub device: Device, pub tx: Sender<Event> }
+
+impl With {
+    fn api(&self) -> Api { let mut api = self.home.api(self.http.clone(), local::platform()); api.token = Some(self.token.clone()); api }
+}
+
+/// What the main thread does after news: a toast, and whether to look at the account again (and sync).
+#[derive(Default)]
+pub struct After { pub toast: Option<String>, pub refresh: bool, pub sync: bool }
+
+impl State {
+    /// 设置 › 同步's part (`libraries`: the account's, for the locks).
+    pub fn status(&self, libraries: &[Library]) -> E2ee {
+        let l = &self.look;
+        if !l.on { return E2ee::default() }
+        E2ee {
+            on: true,
+            waiting: l.waiting,
+            encrypted: libraries.iter().filter(|x| x.encrypted()).map(|x| x.id.clone()).collect(),
+            devices: l.devices.clone(),
+            joins: l.joins.clone(),
+            pairing: self.pairing.clone(),
+            recovery: l.recovery,
+            remind: l.recovery && !l.escrowed && !l.reminded && l.devices.len() == 1,
+        }
+    }
+
+    pub fn on(&self) -> bool { self.look.on && !self.look.waiting }
+    pub fn running(&self) -> bool { self.running.is_some() }
+
+    /// Signed out: nothing kept but who was told of.
+    pub fn reset(&mut self) { self.cancel(); *self = State::default() }
+
+    pub fn took(&mut self, n: News, with: Option<With>) -> After {
+        let mut after = After::default();
+        match n {
+            News::Look(l) => {
+                let fresh: Vec<String> = l.joins.iter().filter(|j| !self.told.contains(*j)).cloned().collect();
+                if !fresh.is_empty() && !self.running() {
+                    after.toast = Some(crate::settings::tr("有一台新设备请求打开你同步的文件夹，可以在 设置 › 同步 里允许。", "A new device is asking to open your synced folders. You can allow it in Settings › Sync.").into());
+                }
+                self.told.extend(fresh);
+                // keys come some other way meanwhile (another device's escrow, a restart): the asking stops
+                if !l.waiting && matches!(self.running, Some((Kind::Ask, _))) { self.cancel() }
+                self.look = l;
+                // this device asks to be let in by itself, and asks again after a wait ran out
+                if self.look.waiting && !self.running() && !self.held && let Some(w) = with { self.start(Start::Ask, w) }
+            }
+            News::Joins(j) => {
+                let fresh: Vec<String> = j.iter().filter(|x| !self.told.contains(*x)).cloned().collect();
+                if !fresh.is_empty() && !self.running() {
+                    after.toast = Some(crate::settings::tr("有一台新设备请求打开你同步的文件夹，可以在 设置 › 同步 里允许。", "A new device is asking to open your synced folders. You can allow it in Settings › Sync.").into());
+                }
+                self.told.extend(fresh);
+                self.look.joins = j;
+            }
+            News::Pairing(g, p) => if g == self.turn && self.running() { self.pairing = Some(p) },
+            News::Ended(g, r) => {
+                if g != self.turn { return after }
+                let kind = self.running.take().map(|(k, stop)| (k, stop.load(Ordering::SeqCst)));
+                self.answer = None;
+                match (kind, r) {
+                    (None, _) | (Some((_, true)), _) => self.pairing = None,
+                    (Some((Kind::Ask, _)), Ok(_)) => {
+                        self.pairing = None;
+                        self.look.waiting = false;
+                        after.toast = Some(crate::settings::tr("现在可以打开同步的文件夹了。", "Your synced folders can be opened here now.").into());
+                        after.refresh = true;
+                        after.sync = true;
+                    }
+                    (Some(_), Ok(name)) => {
+                        self.pairing = None;
+                        after.toast = Some(if name.is_empty() { crate::settings::tr("已允许新设备打开同步的文件夹。", "The new device can open your synced folders now.").to_string() }
+                            else { crate::localized_format!("已允许「{}」打开同步的文件夹。", "“{}” can open your synced folders now.", name) });
+                        after.refresh = true;
+                    }
+                    // a wait that ran out: asked again quietly at the next look
+                    (Some((Kind::Ask, _)), Err(e)) if e.contains("ran out of time") => { self.pairing = None; after.refresh = true }
+                    (Some((k, _)), Err(e)) => {
+                        log(&format!("cloud: end-to-end pairing: {e}"));
+                        if k == Kind::Ask { self.held = true }
+                        self.pairing = Some(Pairing::Stopped(stopped_text(&e)));
+                    }
+                }
+            }
+        }
+        after
+    }
+
+    /// Starts a pairing (one at a time; this device's own asking gives way to anything the person starts).
+    pub fn start(&mut self, what: Start, w: With) {
+        if matches!(self.running, Some((Kind::Ask, _))) && !matches!(what, Start::Ask) { self.cancel() }
+        if self.running() { return }
+        let kind = match what { Start::Allow(_) => Kind::Allow, Start::Ask => Kind::Ask, Start::Show => Kind::Show };
+        self.turn += 1;
+        let turn = self.turn;
+        let stop = Arc::new(AtomicBool::new(false));
+        let (atx, arx) = channel();
+        self.answer = (kind != Kind::Ask).then_some(atx);
+        self.running = Some((kind, stop.clone()));
+        self.held = false;
+        self.pairing = Some(match kind { Kind::Allow => Pairing::Allowing { digits: None }, Kind::Ask => Pairing::Asking { digits: None }, Kind::Show => Pairing::Showing { code: String::new(), digits: None } });
+        let ui = Ui { tx: w.tx.clone(), turn, stop, answer: (kind != Kind::Ask).then(|| Mutex::new(arx)), code: Mutex::new(None), kind };
+        background("cloud-e2ee-pair", move || {
+            let api = w.api();
+            let r = (|| match what {
+                Start::Allow(id) => {
+                    let mut u = fresh(&w.home, &api)?;
+                    let new = acc::allow(&api, &mut u, &id, &ui).map_err(|e| e.0)?;
+                    let name = u.device_name(&new).unwrap_or_default();
+                    w.home.keep_unlocked(u);
+                    Ok(name)
+                }
+                Start::Show => {
+                    let mut u = fresh(&w.home, &api)?;
+                    let new = acc::hold(&api, &mut u, Hold::Qr, &ui).map_err(|e| e.0)?;
+                    let name = u.device_name(&new).unwrap_or_default();
+                    w.home.keep_unlocked(u);
+                    Ok(name)
+                }
+                Start::Ask => {
+                    let u = acc::request(&api, DeviceKeys::generate(&w.device.id), &w.device.name, &ui).map_err(|e| e.0)?;
+                    w.home.set_device_keys(&u.device).map_err(|e| e.to_string())?;
+                    w.home.keep_unlocked(u);
+                    Ok(String::new())
+                }
+            })();
+            let _ = w.tx.send(Event::E2ee(News::Ended(turn, r)));
+        });
+    }
+
+    /// The person's answer to the digits shown (允许 or not).
+    pub fn answer(&mut self, yes: bool) { if let Some(a) = self.answer.take() { let _ = a.send(yes); } }
+
+    /// Stops the pairing under way (nothing is shared), or puts away how the last one ended.
+    pub fn cancel(&mut self) {
+        if let Some((_, stop)) = &self.running { stop.store(true, Ordering::SeqCst) }
+        self.answer(false);
+        self.pairing = None;
+    }
+
+    /// Ask to be let in again after the other device said no.
+    pub fn retry(&mut self, w: With) { self.held = false; self.pairing = None; self.start(Start::Ask, w) }
+
+    /// 导出恢复码's reminder exported or waved away: not shown again.
+    pub fn dismiss(&mut self, home: &Home) {
+        let f = reminded_file(home);
+        if let Some(d) = f.parent() { let _ = std::fs::create_dir_all(d); }
+        let _ = std::fs::write(&f, b"");
+        self.look.reminded = true;
+    }
+}
+
+/// Takes `device` off the devices that can open the files (from another device: never this one); `libraries`,
+/// the encrypted ones, get new keys it never sees. Then the account is looked at again.
+pub fn revoke(w: With, device: String, libraries: Vec<String>) {
+    background("cloud-e2ee-revoke", move || {
+        let api = w.api();
+        let r = fresh(&w.home, &api).and_then(|mut u| { u.revoke(&api, &device, &libraries).map_err(|e| e.0)?; w.home.keep_unlocked(u); Ok(()) });
+        match r {
+            Ok(()) => if let Some(l) = look(&w.home, &api) { let _ = w.tx.send(Event::E2ee(News::Look(l))); },
+            Err(e) => { log(&format!("cloud: removing a device: {e}")); let _ = w.tx.send(Event::Failed(crate::localized_format!("没能移除这台设备：{}", "Couldn’t remove the device: {}", e))); }
+        }
+    });
+}
+
+/// New devices asking to be let in, looked for off the main thread.
+pub fn look_for_joins(w: With) {
+    background("cloud-e2ee-joins", move || { let api = w.api(); let _ = w.tx.send(Event::E2ee(News::Joins(w.home.join_requests(&api)))); });
+}

@@ -73,6 +73,8 @@ pub enum Event {
     /// A library downloaded into a new folder under a stand-in key: (stand-in key, folder, library).
     /// Save what the windows hold, then answer.
     Flush(Sender<()>),
+    /// End-to-end encryption: a look at its keys and devices, new devices asking, a pairing's progress.
+    E2ee(super::e2ee::News),
 }
 
 /// `Saved`: Quiet itself saved these files: pushed at once, not after the watcher's quiet spell.
@@ -142,6 +144,8 @@ pub struct Runtime {
     account_retry: Option<(Instant, u32)>,
     /// When coming forward last pulled every folder ([`Runtime::pull_on_focus`]).
     last_focus_pull: Option<Instant>,
+    /// End-to-end encryption: what was last seen of it, and a pairing under way.
+    pub e2ee: super::e2ee::State,
 }
 
 impl Runtime {
@@ -158,9 +162,14 @@ impl Runtime {
         let (tx, rx) = channel();
         let rt = Runtime {
             http, home, events: tx, token: None, device: None, workers: HashMap::new(), states: HashMap::new(),
-            usage: None, libraries: vec![], sessions: vec![], deleted: vec![], export: None, space: None, signing_in: None, sign_ins: vec![], adding: None, sign_in_error: None, joining: vec![], linking: Default::default(), last_account: None, account_retry: None, last_focus_pull: None,
+            usage: None, libraries: vec![], sessions: vec![], deleted: vec![], export: None, space: None, signing_in: None, sign_ins: vec![], adding: None, sign_in_error: None, joining: vec![], linking: Default::default(), last_account: None, account_retry: None, last_focus_pull: None, e2ee: Default::default(),
         };
         (rt, rx)
+    }
+
+    /// What an end-to-end pairing or action runs with (signed in).
+    pub fn e2ee_with(&self) -> Option<super::e2ee::With> {
+        Some(super::e2ee::With { home: self.home.clone(), http: self.http.clone(), token: self.token.clone()?, device: self.device.clone()?, tx: self.events.clone() })
     }
 
     pub fn ctx(&self) -> Option<Ctx> {
@@ -228,8 +237,8 @@ impl Runtime {
             if matches!(me, Err(Error::Auth(_))) { let _ = tx.send(Event::Expired); return }
             if let Some(url) = home.load().user.and_then(|u| u.picture) { fetch_avatar(&home, &*api.http, &url) }
             // End-to-end encryption's keys, with nothing asked (cloud-e2ee.md §6.1, §6.2): set up, or
-            // brought back from the system's own sync; a device that still needs another's 允许 waits for it.
-            if let Ok(d) = home.device() && let Err(e) = home.ensure_keys(&api, &d) { log(&format!("cloud: end-to-end keys: {e}")) }
+            // brought back from the system's own sync; a device that still needs another's 允许 asks for it.
+            if let Some(l) = super::e2ee::look(&home, &api) { let _ = tx.send(Event::E2ee(super::e2ee::News::Look(l))); }
             let (usage, sign_ins) = me.ok().map(|m| (m.usage, m.sign_ins)).unzip();
             let libraries = api.libraries().map_err(|e| log(&format!("cloud: the account's folders: {e}"))).ok();
             let _ = tx.send(Event::Account { token: api.token.clone(), usage, sign_ins, libraries, sessions: api.sessions().ok(), deleted: api.deleted().ok(), export: api.exports().ok().map(|e| e.into_iter().next()) });

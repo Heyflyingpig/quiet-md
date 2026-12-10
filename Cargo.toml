@@ -53,6 +53,8 @@ miniz_oxide = "0.9"
 # 设置's font lists read what each installed family is (src/font_classes.rs)
 ttf-parser = "0.25"
 minisign-verify = "0.3.0"
+# 设置 › 同步 › 端到端加密's QR code for a phone to scan (src/cloud/ui/e2ee.rs): the bare encoder, no image crates
+qrcode = { version = "0.14", default-features = false }
 sha2 = "0.10.9"
 log = "0.4"
 sys-locale = "0.3.2"

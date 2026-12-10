@@ -30,6 +30,10 @@ pub enum Ask {
     Separate { key: String, name: String },
     /// 取消同步 folder `key` (named `name`): its files stay here, the cloud's copy stays there.
     Unsync { key: String, name: String },
+    /// Take device `id` (named `name`) off the ones that can open the end-to-end encrypted folders.
+    RemoveDevice { id: String, name: String },
+    /// 导出恢复码: the words shown, 拷贝 puts them on the clipboard (and the reminder goes).
+    Recovery { words: String },
 }
 
 impl Ask {
@@ -37,6 +41,14 @@ impl Ask {
     pub fn text(&self) -> (String, String, &'static str, bool) {
         let days = |w: &ClearHistory| w.before.map(|b| (crate::time::now_ms().saturating_sub(b) + 3_600_000) / 86_400_000).unwrap_or(0);
         match self {
+            Ask::RemoveDevice { name, .. } => (
+                crate::localized_format!("移除「{}」？", "Remove “{}”?", if name.is_empty() { tr("这台设备", "this device") } else { name }),
+                tr("它不能再打开同步的文件夹，以后的改动它也看不到。要再用它，重新登录并在这里允许。", "It can no longer open your synced folders, and won’t see changes from now on. To use it again, sign in there and allow it here.").to_string(),
+                tr("移除", "Remove"), true),
+            Ask::Recovery { words } => (
+                tr("恢复码", "Recovery code").to_string(),
+                format!("{words}\n\n{}", tr("所有设备都丢了时，在新设备上用它找回云端的文件。抄下来放在安全的地方，不要给别人看。", "If you ever lose every device, use it on a new one to get your files back from the cloud. Write it down, keep it somewhere safe, and don’t show it to anyone.")),
+                tr("拷贝", "Copy"), false),
             Ask::Clear { name, what, bytes, .. } if what.all() => (
                 crate::localized_format!("清除「{}」的历史版本？", "Clear the version history of “{}”?", name),
                 crate::localized_format!("云端会只保留这个文件夹现在的文件，旧版本和删掉的文件（{}）会立即删除，无法找回；各设备上的文件不受影响。", "The cloud keeps only the folder’s files as they are now; older versions and deleted files ({}) are removed at once and can’t be restored. Files on your devices are not affected.", size_exact(*bytes)),
@@ -93,6 +105,8 @@ impl Ask {
             Ask::Remove { lib, .. } => Cloud::remove_library(&lib, cx),
             Ask::Separate { key, .. } => Cloud::separate(&key, cx),
             Ask::Unsync { key, .. } => Cloud::set_folder(&key, false, cx),
+            Ask::RemoveDevice { id, .. } => Cloud::e2ee(crate::cloud::E2eeAct::Remove(id), cx),
+            Ask::Recovery { words } => { cx.write_to_clipboard(ClipboardItem::new_string(words)); Cloud::e2ee(crate::cloud::E2eeAct::Dismiss, cx) }
         }
     }
 }

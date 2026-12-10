@@ -10,6 +10,7 @@
 //! computer, the cloud.
 
 pub mod conflict;
+pub mod e2ee;
 pub mod email;
 pub mod mobile;
 pub mod page;
@@ -70,6 +71,10 @@ pub enum Act {
     /// A synced folder's ⋯ › 镜像到 Git 仓库… (desktop): its form under the row.
     #[cfg_attr(any(target_family = "wasm", target_os = "ios", target_os = "android"), allow(dead_code))]
     Mirror(String),
+    /// End-to-end encryption: 允许, the digits, a QR code, the reminder (设置 › 同步 › 端到端加密).
+    E2ee(super::E2eeAct),
+    /// 导出恢复码: the recovery words in a dialog, to copy.
+    Recovery,
     /// Bring back a folder removed from the cloud (library id).
     Restore(String),
     /// Pack every folder in the cloud into a zip (true: with version history).
@@ -338,6 +343,8 @@ impl Workspace {
                 self.find_unused_for_space(cx)
             }
             Act::Ask(a) => self.confirm = Some(crate::app::Confirm::Space(a)),
+            Act::E2ee(a) => Cloud::e2ee(a, cx),
+            Act::Recovery => if let Some(words) = Cloud::recovery_words(cx) { self.confirm = Some(crate::app::Confirm::Space(space::Ask::Recovery { words })) },
             Act::Menu { id, at, items, danger } => {
                 if self.pref_menu.as_ref().is_some_and(|m| m.id() == &id) { self.pref_menu = None } else {
                     self.pref_anchors.borrow_mut().insert(id.clone(), at);

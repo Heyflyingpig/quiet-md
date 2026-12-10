@@ -52,6 +52,11 @@ pub fn init(cx: &mut App) {
                 if ticks.is_multiple_of(10) { adopt_downloads(cx); rebuild(cx); twins(cx) } else if changed { rebuild(cx) }
                 if super::sync_first() && (changed || ticks.is_multiple_of(10)) { join_all(cx) }
                 if let Some(rt) = the(cx) { rt.retry_account() }
+                // new devices asking to be let in (允许), every half minute while this one has the keys
+                if let Some(rt) = the(cx) && rt.e2ee.on() && rt.e2ee.last_joins.is_none_or(|t| t.elapsed() >= super::e2ee::JOINS_EVERY) && let Some(w) = rt.e2ee_with() {
+                    rt.e2ee.last_joins = Some(std::time::Instant::now());
+                    super::e2ee::look_for_joins(w);
+                }
                 if ticks.is_multiple_of(3000) && let Some(rt) = the(cx) { rt.refresh_account(true) }
                 // an export being packed: its state every 4 s
                 else if ticks.is_multiple_of(20) && let Some(rt) = the(cx) && rt.export.as_ref().is_some_and(|x| x.status == "running") { rt.refresh_account(true) }
@@ -152,6 +157,13 @@ fn apply(e: Event, cx: &mut App) {
             }
         }
         Event::Flush(ack) => { flush_windows(cx); let _ = ack.send(()); }
+        Event::E2ee(n) => {
+            let with = rt.e2ee_with();
+            let after = rt.e2ee.took(n, with);
+            if after.refresh { rt.refresh_account(true) }
+            if after.sync { rt.sync_now(None) }
+            if let Some(m) = after.toast { toast(cx, crate::design::ToastTone::Success, m) }
+        }
     }
 }
 
@@ -250,7 +262,8 @@ pub fn rebuild(cx: &mut App) {
     let (sign_ins, adding) = if signed_in { (rt.sign_ins.clone(), rt.adding.as_ref().map(|(p, _)| p.clone())) } else { (vec![], None) };
     let space = if signed_in { rt.space.clone() } else { None };
     let pending = conflicts.iter().filter(|(_, l)| !l.is_empty()).map(|(k, l)| (k.clone(), l.clone())).collect();
-    let status = CloudStatus { pending, account, usage: if signed_in { rt.usage } else { None }, folders, elsewhere, paired, devices, sign_in_error, deleted, export, sign_ins, adding, space };
+    let e2ee = if signed_in { rt.e2ee.status(&rt.libraries) } else { Default::default() };
+    let status = CloudStatus { pending, account, usage: if signed_in { rt.usage } else { None }, folders, elsewhere, paired, devices, sign_in_error, deleted, export, sign_ins, adding, space, e2ee };
     if cx.global::<Cloud>().status != status { cx.update_global::<Cloud, _>(|c, _| c.status = status); }
     // which cloud folder each folder here is, looked at off the main thread when either side changed
     if let Some((home, http, Some(token))) = ask {
@@ -398,6 +411,7 @@ pub fn sign_out(everywhere: bool, cx: &mut App) {
     rt.sign_ins.clear();
     if let Some((_, c)) = rt.adding.take() { c.store(true, Ordering::SeqCst) }
     rt.sessions.clear(); rt.deleted.clear(); rt.export = None;
+    rt.e2ee.reset();
     let token = rt.token.take();
     let (home, http) = (rt.home.clone(), rt.http.clone());
     // The keychain and the service off the main thread; the config at once, so the status reads signed out.
@@ -412,6 +426,29 @@ pub fn sign_out(everywhere: bool, cx: &mut App) {
     });
     changed(cx)
 }
+
+/// End-to-end encryption's actions (`Cloud::e2ee`).
+pub fn e2ee(act: super::E2eeAct, cx: &mut App) {
+    use super::E2eeAct as A;
+    let Some(rt) = the(cx) else { return };
+    let Some(w) = rt.e2ee_with() else { return };
+    match act {
+        A::Allow(id) => rt.e2ee.start(super::e2ee::Start::Allow(id), w),
+        A::Answer(yes) => rt.e2ee.answer(yes),
+        A::Cancel => rt.e2ee.cancel(),
+        A::Retry => rt.e2ee.retry(w),
+        A::ShowQr => rt.e2ee.start(super::e2ee::Start::Show, w),
+        A::Remove(id) => {
+            let libs = rt.libraries.iter().filter(|l| l.encrypted()).map(|l| l.id.clone()).collect();
+            super::e2ee::revoke(w, id, libs);
+        }
+        A::Dismiss => { let home = rt.home.clone(); rt.e2ee.dismiss(&home) }
+    }
+    changed(cx)
+}
+
+/// The recovery words (导出恢复码), Chinese ones when the interface is.
+pub fn recovery_words(chinese: bool, cx: &mut App) -> Option<String> { the(cx).and_then(|rt| rt.home.recovery_words(chinese)) }
 
 /// Signs another device out (a session id from `GET /v1/sessions`); the list is asked for again after.
 pub fn revoke_session(id: &str, cx: &mut App) {

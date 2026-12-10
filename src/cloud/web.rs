@@ -1103,3 +1103,7 @@ pub fn version_at(key: &str, commit: &str, path: &str, cx: &mut App) -> Task<any
     cx.spawn(async move |_| Ok(Uint8Array::new(&answer(rx?.await)?).to_vec()))
 }
 
+
+/// End-to-end encryption isn't on the web client yet (cloud-e2ee.md, 网页端): nothing to do.
+pub fn e2ee(_act: super::E2eeAct, _cx: &mut App) {}
+pub fn recovery_words(_chinese: bool, _cx: &mut App) -> Option<String> { None }
