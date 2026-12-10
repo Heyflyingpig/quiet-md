@@ -59,6 +59,9 @@ pub fn all() -> Vec<Release> {
     out
 }
 
+/// This version's notes, if they are there.
+pub fn current() -> Option<Release> { all().into_iter().find(|r| r.version == VERSION) }
+
 /// Why `version` can't be gone back to, if it can't. A release opens a library only of its own
 /// layout (`format` in its notes, `store::FORMAT` at its tag) or an older one: one in a newer
 /// layout it would misread (an empty library, pins lost) or write over. A release whose layout
@@ -75,7 +78,7 @@ thread_local! {
 }
 
 /// Words with `**bold**` and `` `code` `` marks, as one styled run.
-fn rich(s: &str) -> StyledText {
+pub(crate) fn rich(s: &str) -> StyledText {
     let (mut text, mut marks) = (String::new(), vec![]);
     let (mut bold, mut code) = (None::<usize>, None::<usize>);
     let mut rest = s;
