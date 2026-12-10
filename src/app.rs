@@ -734,6 +734,8 @@ impl Workspace {
             cx.observe_window_appearance(window, |this, _, cx| if crate::settings::sync_dark(cx) { crate::settings::refresh_all(this, cx); }),
             cx.observe_window_activation(window, |this, window, cx| {
                 let _s = crate::devtools::span("activate");
+                #[cfg(not(target_family = "wasm"))]
+                crate::cloud::e2ee::FRONT.store(window.is_window_active(), std::sync::atomic::Ordering::Relaxed);
                 if window.is_window_active() {
                     if let Some(id) = &this.current { crate::quick_note::used(id, cx); }
                     // Several windows share one top-level folder in front: the one coming forward

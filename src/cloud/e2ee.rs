@@ -125,7 +125,12 @@ impl PairUi for Ui {
         }
     }
     fn cancelled(&self) -> bool { self.stop.load(Ordering::SeqCst) }
+    // This device asking by itself looks every 2.5 s while a window of Quiet's is in front, not at all behind.
+    fn pace(&self) -> Option<Duration> { FRONT.load(Ordering::Relaxed).then_some(Duration::from_millis(2500)) }
 }
+
+/// Whether a window of Quiet's is in front (app.rs's activation observer): this device's own asking reads its mailbox only then.
+pub static FRONT: AtomicBool = AtomicBool::new(true);
 
 /// What starts a pairing. `Join`: this device scanned another's QR code (`quietmd://pair?…`, a phone's camera or the
 /// link opened): it joins through it, its digits shown as when asking.

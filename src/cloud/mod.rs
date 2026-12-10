@@ -25,7 +25,7 @@ mod runtime;
 #[cfg(not(target_family = "wasm"))]
 mod twins;
 #[cfg(not(target_family = "wasm"))]
-mod e2ee;
+pub(crate) mod e2ee;
 #[cfg(target_family = "wasm")]
 pub mod web;
 #[cfg(not(target_family = "wasm"))]

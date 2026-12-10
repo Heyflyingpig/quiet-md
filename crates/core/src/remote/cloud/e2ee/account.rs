@@ -389,6 +389,10 @@ pub trait PairUi {
     fn confirm(&self, digits: &str) -> bool;
     /// The person gave up (checked while waiting).
     fn cancelled(&self) -> bool { false }
+    /// While a new device waits for someone to let it in (no other device in the pairing yet): how
+    /// often to look, or None to not look for now (the app in the background). Once the other device
+    /// answers, the mailbox is read every 400 ms.
+    fn pace(&self) -> Option<std::time::Duration> { Some(std::time::Duration::from_millis(2500)) }
 }
 
 /// How the holder shows the pairing.
@@ -542,8 +546,13 @@ pub fn request(svc: &dyn KeyService, device: DeviceKeys, name: &str, ui: &dyn Pa
             Asked::Digits(d) => { let yes = ui.confirm(&d); a.confirm(svc, yes)?; continue }
             Asked::Waiting => {}
         }
-        if ui.cancelled() { a.refuse(svc); return fail("pairing cancelled") }
-        std::thread::sleep(std::time::Duration::from_millis(400));
+        // Nobody in the pairing yet: as often as the app says (not at all in the background); then every 400 ms.
+        loop {
+            if ui.cancelled() { a.refuse(svc); return fail("pairing cancelled") }
+            let pace = if a.unanswered() { ui.pace() } else { Some(std::time::Duration::from_millis(400)) };
+            std::thread::sleep(pace.unwrap_or(std::time::Duration::from_secs(1)));
+            if pace.is_some() { break }
+        }
     })();
     let _ = svc.pair_close(&a.ib.id);
     out
@@ -579,6 +588,9 @@ impl Asking {
 
     /// The pairing's id: what the devices with the keys list (`pending`), and the QR code carries.
     pub fn id(&self) -> &str { &self.ib.id }
+
+    /// Whether a device with the keys hasn't answered yet (only someone tapping 允许 moves it on).
+    pub fn unanswered(&self) -> bool { matches!(self.stage, Stage::Key(_)) }
 
     /// Tells the other device it's off (the digits didn't match, the person gave up) and closes the mailbox.
     pub fn refuse(&mut self, svc: &dyn KeyService) {
