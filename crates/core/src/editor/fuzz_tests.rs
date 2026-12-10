@@ -263,6 +263,14 @@ fn step(c: &mut Core, rng: &mut Rng, vim: &mut super::vim::VimState, base: &mut 
             }
             format!("toggle_fold({id:?})")
         }
+        19 if rng.chance(25) => {
+            // Blocks dragged beside one (a new row, or another column in one).
+            let (a, b, target) = (any(rng), any(rng), any(rng));
+            let ids: Vec<BlockId> = if rng.chance(50) || a == b { vec![a] } else { vec![a, b] };
+            let before = rng.chance(30);
+            c.move_beside(&ids, target, before);
+            format!("move_beside({ids:?}, {target:?}, {before})")
+        }
         19 => {
             let (a, b) = (any(rng), any(rng));
             let place = *rng.pick(&[DropPlace::Before, DropPlace::After, DropPlace::FirstChild]);

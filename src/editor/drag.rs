@@ -414,7 +414,7 @@ impl Editor {
         if f32::from(m.x).hypot(f32::from(m.y)) > 10.
             && let Some(drop) = d.drop
             && match drop.side {
-                Some(before) => self.core.move_image_beside(d.ids[0], drop.target, before),
+                Some(before) => self.core.move_beside(&d.ids, drop.target, before),
                 None => self.core.move_blocks(&d.ids, drop.target, drop.place),
             }
         {
@@ -450,8 +450,8 @@ impl Editor {
         // column and nesting) at its middle.
         let card = d.at - d.grab;
         let p = point(card.x + px(PAD), card.y + d.size.height.min(px(CARD_MAX_H)) / 2.);
-        // A picture goes beside another where the pointer is: it may be held anywhere, far
-        // from the card's left.
+        // Blocks go beside another where the pointer is (a picture beside a picture, any
+        // block at another's right edge): far from the card's left.
         let beside = self.find_drop(d.at, &d.ids).filter(|b| b.side.is_some());
         // Over the slot, it stays: the blocks around it moved for it.
         let slot = d.land.as_ref().and_then(|l| l.rect.or_else(|| self.drag_fx.borrow().spacer.as_ref().and_then(|(_, r)| r.get())));
@@ -799,6 +799,9 @@ impl Editor {
                 }
             }
         }
+        if !ids.is_empty() && let Some(d) = self.side_drop(p, ids) {
+            return Some(d);
+        }
         let laid = self.block_bounds.borrow();
         // A slot laid out in a container grows it and those it is in: find
         // the drop against them as they were.
@@ -870,6 +873,37 @@ impl Editor {
             .filter(|b| !matches!(b.kind, BlockKind::Column { .. } | BlockKind::Callout { .. } | BlockKind::Grid))
             .and_then(|b| Some((b.id, w.span(b)?)));
         Some(BlockDrop { target: hit.target, place: hit.place, side: None, line, area })
+    }
+
+    /// Held at the right edge of a block (its last eighth or so, or just past it), the
+    /// blocks go beside it as a column of their own, as in Feishu (#569): a top-level
+    /// block or one in a column; a tall block keeps its top and bottom fifth for moves.
+    fn side_drop(&self, p: Point<Pixels>, ids: &[BlockId]) -> Option<BlockDrop> {
+        let bb = self.block_bounds.borrow();
+        let blocks = &self.core.doc.blocks;
+        let top = self.rendered_top.get().map_or(0..blocks.len(), |(a, z)| {
+            let z = (z + 2).min(blocks.len());
+            a.saturating_sub(1).min(z)..z
+        });
+        let in_columns = |b: &'_ Block| b.children.iter().flat_map(|c| c.children.iter().map(|b| b.id)).collect::<Vec<_>>();
+        let candidates = blocks[top].iter().flat_map(|b| match b.kind {
+            BlockKind::Grid => in_columns(b),
+            _ => vec![b.id],
+        });
+        for target in candidates {
+            if ids.contains(&target) { continue; }
+            let Some(own) = bb.get(&target) else { continue };
+            let (w, h) = (f32::from(own.size.width), f32::from(own.size.height));
+            let edge = px((w * 0.12).clamp(24., 96.));
+            let inset = if h > 48. { own.size.height * 0.2 } else { px(0.) };
+            let y = p.y >= own.top() + inset && p.y <= own.bottom() - inset;
+            let x = p.x >= own.right() - edge && p.x <= own.right() + px(32.);
+            if !(x && y) || !self.core.can_move_beside(ids, target) { continue; }
+            let x = own.right() + px(2.);
+            let line = Bounds::from_corners(point(x, own.top()), point(x + px(2.), own.bottom()));
+            return Some(BlockDrop { target, place: DropPlace::After, side: Some(false), line, area: None });
+        }
+        None
     }
 
     /// Within 20px of the page's top or bottom edge the page scrolls 6px
@@ -947,7 +981,7 @@ impl Editor {
                 }
                 layer = layer.child(rect(a).rounded(px(3.)).bg(Theme::primary().opacity(25. / 255.)));
             }
-            // Beside an image: the 2pt accent line, its ends rounded.
+            // Beside a block: the 2pt accent line, its ends rounded.
             if drop.side.is_some() {
                 layer = layer.child(rect(drop.line).rounded(px(1.)).bg(Theme::primary()));
             }
