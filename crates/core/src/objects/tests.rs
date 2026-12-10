@@ -182,7 +182,7 @@ fn the_history_reads_as_a_past() {
     let base = o.baseline(&[], 0).unwrap().unwrap();
     d.write("a.md", "v1");
     o.note(["a.md"]).unwrap();
-    let c1 = o.commit_pending(&|_| "".into(), 0).unwrap().unwrap();
+    let c1 = o.commit_pending(&|_| "".into(), 1).unwrap().unwrap();
     d.write("b.md", "other");
     o.note(["b.md"]).unwrap();
     let c2 = o.commit_pending(&|_| "".into(), 10 * MIN).unwrap().unwrap();
