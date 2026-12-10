@@ -281,6 +281,8 @@ pub struct Preferences {
     /// 编辑 › 插入图片的默认宽度: "" a new picture keeps its own size (no wider than the page),
     /// "25", "half" (50), "75" or "fit" (100): that share of the page's width.
     pub image_width: String,
+    /// 编辑 › 插入图片的对齐方式 (#606): "" a new picture is centred, "left" it sits at the left.
+    pub image_align: String,
 }
 
 /// A week between asks to move the library to real folders.
@@ -319,7 +321,7 @@ fn system_lang() -> Lang {
 impl Default for Preferences {
     fn default() -> Self {
         let lang = system_lang();
-        Preferences { theme: String::new(), feishu: true, english: lang != Lang::Zh, language: lang.code().into(), remote_images: true, quick_hotkey: true, auto_update: true, usage_stats: None, appearance: String::new(), seen_version: String::new(), update_offered: String::new(), close_to_tray: true, tray_hinted: false, motion: String::new(), new_default: String::new(), last_new: String::new(), search_engine: String::new(), start_folder: false, browser: String::new(), opaque_window: false, emoji_style: String::new(), hide_outline: false, outline_right: false, profile_name: String::new(), profile_avatar: String::new(), comment_pane: String::new(), sidebar_closed: false, ui_font: String::new(), ui_family: String::new(), doc_family: String::new(), code_family: String::new(), doc_size: String::new(), title_size: String::new(), page_width: String::new(), migrate_later: 0, find_regex: false, backspace_to_title: true, cjk_spacing: false, font_favorites: vec![], recent_doc_fonts: vec![], recent_ui_fonts: vec![], recent_code_fonts: vec![], quick_note_folder: String::new(), quick_note_path: String::new(), quick_note_name: String::new(), quick_note_drop_empty: false, sync_proxy: String::new(), typewriter: false, paragraph_focus: false, insert_menu: String::new(), link_schemes: vec![], vim: false, vim_ime: true, spell_check: true, grammar_check: false, spell_lang: String::new(), doc_info: false, image_width: String::new() }
+        Preferences { theme: String::new(), feishu: true, english: lang != Lang::Zh, language: lang.code().into(), remote_images: true, quick_hotkey: true, auto_update: true, usage_stats: None, appearance: String::new(), seen_version: String::new(), update_offered: String::new(), close_to_tray: true, tray_hinted: false, motion: String::new(), new_default: String::new(), last_new: String::new(), search_engine: String::new(), start_folder: false, browser: String::new(), opaque_window: false, emoji_style: String::new(), hide_outline: false, outline_right: false, profile_name: String::new(), profile_avatar: String::new(), comment_pane: String::new(), sidebar_closed: false, ui_font: String::new(), ui_family: String::new(), doc_family: String::new(), code_family: String::new(), doc_size: String::new(), title_size: String::new(), page_width: String::new(), migrate_later: 0, find_regex: false, backspace_to_title: true, cjk_spacing: false, font_favorites: vec![], recent_doc_fonts: vec![], recent_ui_fonts: vec![], recent_code_fonts: vec![], quick_note_folder: String::new(), quick_note_path: String::new(), quick_note_name: String::new(), quick_note_drop_empty: false, sync_proxy: String::new(), typewriter: false, paragraph_focus: false, insert_menu: String::new(), link_schemes: vec![], vim: false, vim_ime: true, spell_check: true, grammar_check: false, spell_lang: String::new(), doc_info: false, image_width: String::new(), image_align: String::new() }
     }
 }
 
@@ -2037,6 +2039,9 @@ impl Workspace {
                     self.select("image-width", vec![tr("原始大小", "Original size"), tr("页宽的 25%", "25% of the page"), tr("页宽的 50%", "50% of the page"), tr("页宽的 75%", "75% of the page"), tr("页宽的 100%", "100% of the page")], sel,
                         |w, i, cx| w.set_pref(|p| p.image_width = ["", "25", "half", "75", "fit"][i].into(), cx), cx)
                 }).into_any_element(),
+                row(tr("插入图片的对齐方式", "Alignment of new pictures"), desc(tr("拖入、粘贴或选取的图片插入时的位置。之后仍可在图片工具条上改。", "Where a dropped, pasted or picked picture sits. You can still change it from the picture's toolbar.")),
+                    segmented("pref-image-align", &[tr("居中", "Center"), tr("靠左", "Left")], usize::from(p.image_align == "left"),
+                        |w, i, cx| w.set_pref(|p| p.image_align = if i == 1 { "left".into() } else { String::new() }, cx), cx)).into_any_element(),
             ]))
             .child(group("group-comments", Some(tr("评论", "Comments")), vec![
                 row(tr("评论栏", "Comments pane"), desc(tr("需要时打开：文档不再自动展开评论栏，点顶栏的评论按钮打开；鼠标停在评论的文字上可以快速查看。", "When needed: documents don’t open the pane on their own; the Comments button in the top bar opens it. Rest the pointer on commented text for a quick look.")),

@@ -2614,12 +2614,24 @@ impl Editor {
     }
 
     /// A new picture (dropped, pasted or picked) takes 设置 › 编辑 › 插入图片的默认宽度: its own
-    /// size (no wider than the page), or 25 / 50 / 75 / 100% of the page's width.
+    /// size (no wider than the page), or 25 / 50 / 75 / 100% of the page's width; and 插入图片的对齐方式.
     pub(super) fn size_new_image(&self, b: &mut Block) {
+        if !matches!(b.kind, BlockKind::Image { .. }) { return }
+        // 插入图片的对齐方式 (#606): centred unless set to the left.
+        if crate::settings::prefs().image_align == "left" { b.align = Align::Left }
         let BlockKind::Image { width, .. } = &mut b.kind else { return };
         let page = self.content_width();
         let share = match crate::settings::prefs().image_width.as_str() { "25" => 0.25, "half" | "50" => 0.5, "75" => 0.75, "fit" | "100" => 1., _ => return };
         *width = Some((page * share).round());
+    }
+
+    /// Pictures inserted together (#603) — picked, dropped or pasted at once — as a small gallery:
+    /// rows of three side by side, each opening in the viewer, whose ← → go through them all.
+    /// Not inside a column (no grid goes there) nor in a Markdown file (it keeps no columns).
+    pub(super) fn gallery(&self, blocks: Vec<Block>, at: Option<BlockId>) -> Vec<Block> {
+        let pictures = blocks.iter().filter(|b| matches!(b.kind, BlockKind::Image { .. })).count();
+        if pictures < 2 || pictures != blocks.len() || self.markdown || at.is_some_and(|t| self.core.in_columns(t)) { return blocks }
+        fdl_core::editor::core::picture_rows(blocks, 3)
     }
 
     /// The picture whose left or right edge `p` is at, the side (true: left) and the upright line:
@@ -2677,6 +2689,7 @@ impl Editor {
             (Some((t, _)), Some(before)) if self.core.takes_images_beside(t) => Some((t, before)),
             _ => None,
         };
+        if beside.is_none() { blocks = self.gallery(blocks, target.map(|(t, _)| t)) }
         match target {
             _ if let Some((t, before)) = beside && self.core.insert_images_beside(blocks.clone(), t, before) => {}
             Some((t, place)) => self.core.insert_blocks_at(blocks, t, place),

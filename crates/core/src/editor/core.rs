@@ -2688,6 +2688,16 @@ impl Core {
         true
     }
 
+    /// Inside a column (of a 分栏 or a row of pictures), where no grid may go.
+    pub fn in_columns(&self, id: BlockId) -> bool {
+        let mut at = id;
+        while let Some(p) = self.parent_of(at) {
+            if matches!(p.kind, BlockKind::Column { .. }) { return true }
+            at = p.id;
+        }
+        false
+    }
+
     /// `move_image_beside` without the checkpoint, the normalizing or the caret.
     fn place_image_beside(&mut self, image: BlockId, target: BlockId, before: bool) {
         let column = self.parent_of(target).map(|b| b.id);
@@ -4186,6 +4196,27 @@ fn ascii_marker(prefix: &str) -> String {
 /// A column goes once its last block does, and the
 /// others share its width in proportion.
 pub const MAX_COLUMNS: usize = 10;
+
+/// Pictures inserted together (#603) as a small gallery: rows of up to `per_row` side by side, each a
+/// grid of equal columns, every picture as wide as its column; a lone picture left over stays as it is.
+pub fn picture_rows(images: Vec<Block>, per_row: usize) -> Vec<Block> {
+    let per_row = per_row.clamp(2, MAX_COLUMNS);
+    if images.len() < 2 || !images.iter().all(|b| matches!(b.kind, BlockKind::Image { .. })) { return images }
+    let mut out = vec![];
+    let mut rest = images.into_iter().peekable();
+    while rest.peek().is_some() {
+        let row: Vec<Block> = rest.by_ref().take(per_row).collect();
+        if row.len() == 1 { out.extend(row); break }
+        let ratio = 1. / row.len() as f32;
+        let columns = row.into_iter().map(|mut b| {
+            if let BlockKind::Image { width, height, .. } = &mut b.kind { *width = None; *height = None; }
+            b.align = crate::model::Align::Left;
+            Block::new(BlockKind::Column { ratio }, RichText::default()).with_children(vec![b])
+        }).collect();
+        out.push(Block::new(BlockKind::Grid, RichText::default()).with_children(columns));
+    }
+    out
+}
 pub const MIN_COLUMN_RATIO: f32 = 1. / 24.;
 
 fn drop_empty_columns(cols: &mut Vec<Block>) {

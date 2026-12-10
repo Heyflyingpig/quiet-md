@@ -1434,10 +1434,30 @@ impl Editor {
         });
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = rx.await {
-                let _ = this.update_in(cx, |e, window, cx| for p in &paths { e.insert_image_file(p, window, cx) });
+                let _ = this.update_in(cx, |e, window, cx| e.insert_image_files(&paths, window, cx));
             }
         })
         .detach();
+    }
+
+    /// Picked pictures: one alone after the caret's block; several as a small gallery (#603), one undo step.
+    fn insert_image_files(&mut self, paths: &[std::path::PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        if paths.len() < 2 {
+            for p in paths { self.insert_image_file(p, window, cx) }
+            return;
+        }
+        let mut blocks = vec![];
+        for p in paths {
+            match super::image::image_block_from_file(p) {
+                Ok(mut b) => { self.size_new_image(&mut b); blocks.push(b) }
+                Err(msg) => self.toast(msg, cx),
+            }
+        }
+        if blocks.is_empty() { return }
+        let mut blocks = self.gallery(blocks, Some(self.core.sel.head.block));
+        blocks.push(Block::text(""));
+        self.core.paste_blocks(blocks);
+        self.changed(window, cx);
     }
 
     /// A picked picture: its copy in the assets keeps its name, as a dropped one's does.
@@ -2622,6 +2642,7 @@ impl Editor {
             if !blocks.is_empty() {
                 // Split at the caret, replace the selection and keep a typing
                 // position after the images, all in one undo step.
+                let mut blocks = self.gallery(blocks, Some(self.core.sel.head.block));
                 blocks.push(Block::text(""));
                 self.core.paste_blocks(blocks);
             }
@@ -2645,6 +2666,7 @@ impl Editor {
                     }
                 }
                 if !blocks.is_empty() {
+                    let mut blocks = self.gallery(blocks, Some(self.core.sel.head.block));
                     blocks.push(Block::text(""));
                     self.core.paste_blocks(blocks);
                 }
