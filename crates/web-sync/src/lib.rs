@@ -150,6 +150,10 @@ mod bind {
         /// browser's WebSocket can't send the header; an encrypted library's feed needs 3.
         #[wasm_bindgen(getter)]
         pub fn protocol(&self) -> u32 { fdl_core::remote::cloud::api::PROTOCOL }
+        /// This browser holds device keys: false again once another device removed it (the
+        /// engine let them go), and the script asks `keys` to ask to be let in again.
+        #[wasm_bindgen(getter)]
+        pub fn has_keys(&self) -> bool { self.w.home.device_keys().is_some() }
         #[wasm_bindgen(getter)]
         pub fn device_id(&self) -> String { self.w.device.id.clone() }
         #[wasm_bindgen(getter)]

@@ -482,6 +482,8 @@ async function sync(id, edit, quiet = false) {
   await flush();
   if (fetching.delete(id)) post({ t: "fetched", id });
   if (r.signed_out) return expired();
+  // Removed on another device: the engine let this browser's keys go; it asks to be let in again.
+  if (unlock?.state === "ready" && !w.has_keys) { unlock = null; later(checkKeys); }
   if (r.more) enqueue(id);
   if (r.retry_in != null) s.retry = setTimeout(() => later(() => sync(id, false)), Math.max(1000, r.retry_in));
   if (!quiet || ready) status();

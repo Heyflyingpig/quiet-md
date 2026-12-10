@@ -170,7 +170,7 @@ pub fn unlock(svc: &dyn KeyService, device: DeviceKeys, trusted: &(u64, String))
     let members = verify(&records, None, Some(trusted))?;
     match members.devices.get(&device.id) {
         Some(d) if d.sign == device.sign_hex() && d.revoked.is_none() => {}
-        Some(d) if d.revoked.is_some() => return fail("this device was removed from end-to-end encryption: pair it again or use the recovery key"),
+        Some(d) if d.revoked.is_some() => return fail(&format!("{REMOVED}: pair it again or use the recovery key")),
         _ => return fail("this device isn't paired for end-to-end encryption yet"),
     }
     let arks = open_boxes(svc, &device.xwing, &members)?;
@@ -236,7 +236,7 @@ impl Unlocked {
     pub fn refresh(&mut self, svc: &dyn KeyService) -> Result<()> {
         let records = records_of(svc)?;
         let members = verify(&records, None, Some(&self.members.last))?;
-        if !members.devices.get(&self.device.id).is_some_and(|d| d.revoked.is_none()) { return fail("this device was removed from end-to-end encryption") }
+        if !members.devices.get(&self.device.id).is_some_and(|d| d.revoked.is_none()) { return fail(REMOVED) }
         if members.epoch != self.members.epoch || !self.arks.contains_key(&members.epoch) {
             let arks = open_boxes(svc, &self.device.xwing, &members)?;
             self.arks.extend(arks);
@@ -402,6 +402,9 @@ pub enum Hold { Qr, Code }
 pub enum Join { Qr(String), Code(String) }
 
 const WAIT_MS: u64 = 10 * 60_000;
+/// How the error for this device's keys starts once another device removed it (the log says so):
+/// they open nothing new, and `Home` lets them go so the device asks to be let in again.
+pub const REMOVED: &str = "this device was removed from end-to-end encryption";
 
 /// One side's view of a pairing mailbox, kept between reads (and between steps, `Asking`).
 struct Inbox { id: String, after: u64, mine: &'static str, seen: std::collections::BTreeSet<String> }

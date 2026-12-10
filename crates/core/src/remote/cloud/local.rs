@@ -595,9 +595,8 @@ impl Home {
     /// Reads the device list again (a device paired or removed elsewhere, the keys rotated).
     pub fn refresh_keys(&self, api: &Api) -> Result<()> {
         let Some(u) = self.unlocked(api)? else { return Ok(()) };
-        let mut u = u.lock().unwrap();
-        u.refresh(api).map_err(|e| Error::Locked(e.0))?;
-        self.set_trusted(&u.trusted());
+        let r = { let mut u = u.lock().unwrap(); u.refresh(api).map(|_| u.trusted()).map_err(|e| Error::Locked(e.0)) };
+        self.set_trusted(&self.removed(r)?);
         Ok(())
     }
 
@@ -608,8 +607,16 @@ impl Home {
     pub fn vault(&self, api: &Api, library: &str) -> Result<Arc<super::e2ee::vault::Vault>> {
         let u = self.unlocked(api)?.ok_or_else(|| Error::Locked(LOCKED.into()))?;
         let mut u = u.lock().unwrap();
-        let v = u.vault(api, library).or_else(|_| { u.refresh(api)?; self.set_trusted(&u.trusted()); u.vault(api, library) }).map_err(|e| Error::Locked(e.0))?;
-        Ok(Arc::new(v))
+        let v = u.vault(api, library).or_else(|_| { u.refresh(api)?; self.set_trusted(&u.trusted()); u.vault(api, library) }).map_err(|e| Error::Locked(e.0));
+        drop(u);
+        Ok(Arc::new(self.removed(v)?))
+    }
+
+    /// Removed from the list on another device (the log says so): this device's keys open nothing
+    /// new, so they go, and it asks to be let in again like a new one (`ensure_keys`: NeedsDevice).
+    fn removed<T>(&self, r: Result<T>) -> Result<T> {
+        if let Err(Error::Locked(m)) = &r && m.starts_with(super::e2ee::account::REMOVED) { self.forget_device_keys() }
+        r
     }
 
     pub fn floor(&self, library: &str) -> Option<(u64, String)> { crate::vfs::read(self.floor_file(library)).ok().and_then(|b| serde_json::from_slice(&b).ok()) }
@@ -646,6 +653,8 @@ impl Home {
                 // Keys without the log entry they were checked against (a reinstall that kept the
                 // Keychain): not trusted to unlock; restored or let in again like a new device.
                 Err(Error::Locked(m)) if m == LOST => self.forget_device_keys(),
+                // Removed from the list on another device: its keys open nothing new; let in again like a new device.
+                Err(Error::Locked(m)) if m.starts_with(super::e2ee::account::REMOVED) => self.forget_device_keys(),
                 Err(e) => return Err(e),
             }
         }

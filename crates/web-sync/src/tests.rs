@@ -570,6 +570,17 @@ fn a_browser_let_in_opens_the_encrypted_folders() {
     assert!(matches!(s.state, SyncState::Synced { .. }), "{s:?}");
     assert!(vfs::read_to_string(o.path.join("note.xml")).unwrap().contains("只在这里-77d1"));
 
+    // Removed on the Mac: what is written after can't be read here, the keys go, and it asks again.
+    desk.refresh_keys(&dapi).unwrap();
+    { let u = desk.unlocked(&dapi).unwrap().unwrap(); let mut u = u.lock().unwrap(); let id = u.members.devices.keys().find(|d| *d != "mac").unwrap().clone(); u.revoke(&dapi, &id).unwrap(); desk.note_trusted(&u); }
+    Dir(desk_root.clone()).write("after.xml", doc(&["移除之后-5c2e"]).as_bytes()).unwrap();
+    desk_sync(&cloud, &desk, &link);
+    let s = web.sync(&lib.id, false, None, &|_| {});
+    assert!(!matches!(s.state, SyncState::Synced { .. }), "{s:?}");
+    assert!(!o.path.join("after.xml").exists(), "nothing written after the removal opens here");
+    assert!(web.home.device_keys().is_none(), "a removed browser lets its keys go: {s:?}");
+    assert!(matches!(web.keys().unwrap(), Unlock::Asking { .. }), "and asks to be let in again");
+
     web.forget_all().unwrap();
     assert!(web.home.device_keys().is_none(), "signing out takes this browser's keys");
 }
