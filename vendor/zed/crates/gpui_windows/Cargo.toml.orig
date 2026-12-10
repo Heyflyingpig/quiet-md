@@ -28,7 +28,7 @@ etagere.workspace = true
 futures.workspace = true
 gpui.workspace = true
 gpui_util.workspace = true
-image.workspace = true
+image = { version = "0.25.1", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "pnm", "rayon", "tiff", "webp"] } # quiet.md: no dds, exr, ff, hdr, qoi or tga (0111)
 itertools.workspace = true
 log.workspace = true
 parking_lot.workspace = true

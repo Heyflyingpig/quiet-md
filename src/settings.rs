@@ -2389,11 +2389,12 @@ fn update_row(cx: &mut Context<Workspace>) -> Div {
 }
 
 /// The app icon resampled once to 176px, its size at 88pt on a 2x screen.
-/// GPUI samples images bilinearly without mipmaps, so the 1024px file shrunk
-/// 5.8× on the GPU skips most of its pixels and the edges come out jagged.
+/// GPUI samples images bilinearly without mipmaps, so a large file shrunk on the
+/// GPU skips most of its pixels and the edges come out jagged. The embedded copy is
+/// 352px (`sips -z 352 352` of the 1024px source, which only packaging reads).
 /// On a 1x screen the 2:1 step is still an exact box filter.
 pub(crate) fn about_icon() -> ImageSource {
-    const PATH: &str = "branding/app-icon.png";
+    const PATH: &str = "branding/app-icon-352.png";
     static ICON: LazyLock<Option<Arc<RenderImage>>> = LazyLock::new(|| {
         let bytes = crate::assets::get(PATH)?;
         let mut buf = image::imageops::resize(&image::load_from_memory(bytes).ok()?.into_rgba8(), 176, 176, image::imageops::FilterType::Lanczos3);

@@ -27,7 +27,7 @@ cosmic-text = "0.19.0"
 unicode-script = "0.5"
 etagere.workspace = true
 itertools.workspace = true
-image = { workspace = true, optional = true }
+image = { version = "0.25.1", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "pnm", "rayon", "tiff", "webp"], optional = true } # quiet.md: no dds, exr, ff, hdr, qoi or tga (0111)
 log.workspace = true
 parking_lot.workspace = true
 profiling.workspace = true
@@ -56,7 +56,7 @@ wgpu = { workspace = true, features = ["webgl"] }
 [dev-dependencies]
 criterion.workspace = true
 gpui = { workspace = true, features = ["bench-support"] }
-image.workspace = true
+image = { version = "0.25.1", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "pnm", "rayon", "tiff", "webp"] } # quiet.md: no dds, exr, ff, hdr, qoi or tga (0111)
 # Validate shaders with the same Naga revision that wgpu uses at runtime.
 naga = { git = "https://github.com/gfx-rs/wgpu", rev = "cddb2f5d80dc0009b2ef6767635140cacf90a007", features = ["wgsl-in"] }
 

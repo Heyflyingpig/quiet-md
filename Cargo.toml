@@ -47,7 +47,7 @@ html5ever = "0.27"
 markup5ever_rcdom = "0.3"
 base64 = "0.22"
 # the board's 复制为 PNG rasterizes its SVG (the same resvg GPUI draws SVGs with)
-resvg = { version = "0.45", default-features = false, features = ["text", "system-fonts", "memmap-fonts"] }
+resvg = { version = "0.46", default-features = false, features = ["text", "system-fonts", "memmap-fonts"] }
 # the board's Xiaolai font is stored deflated (src/board/fonts.rs)
 miniz_oxide = "0.9"
 # 设置's font lists read what each installed family is (src/font_classes.rs)
