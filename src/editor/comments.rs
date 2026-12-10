@@ -29,6 +29,8 @@ const PAD: f32 = 12.;
 pub const COLUMN: f32 = CARD_W + 2. * PAD + 1.;
 /// The pane's head, 评论（N） and >>.
 const HEAD: f32 = 40.;
+/// How far past the column's sides its cards' shadows may fall.
+const SHADE: f32 = 32.;
 /// Between two cards pushed apart.
 const CARD_GAP: f32 = 20.;
 /// A card not measured yet.
@@ -565,8 +567,10 @@ impl Editor {
         for i in start + 1..ys.len() { ys[i] = ys[i].max(ys[i - 1] + h(&cards[i - 1].0) + CARD_GAP); }
         for i in (0..start).rev() { ys[i] = ys[i].min(ys[i + 1] - h(&cards[i].0) - CARD_GAP); }
         let view_h = pane.height.as_f32();
-        // Cards scroll under the head (飞书).
-        let mut body = div().absolute().top(px(HEAD)).left_0().right_0().bottom_0().overflow_hidden();
+        // Cards scroll under the head (飞书). The clip reaches SHADE past the column's sides: the picked
+        // card's lift (`shadow::popover`, 18 out) is not cut along the column's edge, 12 from the card
+        // (the column has the page's ground, nothing to keep apart); above, the head covers what scrolls under it.
+        let mut body = div().absolute().top(px(HEAD)).left(px(-SHADE)).right(px(-SHADE)).bottom_0().overflow_hidden();
         let heights_rc = self.cm.heights.clone();
         for ((id, _), y) in cards.iter().zip(ys) {
             if y > view_h + 40. || y + h(id) < -40. { continue }
@@ -580,7 +584,7 @@ impl Editor {
                 // this editor drawn again, not only the window: a pane beside the focused one is a cached view
                 if was.is_none_or(|w| (w - b.size.height.as_f32()).abs() > 0.5) { cx.defer(move |cx| cx.notify(me)); window.refresh(); }
             }, |_, _, _, _| {}).absolute().size_full();
-            body = body.child(div().absolute().left(px(PAD)).top(px(y - HEAD)).w(px(CARD_W)).child(div().relative().child(card).child(measure)));
+            body = body.child(div().absolute().left(px(PAD + SHADE)).top(px(y - HEAD)).w(px(CARD_W)).child(div().relative().child(card).child(measure)));
         }
         // on the page's white, no rule beside it: a line would float under the top bar or claim its buttons
         let col = div().id("cm-pane").absolute().top_0().right_0().bottom_0().w(px(COLUMN))
