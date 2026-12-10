@@ -197,8 +197,8 @@ impl Default for Meta {
 }
 
 /// The 文档信息 row under the title: which items it shows (选择要展示的文档信息)
-/// and whether it is hidden altogether (隐藏文档信息). Both times by default; 设置 › 外观 ›
-/// 文档信息 turns the row off everywhere.
+/// and whether it is hidden altogether (隐藏文档信息). 修改时间 only by default, as Feishu's; 设置 ›
+/// 外观 › 文档信息 turns the row off everywhere.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(default)]
 pub struct InfoRow {
@@ -209,7 +209,7 @@ pub struct InfoRow {
 
 impl Default for InfoRow {
     fn default() -> Self {
-        InfoRow { hidden: false, created: true, modified: true }
+        InfoRow { hidden: false, created: false, modified: true }
     }
 }
 
@@ -8190,16 +8190,19 @@ mod tests {
     }
 
     #[test]
-    fn info_rows_written_before_both_times_were_the_default_read_as_written() {
-        // Before, the default (修改时间 only) was left out of the files and anything else was written
-        // whole: left out now reads as the new default, what was set reads as it was.
+    fn an_info_row_never_picked_shows_the_modified_time_only() {
+        // The default (修改时间 only, as Feishu's) is left out of the files and anything else is written
+        // whole: left out reads as the default, what was picked reads as it was. Both times were the
+        // default for a while (0f438a0d, 2026-12-07); a document left at that reads as the default now.
         let row = |j: &str| serde_json::from_str::<Attached>(&format!(r#"{{"created":1,"modified":2{j}}}"#)).unwrap().info;
-        assert_eq!(row(""), InfoRow { hidden: false, created: true, modified: true });
+        assert_eq!(row(""), InfoRow { hidden: false, created: false, modified: true });
         assert_eq!(row(r#","info":{"hidden":true,"created":false,"modified":true}"#), InfoRow { hidden: true, created: false, modified: true });
+        assert_eq!(row(r#","info":{"hidden":false,"created":true,"modified":true}"#), InfoRow { hidden: false, created: true, modified: true });
         assert_eq!(row(r#","info":{"hidden":false,"created":true,"modified":false}"#), InfoRow { hidden: false, created: true, modified: false });
-        // The old default picked by hand now differs from the default, so it is written.
-        let a = Attached::of("x", &Meta { info: InfoRow { hidden: false, created: false, modified: true }, ..Default::default() });
-        assert!(serde_json::to_string(&a).unwrap().contains(r#""created":false"#));
+        // both picked by hand differs from the default, so it is written
+        let a = Attached::of("x", &Meta { info: InfoRow { hidden: false, created: true, modified: true }, ..Default::default() });
+        assert!(serde_json::to_string(&a).unwrap().contains(r#""created":true"#));
+        assert!(!serde_json::to_string(&Attached::of("x", &Meta::default())).unwrap().contains(r#""info""#));
     }
 
     #[test]

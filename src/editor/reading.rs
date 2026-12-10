@@ -127,7 +127,8 @@ impl Editor {
     }
 
     pub(super) fn show_info(&mut self, cx: &mut Context<Self>) {
-        let info = InfoRow { hidden: false, created: self.info.created || !self.info.modified, ..self.info };
+        // nothing picked (`quiet props --info-row off`): back with the default, 修改时间
+        let info = InfoRow { hidden: false, modified: self.info.modified || !self.info.created, ..self.info };
         self.set_info(info, cx);
     }
 
