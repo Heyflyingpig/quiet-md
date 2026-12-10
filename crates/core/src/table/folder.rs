@@ -147,7 +147,12 @@ pub fn load_with(dir: &Path, name: &str, views: Option<&str>, cache: &mut Cache,
     let mut pages = vec![];
     for f in &files {
         let path = dir.join(f);
-        let stamp = file_stamp(&path).unwrap_or(0);
+        // a page changed in the last two seconds isn't trusted to the cache: a file's time moves in
+        // ticks (milliseconds on some systems), and the same size written again within one would look unchanged
+        let now = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).unwrap_or_default();
+        let recent = std::fs::metadata(&path).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .is_none_or(|t| now.saturating_sub(t) < std::time::Duration::from_secs(2));
+        let stamp = if recent { 0 } else { file_stamp(&path).unwrap_or(0) };
         let read = match cache.0.get(f) { Some((s, t, y)) if *s == stamp && stamp != 0 => Some((t.clone(), y.clone())), _ => read_page(&path).ok() };
         done.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         // a page that can't be read is left out, not the whole folder
@@ -684,6 +689,10 @@ mod tests {
     #[test]
     fn a_folder_read_again_reads_only_what_changed() {
         let d = dir(&[("一.md", "---\n评分: 5\n---\n"), ("二.md", "---\n评分: 4\n---\n")]);
+        // pages written seconds ago: a page changed just now is read again whatever its time says
+        let ago = |f: &str, s: u64| std::fs::File::options().write(true).open(d.path().join(f)).unwrap()
+            .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(s)).unwrap();
+        ago("一.md", 60); ago("二.md", 60);
         let mut cache = Cache::default();
         let n = std::sync::atomic::AtomicUsize::new(0);
         load_with(d.path(), "库", None, &mut cache, &n).unwrap();
@@ -692,8 +701,13 @@ mod tests {
         cache.0.get_mut("二.md").unwrap().2 = "评分: 9\n".into();
         std::fs::write(d.path().join("一.md"), "---\n评分: 6\n---\n").unwrap();
         let (base, f) = load_with(d.path(), "库", None, &mut cache, &n).unwrap();
+        // the same size written again within one tick of the file's time: still read again, being recent
         let score = col(&base, "评分");
         assert_eq!(base.tables[0].record(rec(&base, &f, "一.md")).unwrap().get(score), &Value::Number(6.));
+        std::fs::write(d.path().join("一.md"), "---\n评分: 7\n---\n").unwrap();
+        let (base, f) = load_with(d.path(), "库", None, &mut cache, &n).unwrap();
+        let score = col(&base, "评分");
+        assert_eq!(base.tables[0].record(rec(&base, &f, "一.md")).unwrap().get(score), &Value::Number(7.));
         assert_eq!(base.tables[0].record(rec(&base, &f, "二.md")).unwrap().get(score), &Value::Number(9.), "the same file: read from the cache");
     }
 
