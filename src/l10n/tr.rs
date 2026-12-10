@@ -2234,4 +2234,11 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("你的文件夹是端到端加密的。在已登录的电脑或手机上打开 设置 › 同步，点「允许」，这里就能打开它们。", "Klasörleriniz uçtan uca şifreli. Oturum açık bir bilgisayarda veya telefonda Ayarlar › Eşitleme’yi açıp İzin ver’i seçin; burada açılırlar."),
     ("打开同步设置", "Eşitleme ayarlarını aç"),
     ("这个浏览器还没加入，加入后才能打开加密的文件夹。", "Bu tarayıcı henüz katılmadı. Katıldığında şifreli klasörlerinizi açabilir."),
+    ("打开 Quiet", "Quiet’i aç"),
+    ("关闭窗口后在系统托盘中继续运行", "Pencereler kapanınca sistem tepsisinde çalışmaya devam et"),
+    ("同步、检查更新照常进行；从托盘菜单或按 Ctrl+Q 退出。", "Eşitleme ve güncelleme denetimi sürer; tepsi menüsünden veya Ctrl+Q ile çıkın."),
+    ("Quiet 仍在后台运行", "Quiet hâlâ çalışıyor"),
+    ("可在系统托盘中找到。", "Sistem tepsisinde bulabilirsiniz."),
+    ("Quiet {} 已准备好", "Quiet {} hazır"),
+    ("重启即可更新：在托盘菜单中选「重启以更新」。", "Tepsi menüsünden Güncellemek için yeniden başlat’ı seçin."),
 ];

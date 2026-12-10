@@ -6,6 +6,10 @@
 //! and quits. Started with nothing, a copy opens as before: builds tested side by
 //! side may share a library (`main`).
 
+/// Sent by a copy started with nothing: the running one brings its window forward (`Incoming::deliver`).
+#[cfg(any(windows, target_os = "linux"))]
+pub const SHOW: &str = "quiet:show";
+
 /// What came from copies started later, for `Incoming::deliver`.
 #[cfg(any(windows, target_os = "linux"))]
 static RECEIVED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());

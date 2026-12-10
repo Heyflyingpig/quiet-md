@@ -101,6 +101,7 @@ mod loading;
 mod local_folders;
 #[cfg(any(windows, target_os = "linux", test))]
 mod single_instance;
+mod tray;
 mod sidebar_drag;
 mod sidebar_drop;
 mod folder_card;
@@ -298,7 +299,10 @@ fn main() {
     // Windows and Linux start a copy for each file opened: the one running takes them (#436).
     #[cfg(any(windows, target_os = "linux"))]
     if !scripted {
-        if single_instance::hand_over(&incoming.handoff()) { return }
+        // Started with nothing (the Start menu, a second launch), it brings the running copy's window forward,
+        // which may be only an icon in the tray.
+        let handoff = incoming.handoff();
+        if single_instance::hand_over(&if handoff.is_empty() { vec![single_instance::SHOW.into()] } else { handoff }) { return }
         single_instance::listen();
     }
     // No single-instance guard: copies may share a library (builds tested
@@ -338,7 +342,8 @@ fn main() {
         if first { let _ = tops.add(&root); }
         tops
     });
-    let app = platform_application().with_assets(assets::Assets);
+    // Whether closing the last window quits is decided below (on_window_closed: macOS and the tray keep running).
+    let app = platform_application().with_assets(assets::Assets).with_quit_mode(gpui::QuitMode::Explicit);
     let urls = incoming.clone();
     app.on_open_urls(move |u| urls.push_urls(u));
     // macOS keeps running after ⌘W closes the last window (quick notes stay
@@ -360,10 +365,11 @@ fn main() {
         android::install_back();
         let quick_enabled = !scripted;
         start(existed, scripted, move || opening.join().unwrap_or_else(|e| std::panic::resume_unwind(e)), incoming, cx);
+        tray::init(cx);
         cx.on_window_closed(move |cx, _| {
-            if (!quick_enabled || !cfg!(target_os = "macos")) && cx.windows().is_empty() {
-                cx.quit();
-            }
+            if !cx.windows().is_empty() || quick_enabled && cfg!(target_os = "macos") { return }
+            // Windows and Linux: on in the tray, unless switched off or there is no tray (tray.rs).
+            if quick_enabled && tray::keeps_running() { tray::left_running(cx) } else { cx.quit() }
         })
         .detach();
         if !scripted {

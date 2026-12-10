@@ -91,6 +91,7 @@ impl Global for Updater {}
 pub fn state(cx: &App) -> State { cx.try_global::<Updater>().map_or(State::Idle, |u| u.state.clone()) }
 
 fn set(state: State, cx: &mut App) {
+    crate::tray::update_ready(matches!(state, State::Ready(..)));
     cx.global_mut::<Updater>().state = state;
     cx.refresh_windows();
 }
@@ -332,9 +333,14 @@ fn offer(m: &Manifest, cx: &mut App) {
     use crate::settings::tr;
     let mut p = crate::settings::prefs();
     if !toast_due(&p.update_offered, &m.version, cx.global::<Updater>().forced.is_some()) { return }
-    let Some(w) = cx.active_window().or_else(|| cx.windows().first().copied()).and_then(|w| w.downcast::<crate::app::Workspace>()) else { return };
+    let w = cx.active_window().or_else(|| cx.windows().first().copied()).and_then(|w| w.downcast::<crate::app::Workspace>());
+    // Every window closed, Quiet in the tray: a notice from there, and its menu offers 重启以更新.
+    if w.is_none() && !crate::tray::keeps_running() { return }
     p.update_offered = m.version.clone();
     if let Err(e) = crate::settings::save(&p) { crate::logging::write(&format!("update offer: {e}")); }
+    let Some(w) = w else {
+        return crate::tray::notify(&crate::localized_format!("Quiet {} 已准备好", "Quiet {} is ready", m.version), tr("重启即可更新：在托盘菜单中选「重启以更新」。", "Choose Restart to Update in the tray menu."), cx);
+    };
     let t = crate::design::Toast::new(crate::ui::ToastKind::Info, crate::localized_format!("Quiet {} 已准备好，重启即可更新", "Quiet {} is ready. Restart to update", m.version))
         .action(tr("立即重启", "Restart now"), |_, cx| install(cx)).cancel(tr("稍后", "Later"), |_, _| {}).lasting();
     let _ = w.update(cx, |ws, _, cx| ws.show_toast_with(t, cx));

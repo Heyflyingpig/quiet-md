@@ -287,7 +287,11 @@ impl Incoming {
         DELIVERING.with(|d| *d.borrow_mut() = Some(self.clone()));
         cx.spawn(async move |cx| loop {
             #[cfg(any(windows, target_os = "linux"))]
-            self.push_args(crate::single_instance::take());
+            {
+                let (show, args): (Vec<String>, Vec<String>) = crate::single_instance::take().into_iter().partition(|a| a == crate::single_instance::SHOW);
+                self.push_args(args);
+                if !show.is_empty() { cx.update(show_app); }
+            }
             let waiting = { let q = self.0.borrow(); !q.0.is_empty() || !q.1.is_empty() };
             if waiting {
                 cx.update(|cx| {
@@ -316,10 +320,17 @@ impl Incoming {
 }
 
 /// The window files opened from outside go to: the frontmost one that isn't a quick note's, else any.
-fn front_window(cx: &mut App) -> Option<WindowHandle<Workspace>> {
+pub(crate) fn front_window(cx: &mut App) -> Option<WindowHandle<Workspace>> {
     let stack = cx.window_stack().unwrap_or_else(|| cx.windows());
     let order: Vec<WindowHandle<Workspace>> = cx.active_window().into_iter().chain(stack).filter_map(|w| w.downcast::<Workspace>()).collect();
     order.iter().copied().find(|h| h.read_with(cx, |w, _| w.frame != crate::quick_note::Frame::Quick).unwrap_or(false)).or_else(|| order.first().copied())
+}
+
+/// Quiet's window forward (the tray's icon clicked, the program started again): the one in front,
+/// else a new main window.
+pub(crate) fn show_app(cx: &mut App) {
+    let Some(w) = front_window(cx) else { return crate::open_main_window(crate::devtools::scripted(), None, cx) };
+    let _ = w.update(cx, |_, window, cx| bring_forward(window, cx));
 }
 
 /// The app in front and `window` its key window, the keyboard in it. A script never takes either.

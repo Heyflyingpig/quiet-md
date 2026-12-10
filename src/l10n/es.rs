@@ -2231,4 +2231,11 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("你的文件夹是端到端加密的。在已登录的电脑或手机上打开 设置 › 同步，点「允许」，这里就能打开它们。", "Tus carpetas están cifradas de extremo a extremo. Abre Ajustes › Sincronización en un ordenador o teléfono con la sesión iniciada y elige Permitir, y se abrirán aquí."),
     ("打开同步设置", "Abrir ajustes de sincronización"),
     ("这个浏览器还没加入，加入后才能打开加密的文件夹。", "Este navegador aún no se ha unido. Cuando lo haga, podrá abrir tus carpetas cifradas."),
+    ("打开 Quiet", "Abrir Quiet"),
+    ("关闭窗口后在系统托盘中继续运行", "Seguir en la bandeja del sistema al cerrar las ventanas"),
+    ("同步、检查更新照常进行；从托盘菜单或按 Ctrl+Q 退出。", "La sincronización y la búsqueda de actualizaciones continúan; sal desde el menú de la bandeja o con Ctrl+Q."),
+    ("Quiet 仍在后台运行", "Quiet sigue abierto"),
+    ("可在系统托盘中找到。", "Lo encontrarás en la bandeja del sistema."),
+    ("Quiet {} 已准备好", "Quiet {} está listo"),
+    ("重启即可更新：在托盘菜单中选「重启以更新」。", "Elige Reiniciar para actualizar en el menú de la bandeja."),
 ];

@@ -2222,4 +2222,11 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("你的文件夹是端到端加密的。在已登录的电脑或手机上打开 设置 › 同步，点「允许」，这里就能打开它们。", "Thư mục của bạn được mã hóa đầu cuối. Mở Cài đặt › Đồng bộ trên máy tính hoặc điện thoại đã đăng nhập và chọn Cho phép, chúng sẽ mở được ở đây."),
     ("打开同步设置", "Mở cài đặt đồng bộ"),
     ("这个浏览器还没加入，加入后才能打开加密的文件夹。", "Trình duyệt này chưa tham gia. Sau khi tham gia, nó sẽ mở được các thư mục đã mã hóa."),
+    ("打开 Quiet", "Mở Quiet"),
+    ("关闭窗口后在系统托盘中继续运行", "Tiếp tục chạy trong khay hệ thống khi đóng cửa sổ"),
+    ("同步、检查更新照常进行；从托盘菜单或按 Ctrl+Q 退出。", "Đồng bộ và kiểm tra cập nhật vẫn chạy; thoát từ menu khay hoặc bằng Ctrl+Q."),
+    ("Quiet 仍在后台运行", "Quiet vẫn đang chạy"),
+    ("可在系统托盘中找到。", "Bạn có thể tìm thấy nó trong khay hệ thống."),
+    ("Quiet {} 已准备好", "Quiet {} đã sẵn sàng"),
+    ("重启即可更新：在托盘菜单中选「重启以更新」。", "Chọn Khởi động lại để cập nhật trong menu khay."),
 ];
