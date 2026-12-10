@@ -7,12 +7,15 @@ another build. A local HTTP server stands in for download.quiet.md
 the font cache is a temporary folder (QUIET_MD_FONT_DIR). Screenshots land in
 the work folder printed at the end (or BOARD_FONT_OUT).
 
-1. Online: a Chinese text on a new board first draws with the system font
-   while a note at the foot of the board shows the download's progress
-   (online-0-start, online-0b-progress; the server is deliberately slow), then
-   with Xiaolai, the note saying it is ready (one of online-1-done-*) and going away
-   (online-1-later); the file is cached; a copy as SVG embeds Xiaolai.
+1. Online: a Chinese text on a new board first draws with the system font,
+   no note at the foot of the board (#618: the download goes on unannounced;
+   online-0-start, online-0b-progress; the server is deliberately slow), then
+   with Xiaolai (online-1-done-*, online-1-later); the file is cached; a copy
+   as SVG embeds Xiaolai.
 2. Cached: a second launch uses the cache without asking the server.
+2b. Prefetch: with the interface in Chinese, a new board with no text at all
+   starts the download by itself, so the font is there before the first
+   Chinese text (prefetch-0-board: no note).
 3. Offline (no server, no cache): the board draws with the system font, the
    note says the download failed, once, with 重试 (offline-0-start; dark:
    dark-0-start), the app keeps running, and a copy as SVG goes ahead without
@@ -137,6 +140,20 @@ def main():
     hits.clear()
     run("cached", url, cache)
     assert hits == [], f"the cache answers: {hits}"
+
+    # the interface in Chinese: a board opened, nothing typed, fetches it (#618)
+    zh = work / "lib-zh"
+    shutil.rmtree(zh, ignore_errors=True)
+    shutil.copytree(here / "lib_clean", zh)
+    (zh / "preferences.json").write_text(json.dumps({"language": "zh", "english": False, "seen_version": "9.9.9"}))
+    shutil.rmtree(cache)
+    hits.clear()
+    out = work / "prefetch"
+    out.mkdir(exist_ok=True)
+    (out / "script.txt").write_text("move 700 700\nwait 1500\nrow lib\nwait 800\nanchor create-folder\nwait 300\nrow 画板\nwait 2500\nshot prefetch-0-board\nwait 7000\n")
+    subprocess.run([sys.executable, str(here / "run.py"), str(out / "script.txt"), str(zh), str(out)], env={**os.environ, "QUIET_MD_FONT_URL": url, "QUIET_MD_FONT_DIR": str(cache)}, check=True)
+    assert hits == [f"/{name}"], f"a Chinese interface's board fetches Xiaolai unasked: {hits}"
+    assert (cache / name).is_file(), "and caches it"
     server.shutdown()
     server.server_close()  # connections are refused from now on
 
@@ -152,7 +169,7 @@ def main():
     (dark / "preferences.json").write_text(json.dumps({"appearance": "dark", "english": True, "seen_version": "9.9.9"}))
     shutil.rmtree(cache)
     run("dark", url, cache, lib=dark)
-    for tag in ("online", "cached", "offline", "dark"):
+    for tag in ("online", "cached", "prefetch", "offline", "dark"):
         assert "panicked" not in (work / tag / "log").read_text(errors="replace"), f"{tag}: panic"
     print(f"board font: ok ({work})")
 
