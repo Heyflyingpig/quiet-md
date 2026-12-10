@@ -409,6 +409,17 @@ impl Workspace {
             if !picked.is_empty() { self.show_toast_kind(crate::ui::ToastKind::Error, crate::settings::tr("请选所选文件夹以外的位置", "Pick a place outside the selected folders"), cx); }
             return;
         }
+        if let Some(row) = target.as_deref() {
+            let database = self.moves_one_database(&ids);
+            if !self.entries.iter().any(|e| e.id == row && self.move_target(e, database)) {
+                self.show_toast_kind(crate::ui::ToastKind::Error, crate::settings::tr("目标位置已改变，请重试", "The destination changed. Please try again."), cx);
+                return;
+            }
+            if database && self.takes_children(row) {
+                self.move_database_into_page(&ids[0], &self.note_or(row), cx);
+                return;
+            }
+        }
         let file_before = self.entries.to_vec();
         let mut moves: Vec<PendingMove> = ids.iter().map(|id| PendingMove { id: id.clone(), parent: target.clone(), before: None, history: 0, joined: ids.len() > 1 }).collect();
         for m in &moves { self.apply_tree_move(m); }
@@ -425,6 +436,46 @@ impl Workspace {
         cx.notify();
     }
 
+    fn moves_one_database(&self, ids: &[String]) -> bool {
+        let [row] = ids else { return false };
+        let id = self.note_or(row);
+        self.entries.iter().any(|e| e.id == id && e.meta.kind == crate::store::DocKind::Table)
+    }
+
+    fn move_target(&self, e: &Entry, allow_pages: bool) -> bool {
+        e.meta.folder.is_some() || allow_pages && self.store.can_have_children(&e.id)
+    }
+
+    fn move_database_into_page(&mut self, id: &str, page: &str, cx: &mut Context<Self>) {
+        self.settle_tree_writes(cx);
+        self.commit_open_tables(cx);
+        let crossing = self.store.crossing(id, Some(page));
+        let journal = self.store.track_file_changes();
+        let result = self.store.move_database_into_page(id, page);
+        self.entries.set(self.store.list());
+        self.tops_moved(cx);
+        for warning in self.store.take_warnings() { crate::logging::write(&warning); }
+        match result {
+            Ok(()) => {
+                let label = crate::settings::tr("移动", "Move");
+                let changes = journal.take();
+                if let Some((from, to)) = crossing {
+                    let history = self.remember_file_changes(changes.clone(), label);
+                    self.cross_tree_history(history, &from, &to, id, changes);
+                    self.moved_open_document(id, &from, &to);
+                } else { self.remember_file_changes(changes, label); }
+                let row = self.row_of(page);
+                self.expanded.insert(row.clone());
+                self.reveal_in_tree(&row);
+                self.show_toast(crate::settings::text("移动成功"), cx);
+            }
+            Err(e) => self.show_toast_kind(crate::ui::ToastKind::Error, &crate::tree_writes::move_failed(&e), cx),
+        }
+        self.sort();
+        self.sync_sub_pages(cx);
+        cx.notify();
+    }
+
     /// The top-level folder the pages `ids` are all in; `None` when they are in several.
     pub(crate) fn move_source(&self, ids: &[String]) -> Option<String> { one_top(ids.iter().map(|id| self.store.top_of(id))) }
 
@@ -436,6 +487,9 @@ impl Workspace {
         let tree = Tree::new(&self.entries);
         let from = self.move_source(&dlg.ids).map(|k| self.folder_name(&k));
         let hidden: HashSet<String> = dlg.ids.iter().flat_map(|id| tree.subtree(id)).collect();
+        let represented: HashSet<&str> = tree.notes.values().copied().collect();
+        let allow_pages = self.moves_one_database(&tree.outermost(&dlg.ids));
+        let eligible = |e: &Entry| !hidden.contains(&e.id) && !represented.contains(e.id.as_str()) && self.move_target(e, allow_pages);
         let q = dlg.search.read(cx).query().trim().to_lowercase();
         let border = crate::design::color::border();
 
@@ -493,10 +547,10 @@ impl Workspace {
         if q.is_empty() {
             // The top-level folders' rows (`top_row`) are the tree's first level.
             for (e, depth) in tree.rows(|id| dlg.expanded.contains(id)) {
-                if hidden.contains(&e.id) || e.meta.folder.is_none() {
+                if !eligible(e) {
                     continue;
                 }
-                let kids = tree.children(Some(&e.id)).iter().any(|c| !hidden.contains(&c.id));
+                let kids = tree.children(Some(&e.id)).iter().any(|c| eligible(c));
                 let open = dlg.expanded.contains(&e.id);
                 let (pick, toggle) = (e.id.clone(), e.id.clone());
                 list = list.child(
@@ -535,7 +589,7 @@ impl Workspace {
                 );
             }
         } else {
-            let hits: Vec<&Entry> = self.entries.iter().filter(|e| e.meta.folder.is_some() && !hidden.contains(&e.id) && { let t = display_title(&e.title); t.to_lowercase().contains(&q) || fdl_core::spell::matches(&t, &q) }).collect();
+            let hits: Vec<&Entry> = self.entries.iter().filter(|e| eligible(e) && { let t = display_title(&e.title); t.to_lowercase().contains(&q) || fdl_core::spell::matches(&t, &q) }).collect();
             if hits.is_empty() {
                 list = list.child(div().pt(px(80.)).flex().justify_center().text_size(px(theme::ui_font())).text_color(Theme::text_caption()).child(crate::settings::text("无搜索结果")));
             }

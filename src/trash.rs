@@ -304,6 +304,7 @@ impl Workspace {
     }
 
     pub(crate) fn restore_doc(&mut self, id: &str, cx: &mut Context<Self>) {
+        let owners = self.store.trashed_child_table_owners(id);
         let file_before = self.store.track_file_changes();
         match self.store.restore(id) {
             Ok(moved) => {
@@ -321,6 +322,7 @@ impl Workspace {
         self.entries.set(self.store.list());
         self.sort();
         self.sync_sub_pages(cx);
+        for owner in owners { self.refresh_restored_child_tables(&owner, cx); }
         self.trash = self.store.list_trash();
         self.show_store_warnings(cx);
         self.remember_files(file_before, crate::settings::tr("恢复", "Restore"));
@@ -455,11 +457,12 @@ impl Workspace {
     pub(crate) fn confirm_ok(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(c) = self.confirm.take() else { return };
         match c {
-            Confirm::Delete { ids, batch } => {
+            Confirm::Delete { ids, batch, selection } => {
                 if batch {
                     self.batch = None;
                 }
-                self.delete_docs(&ids, window, cx);
+                if selection.is_some() { self.delete_docs_selected(&ids, selection, window, cx); }
+                else { self.delete_docs(&ids, window, cx); }
             }
             Confirm::Restore(id) => self.restore_doc(&id, cx),
             Confirm::Purge(id) => self.purge_doc(&id, cx),
@@ -569,7 +572,7 @@ impl Workspace {
                 .unwrap_or_default()
         };
         let (title, body, action, danger) = match c {
-            Confirm::Delete { ids, batch } => (
+            Confirm::Delete { ids, batch, .. } => (
                 if *batch || ids.len() > 1 { crate::localized_count!(ids.len(), "是否删除所选的 {} 项？", "Delete the {} selected item?", "Delete the {} selected items?", ids.len()) } else { crate::localized_format!("是否删除：{}？", "Delete {}?", title_of(&ids[0])) },
                 {
                     // A folder goes with what is in it: say how much (备忘录's 「其中的 N 条笔记也会删除」).

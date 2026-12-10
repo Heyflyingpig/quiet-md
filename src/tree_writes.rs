@@ -35,7 +35,7 @@ pub(crate) struct PendingRename {
 }
 
 #[derive(Clone)]
-pub(crate) struct RenameGesture { pub row: String, pub was: String, pub history: u64 }
+pub(crate) struct RenameGesture { pub sidebar_row: Option<String>, pub was: String, pub history: u64 }
 
 #[derive(Clone)]
 pub(crate) enum TreeWrite { Move(PendingMove), Rename(PendingRename) }
@@ -65,7 +65,7 @@ struct Written { result: anyhow::Result<()>, entries: Option<Vec<Entry>>, change
 /// What a move into another top-level folder brings back: each library's writer and what it listed.
 struct Crossed { result: anyhow::Result<()>, lists: Vec<(String, u64, Store, Vec<Entry>)>, changes: Vec<FileDelta>, warnings: Vec<String> }
 
-fn move_failed(e: &anyhow::Error) -> String { crate::localized_format!("移动失败：{}", "Moving the document failed: {}", crate::settings::diagnostic(&e.to_string())) }
+pub(crate) fn move_failed(e: &anyhow::Error) -> String { crate::localized_format!("移动失败：{}", "Moving the document failed: {}", crate::settings::diagnostic(&e.to_string())) }
 fn rename_failed(e: &anyhow::Error) -> String { crate::localized_format!("重命名失败：{}", "Renaming failed: {}", crate::settings::diagnostic(&e.to_string())) }
 fn name_not_followed(e: &anyhow::Error) -> String { crate::localized_format!("按标题重命名文件失败：{}", "Renaming the file after its title failed: {}", crate::settings::diagnostic(&e.to_string())) }
 
@@ -123,16 +123,16 @@ impl Workspace {
         if self.editor.as_ref().is_some_and(|e| e.read(cx).table_file) && self.current.clone().is_some_and(|c| self.awaits_tree_write(&c)) { self.settle_tree_writes(cx); }
     }
 
-    /// 重命名 from the sidebar: the row, the pages showing it and the open
-    /// document take `title` now, the library when the write lands. `row` is
-    /// the row that was edited, `id` what it names in the library.
-    pub(crate) fn rename_ahead(&mut self, row: &str, id: &str, title: &str, cx: &mut Context<Self>) {
+    /// The row, the pages showing it and the open document take the title now,
+    /// the library when the write lands. Reopen the sidebar field on failure only if it was edited there.
+    pub(crate) fn rename_ahead(&mut self, sidebar_row: Option<&str>, id: &str, title: &str, cx: &mut Context<Self>) {
         let Some(old) = self.entries.iter().find(|e| e.id == id).cloned() else { return };
+        if old.title.trim() == title { return; }
         let mut rename = PendingRename { id: id.to_string(), title: title.to_string(), gesture: None };
         self.apply_tree_rename(&rename);
         let new = self.entries.iter().find(|e| e.id == id).cloned();
         let history = self.remember_title(old.clone(), new, crate::settings::tr("重命名", "Rename"));
-        rename.gesture = Some(RenameGesture { row: row.to_string(), was: old.title.trim().to_string(), history });
+        rename.gesture = Some(RenameGesture { sidebar_row: sidebar_row.map(str::to_string), was: old.title.trim().to_string(), history });
         if self.current.as_deref() == Some(id) && let Some(ed) = &self.editor { ed.update(cx, |e, cx| e.receive_file_title(title, cx)); }
         self.queue_tree_write(TreeWrite::Rename(rename), cx);
         self.sort();
@@ -193,6 +193,7 @@ impl Workspace {
     fn save_next_tree_write(&mut self, cx: &mut Context<Self>) {
         if self.tree_writes.saving { return; }
         let Some(write) = self.tree_writes.pending.front().cloned() else { return self.run_after_tree_writes(cx) };
+        self.commit_open_tables(cx);
         // Asked as it starts: a move queued behind one into another top-level folder finds its pages there.
         if let TreeWrite::Move(m) = &write && let Some((from, to)) = self.store.crossing(&m.id, m.parent.as_deref()) { return self.save_cross_write(m.clone(), from, to, cx); }
         let Some((key, n, mut writer)) = self.store.tree_writer_at(write.id()) else { self.tree_writes.pending.pop_front(); return self.save_next_tree_write(cx); };
@@ -336,8 +337,8 @@ impl Workspace {
                         self.rename_undone(r, g, cx);
                         // Back to the field with what was typed, unless the row was renamed again since.
                         let again = self.tree_writes.pending.iter().any(|w| matches!(w, TreeWrite::Rename(next) if next.id == r.id && next.gesture.is_some()));
-                        if !again && self.rename.is_none() && self.entries.iter().any(|e| e.id == g.row) {
-                            self.start_rename(&g.row, window, cx);
+                        if !again && self.rename.is_none() && let Some(row) = &g.sidebar_row && self.entries.iter().any(|e| &e.id == row) {
+                            self.start_rename(row, window, cx);
                             if let Some(field) = self.rename.as_ref().map(|n| n.field.clone()) { field.update(cx, |f, cx| { f.set_text(&r.title, cx); f.select_all_text(cx); }); }
                         }
                         self.show_toast_kind(ToastKind::Error, &rename_failed(&e), cx);

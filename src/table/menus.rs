@@ -66,22 +66,27 @@ pub(crate) fn bar(v: &TableView, t: &Table, view: &View, cx: &Context<TableView>
 pub(crate) fn inline_header(v: &TableView, t: &Table, view: &View, cx: &Context<TableView>) -> AnyElement {
     let o = &view.opts;
     let tid = t.id;
-    // a library file goes by its name (rename it in the sidebar); one made inside a page sits in .assets under an id, and goes by its table's
-    let (name, own) = { let p = &v.state.read(cx).path; if p.components().any(|c| c.as_os_str() == ".assets") { (t.name.clone(), true) } else { (p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(), false) } };
-    let renaming = matches!(v.rename, Some(Rename::Table(id)) if id == tid);
+    // A child database goes by its library file's name; an old .assets table goes by its SQLite name.
+    let (name, rename) = if v.child_database.is_some() { (v.file_name(cx), Some(Rename::ChildDatabase)) }
+        else if v.state.read(cx).path.components().any(|c| c.as_os_str() == ".assets") { (t.name.clone(), Some(Rename::Table(tid))) }
+        else { (v.file_name(cx), None) };
+    let rename = rename.filter(|_| !v.state.read(cx).read_only);
+    let renaming = matches!(v.rename, Some(Rename::ChildDatabase)) || matches!(v.rename, Some(Rename::Table(id)) if id == tid);
     let left = div().flex_none().flex().items_center().gap(px(6.)).px(px(4.)).group("tb-in-name")
         .child(img("illus/kinds/datatable.svg").flex_none().size(px(16.)))
         .child(if renaming { rename_box(v, cx).into_any_element() } else {
             div().id("tb-in-name").max_w(px(260.)).h(px(28.)).flex().items_center().overflow_hidden().whitespace_nowrap().text_ellipsis().font_weight(FontWeight::MEDIUM).child(ui_text(name))
-                .when(own, |d| d.cursor_text().on_click(cx.listener(move |v, ev: &ClickEvent, window, cx| if ev.click_count() >= 2 { v.begin_rename(Rename::Table(tid), window, cx); })))
+                .when_some(rename, |d, r| d.cursor_text().on_click(cx.listener(move |v, ev: &ClickEvent, window, cx| if ev.click_count() >= 2 { v.begin_rename(r, window, cx); })))
                 .into_any_element() })
-        .when(own && !renaming, |d| d.child(div().id("tb-in-rename").flex_none().size(px(24.)).rounded(px(4.)).flex().items_center().justify_center().cursor_control()
+        .when_some(rename.filter(|_| !renaming), |d, r| d.child(div().id("tb-in-rename").flex_none().size(px(24.)).rounded(px(4.)).flex().items_center().justify_center().cursor_control()
             .invisible().group_hover("tb-in-name", |s| s.visible()).hover(|s| s.bg(Theme::fill_hover()))
             .child(icon("pen-line", 14., Theme::text_caption())).tip_above(crate::settings::text("重命名"), None)
-            .on_click(cx.listener(move |v, _, window, cx| v.begin_rename(Rename::Table(tid), window, cx)))));
+            .on_click(cx.listener(move |v, _, window, cx| v.begin_rename(r, window, cx)))));
     let open = v.popup.is_some();
     let right = div().flex_none().flex().items_center().gap(px(4.)).when(!open, |d| d.invisible().group_hover("tb-block", |s| s.visible()))
         .child(tool_icons(v, t, view, false, cx))
+        .when(v.child_database.is_some(), |d| d.child(icon_button("tb-in-more", "ellipsis", false).has_popup().relative().child(v.anchor("tb-in-more"))
+            .on_click(cx.listener(|v, _, window, cx| if v.popup_open_from("tb-in-more") { v.close_popup(window, cx) } else { v.hang_popup("tb-in-more", crate::design::Align::End, |v, pos| v.open_popup(pos, Popup::More, cx)) }))))
         .child(div().flex_none().w(px(1.)).h(px(16.)).mx(px(4.)).bg(line()))
         .child(icon_button("tb-in-full", "maximize", false).tip_above(crate::settings::text("全屏"), None).on_click(cx.listener(|_, _, _, cx| cx.emit(TableEvent::Expand))));
     // an active filter / sort / group shows even at rest: the rows are not all there
@@ -316,6 +321,8 @@ fn cell_menu(v: &TableView, t: &Table, view: &View, rec: RecId, cx: &Context<Tab
 
 fn more_menu(v: &TableView, cx: &Context<TableView>) -> AnyElement {
     shell("tb-more-menu", crate::design::menu_w::SM, v.popup_room(), cx)
+        .when(v.child_database.is_some(), |p| p.child(menu_item("tb-mm-link", "link", crate::settings::tr("转换为链接", "Convert to link"), false)
+            .on_click(cx.listener(|v, _, window, cx| { v.finish(window, cx); v.close_popup(window, cx); cx.emit(TableEvent::ConvertToLink); }))))
         .child(menu_item("tb-mm-export", "export", label("导出为 CSV"), false).on_click(cx.listener(|v, _, window, cx| { v.close_popup(window, cx); keys::export_csv(v, window, cx); })))
         .child(menu_item("tb-mm-md", "copy", label("复制为 Markdown 表格"), false).on_click(cx.listener(|v, _, window, cx| { keys::copy(v, true, cx); v.close_popup(window, cx); })))
         .into_any_element()

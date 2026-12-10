@@ -346,6 +346,16 @@ impl Editor {
         if let Some(r) = self.core.reminder_at(at_) {
             return self.reminder_card(at_, &r, window, cx);
         }
+        if let Some(link) = self.core.doc_link_at(at_) {
+            if !self.core.can_place_child_table(at_.block) || !self.links.child_tables.contains_key(&link.id) { return None }
+            let r = self.probed(Probe::Button(at_))?;
+            let el = Popover::new("child-db-card").p(px(4.))
+                .on_hover(cx.listener(|e, hovering: &bool, _, cx| { e.btn.card_over = *hovering; e.sync_button_card(cx); }))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(Button::ghost("expand-child-db").label(crate::settings::tr("转换为行内数据库", "Convert to inline database"))
+                    .on_click(cx.listener(move |e, _, window, cx| e.expand_child_database(at_, &link.id, window, cx))));
+            return Some(at(self.rel(point(r.left(), r.top() - px(4.))), Anchor::BottomLeft, el));
+        }
         self.core.button_at(at_)?;
         let r = self.probed(Probe::Button(at_))?;
         let w = 4. + 28. + 4.;

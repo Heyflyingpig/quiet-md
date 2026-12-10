@@ -1221,6 +1221,10 @@ impl Document {
         self.for_each_block(|b| {
             let here = ord;
             ord += 1;
+            if let BlockKind::DataTable(t) = &b.kind && let Some(child) = &t.child {
+                let l = &child.link;
+                out.push(DocLink { target: l.id.clone(), block: here, line: vec![(l.title.clone(), Some(l.id.clone()))] });
+            }
             if !b.text.text.contains('\u{fffc}') {
                 return;
             }
@@ -1235,6 +1239,19 @@ impl Document {
             }
         });
         out
+    }
+
+    pub fn map_child_tables(&mut self, mut f: impl FnMut(&mut Block)) {
+        fn walk(blocks: &mut [Block], f: &mut impl FnMut(&mut Block)) {
+            for b in blocks {
+                if matches!(&b.kind, BlockKind::DataTable(t) if t.child.is_some()) { f(b); }
+                walk(&mut b.children, f);
+                if let BlockKind::Table(t) = &mut b.kind {
+                    for cell in t.rows.iter_mut().flatten() { walk(&mut cell.blocks, f); }
+                }
+            }
+        }
+        walk(&mut self.blocks, &mut f);
     }
 
     /// Each source a page keeps a file by (images, attachments as blocks and
@@ -1283,6 +1300,21 @@ impl Document {
             }
         });
         out
+    }
+}
+
+impl Block {
+    /// Replace a child database with its original document mention.
+    pub fn child_table_to_link(&mut self) -> bool {
+        let BlockKind::DataTable(t) = &self.kind else { return false };
+        let Some(child) = &t.child else { return false };
+        let mut inline = crate::docxml::to_inline(InlineKind::DocLink(child.link.clone()));
+        if let Some(href) = &child.href { inline.xml = crate::docxml::doc_link_href_xml(href, &child.link.title); }
+        self.text = RichText::default();
+        let marks = Marks { inline: Some(inline), comments: std::mem::take(&mut self.comments), ..Marks::default() };
+        self.text.push("\u{fffc}", marks);
+        self.kind = BlockKind::Text;
+        true
     }
 }
 

@@ -91,6 +91,15 @@ pub enum FolderEvent {
 impl EventEmitter<FolderEvent> for BaseState {}
 
 impl BaseState {
+    /// A page preview can show the file without joining its writable views.
+    pub fn open_read_only(path: PathBuf, cx: &mut App) -> Entity<Self> {
+        cx.new(|_| {
+            let mut s = Self { doc: Doc::default(), path, error: None, stamp: None, save: None, read_only: true, folder: None };
+            s.read();
+            s
+        })
+    }
+
     /// The state of the file at `path`, read now if no view has it open.
     pub fn open(path: &Path, cx: &mut App) -> Entity<BaseState> {
         if let Some(s) = cx.default_global::<Hub>().0.get(path).and_then(|w| w.upgrade()) { return s; }
@@ -360,6 +369,8 @@ pub enum TableEvent {
     Close,
     /// Open this view over the whole pane.
     Expand,
+    ConvertToLink,
+    RenameChildDatabase(String),
     /// The table or view shown changed: the block remembers which.
     Shown,
     /// 笔记: open this note over the whole pane (整页打开).
@@ -454,7 +465,8 @@ impl DropItem {
 }
 
 /// Renaming in place: a view tab, a table tab.
-pub(crate) enum Rename { Table(TableId), Field(FieldId) }
+#[derive(Clone, Copy)]
+pub(crate) enum Rename { Table(TableId), ChildDatabase, Field(FieldId) }
 
 /// `TableView::slide`: the springs, and the last frame's time for their step.
 #[derive(Default)]
@@ -469,6 +481,7 @@ pub struct TableView {
     pub full: bool,
     /// A table file's own view: there is no page to go back to.
     pub standalone: bool,
+    pub child_database: Option<(String, FocusHandle)>,
     /// The block's height in a page.
     pub height: f32,
     /// The view's rows, computed against `Doc::rev`.
@@ -582,7 +595,7 @@ impl TableView {
             fdl_core::table::shown(base, shown).map(|(t, v)| (t.id, v.id)).unwrap_or((0, 0))
         };
         TableView {
-            state, focus: cx.focus_handle(), table, view, full, standalone, height: shown.height,
+            state, focus: cx.focus_handle(), table, view, full, standalone, child_database: None, height: shown.height,
             result: Default::default(), tops: Default::default(), order: Default::default(), row_of: Default::default(), result_key: (u64::MAX, 0, 0, 0, 0),
             sel: None, rows_sel: HashSet::new(), col_sel: vec![], editing: None, input, aux, scroll: point(0., 0.),
             body: Rc::new(Cell::new(Bounds::default())), lanes: Cell::new((0., 0.)), drag: None, popup: None, dropdown: None, rename: None,
@@ -797,15 +810,23 @@ impl TableView {
 
     fn aux_event(&mut self, ev: TextFieldEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.rename.is_some() {
+            let focus = match (&self.rename, &self.child_database) {
+                (Some(Rename::ChildDatabase), Some((_, parent))) => parent.clone(),
+                _ => self.focus.clone(),
+            };
             match ev {
-                TextFieldEvent::Submit => { self.finish_rename(true, cx); window.focus(&self.focus, cx); }
-                TextFieldEvent::Cancel => { self.finish_rename(false, cx); window.focus(&self.focus, cx); }
+                TextFieldEvent::Submit => { self.finish_rename(true, cx); window.focus(&focus, cx); }
+                TextFieldEvent::Cancel => { self.finish_rename(false, cx); window.focus(&focus, cx); }
                 _ => {}
             }
             cx.notify();
             return;
         }
         editors::aux_event(self, ev, window, cx);
+    }
+
+    pub(crate) fn file_name(&self, cx: &App) -> String {
+        self.state.read(cx).path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
     }
 
     /// End renaming: keep the name typed (unless it is blank) or drop it.
@@ -815,6 +836,11 @@ impl TableView {
         if save && !name.is_empty() {
             match r {
                 Rename::Table(t) => { self.edit(cx, |d| d.rename_table(t, &name)); }
+                Rename::ChildDatabase => {
+                    if name != self.file_name(cx) { cx.emit(TableEvent::RenameChildDatabase(name)); }
+                    cx.notify();
+                    return;
+                }
                 Rename::Field(f) => {
                     let tid = self.table;
                     let field = self.state.read(cx).doc.base.table(tid).and_then(|t| t.field(f)).cloned();
@@ -849,6 +875,7 @@ impl TableView {
             let base = &self.state.read(cx).doc.base;
             match r {
                 Rename::Table(t) => base.table(t).map(|t| t.name.clone()),
+                Rename::ChildDatabase => Some(self.file_name(cx)),
                 Rename::Field(f) => base.table(self.table).and_then(|t| t.field(f)).map(|f| f.name.clone()),
             }
         };

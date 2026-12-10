@@ -308,7 +308,7 @@ pub(crate) fn is_block_tag(name: &str) -> bool {
         "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "h7" | "h8" | "h9" | "ul" | "ol" | "li"
             | "checkbox" | "blockquote" | "hr" | "pre" | "img" | "table" | "grid" | "column"
             | "callout" | "whiteboard" | "source" | "figure" | "sheet" | "task" | "chat_card"
-            | "bookmark" | "html5-block" | "okr" | "sub-page-list" | "countdown" | "datatable"
+            | "bookmark" | "html5-block" | "okr" | "sub-page-list" | "countdown" | "datatable" | "child-datatable"
     )
 }
 
@@ -417,11 +417,18 @@ fn parse_block_inner(e: &Element, out: &mut Vec<Block>) {
         }
     }
     // Ours: a 数据表, by the file it shows. Without one it stays as it came.
-    if name == "datatable" && let Some(src) = e.attr("src").filter(|s| !s.is_empty()) {
+    let child = (name == "child-datatable").then(|| {
+        let href = e.attr("href").filter(|s| !s.is_empty()).map(str::to_string);
+        let id = e.attr("doc-id").filter(|s| !s.is_empty())?.to_string();
+        let link = InlineDocLink { id, title: e.attr("title").unwrap_or_default().to_string() };
+        Some(crate::table::ChildTable { link, href })
+    }).flatten();
+    if child.is_some() || name == "datatable" && e.attr("src").is_some_and(|s| !s.is_empty()) {
         let height = e.attr("height").and_then(|v| v.parse::<f32>().ok()).filter(|h| h.is_finite() && *h > 0.).unwrap_or(crate::table::DEFAULT_HEIGHT);
         let named = |k: &str| e.attr(k).filter(|v| !v.is_empty()).map(str::to_string);
         let width = e.attr("width").and_then(|v| v.parse::<f32>().ok()).filter(|w| w.is_finite() && *w > 0.);
-        let mut b = Block::new(BlockKind::DataTable(crate::table::TableRef { src: src.to_string(), table: named("table"), view: named("view"), height, width }), RichText::default());
+        let src = if child.is_some() { String::new() } else { e.attr("src").unwrap_or_default().to_string() };
+        let mut b = Block::new(BlockKind::DataTable(crate::table::TableRef { src, table: named("table"), view: named("view"), height, width, child }), RichText::default());
         b.comments = ids_attr(e);
         out.push(b);
         return;
@@ -1275,7 +1282,14 @@ fn write_block(b: &Block, s: &mut String, depth: usize) {
             s.push_str("</whiteboard>\n");
         }
         BlockKind::DataTable(t) => {
-            s.push_str(&format!("<datatable src=\"{}\"", esc_attr(&t.src)));
+            if let Some(child) = &t.child {
+                let (attr, target) = match &child.href { Some(href) => ("href", href), None => ("doc-id", &child.link.id) };
+                s.push_str(&format!("<child-datatable {attr}=\"{}\"", esc_attr(target)));
+                if child.href.is_some() { s.push_str(&format!(" doc-id=\"{}\"", esc_attr(&child.link.id))); }
+                s.push_str(&format!(" title=\"{}\"", esc_attr(&child.link.title)));
+            } else {
+                s.push_str(&format!("<datatable src=\"{}\"", esc_attr(&t.src)));
+            }
             if let Some(n) = &t.table { s.push_str(&format!(" table=\"{}\"", esc_attr(n))); }
             if let Some(n) = &t.view { s.push_str(&format!(" view=\"{}\"", esc_attr(n))); }
             s.push_str(&format!(" height=\"{}\"", fmt_num(t.height)));

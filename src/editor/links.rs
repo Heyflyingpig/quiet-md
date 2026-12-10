@@ -89,6 +89,8 @@ pub struct Links {
     pub backlinks: Vec<Backlink>,
     /// 子文档: the pages under this one in the sidebar, in its order.
     pub children: Vec<Child>,
+    pub child_tables: std::collections::HashMap<String, crate::table::TableRef>,
+    pub can_create_child_table: bool,
     /// 显示引用列表 off.
     pub hidden: bool,
     /// The chosen tab; unset follows the counts (`Tab::shown`).

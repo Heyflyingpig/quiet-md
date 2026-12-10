@@ -515,7 +515,7 @@ impl Workspace {
         let p = self.preview.as_ref()?;
         let v = h.versions.iter().find(|v| v.name == p.name);
         let cloud = cloud_commit(&p.name).and_then(|commit| h.cloud.iter().find(|c| c.commit == commit));
-        let when = v.map_or_default(|v| format_time(v.ms / 1000));
+        let when = v.map(|v| format_time(v.ms / 1000)).unwrap_or_default();
         let title = if let Some(c) = cloud { crate::localized_format!("正在查看 {} 上 {} 的版本", "Viewing the version from {} on {}", c.device_name, format_time(c.time / 1000)) } else { match v.and_then(|v| v.label.clone()) {
             Some(label) => crate::localized_format!("正在查看「{}」· {}", "Viewing \u{201c}{}\u{201d} · {}", label, when),
             None => crate::localized_format!("正在查看 {} 的版本", "Viewing the version from {}", when),

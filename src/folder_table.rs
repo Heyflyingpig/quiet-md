@@ -103,7 +103,7 @@ impl Workspace {
                 }
                 Change::Rename { file, title } => {
                     let Some(id) = self.table_row_doc(folder, &file) else { continue };
-                    self.rename_ahead(&id, &id, &title, cx);
+                    self.rename_ahead(Some(&id), &id, &title, cx);
                     self.settle_tree_writes(cx);
                     let from = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                     let to = self.store.file_path(&id).and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_default();

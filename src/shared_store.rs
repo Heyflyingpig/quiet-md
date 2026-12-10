@@ -520,6 +520,10 @@ impl SharedStore {
     pub fn trash_top(&self, id: &str) -> Option<String> {
         self.0.borrow_mut().tops.folders.iter_mut().find_map(|r| r.store.as_mut().is_some_and(|s| s.trashed(id)).then(|| r.key.clone()))
     }
+    pub fn trashed_child_table_owners(&self, id: &str) -> Vec<String> {
+        let Some(key) = self.trash_top(id) else { return vec![] };
+        self.0.borrow_mut().tops.store(&key).map(|s| s.trashed_child_table_owners(id)).unwrap_or_default()
+    }
     pub fn set_width(&mut self, id: &str, width: PageWidth) -> Result<()> { self.on_res(id, |s| s.set_width(id, width)) }
     pub fn update_meta(&mut self, id: &str, f: impl FnOnce(&mut Meta)) -> Result<()> { self.on_res(id, |s| s.update_meta(id, f)) }
     pub fn set_catalogue(&mut self, id: &str, pinned: bool) -> Result<()> { self.on_res(id, |s| s.set_catalogue(id, pinned)) }
@@ -684,7 +688,31 @@ impl SharedStore {
     /// A child page of document `id` (#357): `id` becomes its folder's 正文, in its own top-level folder.
     pub fn create_child(&mut self, id: &str, doc: &Document) -> Result<String> { self.on_res(id, |s| s.create_child(id, doc)) }
     /// A top-level folder's own row is a folder, never a 正文: it takes no child page this way.
-    pub fn can_have_children(&self, id: &str) -> bool { top_of_row(id).is_none() && self.on(id, |s| s.can_have_children(id)).unwrap_or(false) }
+    pub fn can_have_children(&self, id: &str) -> bool {
+        top_of_row(id).is_none() && self.0.borrow_mut().tops.store_of(id).is_some_and(|s| s.can_have_children(id))
+    }
+    pub fn move_database_into_page(&self, id: &str, page: &str) -> Result<()> {
+        if let Some((from, to)) = self.crossing(id, Some(page)) {
+            let mut sh = self.0.borrow_mut();
+            let (a, b) = sh.tops.pair(&from, &to).ok_or_else(no_folder)?;
+            let result = a.move_database_across_into_page(b, id, page);
+            sh.tops.forget_owners();
+            result
+        } else {
+            self.same_top(id, Some(page))?;
+            self.on_res(id, |s| s.move_database_into_page(id, page))
+        }
+    }
+    pub fn child_table_ref(&self, owner: &str, target: &str) -> Option<crate::table::TableRef> { self.on(owner, |s| s.child_table_ref(owner, target)).flatten() }
+    #[cfg(not(target_family = "wasm"))]
+    pub fn create_child_table(&mut self, owner: &str, title: &str) -> Result<String> {
+        self.on_res(owner, |s| {
+            let folder = s.child_folder(owner)?;
+            s.create_table_in(title, &crate::table::blank_base(), Some(&folder))
+        })
+    }
+    #[cfg(target_family = "wasm")]
+    pub fn create_child_table(&mut self, _owner: &str, _title: &str) -> Result<String> { anyhow::bail!("unsupported") }
     pub fn create_board_in(&mut self, title: &str, board: &crate::whiteboard::Board, parent: Option<&str>) -> Result<String> { self.put(parent, |s, parent| s.create_board_in(title, board, parent)) }
     #[cfg(not(target_family = "wasm"))]
     pub fn create_table_in(&mut self, title: &str, base: &crate::table::Base, parent: Option<&str>) -> Result<String> { self.put(parent, |s, parent| s.create_table_in(title, base, parent)) }
