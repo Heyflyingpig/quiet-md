@@ -8,7 +8,7 @@ import { thin } from "../api/src/library";
 import { wallClock, zoneOf, type Zone } from "../api/src/zip";
 import { P, type Export } from "../shared/api";
 import { decodeCommit, objectSha } from "../shared/objects";
-import { DAY, E, accountStub, call, commit, drain, enc, eventually, gcDone, inDO, libraryStub, move, newLibrary, noJob, put, readZip, signIn, userOf } from "./helpers";
+import { DAY, E, accountStub, call, commit, age, drain, enc, eventually, gcDone, inDO, libraryStub, move, newLibrary, noJob, put, readZip, signIn, userOf } from "./helpers";
 
 async function cron() {
   const ctx = createExecutionContext();
@@ -107,7 +107,7 @@ describe("deleting libraries", () => {
     // Its objects go with the collection it books, once past their grace.
     const blob = await objectSha("blob", enc.encode("unique contents 7f3a"));
     expect(await held(user, blob)).toHaveLength(1);
-    await inDO(accountStub(user), (o) => o.sql.exec("UPDATE objects SET created = created - ?", 8 * DAY));
+    await age(user, 8 * DAY);
     await drain(user, gcDone);
     expect(await held(user, blob)).toHaveLength(0);
     expect(await accountStub(user).count("objects")).toBe(0);
@@ -150,7 +150,7 @@ describe("garbage collection", () => {
     expect(await held(user, first)).toHaveLength(1);
 
     // A week later: gone, with c1 itself; the stray upload too, unless a client was just told it's there.
-    await inDO(accountStub(user), (o) => o.sql.exec("UPDATE objects SET created = created - ?", 8 * DAY));
+    await age(user, 8 * DAY);
     expect(await (await call(t, "POST", "/v1/objects/missing", { shas: [stray] })).json()).toEqual({ missing: [] });
     await accountStub(user).scheduleGc(user, 0, true);
     await drain(user, gcDone);
@@ -216,7 +216,7 @@ describe("managing space", () => {
     // held goes in the collection it books, without the week's wait (a few minutes old is enough).
     const removed = await objectSha("blob", enc.encode(pic));
     expect(await held(user, removed)).toHaveLength(1);
-    await inDO(accountStub(user), (o) => o.sql.exec("UPDATE objects SET created = created - ?", 11 * 60_000));
+    await age(user, 11 * 60_000);
     const fresh = await put(t, "blob", enc.encode("just uploaded, on its way into a commit"));
     sp = (await (await call(t, "POST", `/v1/libraries/${lib}/history/clear`)).json()) as any;
     expect(sp.libraries[0].history).toEqual({ bytes: 0, files: 0 });
@@ -245,7 +245,7 @@ describe("managing space", () => {
     expect(await held(user, q)).toHaveLength(1);
     const again = ((await accountStub(user).jobs()) as { name: string; due: number }[]).find((j) => j.name === "gc")!;
     expect(again.due - Date.now()).toBeLessThan(15 * 60_000);
-    await inDO(accountStub(user), (o) => { o.sql.exec("UPDATE objects SET created = created - ?", 12 * 60_000); o.sql.exec("UPDATE jobs SET due = ? WHERE name = 'gc'", Date.now()); o.set("release_due", Date.now() - 1); });
+    await age(user, 12 * 60_000);
     await drain(user, gcDone);
     expect(await held(user, q)).toHaveLength(0);
   });
@@ -265,7 +265,7 @@ describe("managing space", () => {
     await eventually(async () => (await fv(lib, "SELECT COUNT(*) AS n FROM file_versions"))[0].n, (n) => n >= 8);
     // c2, which deleted the first two, was 40 days ago (on the server's clock); c3 just now.
     await inDO(libraryStub(lib), (o) => o.sql.exec("UPDATE log SET at = ? - (3 - seq) * ? WHERE seq < 3", Date.now() - 39 * DAY, DAY));
-    await inDO(accountStub(user), (o) => o.sql.exec("UPDATE objects SET created = created - ?", 8 * DAY));
+    await age(user, 8 * DAY);
     await accountStub(user).scheduleGc(user, 0, true);
     await drain(user, gcDone);
 
@@ -335,7 +335,7 @@ describe("managing space", () => {
     expect((await call(other, "GET", `/v1/libraries/${lib}/space/files`)).status).toBe(404);
 
     // By file: the deleted picture's history and a.md's old version go; t.sqlite's stays.
-    await inDO(accountStub(user), (o) => o.sql.exec("UPDATE objects SET created = created - ?", 11 * 60_000));
+    await age(user, 11 * 60_000);
     let sp = (await (await call(t, "POST", `/v1/libraries/${lib}/history/clear`, { deleted: true, paths: ["a.md"] })).json()) as any;
     expect(sp.libraries[0].history_deleted).toEqual({ bytes: 0, files: 0 });
     expect((await list("view=history")).items.map((i: any) => i.path)).toEqual(["t.sqlite"]);
@@ -379,7 +379,7 @@ describe("managing space", () => {
     expect(l.history_age.d7).toBe("v1".length + "old file".length + "v2".length);
     expect(l.history_age.d90).toBe(0);
 
-    await inDO(accountStub(user), (o) => o.sql.exec("UPDATE objects SET created = created - ?", 11 * 60_000));
+    await age(user, 11 * 60_000);
     await call(t, "POST", `/v1/libraries/${lib}/history/clear`, { before: Date.now() - 30 * DAY });
     expect(((await (await call(t, "GET", `/v1/libraries/${lib}/log`)).json()) as any).commits.map((c: any) => c.commit)).toEqual([c3, c2]);
     await drain(user, gcDone);
@@ -402,7 +402,7 @@ describe("managing space", () => {
     await call(t, "DELETE", `/v1/libraries/${lib}`);
     let sp = (await (await call(t, "GET", "/v1/me/space")).json()) as any;
     expect(sp.deleted.map((l: any) => [l.id, l.current.bytes])).toEqual([[lib, 4000]]);
-    await inDO(accountStub(user), (o) => o.sql.exec("UPDATE objects SET created = created - ?", 11 * 60_000));
+    await age(user, 11 * 60_000);
     // Its Durable Object emptied before its row goes (the drop under way): the space page still answers, the folder at nothing.
     await libraryStub(lib).purge(user);
     const r = await call(t, "GET", "/v1/me/space");
