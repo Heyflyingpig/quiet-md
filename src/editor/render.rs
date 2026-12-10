@@ -535,6 +535,7 @@ impl R<'_> {
             .children(bg)
             .child(content)
             .child(record_bounds(b.id, self.bounds.clone()))
+            .children(block_probe(b, self.ghost))
             .children(handle)
             .children(self.fold_button(b, env, cx))
             .when(!self.ghost && self.ed.is_dragged(b.id), |d| d.opacity(0.))
@@ -2157,6 +2158,12 @@ fn code_rows(cache: &HashMap<BlockId, super::text::TextLayout>) -> HashMap<Block
     cache.iter().filter(|(_, l)| l.mono).map(|(id, l)| (*id, l.rows_per_line())).collect()
 }
 
+/// Scripts find a block by its first words (`bounds block <words>`; devtools builds only).
+fn block_probe(b: &Block, ghost: bool) -> Option<AnyElement> {
+    if ghost || crate::devtools::anchor_probe("").is_none() { return None }
+    crate::devtools::anchor_probe(format!("block {}", b.text.text.chars().take(12).collect::<String>()))
+}
+
 impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t0 = web_time::Instant::now();
@@ -2425,6 +2432,7 @@ pub(super) fn block_feishu(&self, b: &Block, siblings: &[Block], idx: usize, env
             .children(bg)
             .child(content)
             .child(record_bounds(b.id, self.bounds.clone()))
+            .children(block_probe(b, self.ghost))
             .children(handle)
             .children(self.fold_button(b, env, cx))
             .when(!self.ghost && self.ed.is_dragged(b.id), |d| d.opacity(0.))

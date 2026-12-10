@@ -971,21 +971,18 @@ impl Editor {
         let o = self.content_origin.get();
         let mut layer = div().id("block-drag-overlay").absolute().inset_0().occlude().cursor(CursorStyle::ClosedHand);
         let rect = |b: Bounds<Pixels>| div().absolute().left(b.left() - o.x).top(b.top() - o.y).w(b.size.width).h(b.size.height);
-        if let Some(drop) = &d.drop {
-            if let Some((id, a)) = drop.area {
-                // As drawn: moved with the blocks around it, around the slot.
-                let (t, b) = self.painted_span(id);
-                let mut a = Bounds::from_corners(point(a.left(), a.top() + px(t)), point(a.right(), a.bottom() + px(b)));
-                if let Some(r) = d.land.as_ref().and_then(|l| l.rect) {
-                    a = a.union(&r);
-                }
-                layer = layer.child(rect(a).rounded(px(3.)).bg(Theme::primary().opacity(25. / 255.)));
+        if let Some((id, a)) = d.drop.as_ref().and_then(|drop| drop.area) {
+            // As drawn: moved with the blocks around it, around the slot.
+            let (t, b) = self.painted_span(id);
+            let mut a = Bounds::from_corners(point(a.left(), a.top() + px(t)), point(a.right(), a.bottom() + px(b)));
+            if let Some(r) = d.land.as_ref().and_then(|l| l.rect) {
+                a = a.union(&r);
             }
-            // Beside a block: the 2pt accent line, its ends rounded.
-            if drop.side.is_some() {
-                layer = layer.child(rect(drop.line).rounded(px(1.)).bg(Theme::primary()));
-            }
+            layer = layer.child(rect(a).rounded(px(3.)).bg(Theme::primary().opacity(25. / 255.)));
         }
+        // Beside a block: the 2pt accent line, its ends rounded, over the card (the pointer is on
+        // the line, so the card would hide it).
+        let line = d.drop.as_ref().filter(|drop| drop.side.is_some()).map(|drop| rect(drop.line).rounded(px(1.)).bg(Theme::primary()));
         if let Some((s, a)) = &self.drag_fx.borrow().slot {
             let [x, y, w, h] = s.p;
             layer = layer.child(
@@ -996,7 +993,7 @@ impl Editor {
         }
         // The card keeps the pointer where it grabbed the handle.
         let card = d.at - d.grab - o;
-        Some(deferred(layer.child(self.drag_ghost(d, cx)?.left(card.x).top(card.y))).with_priority(4).into_any_element())
+        Some(deferred(layer.child(self.drag_ghost(d, cx)?.left(card.x).top(card.y)).children(line)).with_priority(4).into_any_element())
     }
 
     /// How far the top and the bottom of block `id` (with any rows under it)

@@ -683,6 +683,8 @@ impl Editor {
                     let group = SharedString::from(format!("cat-row-{ix}"));
                     let row = div()
                         .id(("cat-row", ix))
+                        .relative()
+                        .children(crate::devtools::anchor_probe("").and_then(|_| crate::devtools::anchor_probe(format!("cat {}", e.text))))
                         .group(group.clone())
                         .w(px(text_w))
                         .h(px(ROW_H))

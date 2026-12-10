@@ -461,6 +461,8 @@ impl Editor {
         // design::toolbar::block_handle: an outline ButtonGroup
         let glyph = (!add).then(|| icon(kind_icon(&kind), 12., kind_color(&kind)));
         let el = crate::design::toolbar::block_handle(id.0, glyph, w, active)
+            .relative()
+            .children(crate::devtools::anchor_probe("block-handle"))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |e, ev: &MouseDownEvent, window, cx| {
@@ -1134,6 +1136,8 @@ impl Editor {
         let shown = recent.iter().take(slots - 1).filter(|h| fdl_core::palette::custom(h).is_some()).count();
         row = row.child(
             swatch((key, slots), open, true, div().flex().items_center().justify_center().child(icon("plus", 14., Theme::text_caption())))
+                .relative()
+                .children(crate::devtools::anchor_probe(if bg { "color-custom-bg" } else { "color-custom-text" }))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |e, _, window, cx| {
