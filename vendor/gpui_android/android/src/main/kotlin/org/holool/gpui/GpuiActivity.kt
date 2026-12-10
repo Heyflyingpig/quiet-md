@@ -121,7 +121,9 @@ open class GpuiActivity : Activity(), Choreographer.FrameCallback {
         if(configDirty){configDirty=false;ime.restartInput(view)}
     }
     fun inputConfigurationChanged(){configDirty=true;wake()}
-    fun showKeyboard(){ui.post{view.requestFocus();ime.showSoftInput(view,InputMethodManager.SHOW_IMPLICIT)}}
+    // quiet.md: asked before the input method has bound to the view (the app just brought forward by a Home Screen
+    // shortcut), showSoftInput is ignored ("not served"): the insets controller (Android 11+) holds the request until it has.
+    fun showKeyboard(){ui.post{view.requestFocus();if(!ime.showSoftInput(view,InputMethodManager.SHOW_IMPLICIT)&&Build.VERSION.SDK_INT>=30)view.windowInsetsController?.show(WindowInsets.Type.ime())}}
     fun hideKeyboard(){ui.post{ime.hideSoftInputFromWindow(view.windowToken,0)}}
     fun backEnabled(value:Boolean){appHandlesBack=value}
     @Deprecated("Uses GPUI back routing and the system keyboard dismissal")

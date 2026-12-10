@@ -1,0 +1,5 @@
+<!-- The Home Screen long press's 新建文档 (src/home_shortcuts.rs): Nucleo UI Outline 18's Pen (assets/icons/pen-line.svg, Copyright Nucleo, not MIT) on the launcher's disc. -->
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+  <background android:drawable="@color/shortcut_bg"/>
+  <foreground android:drawable="@drawable/ic_shortcut_new_glyph"/>
+</adaptive-icon>

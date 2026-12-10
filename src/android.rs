@@ -140,6 +140,14 @@ pub fn google_sign_in(nonce: &str) -> bool {
     call("googleSignIn", "(Ljava/lang/String;)V", &[JValue::Object(&n)])
 }
 
+/// The Home Screen's long-press items (`home_shortcuts`): type and title, one item per two lines.
+pub fn set_home_shortcuts(items: &str) -> bool {
+    let Some((vm, _)) = HOST.get() else { return false };
+    let Ok(env) = vm.attach_current_thread() else { return false };
+    let Ok(s) = env.new_string(items) else { return false };
+    call("setHomeShortcuts", "(Ljava/lang/String;)V", &[JValue::Object(&s)])
+}
+
 /// Opens `url` in the browser (GpuiActivity.openUrl), from any thread.
 pub fn open_url(url: &str) {
     let Some((vm, _)) = HOST.get() else { return };

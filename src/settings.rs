@@ -371,6 +371,8 @@ static THEMES_DIR: std::sync::Mutex<std::path::PathBuf> = std::sync::Mutex::new(
 fn apply(p: Preferences) {
     FEISHU.store(p.feishu, Ordering::Relaxed);
     LANG.store(p.lang() as u8, Ordering::Relaxed);
+    // The Home Screen's long-press items, in this language (`home_shortcuts`; nothing off a phone).
+    crate::home_shortcuts::install();
     crate::model::set_untitled(translate(crate::model::UNTITLED, p.lang()));
     MOTION_HIGH.store(p.motion == "high", Ordering::Relaxed);
     TYPEWRITER.store(p.typewriter, Ordering::Relaxed);

@@ -1,4 +1,7 @@
 <resources>
   <color name="window">#0A0A0A</color>
   <color name="paper">#0A0A0A</color>
+  <!-- The Home Screen long press's icons (drawable/ic_shortcut_*): the disc and its glyph. -->
+  <color name="shortcut_bg">#262626</color>
+  <color name="shortcut_fg">#FAFAFA</color>
 </resources>

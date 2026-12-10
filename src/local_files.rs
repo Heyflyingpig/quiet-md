@@ -124,6 +124,8 @@ impl Workspace {
     pub(crate) fn open_link(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
         use fdl_core::app_url::Target;
         crate::logging::write(&format!("link {url}"));
+        // The Home Screen's long-press menu (`home_shortcuts`), which no link can name.
+        if let Some(kind) = url.strip_prefix(crate::home_shortcuts::PREFIX) { return self.home_shortcut(kind, window, cx) }
         let missing = |w: &mut Self, msg: &str, cx: &mut Context<Self>| { w.show_toast_kind(ToastKind::Error, msg, cx); cx.notify(); };
         match Target::parse(url) {
             Err(e) => missing(self, &crate::localized_format!("无法打开链接：{}", "Could not open the link: {}", e), cx),
@@ -159,6 +161,15 @@ impl Workspace {
             // The system brought the app forward to hand it over: that was all.
             Ok(Target::App) => {}
         }
+    }
+
+    /// An item of the Home Screen's long-press menu: 新建文档 opens a new document where 新建
+    /// (⌘N) puts it, its title taking the keyboard. Nothing without a folder to write in (a
+    /// phone not signed in shows the sign-in page).
+    fn home_shortcut(&mut self, kind: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if kind != crate::home_shortcuts::NEW || self.store.shown_tops().is_empty() { return }
+        self.new_doc(window, cx);
+        window.request_virtual_keyboard();
     }
 
     /// The file of a page in `vault` whose 属性 aliases include `name` (Obsidian's
@@ -272,7 +283,7 @@ impl Incoming {
     pub fn push_urls(&self, urls: Vec<String>) {
         // `deliver` hands over what a copy sent (often nothing) on each pass: only news wakes it.
         if urls.is_empty() { return }
-        let (links, files): (Vec<String>, Vec<String>) = urls.into_iter().partition(|u| is_link(u));
+        let (links, files): (Vec<String>, Vec<String>) = urls.into_iter().partition(|u| is_link(u) || crate::home_shortcuts::is_shortcut(u));
         let paths = files.iter().filter_map(|u| u.strip_prefix("file://")).map(|p| PathBuf::from(crate::markdown::percent_decode(p.trim_end_matches('/'))));
         let mut q = self.0.borrow_mut();
         q.0.extend(paths.filter(|p| is_markdown_path(p) || p.fs_is_dir()));

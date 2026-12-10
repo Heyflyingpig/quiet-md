@@ -17,6 +17,7 @@ Each is marked with a `quiet.md:` comment.
 | `src/backend.rs`, `src/ffi.rs`, `GpuiActivity.kt` | Light and dark from the system, live (`appearance`) | Upstream always reported light |
 | `src/backend.rs`, `GpuiActivity.kt` | `set_system_bars_light`, `haptic`, `font_scale` | Status bar icons follow the app's theme; haptics; the system's text size |
 | `src/ffi.rs` | A committed `"\n"` from the input method is the Enter key | Gboard and most input methods send return as text: a paragraph splits instead of taking a newline (iOS does the same, vendor patch 0040) |
+| `GpuiActivity.kt` | `showKeyboard` that `showSoftInput` refuses goes through the insets controller (Android 11+) | Before the input method has bound to the view it ignores `showSoftInput`: 新建文档 from a Home Screen shortcut came up without the keyboard |
 | `GpuiActivity.kt` | Never `TYPE_TEXT_FLAG_NO_SUGGESTIONS` | Several Chinese, Japanese and Korean input methods take it as a field without composition and type raw letters; GPUI's default configuration has suggestions off, which would ask it of every field |
 | `GpuiActivity.kt` | The system splash stays until the first frame (2 s at most) | No white flash between the splash and the app |
 | `src/backend.rs`, `GpuiActivity.kt` | Back the app doesn't take sends it to the background (`toBackground`) instead of finishing the Activity | Android 12+'s behaviour; the app and its state are kept |
