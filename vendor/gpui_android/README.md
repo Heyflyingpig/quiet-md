@@ -26,4 +26,5 @@ Each is marked with a `quiet.md:` comment.
 | `src/backend.rs`, `src/ffi.rs`, `GpuiActivity.kt` | An `ACTION_VIEW` intent's link (at launch, or `onNewIntent` while running) goes to `on_open_urls` (`openUrl`), held until GPUI has started | Upstream ignored `on_open_urls`; the app opens `quietmd://` links |
 | `src/backend.rs`, `GpuiActivity.kt` | The input configuration's `numeric` (vendor patch 0065) asks for `TYPE_CLASS_NUMBER` | A sign-in code field gets the number keyboard |
 | `GpuiActivity.kt` | Window insets, their animation, the bars' icon colour and the keyboard through `androidx.core` (`WindowCompat`, `ViewCompat`, `WindowInsetsCompat`, `WindowInsetsControllerCompat`) | Upstream called the API 30 platform methods straight from `onCreate`: on Android 10 (the app's minSdk 29) they don't exist (#663) |
+| `GpuiActivity.kt` | GPUI that can't start (no GPU it can draw with) leaves a sentence, 此设备不支持 / This device isn't supported, instead of throwing in the surface callback | The window stayed white |
 | `src/lib.rs` | logcat tag `GPUI`; unused import removed | Clippy |
