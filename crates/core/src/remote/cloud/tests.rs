@@ -1191,6 +1191,7 @@ fn a_recovery_password_lets_a_new_device_in() {
     let api = key_api(&cloud, &token);
     let (mut a, _) = setup(&api, DeviceKeys::generate("dev-Mac"), "Mac").unwrap();
     assert!(!a.has_password());
+    assert_eq!(a.members.devices["dev-Mac"].via, "device", "the first device: there from the start");
     assert!(recover_with_password(&api, "a long enough password", DeviceKeys::generate("dev-X"), "X").is_err(), "none set");
     assert!(a.set_password(&api, Some("short")).is_err());
     a.set_password(&api, Some("correct horse battery staple")).unwrap();

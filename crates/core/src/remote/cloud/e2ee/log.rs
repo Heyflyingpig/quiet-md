@@ -220,7 +220,9 @@ pub fn verify(records: &[Record], genesis_signer: Option<&str>, trusted: Option<
             (_, 0) => return fail("the device log doesn't start with a genesis"),
             (a, _) => {
                 if !m.may_sign(&b.signer, a) { return fail(&format!("entry {i} is signed by a key not on the log, or one that may not sign it")) }
-                let via = m.via(&b.signer);
+                // The first device comes right after the genesis, signed by the recovery key that set the
+                // account up: it was there from the start, not let in by a recovery code.
+                let via = if i == 1 { "device" } else { m.via(&b.signer) };
                 match a {
                     Action::AddDevice { device, sign, xwing, name } => {
                         if m.devices.contains_key(device) { return fail("a device added twice") }

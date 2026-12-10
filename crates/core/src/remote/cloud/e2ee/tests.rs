@@ -241,7 +241,7 @@ fn a_held_key_comes_onto_the_log_only_by_its_own_signature() {
     let mut twice = ok.clone();
     twice.push(Record::sign(&body(4, &ok[3].hash(), &esc.signer(), add_d), &esc.signer()));
     assert!(verify(&twice, None, None).is_err(), "an escrow key lets in one device only");
-    assert_eq!(m.devices["a"].via, "recovery");
+    assert_eq!(m.devices["a"].via, "device", "the first device, right after the genesis");
     for action in [Action::Revoke { device: "a".into() }, Action::Rotate { epoch: 2, check: "h".into() }, Action::Recipient { recipient: held(&RecoveryKey::generate(), "recovery") }] {
         let mut bad = log.clone();
         bad.push(Record::sign(&body(3, &log[2].hash(), &esc.signer(), action), &esc.signer()).cosign(&esc.signer()));
