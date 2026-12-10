@@ -16,8 +16,10 @@ use std::sync::Arc;
 
 /// How many documents 最近浏览 lists.
 const RECENT: usize = 20;
-/// Tags the search shows at most (the most used; while typing, the best matches).
+/// Tags a Tab completes between (the most used; the best matches for what is typed).
 const TAGS_SHOWN: usize = 12;
+/// Tags a result's extra line shows; the rest are counted after them.
+const ROW_TAGS: usize = 3;
 /// Body text kept for a hit's two-line summary.
 const SUMMARY_CHARS: usize = 160;
 /// The summary joins its blocks with three no-break spaces.
@@ -585,7 +587,16 @@ fn extra_segment(glyph: Option<&'static str>, text: String) -> Div {
         .child(ui_text(text))
 }
 
-/// A result's extra line: 所有者 and the opened / modified times.
+/// The document's tags a result row shows: the first `ROW_TAGS` of them (a tag differing only in
+/// case is one), and how many it leaves out.
+fn row_tags(tags: &[String]) -> (Vec<&str>, usize) {
+    let mut all: Vec<&String> = vec![];
+    for t in tags { if !all.iter().any(|s| s.to_lowercase() == t.to_lowercase()) { all.push(t) } }
+    let rest = all.len().saturating_sub(ROW_TAGS);
+    (all.into_iter().take(ROW_TAGS).map(String::as_str).collect(), rest)
+}
+
+/// A result's extra line: the document's tags, 所有者 and the opened / modified times.
 pub(crate) fn extra_line(e: &Entry) -> Div {
     let mut extra = vec![extra_segment(None, crate::settings::tr("所有者：我", "Owner: me").into())];
     if e.meta.opened > 0 {
@@ -611,6 +622,14 @@ pub(crate) fn extra_line(e: &Entry) -> Div {
         .text_size(px(12.))
         .line_height(px(20.))
         .text_color(Theme::text_caption())
+        // Ahead of the text, which is what gives way when the line runs out of room.
+        .children((!e.tags.is_empty()).then(|| {
+            let (shown, rest) = row_tags(&e.tags);
+            div().flex_none().flex().items_center().gap(px(4.)).mr(px(6.))
+                // A long tag is cut rather than pushing the times off the line.
+                .children(shown.into_iter().map(|t| crate::design::Badge::chip(format!("#{t}"), crate::editor::props::slot(t)).max_w(px(120.))))
+                .children((rest > 0).then(|| div().flex_none().child(format!("+{rest}"))))
+        }))
         .children(extra)
 }
 
@@ -861,7 +880,7 @@ impl Workspace {
     }
 
     /// The tags the search offers now: with nothing typed the most used ones, while a `#…` or
-    /// `tag:…` is typed those it completes to.
+    /// `tag:…` is typed those it completes to (for Tab; the rows carry the tags themselves).
     fn search_tags(&self, cx: &App) -> Option<Vec<(String, usize)>> {
         let raw = self.search.read(cx).text.clone();
         let twins = self.store.twins(&self.entries, &self.store.active_top().unwrap_or_default());
@@ -887,23 +906,6 @@ impl Workspace {
         if let Some(list) = self.search_tags(cx) && let Some((t, _)) = list.first() { let t = t.clone(); self.search_take_tag(&t, window, cx) }
     }
 
-    /// The 标签 section over the results: a chip per tag, how many pages beside it; a click
-    /// searches for it.
-    fn search_tag_section(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let list = self.search_tags(cx)?;
-        let mut chips = div().flex().flex_wrap().gap(px(6.)).px(px(12.)).pb(px(8.));
-        for (i, (t, n)) in list.into_iter().enumerate() {
-            let tag = t.clone();
-            chips = chips.child(div().id(("search-tag", i)).flex().items_center().gap(px(4.)).cursor_pointer()
-                .on_mouse_down(MouseButton::Left, cx.listener(move |w, _, window, cx| { cx.stop_propagation(); w.search_take_tag(&tag, window, cx) }))
-                .child(crate::design::Badge::chip(format!("#{t}"), crate::editor::props::slot(&t)))
-                .child(div().text_size(px(11.)).text_color(Theme::text_caption()).child(n.to_string())));
-        }
-        Some(div().flex_none().flex().flex_col()
-            .child(div().flex_none().h(px(36.)).pt(px(2.)).px(px(12.)).flex().items_center().text_size(px(12.)).line_height(px(18.)).text_color(Theme::text_caption()).child(crate::settings::tr("标签", "Tags")))
-            .child(chips))
-    }
-
     pub(crate) fn render_search(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.search_open {
             return None;
@@ -913,8 +915,6 @@ impl Workspace {
         let o = self.search_options();
         let has_text = !self.search.read(cx).text.is_empty();
         let results = self.search_items(&q);
-        // over the list, not scrolling with it (the rows' heights and positions stay the list's own)
-        let tags = self.search_tag_section(cx).map(|d| d.border_b_1().border_color(Theme::line_divider()));
         let vh = f32::from(window.viewport_size().height);
         let dialog_h = 630f32.min(vh - 120.).max(200.);
 
@@ -1055,7 +1055,6 @@ impl Workspace {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(input)
             .child(Separator::new())
-            .children(tags)
             // The thumb sits in the list's right padding (`make_room`), over no row.
             .child(div().flex_1().min_h_0().relative().flex().flex_col().child(list).child(self.folder_page.search_scrollbar.render(&self.search_scroll)))
             .child(footer);
@@ -1138,7 +1137,7 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{SearchCache, SearchOptions, body_hit, find_all, hit_anchor, hit_line, more_hits, snippet, complete_tag, tag_counts, tag_matches, tag_prefix, terms};
+    use super::{SearchCache, SearchOptions, body_hit, find_all, hit_anchor, hit_line, more_hits, snippet, complete_tag, row_tags, tag_counts, tag_matches, tag_prefix, terms};
     use crate::store::Entry;
 
     fn entry(id: &str, title: &str, body: &str) -> Entry {
@@ -1212,6 +1211,17 @@ mod tests {
         assert_eq!(tag_matches(&counts, "笔记")[0].0, "读书/笔记");
         assert_eq!(complete_tag("小说 #读", "读书"), "小说 tag:读书 ");
         assert_eq!(complete_tag("tag:科", "科幻"), "tag:科幻 ");
+    }
+
+    /// A result row lists the document's tags: the first few, and how many it leaves out; a tag
+    /// differing only in case is one.
+    #[test]
+    fn rows_list_their_tags() {
+        let all = |ts: &[&str]| ts.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(row_tags(&all(&[])), (vec![], 0));
+        assert_eq!(row_tags(&all(&["life/work", "life"])), (vec!["life/work", "life"], 0));
+        assert_eq!(row_tags(&all(&["Life", "life", "LIFE"])), (vec!["Life"], 0));
+        assert_eq!(row_tags(&all(&["a", "b", "c", "d", "e"])), (vec!["a", "b", "c"], 2));
     }
 
     #[test]
