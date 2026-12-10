@@ -282,8 +282,9 @@ fn a_first_download_comes_in_steps_and_a_reload_goes_on_from_there() {
     let fetched: usize = cloud.requests()[asked..].iter().filter(|r| r.1.contains("/objects/batch")).count();
     // The page came first, in a batch of its own: two of pictures left (256 files a batch here,
     // natively), each up to eight requests side by side (one at a time in a browser, where the
-    // script fetches ahead instead).
-    assert!(fetched <= 16, "only what hadn't come: {fetched} batch requests");
+    // script fetches ahead instead): 16. A request that times out on a slow machine is asked again
+    // as two halves (17 seen on Linux CI); a batch fetched again would add eight.
+    assert!(fetched <= 20, "only what hadn't come: {fetched} batch requests");
     // Up to date: nothing went up, nothing is left over.
     assert!(!web.sync(&lib.id, false, Some(0), &|_| {}).more);
 }

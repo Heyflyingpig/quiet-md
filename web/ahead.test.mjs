@@ -6,6 +6,8 @@ import http from "node:http";
 import { fetchAll } from "./ahead.js";
 
 const STALL = 300;
+// A timer can fire a hair before Date.now() says the time is up (299.6 ms seen on Linux CI).
+const EARLY = 25;
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const server = http.createServer(async (q, r) => {
   if (q.url === "/silent") return; // no headers, ever
@@ -18,6 +20,9 @@ const server = http.createServer(async (q, r) => {
 }).listen(0, "127.0.0.1");
 await new Promise((ok) => server.on("listening", ok));
 const url = (p) => `http://127.0.0.1:${server.address().port}${p}`;
+// Node's fetch loads itself and connects on first use, past the stall time on a cold Windows runner
+// (the first test then read an AbortError): one untimed request first.
+await fetch(url("/missing")).then((r) => r.arrayBuffer());
 after(() => { server.closeAllConnections(); server.close(); });
 const timed = async (p) => { const t = Date.now(); try { return [await fetchAll(url(p), { method: "POST", body: "{}" }, STALL), Date.now() - t]; } catch (e) { return [e, Date.now() - t]; } };
 
@@ -35,13 +40,13 @@ test("an answer slower than the stall time in all still comes, as long as bytes 
 test("a body that stops coming is given up after the stall time", async () => {
   const [e, ms] = await timed("/stall");
   assert.equal(e.name, "AbortError");
-  assert.ok(ms >= STALL && ms < STALL * 4, `${ms} ms`);
+  assert.ok(ms >= STALL - EARLY && ms < STALL * 4, `${ms} ms`);
 });
 
 test("a server that never answers is given up after the stall time", async () => {
   const [e, ms] = await timed("/silent");
   assert.equal(e.name, "AbortError");
-  assert.ok(ms >= STALL && ms < STALL * 4, `${ms} ms`);
+  assert.ok(ms >= STALL - EARLY && ms < STALL * 4, `${ms} ms`);
 });
 
 test("an error status gives nothing, at once", async () => {

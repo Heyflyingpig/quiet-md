@@ -1527,7 +1527,8 @@ mod tests {
         let again = crate::store::Store::open_at(tmp.join("library")).unwrap().list();
         let vault = |l: &[crate::store::Entry]| l.iter().find(|e| e.meta.folder.is_some() && e.title == "vault").unwrap().meta.created;
         assert_eq!(vault(&again), vault(&entries));
-        std::fs::remove_dir_all(tmp).unwrap();
+        // Best effort: the store's writers may still be finishing in there (DirectoryNotEmpty on CI).
+        let _ = std::fs::remove_dir_all(tmp);
     }
 
     #[test]
