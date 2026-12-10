@@ -4,7 +4,7 @@ Quiet is distributed under the [MIT license](LICENSE). The following third-party
 
 ## Rust dependencies
 
-This table lists 793 packages from `cargo metadata` and their declared licenses, including MPL-2.0. Consult each component's license text for its terms.
+This table lists 886 packages from `cargo metadata` and their declared licenses, including MPL-2.0. Consult each component's license text for its terms.
 
 Run `scripts/licences.sh` to regenerate the table from the full dependency list.
 
@@ -26,6 +26,7 @@ GPUI and its Zed dependencies (the `gpui*`, `collections`, `refineable`, `derive
 | accesskit_windows | 0.34.0 | MIT OR Apache-2.0 |
 | addr2line | 0.27.1 | Apache-2.0 OR MIT |
 | adler2 | 2.0.1 | 0BSD OR MIT OR Apache-2.0 |
+| aead | 0.5.2 | MIT OR Apache-2.0 |
 | aes | 0.8.4 | MIT OR Apache-2.0 |
 | aes | 0.9.4 | MIT OR Apache-2.0 |
 | ahash | 0.8.12 | MIT OR Apache-2.0 |
@@ -40,7 +41,9 @@ GPUI and its Zed dependencies (the `gpui*`, `collections`, `refineable`, `derive
 | anyhow | 1.0.104 | MIT OR Apache-2.0 |
 | apple-native-keyring-store | 1.0.3 | MIT OR Apache-2.0 |
 | arbitrary | 1.5.0 | MIT OR Apache-2.0 |
+| arc-swap | 1.9.5 | MIT OR Apache-2.0 |
 | arg_enum_proc_macro | 0.3.4 | MIT |
+| argon2 | 0.5.3 | MIT OR Apache-2.0 |
 | arrayref | 0.3.9 | BSD-2-Clause |
 | arrayvec | 0.7.8 | MIT OR Apache-2.0 |
 | as-raw-xcb-connection | 1.0.1 | MIT OR Apache-2.0 |
@@ -70,12 +73,16 @@ GPUI and its Zed dependencies (the `gpui*`, `collections`, `refineable`, `derive
 | backtrace | 0.3.77 | MIT OR Apache-2.0 |
 | base64 | 0.22.1 | MIT OR Apache-2.0 |
 | base64 | 0.23.1 | MIT OR Apache-2.0 |
+| base64ct | 1.8.3 | Apache-2.0 OR MIT |
+| bip39 | 2.2.2 | CC0-1.0 |
 | bit-set | 0.10.0 | Apache-2.0 OR MIT |
 | bit-vec | 0.9.1 | Apache-2.0 OR MIT |
 | bit_field | 0.10.3 | Apache-2.0/MIT |
+| bitcoin_hashes | 0.14.101 | CC0-1.0 |
 | bitflags | 1.3.2 | MIT/Apache-2.0 |
 | bitflags | 2.13.2 | MIT OR Apache-2.0 |
 | bitstream-io | 4.10.0 | MIT/Apache-2.0 |
+| blake2 | 0.10.6 | MIT OR Apache-2.0 |
 | block | 0.1.6 | MIT |
 | block-buffer | 0.10.4 | MIT OR Apache-2.0 |
 | block-buffer | 0.12.1 | MIT OR Apache-2.0 |
@@ -86,6 +93,7 @@ GPUI and its Zed dependencies (the `gpui*`, `collections`, `refineable`, `derive
 | blocking | 1.7.0 | Apache-2.0 OR MIT |
 | bon | 3.10.2 | MIT OR Apache-2.0 |
 | bon-macros | 3.10.2 | MIT OR Apache-2.0 |
+| bstr | 1.14.0 | MIT OR Apache-2.0 |
 | built | 0.8.1 | MIT |
 | bumpalo | 3.20.3 | MIT OR Apache-2.0 |
 | bytemuck | 1.25.2 | Zlib OR Apache-2.0 OR MIT |
@@ -102,9 +110,12 @@ GPUI and its Zed dependencies (the `gpui*`, `collections`, `refineable`, `derive
 | cesu8 | 1.1.0 | Apache-2.0/MIT |
 | cfg-if | 1.0.5 | MIT OR Apache-2.0 |
 | cfg_aliases | 0.2.2 | MIT |
+| chacha20 | 0.9.1 | Apache-2.0 OR MIT |
+| chacha20poly1305 | 0.10.1 | Apache-2.0 OR MIT |
 | chrono | 0.4.45 | MIT OR Apache-2.0 |
 | cipher | 0.4.4 | MIT OR Apache-2.0 |
 | cipher | 0.5.2 | MIT OR Apache-2.0 |
+| clru | 0.6.3 | MIT |
 | cmov | 0.5.4 | Apache-2.0 OR MIT |
 | cocoa | 0.25.0 | MIT OR Apache-2.0 |
 | cocoa-foundation | 0.1.2 | MIT OR Apache-2.0 |
@@ -115,6 +126,7 @@ GPUI and its Zed dependencies (the `gpui*`, `collections`, `refineable`, `derive
 | combine | 4.6.9 | MIT |
 | concurrent-queue | 2.5.0 | Apache-2.0 OR MIT |
 | console_error_panic_hook | 0.1.7 | Apache-2.0/MIT |
+| const-oid | 0.9.6 | Apache-2.0 OR MIT |
 | const-oid | 0.10.3 | Apache-2.0 OR MIT |
 | const-random | 0.1.18 | MIT OR Apache-2.0 |
 | const-random-macro | 0.1.16 | MIT OR Apache-2.0 |
@@ -144,11 +156,18 @@ GPUI and its Zed dependencies (the `gpui*`, `collections`, `refineable`, `derive
 | crypto-common | 0.2.2 | MIT OR Apache-2.0 |
 | ctor | 1.0.14 | Apache-2.0 OR MIT |
 | ctutils | 0.4.8 | Apache-2.0 OR MIT |
+| curve25519-dalek | 4.1.3 | BSD-3-Clause |
+| curve25519-dalek-derive | 0.1.1 | MIT/Apache-2.0 |
 | darling | 0.24.1 | MIT |
 | darling_core | 0.24.1 | MIT |
 | darling_macro | 0.24.1 | MIT |
 | data-encoding | 2.11.1 | MIT |
 | data-url | 0.3.2 | MIT OR Apache-2.0 |
+| defmt | 0.3.101 | MIT OR Apache-2.0 |
+| defmt | 1.2.0 | MIT OR Apache-2.0 |
+| defmt-macros | 1.2.0 | MIT OR Apache-2.0 |
+| defmt-parser | 1.1.0 | MIT OR Apache-2.0 |
+| der | 0.7.10 | Apache-2.0 OR MIT |
 | deranged | 0.5.9 | MIT OR Apache-2.0 |
 | derive_more | 2.1.1 | MIT |
 | derive_more-impl | 2.1.1 | MIT |
@@ -168,6 +187,8 @@ GPUI and its Zed dependencies (the `gpui*`, `collections`, `refineable`, `derive
 | dunce | 1.0.5 | CC0-1.0 OR MIT-0 OR Apache-2.0 |
 | dwrote | 0.11.5 | MPL-2.0 |
 | dyn-clone | 1.0.20 | MIT OR Apache-2.0 |
+| ed25519 | 2.2.3 | Apache-2.0 OR MIT |
+| ed25519-dalek | 2.2.0 | BSD-3-Clause |
 | either | 1.19.0 | MIT OR Apache-2.0 |
 | embed-resource | 3.0.12 | MIT |
 | encoding_rs | 0.8.42 | (Apache-2.0 OR MIT) AND BSD-3-Clause |
@@ -187,17 +208,21 @@ GPUI and its Zed dependencies (the `gpui*`, `collections`, `refineable`, `derive
 | exr | 1.74.2 | BSD-3-Clause |
 | fallible-iterator | 0.3.0 | MIT/Apache-2.0 |
 | fallible-streaming-iterator | 0.1.9 | MIT/Apache-2.0 |
+| faster-hex | 2.1.0 | MIT |
 | fastrand | 2.5.0 | Apache-2.0 OR MIT |
 | fax | 0.2.7 | MIT |
 | fdeflate | 0.3.7 | MIT OR Apache-2.0 |
 | fearless_simd | 0.7.0 | Apache-2.0 OR MIT |
+| fiat-crypto | 0.2.9 | MIT OR Apache-2.0 OR BSD-1-Clause |
 | filedescriptor | 0.8.3 | MIT |
+| filetime | 0.2.30 | MIT/Apache-2.0 |
 | find-msvc-tools | 0.1.15 | MIT OR Apache-2.0 |
 | fixed_decimal | 0.7.3 | Unicode-3.0 |
 | flate2 | 1.1.10 | MIT OR Apache-2.0 |
 | float-cmp | 0.9.0 | MIT |
 | float-ord | 0.3.2 | MIT / Apache-2.0 |
 | flume | 0.12.0 | Apache-2.0/MIT |
+| fnv | 1.0.7 | Apache-2.0 / MIT |
 | foldhash | 0.2.0 | Zlib |
 | font-types | 0.11.3 | MIT OR Apache-2.0 |
 | font-types | 0.12.7 | MIT OR Apache-2.0 |
@@ -226,6 +251,52 @@ GPUI and its Zed dependencies (the `gpui*`, `collections`, `refineable`, `derive
 | getrandom | 0.4.3 | MIT OR Apache-2.0 |
 | gif | 0.14.2 | MIT OR Apache-2.0 |
 | gimli | 0.34.0 | MIT OR Apache-2.0 |
+| gix | 0.91.0 | MIT OR Apache-2.0 |
+| gix-actor | 0.45.0 | MIT OR Apache-2.0 |
+| gix-attributes | 0.38.0 | MIT OR Apache-2.0 |
+| gix-bitmap | 0.6.2 | MIT OR Apache-2.0 |
+| gix-chunk | 0.10.2 | MIT OR Apache-2.0 |
+| gix-command | 0.12.2 | MIT OR Apache-2.0 |
+| gix-commitgraph | 0.43.0 | MIT OR Apache-2.0 |
+| gix-config | 0.63.0 | MIT OR Apache-2.0 |
+| gix-config-value | 0.21.2 | MIT OR Apache-2.0 |
+| gix-date | 0.19.0 | MIT OR Apache-2.0 |
+| gix-diff | 0.71.0 | MIT OR Apache-2.0 |
+| gix-discover | 0.58.0 | MIT OR Apache-2.0 |
+| gix-encoding | 0.1.0 | MIT OR Apache-2.0 |
+| gix-error | 0.5.3 | MIT OR Apache-2.0 |
+| gix-filter | 0.37.0 | MIT OR Apache-2.0 |
+| gix-fs | 1.0.0 | MIT OR Apache-2.0 |
+| gix-glob | 0.30.0 | MIT OR Apache-2.0 |
+| gix-hash | 0.29.0 | MIT OR Apache-2.0 |
+| gix-hashtable | 0.19.0 | MIT OR Apache-2.0 |
+| gix-index | 0.59.0 | MIT OR Apache-2.0 |
+| gix-lock | 27.0.0 | MIT OR Apache-2.0 |
+| gix-macros | 0.2.2 | MIT OR Apache-2.0 |
+| gix-note | 0.4.0 | MIT OR Apache-2.0 |
+| gix-object | 0.67.0 | MIT OR Apache-2.0 |
+| gix-odb | 0.88.0 | MIT OR Apache-2.0 |
+| gix-pack | 0.78.0 | MIT OR Apache-2.0 |
+| gix-packetline | 0.24.2 | MIT OR Apache-2.0 |
+| gix-parallel | 0.50.2 | MIT OR Apache-2.0 |
+| gix-path | 0.14.2 | MIT OR Apache-2.0 |
+| gix-protocol | 0.69.0 | MIT OR Apache-2.0 |
+| gix-quote | 0.10.2 | MIT OR Apache-2.0 |
+| gix-ref | 0.70.0 | MIT OR Apache-2.0 |
+| gix-refspec | 0.48.0 | MIT OR Apache-2.0 |
+| gix-revision | 0.53.0 | MIT OR Apache-2.0 |
+| gix-revwalk | 0.39.0 | MIT OR Apache-2.0 |
+| gix-sec | 0.17.0 | MIT OR Apache-2.0 |
+| gix-shallow | 0.16.0 | MIT OR Apache-2.0 |
+| gix-tempfile | 27.0.0 | MIT OR Apache-2.0 |
+| gix-trace | 0.3.2 | MIT OR Apache-2.0 |
+| gix-transport | 0.63.0 | MIT OR Apache-2.0 |
+| gix-traverse | 0.65.0 | MIT OR Apache-2.0 |
+| gix-url | 0.41.0 | MIT OR Apache-2.0 |
+| gix-utils | 0.5.3 | MIT OR Apache-2.0 |
+| gix-validate | 0.13.2 | MIT OR Apache-2.0 |
+| gix-worktree-stream | 0.40.0 | MIT OR Apache-2.0 |
+| gix-zlib | 0.4.1 | MIT OR Apache-2.0 |
 | gl_generator | 0.14.0 | Apache-2.0 |
 | glifo | 0.4.0 | Apache-2.0 OR MIT |
 | glow | 0.17.0 | MIT OR Apache-2.0 OR Zlib |
@@ -257,6 +328,7 @@ GPUI and its Zed dependencies (the `gpui*`, `collections`, `refineable`, `derive
 | heck | 0.5.0 | MIT OR Apache-2.0 |
 | hermit-abi | 0.5.3 | MIT OR Apache-2.0 |
 | hex | 0.4.3 | MIT OR Apache-2.0 |
+| hex-conservative | 0.2.3 | CC0-1.0 |
 | hkdf | 0.12.4 | MIT OR Apache-2.0 |
 | hkdf | 0.13.0 | MIT OR Apache-2.0 |
 | hmac | 0.12.1 | MIT OR Apache-2.0 |
@@ -266,6 +338,7 @@ GPUI and its Zed dependencies (the `gpui*`, `collections`, `refineable`, `derive
 | http-body | 1.1.0 | MIT |
 | http_client | 0.1.0 | Apache-2.0 |
 | httparse | 1.10.1 | MIT OR Apache-2.0 |
+| hybrid-array | 0.2.3 | MIT OR Apache-2.0 |
 | hybrid-array | 0.4.15 | MIT OR Apache-2.0 |
 | iana-time-zone | 0.1.65 | MIT OR Apache-2.0 |
 | iana-time-zone-haiku | 0.1.2 | MIT OR Apache-2.0 |
@@ -287,7 +360,6 @@ GPUI and its Zed dependencies (the `gpui*`, `collections`, `refineable`, `derive
 | idna_adapter | 1.2.2 | Apache-2.0 OR MIT |
 | image | 0.25.10 | MIT OR Apache-2.0 |
 | image-webp | 0.2.4 | MIT OR Apache-2.0 |
-| imagesize | 0.13.0 | MIT |
 | imagesize | 0.14.0 | MIT |
 | imgref | 1.12.3 | CC0-1.0 OR Apache-2.0 |
 | indexmap | 2.14.2 | Apache-2.0 OR MIT |
@@ -301,6 +373,11 @@ GPUI and its Zed dependencies (the `gpui*`, `collections`, `refineable`, `derive
 | is-wsl | 0.4.0 | MIT |
 | itertools | 0.14.0 | MIT OR Apache-2.0 |
 | itoa | 1.0.18 | MIT OR Apache-2.0 |
+| jiff | 1.1.0 | Unlicense OR MIT |
+| jiff-core | 1.1.0 | Unlicense OR MIT |
+| jiff-static | 1.1.0 | Unlicense OR MIT |
+| jiff-tzdb | 1.0.0 | Unlicense OR MIT |
+| jiff-tzdb-platform | 1.0.0 | Unlicense OR MIT |
 | jni | 0.21.1 | MIT/Apache-2.0 |
 | jni-sys | 0.3.1 | MIT OR Apache-2.0 |
 | jni-sys | 0.4.1 | MIT OR Apache-2.0 |
@@ -309,13 +386,14 @@ GPUI and its Zed dependencies (the `gpui*`, `collections`, `refineable`, `derive
 | jpeg-decoder | 0.3.2 | MIT OR Apache-2.0 |
 | js-sys | 0.3.106 | MIT OR Apache-2.0 |
 | katex-rs | 0.3.0 | MIT |
+| keccak | 0.1.6 | Apache-2.0 OR MIT |
+| kem | 0.3.0-pre.0 | Apache-2.0 OR MIT |
 | keyring | 4.2.0 | MIT OR Apache-2.0 |
 | keyring-core | 1.1.0 | MIT OR Apache-2.0 |
 | khronos-egl | 6.0.0 | MIT/Apache-2.0 |
 | khronos_api | 3.1.0 | Apache-2.0 |
 | kqueue | 1.2.1 | MIT |
 | kqueue-sys | 1.1.2 | MIT |
-| kurbo | 0.11.3 | Apache-2.0 OR MIT |
 | kurbo | 0.13.1 | Apache-2.0 OR MIT |
 | lazy_static | 1.5.1 | MIT OR Apache-2.0 |
 | lebe | 0.5.3 | BSD-3-Clause |
@@ -332,6 +410,7 @@ GPUI and its Zed dependencies (the `gpui*`, `collections`, `refineable`, `derive
 | litemap | 0.8.3 | Unicode-3.0 |
 | litrs | 1.0.1 | MIT OR Apache-2.0 |
 | lock_api | 0.4.14 | MIT OR Apache-2.0 |
+| lock_api | 0.5.0 | MIT OR Apache-2.0 |
 | log | 0.4.34 | MIT OR Apache-2.0 |
 | loop9 | 0.1.5 | MIT |
 | lyon_geom | 1.0.19 | MIT OR Apache-2.0 |
@@ -351,6 +430,7 @@ GPUI and its Zed dependencies (the `gpui*`, `collections`, `refineable`, `derive
 | miniz_oxide | 0.8.9 | MIT OR Zlib OR Apache-2.0 |
 | miniz_oxide | 0.9.1 | MIT OR Zlib OR Apache-2.0 |
 | mio | 1.2.5 | MIT |
+| ml-kem | 0.2.3 | Apache-2.0 OR MIT |
 | moxcms | 0.8.1 | BSD-3-Clause OR Apache-2.0 |
 | multiversion_no_op | 1.0.0 | Apache-2.0 OR MIT |
 | naga | 30.0.2 | MIT OR Apache-2.0 |
@@ -361,6 +441,7 @@ GPUI and its Zed dependencies (the `gpui*`, `collections`, `refineable`, `derive
 | new_debug_unreachable | 1.0.6 | MIT |
 | no_std_io2 | 0.9.4 | Apache-2.0 OR MIT |
 | nom | 8.0.0 | MIT |
+| nonempty | 0.12.0 | MIT |
 | noop_proc_macro | 0.3.0 | MIT |
 | notify | 8.2.1 | CC0-1.0 |
 | notify-rust | 4.19.0 | MIT OR Apache-2.0 |
@@ -410,6 +491,7 @@ GPUI and its Zed dependencies (the `gpui*`, `collections`, `refineable`, `derive
 | object | 0.40.0 | Apache-2.0 OR MIT |
 | once_cell | 1.21.4 | MIT OR Apache-2.0 |
 | oo7 | 0.6.0 | MIT |
+| opaque-debug | 0.3.1 | MIT OR Apache-2.0 |
 | open | 5.4.4 | MIT |
 | option-ext | 0.2.0 | MPL-2.0 |
 | ordered-channel | 1.2.0 | MIT OR Apache-2.0 |
@@ -417,7 +499,10 @@ GPUI and its Zed dependencies (the `gpui*`, `collections`, `refineable`, `derive
 | ordered-stream | 0.2.0 | MIT OR Apache-2.0 |
 | parking | 2.2.1 | Apache-2.0 OR MIT |
 | parking_lot | 0.12.5 | MIT OR Apache-2.0 |
+| parking_lot | 0.13.0 | MIT OR Apache-2.0 |
 | parking_lot_core | 0.9.12 | MIT OR Apache-2.0 |
+| parking_lot_core | 0.10.0 | MIT OR Apache-2.0 |
+| password-hash | 0.5.0 | MIT OR Apache-2.0 |
 | paste | 1.0.15 | MIT OR Apache-2.0 |
 | pastey | 0.1.1 | MIT OR Apache-2.0 |
 | pathfinder_geometry | 0.5.1 | MIT/Apache-2.0 |
@@ -445,11 +530,13 @@ GPUI and its Zed dependencies (the `gpui*`, `collections`, `refineable`, `derive
 | pin-project-lite | 0.2.17 | Apache-2.0 OR MIT |
 | pinyin | 0.11.0 | MIT |
 | piper | 0.2.5 | MIT OR Apache-2.0 |
+| pkcs8 | 0.10.2 | Apache-2.0 OR MIT |
 | pkg-config | 0.3.34 | MIT OR Apache-2.0 |
 | png | 0.17.16 | MIT OR Apache-2.0 |
 | png | 0.18.1 | MIT OR Apache-2.0 |
 | polling | 3.11.0 | Apache-2.0 OR MIT |
 | pollster | 0.4.0 | Apache-2.0/MIT |
+| poly1305 | 0.8.0 | Apache-2.0 OR MIT |
 | polycool | 0.4.0 | MIT OR Apache-2.0 |
 | portable-atomic | 1.15.0 | Apache-2.0 OR MIT |
 | portable-atomic-util | 0.2.8 | Apache-2.0 OR MIT |
@@ -461,12 +548,12 @@ GPUI and its Zed dependencies (the `gpui*`, `collections`, `refineable`, `derive
 | prettyplease | 0.3.0 | MIT OR Apache-2.0 |
 | proc-macro-crate | 3.5.0 | MIT OR Apache-2.0 |
 | proc-macro2 | 1.0.107 | MIT OR Apache-2.0 |
+| prodash | 31.0.1 | MIT |
 | profiling | 1.0.18 | MIT OR Apache-2.0 |
 | profiling-procmacros | 1.0.18 | MIT OR Apache-2.0 |
 | pulp | 0.22.3 | MIT |
 | pulp-wasm-simd-flag | 0.1.1 | MIT |
 | pxfm | 0.1.30 | BSD-3-Clause OR Apache-2.0 |
-| qoi | 0.4.1 | MIT/Apache-2.0 |
 | quick-error | 2.0.1 | MIT/Apache-2.0 |
 | quick-xml | 0.37.5 | MIT |
 | quick-xml | 0.41.0 | MIT |
@@ -493,6 +580,7 @@ GPUI and its Zed dependencies (the `gpui*`, `collections`, `refineable`, `derive
 | read-fonts | 0.41.0 | MIT OR Apache-2.0 |
 | reborrow | 0.5.5 | MIT |
 | redox_syscall | 0.5.18 | MIT |
+| redox_syscall | 0.9.5 | MIT |
 | redox_users | 0.4.6 | MIT |
 | redox_users | 0.5.3 | MIT |
 | ref-cast | 1.0.27 | MIT OR Apache-2.0 |
@@ -503,7 +591,6 @@ GPUI and its Zed dependencies (the `gpui*`, `collections`, `refineable`, `derive
 | regex-syntax | 0.8.11 | MIT OR Apache-2.0 |
 | relative-path | 2.0.3 | MIT OR Apache-2.0 |
 | renderdoc-sys | 1.1.0 | MIT OR Apache-2.0 |
-| resvg | 0.45.1 | Apache-2.0 OR MIT |
 | resvg | 0.46.0 | Apache-2.0 OR MIT |
 | rgb | 0.8.53 | MIT |
 | ring | 0.17.14 | Apache-2.0 AND ISC |
@@ -551,10 +638,13 @@ GPUI and its Zed dependencies (the `gpui*`, `collections`, `refineable`, `derive
 | serde_urlencoded | 0.7.1 | MIT/Apache-2.0 |
 | sha1 | 0.10.7 | MIT OR Apache-2.0 |
 | sha1_smol | 1.0.1 | BSD-3-Clause |
+| sha1dc | 0.1.5 | MIT OR Apache-2.0 |
 | sha2 | 0.10.9 | MIT OR Apache-2.0 |
 | sha2 | 0.11.3 | MIT OR Apache-2.0 |
+| sha3 | 0.10.9 | MIT OR Apache-2.0 |
 | shlex | 2.0.1 | MIT OR Apache-2.0 |
 | signal-hook-registry | 1.4.8 | MIT OR Apache-2.0 |
+| signature | 2.2.0 | Apache-2.0 OR MIT |
 | simd-adler32 | 0.3.10 | MIT |
 | simd_helpers | 0.1.0 | MIT |
 | simdutf8 | 0.1.5 | MIT OR Apache-2.0 |
@@ -568,9 +658,11 @@ GPUI and its Zed dependencies (the `gpui*`, `collections`, `refineable`, `derive
 | smol | 2.0.2 | Apache-2.0 OR MIT |
 | smol_str | 0.3.7 | MIT OR Apache-2.0 |
 | socket2 | 0.6.5 | MIT OR Apache-2.0 |
+| spake2 | 0.4.0 | MIT OR Apache-2.0 |
 | spin | 0.9.9 | MIT |
 | spin | 0.10.1 | MIT |
 | spirv | 0.4.0+sdk-1.4.341.0 | Apache-2.0 |
+| spki | 0.7.3 | Apache-2.0 OR MIT |
 | sqlite-wasm-rs | 0.6.3 | MIT |
 | stable_deref_trait | 1.2.1 | MIT OR Apache-2.0 |
 | static_assertions | 1.1.0 | MIT OR Apache-2.0 |
@@ -583,11 +675,10 @@ GPUI and its Zed dependencies (the `gpui*`, `collections`, `refineable`, `derive
 | subtle | 2.6.1 | BSD-3-Clause |
 | sum_tree | 0.1.0 | Apache-2.0 |
 | svg_fmt | 0.4.5 | MIT/Apache-2.0 |
-| svgtypes | 0.15.3 | Apache-2.0 OR MIT |
 | svgtypes | 0.16.2 | Apache-2.0 OR MIT |
 | swash | 0.2.10 | Apache-2.0 OR MIT |
 | syn | 2.0.119 | MIT OR Apache-2.0 |
-| syn | 3.0.9 | MIT OR Apache-2.0 |
+| syn | 3.0.10 | MIT OR Apache-2.0 |
 | synstructure | 0.14.0 | MIT |
 | sys-locale | 0.3.2 | MIT OR Apache-2.0 |
 | sysinfo | 0.31.4 | MIT |
@@ -629,6 +720,7 @@ GPUI and its Zed dependencies (the `gpui*`, `collections`, `refineable`, `derive
 | uds_windows | 1.2.1 | MIT |
 | unicode-bidi | 0.3.18 | MIT OR Apache-2.0 |
 | unicode-bidi-mirroring | 0.4.0 | MIT/Apache-2.0 |
+| unicode-bom | 2.0.3 | Apache-2.0 |
 | unicode-ccc | 0.4.0 | MIT/Apache-2.0 |
 | unicode-ident | 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 |
 | unicode-linebreak | 0.1.5 | Apache-2.0 |
@@ -638,11 +730,11 @@ GPUI and its Zed dependencies (the `gpui*`, `collections`, `refineable`, `derive
 | unicode-segmentation | 1.13.3 | MIT OR Apache-2.0 |
 | unicode-vo | 0.1.0 | MIT/Apache-2.0 |
 | unicode-width | 0.2.3 | MIT OR Apache-2.0 |
+| universal-hash | 0.5.1 | MIT OR Apache-2.0 |
 | untrusted | 0.9.0 | ISC |
 | ureq | 3.5.2 | MIT OR Apache-2.0 |
 | ureq-proto | 0.7.1 | MIT OR Apache-2.0 |
 | url | 2.5.8 | MIT OR Apache-2.0 |
-| usvg | 0.45.1 | Apache-2.0 OR MIT |
 | usvg | 0.46.0 | Apache-2.0 OR MIT |
 | utf-8 | 0.7.6 | MIT OR Apache-2.0 |
 | utf8-zero | 0.8.1 | MIT OR Apache-2.0 |
@@ -763,6 +855,7 @@ GPUI and its Zed dependencies (the `gpui*`, `collections`, `refineable`, `derive
 | x11 | 2.21.0 | MIT |
 | x11rb | 0.13.2 | MIT OR Apache-2.0 |
 | x11rb-protocol | 0.13.2 | MIT OR Apache-2.0 |
+| x25519-dalek | 2.0.1 | BSD-3-Clause |
 | xcb | 1.7.1 | MIT |
 | xcursor | 0.3.11 | MIT |
 | xim-parser | 0.2.2 | MIT |

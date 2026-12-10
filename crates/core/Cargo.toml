@@ -29,6 +29,22 @@ miniz_oxide = "0.9"
 sha1_smol = "1.0"
 # 拼音 for finding Chinese titles by their pinyin (`spell`): readings without tones only.
 pinyin = { version = "0.11", default-features = false, features = ["plain"] }
+# End-to-end encryption of cloud sync (docs/design/cloud-e2ee.md §2): audited or widely used
+# RustCrypto and dalek crates only; randomness from getrandom, keys built from bytes.
+chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
+hkdf = "0.12"
+hmac = "0.12"
+sha2 = "0.10"
+sha3 = "0.10"
+x25519-dalek = { version = "2", features = ["static_secrets", "zeroize"] }
+ed25519-dalek = { version = "2", features = ["zeroize"] }
+ml-kem = { version = "0.2", features = ["deterministic", "zeroize"] }
+argon2 = { version = "0.5", default-features = false, features = ["alloc", "zeroize"] }
+spake2 = { version = "0.4", default-features = false }
+rand_core = "0.6"
+bip39 = { version = "2", default-features = false, features = ["std", "chinese-simplified"] }
+zeroize = "1"
+getrandom = "0.3"
 
 
 # Cloud sync's HTTP (`remote::UreqHttp`): connections kept open between
@@ -64,6 +80,7 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage
 [target.'cfg(target_family = "wasm")'.dependencies]
 uuid = { version = "1.28.0", features = ["v4", "js"] }
 js-sys = "0.3"
+getrandom = { version = "0.3", features = ["wasm_js"] }
 
 [lints]
 workspace = true

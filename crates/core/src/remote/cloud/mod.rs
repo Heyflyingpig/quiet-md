@@ -16,6 +16,7 @@
 pub mod api;
 mod client;
 pub mod conflict;
+pub mod e2ee;
 mod fake;
 #[cfg(not(target_family = "wasm"))]
 pub mod history;

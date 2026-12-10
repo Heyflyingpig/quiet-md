@@ -1,0 +1,269 @@
+use super::keys::*;
+use super::log::*;
+use super::pair::*;
+use super::recovery::*;
+use super::*;
+use crate::remote::cloud::Kind;
+use ed25519_dalek::SigningKey;
+
+fn lib() -> LibraryKey { LibraryKey::derive(&[7; 32], "l_test", 1) }
+
+#[test]
+fn an_object_opens_only_as_itself() {
+    let k = lib();
+    let refs = vec!["ab".repeat(20), "cd".repeat(20)];
+    let (id, env) = k.seal_object(Kind::Tree, b"a tree", &refs);
+    assert_eq!(id.len(), 40);
+    assert_eq!(id, k.object_id(Kind::Tree, b"a tree"), "ids are deterministic: dedupe");
+    let o = k.open_object(&id, &env).unwrap();
+    assert_eq!((o.kind, o.refs.clone(), o.plain.as_slice()), (Kind::Tree, refs.clone(), &b"a tree"[..]));
+    // The readable part is what the service sees: kind, epoch and refs.
+    let h = Header::parse(&env).unwrap();
+    assert_eq!((h.kind, h.epoch, h.refs), (Kind::Tree, 1, refs));
+    // Any byte changed, anywhere.
+    for i in 0..env.len() {
+        let mut bad = env.clone();
+        bad[i] ^= 1;
+        assert!(k.open_object(&id, &bad).is_err(), "byte {i}");
+    }
+    // Filed under another id, library, epoch; opened with another key.
+    let (other, _) = k.seal_object(Kind::Tree, b"another", &[]);
+    assert!(k.open_object(&other, &env).is_err());
+    assert!(LibraryKey::derive(&[7; 32], "l_other", 1).open_object(&id, &env).is_err());
+    assert!(LibraryKey::derive(&[7; 32], "l_test", 2).open_object(&id, &env).is_err());
+    assert!(LibraryKey::derive(&[8; 32], "l_test", 1).open_object(&id, &env).is_err());
+    // The same bytes as another kind is another id.
+    assert_ne!(k.object_id(Kind::Blob, b"a tree"), id);
+}
+
+#[test]
+fn ids_need_the_key() {
+    // Without the key no one can tell which id a known file would have (confirmation of a file).
+    let a = LibraryKey::derive(&[1; 32], "l", 1).object_id(Kind::Blob, b"known");
+    let b = LibraryKey::derive(&[2; 32], "l", 1).object_id(Kind::Blob, b"known");
+    assert_ne!(a, b);
+    assert_ne!(a, crate::remote::cloud::object::object_sha(Kind::Blob, b"known"));
+}
+
+#[test]
+fn padding_hides_the_exact_size() {
+    for n in [0usize, 1, 2, 3, 100, 1000, 4095, 4096, 1 << 20, (1 << 20) + 1, 10_000_000] {
+        let p = padme(n);
+        assert!(p >= n && (p - n) as f64 <= n as f64 * 0.12 + 1.0, "{n} → {p}");
+        let v = pad(&vec![0xAA; n]);
+        assert_eq!(unpad(v).unwrap().len(), n);
+    }
+    assert_eq!(padme(1000), 1024);
+    // Sizes close together come out the same.
+    assert_eq!(pad(&[1; 9000]).len(), pad(&[1; 9100]).len());
+    // Trailing zeros of the plaintext survive.
+    assert_eq!(unpad(pad(&[0, 0, 0])).unwrap().as_slice(), &[0, 0, 0]);
+}
+
+#[test]
+fn meta_and_rows_are_bound_to_their_place() {
+    let k = lib();
+    let m = k.seal_meta(b"{\"name\":\"Notes\"}");
+    assert_eq!(k.open_meta(&m).unwrap().as_slice(), b"{\"name\":\"Notes\"}");
+    assert!(LibraryKey::derive(&[7; 32], "l_x", 1).open_meta(&m).is_err());
+    let tag = k.path_tag("a/b.md");
+    assert_eq!(tag, k.path_tag("a/b.md"));
+    assert_ne!(tag, k.path_tag("a/c.md"));
+    assert_ne!(tag, LibraryKey::derive(&[7; 32], "l_test", 2).path_tag("a/b.md"), "a new epoch, new tags");
+    let r = k.seal_row(&tag, "c1", b"row");
+    assert_eq!(k.open_row(&tag, "c1", &r).unwrap().as_slice(), b"row");
+    assert!(k.open_row(&tag, "c2", &r).is_err());
+    assert!(k.open_row(&k.path_tag("x"), "c1", &r).is_err());
+}
+
+#[test]
+fn library_keys_wrap_under_the_root_key() {
+    let ark = secret();
+    let k = new_library_key();
+    let w = wrap_library_key(&ark, "l1", 3, &k);
+    assert_eq!(*unwrap_library_key(&ark, "l1", 3, &w).unwrap(), *k);
+    assert!(unwrap_library_key(&ark, "l2", 3, &w).is_err());
+    assert!(unwrap_library_key(&ark, "l1", 4, &w).is_err());
+    assert!(unwrap_library_key(&secret(), "l1", 3, &w).is_err());
+}
+
+#[test]
+fn x_wing_boxes() {
+    let me = xwing::PrivateKey::generate();
+    let pk = me.public();
+    assert_eq!(pk.to_bytes().len(), xwing::PK_BYTES);
+    assert!(xwing::Public::from_bytes(&pk.to_bytes()).unwrap() == pk);
+    let (ct, ss) = pk.encapsulate();
+    assert_eq!(ct.len(), xwing::CT_BYTES);
+    assert_eq!(*me.decapsulate(&ct).unwrap(), *ss);
+    // The same seed, the same key: what the recovery key and the password rely on.
+    assert!(xwing::PrivateKey::from_seed(me.seed()).public() == pk);
+    let b = xwing::seal_to(&pk, "root 1", b"the root key");
+    assert_eq!(xwing::open_box(&me, "root 1", &b).unwrap().as_slice(), b"the root key");
+    assert!(xwing::open_box(&me, "root 2", &b).is_err(), "bound to what it's for");
+    assert!(xwing::open_box(&xwing::PrivateKey::generate(), "root 1", &b).is_err());
+    let mut bad = b.clone();
+    bad[5] ^= 1;
+    assert!(xwing::open_box(&me, "root 1", &bad).is_err());
+}
+
+#[test]
+fn recovery_words_round_trip_in_either_list() {
+    let r = RecoveryKey::generate();
+    let en = r.words(false);
+    assert_eq!(en.len(), 24);
+    let back = RecoveryKey::parse(&en.join(" ").to_uppercase()).unwrap();
+    assert!(back.recipient().public() == r.recipient().public());
+    assert_eq!(back.signer().verifying_key(), r.signer().verifying_key());
+    let zh = r.words(true);
+    assert!(RecoveryKey::parse(&zh.concat()).unwrap().recipient().public() == r.recipient().public(), "Chinese typed without spaces");
+    assert!(RecoveryKey::parse(&format!("  {}  ", en.join(",  "))).is_ok());
+    // A word off the list says which; a swapped word fails the check.
+    let mut typo = en.clone();
+    typo[4] = "notaword".into();
+    assert_eq!(RecoveryKey::parse(&typo.join(" ")).err().unwrap().0, "word 5 isn't on the list");
+    let mut swapped = en.clone();
+    swapped.swap(0, 1);
+    if swapped != en { assert!(RecoveryKey::parse(&swapped.join(" ")).is_err()) }
+    assert!(RecoveryKey::parse(&en[..23].join(" ")).is_err());
+}
+
+#[test]
+fn a_password_stands_for_a_key() {
+    // Light parameters for the test; the real ones are PasswordParams::new().
+    let p = PasswordParams { m: 19 * 1024, t: 2, p: 1, salt: vec![9; 16] };
+    let a = password_recipient("correct horse battery", &p).unwrap();
+    assert!(password_recipient("correct horse battery", &p).unwrap().public() == a.public());
+    assert!(password_recipient("correct horse batterz", &p).unwrap().public() != a.public());
+    assert!(password_recipient("short", &p).is_err());
+    assert!(password_recipient("correct horse battery", &PasswordParams { m: 1024, ..p.clone() }).is_err());
+    assert_eq!(PasswordParams::new().m, 128 * 1024);
+}
+
+fn body(seq: u64, prev: &str, signer: &SigningKey, action: Action) -> Body {
+    Body { seq, prev: prev.into(), signer: hex(signer.verifying_key().as_bytes()), time: 0, action }
+}
+
+fn device(id: &str) -> (SigningKey, Action) {
+    let s = SigningKey::from_bytes(&random());
+    let x = xwing::PrivateKey::generate();
+    let a = Action::AddDevice { device: id.into(), sign: hex(s.verifying_key().as_bytes()), xwing: b64::enc(&x.public().to_bytes()), name: String::new() };
+    (s, a)
+}
+
+#[test]
+fn the_device_log_checks_every_link_and_signature() {
+    let r = RecoveryKey::generate();
+    let rs = r.signer();
+    let rsign = hex(rs.verifying_key().as_bytes());
+    let recovery = Recipient { kind: "recovery".into(), sign: rsign.clone(), xwing: b64::enc(&r.recipient().public().to_bytes()) };
+    let mut log = vec![Record::sign(&body(0, "", &rs, Action::Genesis { recovery }), &rs)];
+    let (a, add_a) = device("a");
+    log.push(Record::sign(&body(1, &log[0].hash(), &rs, add_a), &rs));
+    let (b, add_b) = device("b");
+    log.push(Record::sign(&body(2, &log[1].hash(), &a, add_b), &a));
+    let m = verify(&log, Some(&rsign), None).unwrap();
+    assert_eq!(m.devices.len(), 2);
+    assert_eq!(m.recipients().len(), 3);
+    let seen = m.last.clone();
+    // a revokes b; b can sign no more.
+    log.push(Record::sign(&body(3, &log[2].hash(), &a, Action::Revoke { device: "b".into() }), &a));
+    log.push(Record::sign(&body(4, &log[3].hash(), &a, Action::Rotate { epoch: 2, boxes: "h".into() }), &a));
+    let m = verify(&log, Some(&rsign), Some(&seen)).unwrap();
+    assert_eq!(m.epoch, 2);
+    assert_eq!(m.recipients().len(), 2);
+    assert!(m.signer_at(&hex(b.verifying_key().as_bytes()), 2).is_some());
+    assert!(m.signer_at(&hex(b.verifying_key().as_bytes()), 3).is_none());
+    let mut by_b = log.clone();
+    by_b.push(Record::sign(&body(5, &log[4].hash(), &b, Action::Rotate { epoch: 3, boxes: "h".into() }), &b));
+    assert!(verify(&by_b, None, None).is_err(), "a revoked device signs nothing");
+    // Rolled back, forked, broken link, forged signature, another recovery key, skipped epoch.
+    assert!(verify(&log[..2], None, Some(&seen)).is_err());
+    let mut fork = log[..2].to_vec();
+    let (_, add_c) = device("c");
+    fork.push(Record::sign(&body(2, &log[1].hash(), &rs, add_c), &rs));
+    assert!(verify(&fork, None, Some(&seen)).is_err());
+    let mut broken = log.clone();
+    broken.remove(2);
+    assert!(verify(&broken, None, None).is_err());
+    let mut forged = log.clone();
+    forged[3] = Record { body: forged[3].body.replace("\"b\"", "\"a\""), sig: forged[3].sig.clone() };
+    assert!(verify(&forged, None, None).is_err());
+    assert!(verify(&log, Some(&hex(SigningKey::from_bytes(&random()).verifying_key().as_bytes())), None).is_err());
+    let mut skip = log[..4].to_vec();
+    skip.push(Record::sign(&body(4, &log[3].hash(), &a, Action::Rotate { epoch: 3, boxes: "h".into() }), &a));
+    assert!(verify(&skip, None, None).is_err());
+    // An outsider's key signs nothing.
+    let mut outsider = log.clone();
+    let x = SigningKey::from_bytes(&random());
+    outsider.push(Record::sign(&body(5, &log[4].hash(), &x, Action::Revoke { device: "a".into() }), &x));
+    assert!(verify(&outsider, None, None).is_err());
+}
+
+fn finish_pairing(holder_base: Base, newcomer_base: Base) -> (Channel, Channel) {
+    let (msg, newcomer) = newcomer_base.newcomer();
+    let (hc, reply) = holder_base.holder(&msg).unwrap();
+    (hc, newcomer.finish(&reply).unwrap())
+}
+
+#[test]
+fn pairing_by_qr_code() {
+    let show = Show::new("p_1");
+    let scan = Scan::parse(&show.uri()).unwrap();
+    assert_eq!(scan.pairing, "p_1");
+    let (hello, scanner) = scan.hello();
+    let shower = show.accept(&hello).unwrap();
+    // Either side may hold the keys: here the scanner (a phone) sends them to the screen.
+    let (holder, newcomer) = finish_pairing(scanner, shower);
+    assert_eq!(holder.digits(), newcomer.digits());
+    let sealed = holder.seal(b"the root key");
+    assert_eq!(newcomer.open(&sealed).unwrap().as_slice(), b"the root key");
+}
+
+#[test]
+fn the_service_in_the_middle_of_a_qr_pairing_gets_nothing() {
+    let show = Show::new("p_1");
+    // The service never sees the code, only the mailbox: it answers with a key of its own.
+    let fake = Show::new("p_1");
+    let (hello, _) = Scan::parse(&fake.uri()).unwrap().hello();
+    assert!(show.accept(&hello).is_err(), "it doesn't know the code's secret");
+    // Swapping the scanner's key in an honest hello breaks its confirmation.
+    let show = Show::new("p_2");
+    let (mut hello, _) = Scan::parse(&show.uri()).unwrap().hello();
+    hello[..32].copy_from_slice(&random::<32>());
+    assert!(show.accept(&hello).is_err());
+}
+
+#[test]
+fn pairing_by_typed_code() {
+    let code = new_code(7);
+    assert_eq!(code.split('-').count(), 4);
+    let (a, ma) = Typed::start("p_9", &code);
+    let (b, mb) = Typed::start("p_9", &format!("  {} ", code.to_uppercase().replace('-', " ")));
+    let (ka, kb) = (a.finish(&mb).unwrap(), b.finish(&ma).unwrap());
+    let (holder, newcomer) = finish_pairing(ka, kb);
+    assert_eq!(holder.digits(), newcomer.digits());
+    assert_eq!(newcomer.open(&holder.seal(b"k")).unwrap().as_slice(), b"k");
+    // A wrong code (or the service guessing): the newcomer's key fails the holder's check.
+    let (a, ma) = Typed::start("p_9", &code);
+    let (b, mb) = Typed::start("p_9", "7-wrong-guess-here");
+    let (ka, kb) = (a.finish(&mb).unwrap(), b.finish(&ma).unwrap());
+    let (msg, _) = kb.newcomer();
+    assert!(ka.holder(&msg).is_err());
+}
+
+/// The draft's own vectors (draft-connolly-cfrg-xwing-kem, spec/test-vectors.json, as RustCrypto's x-wing ships them).
+#[test]
+fn x_wing_matches_the_draft() {
+    let v: Vec<serde_json::Value> = serde_json::from_str(include_str!("xwing-vectors.json")).unwrap();
+    for t in v {
+        let h = |k: &str| unhex(t[k].as_str().unwrap()).unwrap();
+        let k = xwing::PrivateKey::from_seed(&h("sk").try_into().unwrap());
+        assert_eq!(k.public().to_bytes(), h("pk"));
+        let e = h("eseed");
+        let (ct, ss) = k.public().encapsulate_from(&e[..32].try_into().unwrap(), &e[32..].try_into().unwrap());
+        assert_eq!(ct, h("ct"));
+        assert_eq!(ss.to_vec(), h("ss"));
+        assert_eq!(k.decapsulate(&ct).unwrap().to_vec(), h("ss"));
+    }
+}
