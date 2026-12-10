@@ -6,7 +6,8 @@
 #    again if main moved meanwhile and push. The hook reuses step 1's result when the commits that came
 #    in touched none of the same files, so the queue holds each push for seconds, not a check.
 # A push turned away because main moved is rebased and tried again; a conflict, or a check that fails
-# on an unmoved main, stops with the reason. Exit 0 pushed, 1 check failed, 2 conflict or other trouble.
+# on an unmoved main, stops with the reason. A branch that already merged main merges it again instead
+# of rebasing. Exit 0 pushed, 1 check failed, 2 conflict or other trouble.
 set -u
 # QUIET_PUSH_REMOTE / QUIET_PUSH_LOCK: another remote and lock, for trying the script out.
 remote="${QUIET_PUSH_REMOTE:-origin}"; lock="${QUIET_PUSH_LOCK:-/tmp/quiet-md-push.lock}"
@@ -19,6 +20,14 @@ say() { printf 'push-main: %s\n' "$*" >&2; }
 sync() {
   git fetch -q "$remote" main || { say "fetch 失败"; return 2; }
   git merge-base --is-ancestor "$remote/main" HEAD && return 0
+  # A branch that already merged main (a long-lived one) takes main by merging again: a rebase would replay its history.
+  if [ -n "$(git rev-list --merges -n 1 "$remote/main..HEAD")" ]; then
+    if ! git merge -q --no-edit "$remote/main" >/dev/null 2>&1; then
+      files="$(git diff --name-only --diff-filter=U | tr '\n' ' ')"; git merge --abort
+      say "合并 $(git rev-parse --short "$remote/main") 有冲突：$files— 已还原，手动解决后再跑。"; return 2
+    fi
+    say "已合并 $(git rev-parse --short "$remote/main")"; return 0
+  fi
   if ! git rebase -q "$remote/main" >/dev/null 2>&1; then
     files="$(git diff --name-only --diff-filter=U | tr '\n' ' ')"; git rebase --abort
     say "rebase 到 $(git rev-parse --short "$remote/main") 有冲突：$files— 已还原，手动解决后再跑。"; return 2
