@@ -28,16 +28,19 @@ pub struct Release { pub version: &'static str, pub date: &'static str, pub form
 pub struct Item { pub text: &'static str, pub sub: Vec<&'static str> }
 
 /// `assets/releases/<version>.md`: front matter (`version`, `date`, `format`), then `## 中文` and `## English`.
+/// Read line by line, so a checkout with CRLF endings reads the same.
 fn parse(text: &'static str, zh: bool) -> Option<Release> {
-    let body = text.strip_prefix("---\n")?;
-    let (front, rest) = body.split_once("\n---\n")?;
-    let field = |k: &str| front.lines().find_map(|l| l.strip_prefix(k).and_then(|v| v.strip_prefix(':')).map(str::trim)).unwrap_or("");
+    let mut lines = text.lines();
+    if lines.next()?.trim_end() != "---" { return None }
+    let front: Vec<&str> = lines.by_ref().take_while(|l| l.trim_end() != "---").collect();
+    let field = |k: &str| front.iter().find_map(|l| l.strip_prefix(k).and_then(|v| v.strip_prefix(':')).map(str::trim)).unwrap_or("");
     let version = field("version");
     if version.is_empty() { return None }
-    let half = |head: &str| rest.split_once(head).map(|(_, s)| s.split("\n## ").next().unwrap_or(s));
-    let section = if zh { half("## 中文\n").or_else(|| half("## English\n")) } else { half("## English\n").or_else(|| half("## 中文\n")) }?;
+    let rest: Vec<&str> = lines.collect();
+    let half = |head: &str| rest.iter().position(|l| l.trim_end() == head).map(|i| rest[i + 1..].iter().take_while(|l| !l.starts_with("## ")).copied().collect::<Vec<_>>());
+    let section = if zh { half("## 中文").or_else(|| half("## English")) } else { half("## English").or_else(|| half("## 中文")) }?;
     let (mut intro, mut items) = (vec![], Vec::<Item>::new());
-    for line in section.lines() {
+    for line in section {
         if let Some(t) = line.strip_prefix("- ") { items.push(Item { text: t.trim(), sub: vec![] }) }
         else if let Some(t) = line.trim_start().strip_prefix("- ").filter(|_| line.starts_with(' ')) {
             match items.last_mut() { Some(i) => i.sub.push(t.trim()), None => items.push(Item { text: t.trim(), sub: vec![] }) }
@@ -195,6 +198,10 @@ mod tests {
         assert_eq!((r.version, r.date, r.intro.len(), r.items.len(), r.items[0].sub.len()), ("9.9.9", "2026-12-10", 1, 2, 1));
         let r = parse(t, false).unwrap();
         assert_eq!((r.intro[0], r.items.len()), ("Intro", 1));
+        // a Windows checkout with CRLF endings reads the same
+        let crlf: &'static str = Box::leak(t.replace('\n', "\r\n").into_boxed_str());
+        let w = parse(crlf, true).unwrap();
+        assert_eq!((w.version, w.date, w.intro, w.items.len(), w.items[0].text, w.items[0].sub.clone()), ("9.9.9", "2026-12-10", vec!["引言"], 2, "**甲**：一", vec!["子"]));
     }
 
     #[test]

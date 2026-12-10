@@ -11,6 +11,7 @@ packaging/fonts.json text eol=lf
 packaging/update-key.pub text eol=lf
 tools/fonts/data/*.txt text eol=lf
 README.md text eol=lf
+assets/releases/*.md text eol=lf
 # Compared byte for byte by the 思源笔记 import's tests: never converted on checkout.
 crates/core/tests/fixtures/siyuan/** -text
 # Compatibility corpora are compared byte for byte (CRLF and BOM files included): never converted.
