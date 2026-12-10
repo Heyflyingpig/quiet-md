@@ -610,10 +610,12 @@ fn conflicts_become_records() {
     assert_eq!(conflict::apply(cur, rec, conflict::Pick::Mine), None);
     assert_eq!(String::from_utf8(conflict::apply(cur, rec, conflict::Pick::Theirs).unwrap()).unwrap(), xml(&["zero", "one", "two (Mac)", "three", "four"]));
     assert_eq!(String::from_utf8(conflict::apply(cur, rec, conflict::Pick::Both).unwrap()).unwrap(), xml(&["zero", "one", "two (PC)", "two (Mac)", "three", "four"]));
-    // After an edit elsewhere the region is found again; once edited away it is left.
+    // After an edit elsewhere the region is found again; once edited away, theirs goes where ours was
+    // (the bar said it can't be found), for Theirs as for Both, and Mine leaves it.
     let moved = xml(&["new first", "zero", "one", "two (PC)", "three", "four"]);
     assert_eq!(String::from_utf8(conflict::apply(moved.as_bytes(), rec, conflict::Pick::Theirs).unwrap()).unwrap(), xml(&["new first", "zero", "one", "two (Mac)", "three", "four"]));
-    assert_eq!(conflict::apply(xml(&["gone"]).as_bytes(), rec, conflict::Pick::Theirs), None);
+    assert_eq!(String::from_utf8(conflict::apply(xml(&["gone"]).as_bytes(), rec, conflict::Pick::Theirs).unwrap()).unwrap(), xml(&["gone", "two (Mac)"]));
+    assert_eq!(conflict::apply(xml(&["gone"]).as_bytes(), rec, conflict::Pick::Mine), None);
     // A, whose paragraph lost, is told: a reversed record with its own paragraph, the file as B left it.
     sync(&a);
     assert_eq!(a.files(), b.files());

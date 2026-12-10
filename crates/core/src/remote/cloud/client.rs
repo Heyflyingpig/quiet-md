@@ -295,7 +295,7 @@ impl QuietCloud {
         if !f.fs_is_file() && let Some(p) = f.parent() && crate::vfs::create_dir_all(p).is_ok() { let _ = crate::store::write_atomic(&f, bytes); }
     }
 
-    fn commit_obj(&self, sha: &str) -> Result<Commit> { Commit::decode(&self.meta(sha, Kind::Commit)?) }
+    pub fn commit_obj(&self, sha: &str) -> Result<Commit> { Commit::decode(&self.meta(sha, Kind::Commit)?) }
 
     /// Who made `commit`: the device's id and name.
     pub fn author(&self, commit: &str) -> Result<(String, String)> { let c = self.commit_obj(commit)?; Ok((c.device, c.device_name)) }

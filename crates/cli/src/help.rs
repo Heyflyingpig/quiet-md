@@ -462,12 +462,24 @@ kept and rev; for a folder how many documents and folders it holds."),
     (&["props"], "quiet props DOC [--icon EMOJI|none] [--cover FILE|none] [--cover-x N] [--cover-y N]
       [--width standard|wide|full] [--reading on|off] [--refs on|off] [--outline on|off]
       [--info-row off|created,modified]
+      [--set KEY=VALUE]… [--type KEY=text|list|number|checkbox|date|datetime]…
+      [--add KEY=ITEM]… [--remove KEY=ITEM]… [--rename OLD=NEW]… [--unset KEY]…
+      [--yaml TEXT]
 
 A document's own settings, shown, or set: 文档图标, 封面 (a picture copied
 in; -1…1 places it), 页宽, 阅读模式, 显示引用列表, the pinned 目录, the
 文档信息 row under the title. Icon and cover are a Quiet document's.
 
-  quiet props 周报 --icon 📝 --width wide"),
+属性 (a Markdown file's front matter, a Quiet document's <properties>), as
+the panel under the title edits them: --set gives a value (in the type the
+property has; a new one's from what it looks like: 5, 2026-12-05, true…;
+tags and aliases take items split at commas); --type changes a type,
+keeping what fits; --add and --remove change a list's items; --rename and
+--unset; --yaml replaces them all with that YAML. Each flag repeats; only
+the lines of what changed are rewritten in the file.
+
+  quiet props 周报 --icon 📝 --width wide
+  quiet props 三体 --set 状态=在读 --add tags=科幻,小说 --type 评分=number"),
     (&["convert"], "quiet convert DOC --to md|doc [--force]
 
 转换为 Markdown / 转换为 Quiet 文档: the file changes format (its text before is

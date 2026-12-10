@@ -1,0 +1,23 @@
+# The emoji Quiet draws with Fluent Emoji (tools/fluent-emoji/build.py); every other emoji stays the system's.
+# The most used (Unicode's emoji frequency ranking), the picker's default 最近 row, the ten comment
+# reactions (src/editor/comments.rs REACTIONS) and the usual document icons. Default skin tone only.
+# One line a group, emoji separated by spaces; a line starting with # is a comment.
+
+# faces
+😀 😃 😄 😁 😆 😅 🤣 😂 🙂 🙃 🫠 😉 😊 😇 🥰 😍 🤩 😘 ☺️ 🥲 😋 😛 😜 🤪 😝 🤑 🤗 🤭 🤫 🤔 🤨 😐 😶 😏 😒 🙄 😬 😮‍💨 😌 😔 😴 😷 🤢 🤮 🥵 🥶 🤯 🥳 😎 🤓 😕 😟 ☹️ 😮 😲 😳 🥺 🥹 😨 😰 😥 😢 😭 😱 😞 😓 😩 😫 😤 😡 😠 🤬 😈 💀 💩 👻 🤖 😹 😻 🙈
+# hearts and marks
+❤️ 🧡 💛 💚 💙 🩵 💜 🩷 🖤 🤍 🤎 💔 ❤️‍🔥 💕 💞 💗 💖 💘 💋 💯 💢 💥 💫 💬 💭 💤
+# hands and people
+👋 ✋ 👌 🤌 ✌️ 🤞 🤟 🤘 🤙 👈 👉 👆 👇 ☝️ 👍 👎 ✊ 👊 👏 🙌 🫶 🤝 🙏 ✍️ 💪 👀 🧠 👶 🧑 👨 👩 🙋 🤷 🤦 🧑‍💻
+# animals and nature
+🐶 🐱 🐰 🦊 🐻 🐼 🐯 🦁 🐸 🐵 🐧 🐦 🦉 🐝 🦋 🐢 🐙 🐳 🦄 🐈 🐕 🌸 🌹 🌷 🌻 🍀 🌱 🌿 🍁 🍂 🌳 🌴 🌈 ☀️ ⛅ ☁️ 🌧️ ❄️ 🔥 💧 🌊 ⭐ 🌟 ✨ ⚡ 🌙 🌍 🌏
+# food and drink
+🍎 🍊 🍋 🍌 🍉 🍇 🍓 🍑 🍒 🍅 🥑 🥕 🍔 🍕 🍜 🍣 🍰 🎂 🍫 ☕ 🍵 🧋 🍺 🥂 🍷
+# celebration, play, objects
+🎉 🎊 🎈 🎁 🎀 🎄 🏆 🥇 🎯 🎮 🎲 🎨 🎬 🎤 🎧 🎵 🎶 🏃 🧘 📱 💻 ⌨️ 🖥️ 📷 🎥 📺 ⏰ ⏳ 🔋 🔌 💡 💰 💵 💳 💎 ⚖️ 🔧 🔨 🛠️ ⚙️ 👑 🔔 📣
+# writing and the office
+✉️ 📧 📤 📥 📦 📝 ✏️ 🖊️ 📁 📂 🗂️ 📅 📆 🗓️ 📈 📉 📊 📋 📌 📍 📎 📏 📐 ✂️ 🗑️ 🔒 🔓 🔐 🔑 📕 📗 📘 📙 📚 📖 🔖 🏷️ 📰 📜 📄 📑 🔍 🔎 🔗 💼 🧭 🗺️
+# travel and places
+🚀 ✈️ 🚗 🚲 🏠 🏢 🏔️ 🏖️ 🏁 🚩
+# symbols
+✅ ☑️ ✔️ ❌ ➕ ➖ ❓ ❗ ‼️ 🚫 ⛔ ⚠️ ♻️ 🔴 🟠 🟡 🟢 🔵 🟣 ⚫ ⚪ ⬛ ⬜ 🆕 🆗 ➡️ ⬅️ ⬆️ ⬇️ 🔄 🔁 ▶️ ⏸️ ℹ️ #️⃣ 1️⃣ 2️⃣ 3️⃣ 🔟

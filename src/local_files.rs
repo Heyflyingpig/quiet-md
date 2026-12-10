@@ -1,6 +1,6 @@
 //! A Markdown file opened on its own (打开文件…, the Finder's Open With, the Dock):
-//! edited where it is in a window of its own, never listed in the sidebar, which
-//! holds top-level folders only (folders opened the same way are `local_folders.rs`).
+//! edited where it is in a tab of the window in front, never listed in the sidebar,
+//! which holds top-level folders only (folders opened the same way are `local_folders.rs`).
 //! The library keeps an id for it, for 最近浏览 and so it opens as the same page.
 
 use fdl_core::vfs::PathExt as _;
@@ -11,7 +11,7 @@ use gpui::*;
 use std::path::PathBuf;
 
 /// What 打开文件… offers: Markdown, edited in place.
-pub const MARKDOWN_EXTS: [&str; 3] = ["md", "markdown", "mdown"];
+pub const MARKDOWN_EXTS: [&str; 4] = ["md", "markdown", "mdown", "mdx"];
 
 pub fn is_markdown_path(p: &std::path::Path) -> bool {
     p.extension().and_then(|e| e.to_str()).is_some_and(|e| MARKDOWN_EXTS.contains(&e.to_ascii_lowercase().as_str()))
@@ -39,15 +39,7 @@ fn pick(cx: &mut App) -> impl std::future::Future<Output = Option<Vec<PathBuf>>>
     }
 }
 
-/// What a window for a file opened on its own takes from the main window: its sidebar too,
-/// unless 单独打开的文件收起侧栏 (#468) keeps it away.
-fn without_sidebar(opener: Option<crate::quick_note::Opener>, closed: bool) -> Option<crate::quick_note::Opener> {
-    opener.map(|o| if closed { crate::quick_note::Opener { sidebar: None, ..o } } else { o })
-}
-
 impl Workspace {
-    fn local_opener(&self, window: &Window) -> Option<crate::quick_note::Opener> { without_sidebar(self.opener(window), crate::settings::prefs().local_sidebar_closed) }
-
     /// 打开文件…: pick Markdown files and open them in place.
     pub fn open_file_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.row_menu = None;
@@ -59,60 +51,42 @@ impl Workspace {
         .detach();
     }
 
-    /// Open Markdown files and folders where they are: a file outside the top-level
-    /// folders in a window of its own, one inside them here; anything else is imported as before.
+    /// Open Markdown files and folders where they are: each file in a tab of its own here, brought
+    /// forward (the tab already showing it, in this window or another, comes forward instead); a file
+    /// outside the top-level folders is edited in place, never listed in the sidebar; anything else
+    /// is imported as before.
     pub fn open_paths(&mut self, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
         let (dirs, files): (Vec<PathBuf>, Vec<PathBuf>) = paths.iter().cloned().partition(|p| p.fs_is_dir());
         let (md, other): (Vec<PathBuf>, Vec<PathBuf>) = files.into_iter().partition(|p| is_markdown_path(p));
         if !other.is_empty() { self.import_paths(&other, None, true, window, cx); }
         if !dirs.is_empty() { self.add_folders(&dirs, window, cx); }
-        let (mut last, mut failed) = (None, false);
+        let mut opened = vec![];
         for p in &md {
             match self.store.open_local(p) {
-                Ok(id) => last = Some(id),
-                Err(e) => {
-                    failed = true;
-                    self.show_toast_with(crate::design::Toast::new(ToastKind::Error, tr("打开文件失败", "Opening the file failed")).description(crate::settings::diagnostic(&e.to_string())), cx);
-                }
+                Ok(id) => if !opened.contains(&id) { opened.push(id) },
+                Err(e) => self.show_toast_with(crate::design::Toast::new(ToastKind::Error, tr("打开文件失败", "Opening the file failed")).description(crate::settings::diagnostic(&e.to_string())), cx),
             }
         }
         self.entries.set(self.store.list());
         self.sort();
-        let outside = last.as_ref().is_some_and(|id| self.entries.iter().any(|e| e.id == *id && e.meta.local()));
-        // Opened unseen for these files (#523): with nothing but files from outside the library it
-        // closes once theirs is up; anything it should show (a library page, a folder, an import, a
-        // failure's message) brings it into view.
-        let unseen = std::mem::take(&mut self.for_files);
-        let close = (unseen && outside && !failed && dirs.is_empty() && other.is_empty()).then(|| window.window_handle());
-        if unseen && close.is_none() { if crate::devtools::scripted() { crate::devtools::start(window, cx) } else { window.activate_window(); } }
-        if let Some(id) = last {
-            if outside {
-                // This window is being updated: the others are looked through once it is done.
-                let mut opener = self.local_opener(window);
-                // Never shown, this window has no size to lend (Windows places a window only when it
-                // shows): the file's window takes the one such a window last had, else the main window's (#572).
-                if unseen && let Some(o) = &mut opener { let s = crate::quick_note::document_window_size(cx); o.size = [f32::from(s.width), f32::from(s.height)]; }
-                cx.defer(move |cx| {
-                    // The unseen window may show this page itself (the last one read, reopened):
-                    // it is going, so the page gets a window of its own regardless.
-                    if close.is_some() { crate::quick_note::open_document(Some(id), opener, cx) } else { crate::quick_note::show_document(id, opener, cx) }
-                    if let Some(h) = close { let _ = h.update(cx, |_, window, _| window.remove_window()); }
-                });
-            } else { self.open(&id, window, cx); }
+        if !opened.is_empty() {
+            // This window is being updated: the others are looked through once it is done.
+            let here = window.window_handle();
+            cx.defer(move |cx| for id in opened { show_opened(id, here, cx) });
         }
         cx.notify();
     }
 
-    /// An attachment Quiet edits (`opens_here`): opened where it is like
-    /// 打开文件…, in a window of its own, or the window already showing it.
-    pub(crate) fn open_in_own_window(&mut self, path: &std::path::Path, window: &mut Window, cx: &mut Context<Self>) {
+    /// An attachment Quiet edits (`opens_here`): opened where it is like 打开文件…, in a new tab
+    /// here, or the tab already showing it brought forward.
+    pub(crate) fn open_attachment(&mut self, path: &std::path::Path, window: &mut Window, cx: &mut Context<Self>) {
         match self.store.open_local(path) {
             Ok(id) => {
                 self.entries.set(self.store.list());
                 self.sort();
                 // This window is being updated: the others are looked through once it is done.
-                let opener = self.local_opener(window);
-                cx.defer(move |cx| crate::quick_note::show_document(id, opener, cx));
+                let here = window.window_handle();
+                cx.defer(move |cx| show_opened(id, here, cx));
             }
             Err(e) => self.show_toast_with(crate::design::Toast::new(ToastKind::Error, tr("打开文件失败", "Opening the file failed")).description(crate::settings::diagnostic(&e.to_string())), cx),
         }
@@ -124,6 +98,8 @@ impl Workspace {
     pub(crate) fn open_link(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
         use fdl_core::app_url::Target;
         crate::logging::write(&format!("link {url}"));
+        // The Home Screen's long-press menu (`home_shortcuts`), which no link can name.
+        if let Some(kind) = url.strip_prefix(crate::home_shortcuts::PREFIX) { return self.home_shortcut(kind, window, cx) }
         let missing = |w: &mut Self, msg: &str, cx: &mut Context<Self>| { w.show_toast_kind(ToastKind::Error, msg, cx); cx.notify(); };
         match Target::parse(url) {
             Err(e) => missing(self, &crate::localized_format!("无法打开链接：{}", "Could not open the link: {}", e), cx),
@@ -161,6 +137,25 @@ impl Workspace {
         }
     }
 
+    /// An item of the Home Screen's long-press menu: 新建文档 opens a new document where 新建
+    /// (⌘N) puts it, its title taking the keyboard. Nothing without a folder to write in (a
+    /// phone not signed in shows the sign-in page).
+    fn home_shortcut(&mut self, kind: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if kind != crate::home_shortcuts::NEW || self.store.shown_tops().is_empty() { return }
+        self.new_doc(window, cx);
+        window.request_virtual_keyboard();
+    }
+
+    /// The file of a page in `vault` whose 属性 aliases include `name` (Obsidian's
+    /// `[[别名]]` with no file of that name), letter case aside; the shortest path first.
+    pub(crate) fn alias_file(&self, name: &str, vault: &std::path::Path) -> Option<std::path::PathBuf> {
+        let name = name.trim().to_lowercase();
+        if name.is_empty() { return None }
+        self.entries.iter().filter(|e| e.aliases.iter().any(|a| a.to_lowercase() == name))
+            .filter_map(|e| self.store.file_path(&e.id)).filter(|p| p.starts_with(vault))
+            .min_by_key(|p| (p.components().count(), p.as_os_str().len()))
+    }
+
     /// A relative link (`[周报](../工作/周报.md)`, `[报告](附件/报告.pdf)`,
     /// `[[page]]`): a document of the library, or a Markdown file, opens
     /// here; any other file opens in its app, and a folder, or a file that
@@ -175,7 +170,8 @@ impl Workspace {
             Some(raw) => {
                 let (name, anchor) = crate::markdown::wiki_parts(raw);
                 let vault = crate::markdown::wiki_vault(&source, self.store.folder_dir(None).as_deref(), &self.store.top_dirs());
-                (crate::markdown::resolve_wiki(name, &source, &vault).unwrap_or_default(), anchor.to_string())
+                let found = crate::markdown::resolve_wiki(name, &source, &vault).or_else(|| self.alias_file(name, &vault));
+                (found.unwrap_or_default(), anchor.to_string())
             }
             None => {
                 let (name, anchor) = url.split_once('#').unwrap_or((url, ""));
@@ -261,7 +257,7 @@ impl Incoming {
     pub fn push_urls(&self, urls: Vec<String>) {
         // `deliver` hands over what a copy sent (often nothing) on each pass: only news wakes it.
         if urls.is_empty() { return }
-        let (links, files): (Vec<String>, Vec<String>) = urls.into_iter().partition(|u| is_link(u));
+        let (links, files): (Vec<String>, Vec<String>) = urls.into_iter().partition(|u| is_link(u) || crate::home_shortcuts::is_shortcut(u));
         let paths = files.iter().filter_map(|u| u.strip_prefix("file://")).map(|p| PathBuf::from(crate::markdown::percent_decode(p.trim_end_matches('/'))));
         let mut q = self.0.borrow_mut();
         q.0.extend(paths.filter(|p| is_markdown_path(p) || p.fs_is_dir()));
@@ -270,35 +266,27 @@ impl Incoming {
         arrived();
     }
 
-    /// Only Markdown files wait (no folder, link or other file): they may need no main window (#523).
-    pub fn only_markdown(&self) -> bool {
-        let q = self.0.borrow();
-        !q.0.is_empty() && q.1.is_empty() && q.0.iter().all(|p| is_markdown_path(p) && !p.fs_is_dir())
-    }
-
-    /// Hand waiting files and links to the front main window, now and whenever more arrive.
-    /// A link waits until the window has listed its folders: what it names may be in one.
+    /// Hand waiting files and links to the window in front (a main or a document window, not a
+    /// quick note's), now and whenever more arrive, once it has listed its folders.
     pub fn deliver(self, cx: &mut App) {
+        DELIVERING.with(|d| *d.borrow_mut() = Some(self.clone()));
         cx.spawn(async move |cx| loop {
             #[cfg(any(windows, target_os = "linux"))]
             self.push_args(crate::single_instance::take());
             let waiting = { let q = self.0.borrow(); !q.0.is_empty() || !q.1.is_empty() };
             if waiting {
                 cx.update(|cx| {
-                    let target = cx.active_window().and_then(|w| w.downcast::<Workspace>())
-                        .or_else(|| cx.windows().into_iter().find_map(|w| w.downcast::<Workspace>()));
-                    // No window at all (each closed, the app still running): Markdown files get an
-                    // unseen one to go through, anything else the main window (#523).
-                    let Some(target) = target else {
-                        if self.only_markdown() { crate::open_main_window_for_files(crate::devtools::scripted(), cx) } else { crate::open_main_window(false, None, cx) }
-                        return;
-                    };
-                    let paths = std::mem::take(&mut self.0.borrow_mut().0);
+                    let target = front_window(cx);
+                    // No window at all (each closed, the app still running): the main window, which
+                    // takes them once it has listed its folders.
+                    let Some(target) = target else { crate::open_main_window(crate::devtools::scripted(), None, cx); return };
                     let _ = target.update(cx, |w, window, cx| {
-                        // a script never takes the keyboard or the front
-                        if !w.for_files && !crate::devtools::scripted() { window.activate_window(); }
+                        // Files and links wait for the folders to be listed: what they name may be in one,
+                        // and the tabs the window had come back first (`open_start`), the files' beside them.
+                        if w.starting() { return }
+                        bring_forward(window, cx);
+                        let paths = std::mem::take(&mut self.0.borrow_mut().0);
                         if !paths.is_empty() { w.open_paths(&paths, window, cx); }
-                        if w.store.loading() { return }
                         for link in std::mem::take(&mut self.0.borrow_mut().1) { w.open_link(&link, window, cx); }
                     });
                 });
@@ -311,6 +299,49 @@ impl Incoming {
         .detach();
     }
 }
+
+/// The window files opened from outside go to: the frontmost one that isn't a quick note's, else any.
+fn front_window(cx: &mut App) -> Option<WindowHandle<Workspace>> {
+    let stack = cx.window_stack().unwrap_or_else(|| cx.windows());
+    let order: Vec<WindowHandle<Workspace>> = cx.active_window().into_iter().chain(stack).filter_map(|w| w.downcast::<Workspace>()).collect();
+    order.iter().copied().find(|h| h.read_with(cx, |w, _| w.frame != crate::quick_note::Frame::Quick).unwrap_or(false)).or_else(|| order.first().copied())
+}
+
+/// The app in front and `window` its key window, the keyboard in it. A script never takes either.
+fn bring_forward(window: &mut Window, cx: &mut App) {
+    if crate::devtools::scripted() { return }
+    cx.activate(true);
+    window.activate_window();
+}
+
+/// A file just opened (`open_paths`), as an id: the tab already showing it comes forward, in
+/// whichever window; else it opens in a new tab in `here`, brought forward, that window in front.
+fn show_opened(id: String, here: AnyWindowHandle, cx: &mut App) {
+    let windows: Vec<WindowHandle<Workspace>> = std::iter::once(here).chain(cx.windows()).filter_map(|w| w.downcast::<Workspace>()).collect();
+    for h in windows {
+        let shown = h.update(cx, |w, window, cx| {
+            let Some(tab) = w.tab_showing(&id) else { return false };
+            w.activate_tab(tab, window, cx);
+            w.focus_page(window, cx);
+            bring_forward(window, cx);
+            true
+        });
+        if shown.unwrap_or(false) { return }
+    }
+    if let Some(h) = here.downcast::<Workspace>() {
+        let _ = h.update(cx, |w, window, cx| {
+            w.open_in_new_tab(&id, true, window, cx);
+            bring_forward(window, cx);
+        });
+    }
+}
+
+thread_local! { static DELIVERING: std::cell::RefCell<Option<Incoming>> = const { std::cell::RefCell::new(None) }; }
+
+/// `file://` and `quietmd://` links handed over as the system hands them (`on_open_urls`): a
+/// script's `openfile`.
+#[cfg(feature = "devtools")]
+pub(crate) fn hand_over(urls: Vec<String>) { DELIVERING.with(|d| if let Some(i) = &*d.borrow() { i.push_urls(urls) }) }
 
 /// Wakes `Incoming::deliver` when files or links arrive (from any thread).
 static ARRIVED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -331,37 +362,6 @@ fn next_arrival() -> impl std::future::Future<Output = ()> {
 
 #[cfg(test)]
 mod tests {
-    /// #468: 单独打开的文件收起侧栏 keeps the main window's size but not its sidebar.
-    #[test]
-    fn files_opened_alone_can_leave_the_sidebar() {
-        use crate::quick_note::{new_window_sidebar, Opener};
-        let main = Opener { size: [1200., 800.], sidebar: Some(300.) };
-        assert_eq!(super::without_sidebar(Some(main), false), Some(main));
-        let alone = super::without_sidebar(Some(main), true).unwrap();
-        assert_eq!((alone.size, new_window_sidebar(Some(alone), 280.)), ([1200., 800.], (false, 280.)));
-        assert_eq!(super::without_sidebar(None, true), None);
-    }
-
-    /// #523: started for Markdown files alone, the main window can stay unseen; a folder, a link or
-    /// another file needs it.
-    #[test]
-    fn only_markdown_files_need_no_main_window() {
-        let dir = std::env::temp_dir().join(format!("incoming-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let q = |paths: &[&str], links: &[&str]| {
-            let i = super::Incoming::default();
-            i.0.borrow_mut().0.extend(paths.iter().map(|p| if p.is_empty() { dir.clone() } else { std::path::PathBuf::from(p) }));
-            i.0.borrow_mut().1.extend(links.iter().map(|l| l.to_string()));
-            i.only_markdown()
-        };
-        assert!(q(&["/notes/a.md", "/notes/b.markdown"], &[]));
-        assert!(!q(&[], &[]));
-        assert!(!q(&["/notes/a.md", ""], &[]), "a folder goes to the main window");
-        assert!(!q(&["/notes/a.md"], &["quietmd://open?path=x"]));
-        assert!(!q(&["/notes/a.pdf"], &[]));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
     #[test]
     fn programs_only_show() {
         for p in ["a/报告.pdf", "幻灯片.PPTX", "页.html", "表.xlsx"] { assert!(!super::runs_program(std::path::Path::new(p)), "{p}"); }

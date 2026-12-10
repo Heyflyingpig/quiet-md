@@ -1,13 +1,15 @@
 //! 自动更新. A copy installed from a release package reads
 //! `https://download.quiet.md/latest/update-<platform>.json` (written last by
-//! scripts/publish-downloads.sh) 10s after launch and every 12h while
+//! scripts/publish-downloads.sh) 10s after launch, then hourly while one of its
+//! windows is in front and every 6h while none is, when a window comes forward
+//! an hour after the last look, and after the computer wakes, while
 //! 自动检查更新 is on; 检查更新… asks at once. A newer version downloads in the
-//! background without a word (no progress, no toast): the package is fetched
+//! background without a word (no progress; 关于 says it is under way): the package is fetched
 //! with `curl`, its minisign signature checked against packaging/update-key.pub
 //! (the trusted comment must be the package's own file name, so an old signed
 //! package cannot pose as a newer version), and on macOS the unpacked app must
 //! also carry this copy's code signature team. Only then does the sidebar's
-//! 更新 pill appear; one click quits through the usual save path and a detached
+//! update button appear, with a toast once per version (立即重启 / 稍后); one click quits through the usual save path and a detached
 //! helper waits for this process to exit, then swaps the bundle (macOS) or runs
 //! the Inno installer silently (Windows), or replaces the AppImage (Linux), then
 //! restarts.
@@ -78,8 +80,9 @@ pub enum State {
     Failed(String),
 }
 
-/// `last`: when the latest automatic check started; `next`: when the next is
-/// due (12h on, sooner after `failures` in a row: [`backoff`]); `busy`: a
+/// `last`: when the latest automatic check started; `next`: a retry's time
+/// (after `failures` in a row: [`backoff`], or a metered or offline network),
+/// else the next is due `every` after `last`; `busy`: a
 /// package is being fetched (behind a staged one, too). `forced`: what the
 /// signed policy requires of this copy; `policy_last` / `policy_busy`: its check.
 pub struct Updater { pub state: State, last: Option<web_time::Instant>, next: Option<web_time::Instant>, failures: u32, busy: bool, forced: Option<Forced>, policy_last: Option<web_time::Instant>, policy_busy: bool }
@@ -92,14 +95,20 @@ fn set(state: State, cx: &mut App) {
     cx.refresh_windows();
 }
 
-/// How often the automatic check runs.
-const EVERY: Duration = Duration::from_secs(12 * 3600);
+/// How often the automatic check runs: hourly while a window of Quiet's is in front (some leave it
+/// there for days), every 6h while Quiet is in the background. Read each time it looks, so coming
+/// forward never waits on the background's interval.
+const EVERY: Duration = Duration::from_secs(3600);
+const EVERY_BEHIND: Duration = Duration::from_secs(6 * 3600);
+fn every(front: bool) -> Duration { if front { EVERY } else { EVERY_BEHIND } }
+/// A window coming forward looks again once the last look is this old.
+const STALE: Duration = EVERY;
 const LOOK_EVERY: Duration = Duration::from_secs(300);
 
 /// The wait before trying again after `failures` failed checks or downloads
-/// in a row: 10 minutes, then longer, at most the usual 12h.
+/// in a row: 10 minutes, then 30, then the usual hour.
 fn backoff(failures: u32) -> Duration {
-    const STEPS: [u64; 5] = [10, 30, 60, 180, 720];
+    const STEPS: [u64; 3] = [10, 30, 60];
     Duration::from_secs(60 * STEPS[(failures.max(1) as usize - 1).min(STEPS.len() - 1)])
 }
 
@@ -109,14 +118,19 @@ pub fn init(cx: &mut App) {
     let staged = cx.background_executor().spawn(async { if !supported() { return None } tidy(); staged() });
     cx.spawn(async move |cx| {
         let Some((m, path)) = staged.await else { return };
-        cx.update(|cx| if matches!(state(cx), State::Idle | State::Current) && !cx.global::<Updater>().busy { set(State::Ready(m, path), cx) });
+        cx.update(|cx| if matches!(state(cx), State::Idle | State::Current) && !cx.global::<Updater>().busy { set(State::Ready(m.clone(), path), cx); offer(&m, cx) });
     }).detach();
     // #497: both are due every ten minutes at the soonest (`backoff`, POLICY_RETRY), so a look every
     // five is enough; coming forward also looks (`check_if_stale`).
+    // A look that took far longer by the wall clock than by the timer slept through a sleep of the
+    // computer (the monotonic clock stops in it, `next` with it): look now, as on waking.
     cx.spawn(async |cx| {
         cx.background_executor().timer(Duration::from_secs(10)).await;
+        let mut wall = web_time::SystemTime::now();
         loop {
-            cx.update(|cx| if crate::settings::prefs().auto_update && due(cx) { check(false, cx) });
+            let woke = woke(wall.elapsed().ok());
+            wall = web_time::SystemTime::now();
+            cx.update(|cx| if crate::settings::prefs().auto_update && (due(cx) || woke && !cx.global::<Updater>().busy) { check(false, cx) });
             cx.background_executor().timer(LOOK_EVERY).await;
         }
     }).detach();
@@ -132,18 +146,32 @@ pub fn init(cx: &mut App) {
     }).detach();
 }
 
+/// The wall clock moved this much over one look's timer: the computer slept in between.
+fn woke(wall: Option<Duration>) -> bool { wall.is_some_and(|d| d > LOOK_EVERY + Duration::from_secs(120)) }
+
+/// A window coming forward looks again: only once the last look is `STALE`.
+fn stale(since_last: Option<Duration>) -> bool { since_last.is_some_and(|d| d >= STALE) }
+
+/// The ready toast (`offer`): once per version, never over a required update's banner.
+fn toast_due(offered: &str, version: &str, forced: bool) -> bool { offered != version && !forced }
+
 fn due(cx: &App) -> bool {
     let u = cx.global::<Updater>();
-    !u.busy && u.next.is_none_or(|t| web_time::Instant::now() >= t)
+    if u.busy { return false }
+    match u.next {
+        Some(t) => web_time::Instant::now() >= t,
+        None => u.last.is_none_or(|t| t.elapsed() >= every(cx.active_window().is_some())),
+    }
 }
 
-/// A window came to the front: check again if the last check is over an
-/// hour old, so a copy left open learns of a release within hours, not 12.
+/// A window came to the front: check again if the last check is over an hour
+/// old (the background's are 6h apart), so a copy left open learns of a release
+/// soon after it is out.
 /// Not while failures back off: the timer has those.
 pub fn check_if_stale(cx: &mut App) {
     let Some(u) = cx.try_global::<Updater>() else { return };
     // Before the first check (10s after launch) the timer has it.
-    if !crate::settings::prefs().auto_update || u.busy || u.failures > 0 || u.last.is_none_or(|t| t.elapsed() < Duration::from_secs(3600)) { return }
+    if !crate::settings::prefs().auto_update || u.busy || u.failures > 0 || !stale(u.last.map(|t| t.elapsed())) { return }
     check(false, cx);
 }
 
@@ -160,7 +188,7 @@ pub fn check(manual: bool, cx: &mut App) {
     }
     if cx.global::<Updater>().busy { return }
     let now = web_time::Instant::now();
-    if manual { set(State::Checking, cx); } else { let u = cx.global_mut::<Updater>(); u.last = Some(now); u.next = Some(now + EVERY); }
+    if manual { set(State::Checking, cx); } else { let u = cx.global_mut::<Updater>(); u.last = Some(now); u.next = None; }
     let task = cx.background_executor().spawn(async move {
         // Offline or metered: no request at all, and no failure counted.
         let net = if manual { network::Net::Free } else { network::state() };
@@ -172,7 +200,7 @@ pub fn check(manual: bool, cx: &mut App) {
         cx.update(|cx| match result {
             Ok(Ok(Some(m))) => fetch(m, manual, cx),
             Ok(Ok(None)) => {
-                { let u = cx.global_mut::<Updater>(); u.failures = 0; u.next = Some(web_time::Instant::now() + EVERY); }
+                { let u = cx.global_mut::<Updater>(); u.failures = 0; u.next = None; }
                 if !matches!(state(cx), State::Ready(..)) { set(State::Current, cx) }
             }
             Ok(Err(net)) => {
@@ -218,13 +246,13 @@ fn fetch(m: Manifest, manual: bool, cx: &mut App) {
     if cx.global::<Updater>().busy { return }
     cx.global_mut::<Updater>().busy = true;
     if !matches!(state(cx), State::Ready(..)) { set(State::Downloading(m.clone()), cx) }
-    // Redraw the progress (read off the partial file) while the download runs.
-    if manual {
-        cx.spawn(async |cx| loop {
-            cx.background_executor().timer(Duration::from_millis(300)).await;
-            if !cx.update(|cx| if matches!(state(cx), State::Downloading(_)) { cx.refresh_windows(); true } else { false }) { break }
-        }).detach();
-    }
+    // Redraw the progress (read off the partial file, 关于 shows it) while the download runs; a
+    // background one less often.
+    let tick = Duration::from_millis(if manual { 300 } else { 1000 });
+    cx.spawn(async move |cx| loop {
+        cx.background_executor().timer(tick).await;
+        if !cx.update(|cx| if matches!(state(cx), State::Downloading(_)) { cx.refresh_windows(); true } else { false }) { break }
+    }).detach();
     let task = cx.background_executor().spawn({ let m = m.clone(); async move { fetch_package(&m) } });
     cx.spawn(async move |cx| {
         let result = task.await;
@@ -233,8 +261,8 @@ fn fetch(m: Manifest, manual: bool, cx: &mut App) {
             let downloading = matches!(state(cx), State::Downloading(_));
             match result {
                 Ok(path) => {
-                    { let u = cx.global_mut::<Updater>(); u.failures = 0; u.next = Some(web_time::Instant::now() + EVERY); }
-                    if !matches!(state(cx), State::Installing(_)) { set(State::Ready(m, path), cx) }
+                    { let u = cx.global_mut::<Updater>(); u.failures = 0; u.next = None; }
+                    if !matches!(state(cx), State::Installing(_)) { set(State::Ready(m.clone(), path), cx); offer(&m, cx) }
                 }
                 Err(e) => {
                     crate::logging::write(&format!("update {}: {e}", m.version));
@@ -270,6 +298,20 @@ pub fn install(cx: &mut App) {
 
 /// Where a copy that cannot update itself gets the new version.
 const WEBSITE: &str = "https://quiet.md";
+
+/// A package is ready: a toast says so once per version (立即重启 / 稍后), in the window in front.
+/// Not over a required update's banner, which already asks.
+fn offer(m: &Manifest, cx: &mut App) {
+    use crate::settings::tr;
+    let mut p = crate::settings::prefs();
+    if !toast_due(&p.update_offered, &m.version, cx.global::<Updater>().forced.is_some()) { return }
+    let Some(w) = cx.active_window().or_else(|| cx.windows().first().copied()).and_then(|w| w.downcast::<crate::app::Workspace>()) else { return };
+    p.update_offered = m.version.clone();
+    if let Err(e) = crate::settings::save(&p) { crate::logging::write(&format!("update offer: {e}")); }
+    let t = crate::design::Toast::new(crate::ui::ToastKind::Info, crate::localized_format!("Quiet {} 已准备好，重启即可更新", "Quiet {} is ready. Restart to update", m.version))
+        .action(tr("立即重启", "Restart now"), |_, cx| install(cx)).cancel(tr("稍后", "Later"), |_, _| {}).lasting();
+    let _ = w.update(cx, |ws, _, cx| ws.show_toast_with(t, cx));
+}
 
 fn install_failed(e: &str, cx: &mut App) {
     use crate::settings::tr;
@@ -1082,7 +1124,7 @@ fn start_installer(_: &Path) -> Result<(), String> { Err("unsupported".into()) }
 
 #[cfg(test)]
 mod tests {
-    use super::{backoff, download_verified, newer, newest_staged, offers, part_name, policy_comment, required_version, signed, stage_package, tidy_in, uncached, validate, verified, verify_policy, Manifest, Policy};
+    use super::{backoff, every, stale, toast_due, woke, EVERY, LOOK_EVERY, download_verified, newer, newest_staged, offers, part_name, policy_comment, required_version, signed, stage_package, tidy_in, uncached, validate, verified, verify_policy, Manifest, Policy};
     use std::time::Duration;
 
     #[test]
@@ -1253,9 +1295,32 @@ FuE4L1zQnqL1nA/5xffpEtZyK2ca882Q1joA5X11poZ1xezdAlEMfn/36MJc5C60clQFec4vQf66MoxP
     }
 
     #[test]
+    fn looks_again_soon_after_a_release() {
+        // hourly with a window in front, every 6h behind
+        assert_eq!(every(true), Duration::from_secs(3600));
+        assert_eq!(every(false), Duration::from_secs(6 * 3600));
+        // a window coming forward: not before the first look, nor within the hour of the last
+        assert!(!stale(None));
+        assert!(!stale(Some(Duration::from_secs(59 * 60))));
+        assert!(stale(Some(EVERY)));
+        // waking: a five-minute timer that took far longer by the wall clock
+        assert!(!woke(None));
+        assert!(!woke(Some(LOOK_EVERY + Duration::from_secs(5))));
+        assert!(woke(Some(Duration::from_secs(3 * 3600))));
+    }
+
+    #[test]
+    fn the_ready_toast_comes_once_per_version() {
+        assert!(toast_due("", "0.2.7", false));
+        assert!(!toast_due("0.2.7", "0.2.7", false));
+        assert!(toast_due("0.2.7", "0.2.8", false));
+        assert!(!toast_due("", "0.2.7", true));
+    }
+
+    #[test]
     fn failures_back_off_up_to_the_usual_interval() {
         let mins: Vec<u64> = (1..=7).map(|n| backoff(n).as_secs() / 60).collect();
-        assert_eq!(mins, [10, 30, 60, 180, 720, 720, 720]);
+        assert_eq!(mins, [10, 30, 60, 60, 60, 60, 60]);
         assert_eq!(backoff(0), Duration::from_secs(600));
         assert!(backoff(u32::MAX) <= super::EVERY);
     }

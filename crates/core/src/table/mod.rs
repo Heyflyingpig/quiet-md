@@ -2,12 +2,14 @@
 //! field type does with a value, `ops` every change (with undo), `calc` the
 //! computed columns, `formula` the 公式 language, `query` a view's rows
 //! (筛选 / 排序 / 分组 / 统计), `actions` the edits the UI asks for, `sqlite`
-//! the file, `csv` import / export and the clipboard. No GPUI.
+//! the file, `folder` a folder's pages as a table (文件夹表), `csv` import /
+//! export and the clipboard. No GPUI.
 
 pub mod actions;
 pub mod calc;
 pub mod csv;
 pub mod field;
+pub mod folder;
 pub mod formula;
 #[cfg(test)]
 mod fuzz_tests;

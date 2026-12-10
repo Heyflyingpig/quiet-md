@@ -399,6 +399,21 @@ impl Workspace {
         self.try_open(id, window, cx)
     }
 
+    /// The tab showing page `id`, in front or behind (or about to: restored, opened in the background).
+    pub(crate) fn tab_showing(&self, id: &str) -> Option<u64> {
+        let front = self.tabs.front();
+        if self.target_now().or_else(|| self.tab_pending.clone()).as_deref() == Some(id) { return Some(front) }
+        self.tabs.panes.iter().flat_map(|p| p.tabs.iter()).find(|t| t.id != front && t.state.as_ref().and_then(|s| s.target()).as_deref() == Some(id)).map(|t| t.id)
+    }
+
+    /// The keyboard to the page in front: its document's text, else the window.
+    pub(crate) fn focus_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match &self.editor {
+            Some(ed) if self.view == View::Doc && !cfg!(mobile) => { let f = ed.read(cx).focus.clone(); window.focus(&f, cx); }
+            _ => window.focus(&self.focus, cx),
+        }
+    }
+
     /// ⌘-click, a middle click, 在新标签页中打开: a new tab after the one in front, brought forward or not.
     pub(crate) fn open_in_new_tab(&mut self, id: &str, front: bool, window: &mut Window, cx: &mut Context<Self>) {
         if !self.tabs_on() { self.open(id, window, cx); return }
@@ -664,7 +679,7 @@ impl Workspace {
 
     /// The layout changed: written down shortly (the main window's alone).
     pub(crate) fn tabs_changed(&mut self, cx: &mut Context<Self>) {
-        if self.frame != crate::quick_note::Frame::Main || self.for_files { return }
+        if self.frame != crate::quick_note::Frame::Main { return }
         self.tabs.save_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(std::time::Duration::from_millis(600)).await;
             let _ = this.update(cx, |w, _| w.save_tabs());
@@ -673,7 +688,7 @@ impl Workspace {
 
     /// The layout into `Settings::tabs`.
     pub(crate) fn save_tabs(&mut self) {
-        if self.frame != crate::quick_note::Frame::Main || self.for_files { return }
+        if self.frame != crate::quick_note::Frame::Main { return }
         self.tabs.save_task = None;
         let saved = self.saved_node(&self.tabs.root);
         let mut s = self.store.settings();
@@ -698,7 +713,7 @@ impl Workspace {
     /// The layout written down last time, back: each pane's tab in front opened (it is drawn), the
     /// others when they come forward. False when there was none, or nothing of it is still there.
     pub(crate) fn restore_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.frame != crate::quick_note::Frame::Main || self.for_files { return false }
+        if self.frame != crate::quick_note::Frame::Main { return false }
         let Some(saved) = self.store.settings().tabs.and_then(|v| serde_json::from_value::<SavedNode>(v).ok()) else { return false };
         let mut panes = vec![];
         let mut focus = None;
@@ -756,6 +771,11 @@ impl Workspace {
         self.tabs.panes.iter().flat_map(|p| p.tabs.iter()).filter_map(|t| t.state.as_ref())
             .filter(|s| s.current.as_deref().is_some_and(|c| self.store.same_file(c, id)))
             .filter_map(|s| s.editor.clone()).collect()
+    }
+
+    /// Every page this window shows, in front and in the tabs behind.
+    pub(crate) fn all_editors(&self) -> Vec<Entity<Editor>> {
+        self.editor.iter().cloned().chain(self.tabs.panes.iter().flat_map(|p| p.tabs.iter()).filter_map(|t| t.state.as_ref()?.editor.clone())).collect()
     }
 
     /// The tabs behind on `id`'s file (or one of its twins) take note that their page has edits
@@ -872,7 +892,7 @@ impl Workspace {
                 .on_mouse_up(MouseButton::Middle, cx.listener(move |w, _, window, cx| w.close_tab(id, window, cx)))
                 .on_mouse_down(MouseButton::Right, cx.listener(move |w, ev: &MouseDownEvent, _, cx| { w.tabs.menu = Some((id, ev.position)); cx.notify(); }))
                 .on_drag(dragged, |d, _, _, cx| { DRAGGING.with(|g| g.set(Some(d.tab))); cx.new(|_| d.clone()) })
-                .drag_over::<DraggedTab>(|s, _, _, _| s.border_l_2().border_color(Theme::primary()))
+                .drag_over::<DraggedTab>(|s, _, _, _| s.border_l_2().border_color(drop_bar()))
                 .on_drop(cx.listener(move |w, d: &DraggedTab, window, cx| { cx.stop_propagation(); w.tabs.drop = None; w.move_tab(d.tab, pane, Some(id), window, cx) }))
                 .into_any_element()
         }).collect::<Vec<_>>();
@@ -980,7 +1000,7 @@ impl Workspace {
                 .on_click(cx.listener(move |w, _, window, cx| { close(w); w.split_tab(tab, pane_id, Zone::Right, window, cx) })))
             .child(MenuItem::new("tab-split-down").label(tr("向下分屏", "Split Down"))
                 .on_click(cx.listener(move |w, _, window, cx| { close(w); w.split_tab(tab, pane_id, Zone::Bottom, window, cx) })))
-            .when(doc && !cfg!(target_family = "wasm"), |m| m.child(MenuItem::new("tab-window").label(tr("在新窗口中打开", "Open in New Window"))
+            .when(doc && !cfg!(any(target_family = "wasm", mobile)), |m| m.child(MenuItem::new("tab-window").label(tr("在新窗口中打开", "Open in New Window"))
                 .on_click(cx.listener(move |w, _, window, cx| { close(w); w.tab_to_window(tab, None, window, cx) }))));
         Some(deferred(anchored().anchor(Anchor::TopLeft).position(pos).snap_to_window_with_margin(px(8.)).child(menu.fit(crate::design::room(pos, Anchor::TopLeft)))).with_priority(2).into_any_element())
     }
@@ -1075,8 +1095,8 @@ impl Workspace {
         let b = d.shade;
         let el = div().absolute().left(b.left()).top(b.top()).w(b.size.width).h(b.size.height);
         Some(match d.at {
-            DocAt::Strip(_) => el.rounded(px(1.)).bg(Theme::primary()),
-            DocAt::Zone(_) => el.bg(Theme::block_selected()).border_2().border_color(Theme::primary()).rounded(px(6.)),
+            DocAt::Strip(_) => el.rounded(px(1.)).bg(drop_bar()),
+            DocAt::Zone(_) => drop_shade(el),
         }.into_any_element())
     }
 
@@ -1350,7 +1370,7 @@ impl Workspace {
         let focused = p == self.tabs.focus;
         let drop = self.tabs.drop.filter(|(q, _)| *q == p).map(|(_, z)| z);
         let shade = drop.map(|z| {
-            let d = div().absolute().bg(Theme::block_selected()).border_2().border_color(Theme::primary()).rounded(px(6.));
+            let d = drop_shade(div().absolute());
             match z {
                 Zone::Left => d.top_0().bottom_0().left_0().w(relative(0.5)),
                 Zone::Right => d.top_0().bottom_0().right_0().w(relative(0.5)),
@@ -1405,6 +1425,12 @@ impl Workspace {
     }
 }
 
+
+/// Where a dragged page or tab would open: the sidebar's drop grey (the slot a row lands in), its
+/// wash with an edge of the same grey, not the accent (group report, 2026-12-10).
+fn drop_shade(d: Div) -> Div { d.bg(Theme::sidebar_drop_slot()).border_1().border_color(Theme::sidebar_drop_slot()).rounded(px(6.)) }
+/// The bar where a dragged page or tab joins a strip, in the sidebar's grey.
+fn drop_bar() -> Hsla { crate::design::color::muted_foreground() }
 
 /// `tip_label` only when `on`.
 trait TipWhen: Sized { fn tip_label_when(self, on: bool, label: String) -> Self; }

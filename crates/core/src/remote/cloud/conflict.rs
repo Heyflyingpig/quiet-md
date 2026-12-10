@@ -96,7 +96,8 @@ fn siblings_mut<'a>(doc: &'a mut Document, parent: &[usize]) -> Option<&'a mut V
 fn blocks_of(xml: &str) -> Vec<Block> { if xml.is_empty() { vec![] } else { crate::docxml::parse(xml).map(|d| d.blocks).unwrap_or_default() } }
 
 /// The file `current` with `pick` applied to every region of `c`; None
-/// when nothing changes (Mine, or the regions were edited away since).
+/// when nothing changes (Mine). A region whose blocks were edited since and
+/// aren't found takes theirs where ours was, Theirs as Both.
 /// A whole-file conflict with Theirs takes their file; with Both, their
 /// blocks go after ours. Regions whose blocks were changed since are left.
 pub fn apply(current: &[u8], c: &Conflict, pick: Pick) -> Option<Vec<u8>> {
@@ -119,8 +120,9 @@ pub fn apply(current: &[u8], c: &Conflict, pick: Pick) -> Option<Vec<u8>> {
             let at = if list.get(r.start..r.start + r.len).is_some_and(|bs| key(bs) == r.ours) { Some(r.start) }
                 else if r.len == 0 { Some(r.start.min(list.len())) }
                 else { (0..=list.len().saturating_sub(r.len)).filter(|&i| key(&list[i..i + r.len]) == r.ours).min_by_key(|&i| i.abs_diff(r.start)) };
-            let Some(at) = at else { continue };
             let theirs = blocks_of(&r.theirs);
+            // ours edited since and not found: theirs goes where ours was, for either pick (the bar said so)
+            let Some(at) = at else { if theirs.is_empty() { continue } let at = r.start.min(list.len()); list.splice(at..at, theirs); changed = true; continue };
             match pick {
                 Pick::Theirs => { list.splice(at..at + r.len, theirs); }
                 _ => { let end = at + r.len; list.splice(end..end, theirs); }
@@ -181,11 +183,15 @@ fn own_ids(app_data: &Path) -> Vec<String> {
 /// - a file that now comes together on its own (`engine::merges_itself`: the library's marker,
 ///   which a web or desktop copy opened mid-download gave an id of its own);
 /// - this device against itself (a push whose answer was lost, pulled back as another's by
-///   builds before `engine::State::sending`), or this device's own metadata, which only it writes.
+///   builds before `engine::State::sending`), or this device's own metadata, which only it writes;
+/// - another app on this computer (its name: a preview beside the installed app), whose edits and
+///   this one's are one person's one after the other, the later's kept (`engine::Options::other`;
+///   records made before 0.2.6 said otherwise). The file has this one's.
 fn moot(c: &Conflict, own: &[String]) -> bool {
     let own_meta = |id: &String| c.path.strip_prefix(".quiet/meta/").and_then(|r| r.strip_prefix(id.as_str())).is_some_and(|r| r.starts_with('/') || r == ".json")
         || c.path.strip_prefix(".quiet/comments/").and_then(|r| r.strip_prefix(id.as_str())).is_some_and(|r| r.starts_with('/'));
     crate::remote::engine::merges_itself(&c.path) || own.contains(&c.theirs_device_id) || own.iter().any(own_meta)
+        || (!c.outside && !c.theirs_device.is_empty() && c.theirs_device == crate::store::device().label())
 }
 
 fn read_dir_records(d: &Path, own: &[String]) -> Vec<(PathBuf, Conflict)> {

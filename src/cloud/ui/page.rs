@@ -152,8 +152,9 @@ fn links(s: &CloudStatus, on: &OnAct) -> Div {
     let devices = if s.devices.is_empty() { String::new() } else { crate::localized_count!(s.devices.len(), "{} 台", "{}", "{}", s.devices.len()) };
     let rows = [(Sub::SignIns, ways.join(tr("、", ", "))), (Sub::Devices, devices), (Sub::Export, export)];
     let g = geo();
-    group("sync-links", None, rows.into_iter().map(|(sub, note)| {
-        div().id(SharedString::from(format!("sync-go-{sub:?}"))).w_full().px(px(g.item_px)).py(px(g.item_py)).flex().items_center().gap(px(12.)).cursor_pointer()
+    let n = rows.len();
+    group("sync-links", None, rows.into_iter().enumerate().map(|(i, (sub, note))| {
+        crate::settings::card_edges(div(), i == 0, i + 1 == n).id(SharedString::from(format!("sync-go-{sub:?}"))).w_full().px(px(g.item_px)).py(px(g.item_py)).flex().items_center().gap(px(12.)).cursor_pointer()
             .hover(|d| d.bg(color::accent())).active(|d| d.bg(color::accent()))
             .child(div().flex_1().min_w_0().truncate().text_size(px(g.text)).line_height(px(g.text * 1.375)).text_color(color::foreground()).child(sub.title()))
             .child(div().flex_none().text_size(px(g.text)).line_height(px(g.text * 1.5)).text_color(color::muted_foreground()).child(note))
@@ -178,8 +179,9 @@ fn hero(icon_el: AnyElement, title: &str, text: &str, actions: Vec<AnyElement>) 
 /// `error`: why the last sign-in didn’t go through, under the button.
 pub fn signed_out(error: Option<&str>, on: &OnAct) -> Card {
     let card = hero(icon("cloud", 22., color::foreground()).into_any_element(),
-        tr("在你的所有电脑上使用这些文件夹", "Use these folders on all your computers"),
-        tr("登录后，给想要的文件夹打开同步。文件依然是你电脑上的文件，换一台电脑登录就能接着写。", "Sign in, then turn sync on for the folders you want. Your files stay files on your computer; sign in on another one and pick up where you left off."),
+        if phone_like() { tr("在你的所有设备上使用这些文件夹", "Use these folders on all your devices") } else { tr("在你的所有电脑上使用这些文件夹", "Use these folders on all your computers") },
+        if phone_like() { tr("登录后，文件夹在你的电脑、手机和平板上保持一致，换一台设备登录就能接着写。", "Sign in and your folders stay the same on your computers, phones and tablets; sign in on another device and pick up where you left off.") }
+        else { tr("登录后，给想要的文件夹打开同步。文件依然是你电脑上的文件，换一台电脑登录就能接着写。", "Sign in, then turn sync on for the folders you want. Your files stay files on your computer; sign in on another one and pick up where you left off.") },
         vec![Button::primary("sync-sign-in").label(tr("用 Google 登录", "Sign in with Google")).on_click(send(on, Act::SignIn)).into_any_element(),
             Button::outline("sync-sign-in-apple").mark("branding/apple-logo.svg").label(tr("通过 Apple 登录", "Sign in with Apple")).on_click(send(on, Act::SignInApple)).into_any_element(),
             Button::outline("sync-sign-in-email").icon("mail").label(tr("用邮箱登录", "Sign in with Email")).on_click(send(on, Act::SignInEmail)).relative().children(crate::devtools::anchor_probe("sync-sign-in-email")).into_any_element()]);
@@ -288,11 +290,13 @@ pub fn folder_row(f: &FolderSync, signed_in: bool, on: &OnAct, place: Option<Str
     let id = SharedString::from(format!("sync-folder-{}", f.key));
     let dot = |c: Hsla| crate::design::StatusDot::new().color(c).into_any_element();
     let syncing = matches!(&f.state, SyncState::Syncing { phase, .. } if *phase != Phase::Checking);
+    // 离线 or 已暂停 still says what waits to be settled (the records are on this computer), and leads to it
+    let pending = |l: String| if synced && f.conflicts > 0 { format!("{l} · {}", crate::localized_count!(f.conflicts, "{} 处改动待确认", "{} edit to review", "{} edits to review", f.conflicts)) } else { l };
     let (lead, line): (Option<AnyElement>, Option<String>) = match &f.state {
         SyncState::Attention(_) => (Some(dot(color::destructive())), Some(tr("出错，需要处理", "Needs attention").into())),
         _ if syncing => (Some(Spinner::new(12.).id(SharedString::from(format!("{id}-spin"))).into_any_element()), Some(format!("{} · {}", tr("同步中", "Syncing"), state_line(f)))),
-        SyncState::Paused { .. } => (Some(dot(color::muted_foreground())), Some(state_line(f))),
-        SyncState::Offline => (Some(icon("cloud-slash", 12., color::muted_foreground()).into_any_element()), Some(state_line(f))),
+        SyncState::Paused { .. } => (Some(dot(color::muted_foreground())), Some(pending(state_line(f)))),
+        SyncState::Offline => (Some(icon("cloud-slash", 12., color::muted_foreground()).into_any_element()), Some(pending(state_line(f)))),
         _ if synced && f.conflicts > 0 => (Some(dot(color::warning())), Some(format!("{} · {}", tr("有冲突", "Conflicts"), crate::localized_count!(f.conflicts, "{} 处改动待确认", "{} edit to review", "{} edits to review", f.conflicts)))),
         _ if synced => (Some(dot(color::success())), Some(tr("已同步", "Synced").into())),
         _ if paired => (None, Some(tr("云端有，未同步", "In the cloud, not syncing here").into())),
@@ -339,7 +343,7 @@ pub fn folder_row(f: &FolderSync, signed_in: bool, on: &OnAct, place: Option<Str
                     .children(lead.map(|l| div().h(px(g.text * 1.5)).flex().items_center().child(l)))
                     .child(div().min_w_0().truncate().child(crate::ui::ui_text(line)))
                     // 有冲突 · N 处改动待确认 leads to them
-                    .when_some(review.filter(|_| synced && matches!(f.state, SyncState::Synced { .. })), |d, act| d.cursor_pointer().hover(|s| s.text_color(color::foreground()))
+                    .when_some(review.filter(|_| synced && matches!(f.state, SyncState::Synced { .. } | SyncState::Offline | SyncState::Paused { .. })), |d, act| d.cursor_pointer().hover(|s| s.text_color(color::foreground()))
                         .child(icon("chevron-right", 12., color::muted_foreground())).on_click(send(on, act))
                         .children(crate::devtools::anchor_probe(format!("sync-conflicts-{}", f.name)))))))
             .when(!items.is_empty(), |d| d.child(super::space::more(format!("{id}-more"), items, false, on)))
@@ -364,7 +368,8 @@ pub fn folders(s: &CloudStatus, view: View, on: &OnAct, local: Option<Local>) ->
         vec![div().px(px(g.item_px)).py(px(g.item_py)).text_size(px(g.text)).text_color(color::muted_foreground()).child(if web() { tr("这个浏览器里还没有打开文件夹。", "No folders are open in this browser yet.") } else if phone_like() { tr("这台设备上还没有文件夹。", "There are no folders on this device yet.") } else { tr("这台电脑上还没有文件夹。", "There are no folders on this computer yet.") }).into_any_element()]
     } else { s.folders.iter().map(|f| folder_row(f, signed_in, on, places.remove(&f.key), drives.get(&f.key).map(String::as_str), s.paired.contains_key(&f.key)).children(under.remove(&f.key)).into_any_element()).collect() };
     rows.extend(add);
-    let fold = |which: Fold, open: bool, label: String| div().id(SharedString::from(format!("sync-fold-{which:?}"))).w_full().px(px(g.item_px)).py(px(g.item_py)).flex().items_center().gap(px(8.)).cursor_pointer()
+    // a fold row closed at the end of the card is its last row
+    let fold = |which: Fold, open: bool, label: String, last: bool| crate::settings::card_edges(div(), false, last && !open).id(SharedString::from(format!("sync-fold-{which:?}"))).w_full().px(px(g.item_px)).py(px(g.item_py)).flex().items_center().gap(px(8.)).cursor_pointer()
         .hover(|d| d.bg(color::accent()))
         .child(icon(if open { "chevron-down" } else { "chevron-right" }, 16., color::muted_foreground()))
         .child(div().flex_1().min_w_0().truncate().text_size(px(g.text)).line_height(px(g.text * 1.5)).text_color(color::muted_foreground()).child(label))
@@ -373,11 +378,11 @@ pub fn folders(s: &CloudStatus, view: View, on: &OnAct, local: Option<Local>) ->
         .into_any_element();
     if signed_in && !s.elsewhere.is_empty() {
         let n = s.elsewhere.len();
-        rows.push(fold(Fold::Elsewhere, view.elsewhere, crate::localized_count!(n, "云端还有 {} 个文件夹", "{} more folder in the cloud", "{} more folders in the cloud", n)));
+        rows.push(fold(Fold::Elsewhere, view.elsewhere, crate::localized_count!(n, "云端还有 {} 个文件夹", "{} more folder in the cloud", "{} more folders in the cloud", n), s.deleted.is_empty()));
         if view.elsewhere { rows.extend(s.elsewhere.iter().map(|l| elsewhere_row(l, on).pl(px(24.)).into_any_element())) }
     }
     if signed_in && !s.deleted.is_empty() {
-        rows.push(fold(Fold::Deleted, view.deleted, crate::localized_format!("最近删除（{}）", "Recently removed ({})", s.deleted.len())));
+        rows.push(fold(Fold::Deleted, view.deleted, crate::localized_format!("最近删除（{}）", "Recently removed ({})", s.deleted.len()), true));
         if view.deleted { rows.extend(s.deleted.iter().map(|d| deleted_row(d, on).pl(px(24.)).into_any_element())) }
     }
     group("sync-folders", Some(tr("文件夹", "Folders")), rows)
@@ -511,9 +516,8 @@ impl Workspace {
         let ok = { let _ = text; true };
         let field = crate::design::Field::new("sync-proxy").sized(crate::design::FieldSize::Sm).invalid(!ok).w(px(200.))
             .child(div().flex_1().min_w_0().child(self.sync_proxy_field.clone()));
-        group("privacy-proxy", None, vec![div().w_full().child(Item::new(tr("网络代理", "Proxy").to_string())
-            .description(Some(tr("留空则跟随系统代理。连不上时填代理地址，如 127.0.0.1:7890。", "Empty follows the system proxy. Can’t connect? Enter your proxy’s address, like 127.0.0.1:7890.").to_string()))
-            .child(field)).into_any_element()])
+        // a field: under the words on a phone, as `settings::row` lays one out
+        group("privacy-proxy", None, vec![crate::settings::row(tr("网络代理", "Proxy"), Some(tr("留空则跟随系统代理。连不上时填代理地址，如 127.0.0.1:7890。", "Empty follows the system proxy. Can’t connect? Enter your proxy’s address, like 127.0.0.1:7890.").into()), field).into_any_element()])
     }
 }
 

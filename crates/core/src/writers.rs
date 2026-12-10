@@ -25,6 +25,17 @@ pub const MAX: usize = 20_000;
 pub const TRAILER: &str = "Quiet-By: ";
 /// Quiet's own saves, as `provenance::Actor::writer_name` names them.
 pub const YOU: &str = "你";
+/// The person a commit from this computer is by (`set_person`: 你的资料's name), one line under the
+/// `Quiet-By:` lines; the version history names them where it named the device alone or 你.
+pub const PERSON: &str = "Quiet-Person: ";
+
+static PERSON_NAME: Mutex<Option<String>> = Mutex::new(None);
+
+/// Who this computer's own saves are by, from now on (None: no one named).
+pub fn set_person(name: Option<String>) { *PERSON_NAME.lock().unwrap() = name.map(|n| clean(n.trim())).filter(|n| !n.is_empty()); }
+
+/// The person `message` says it is by.
+pub fn person(message: &str) -> Option<&str> { message.lines().find_map(|l| l.strip_prefix(PERSON)).map(str::trim).filter(|n| !n.is_empty()) }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Op { Write(PathBuf), Remove(PathBuf), Rename(PathBuf, PathBuf) }
@@ -46,7 +57,8 @@ pub struct Note {
 
 pub type Notes = BTreeMap<String, Note>;
 
-struct Root { dir: PathBuf, library: String, pending: Vec<Op> }
+/// `synced`: sync's own writes, noted by no one but recorded in the folder's history (`objects`).
+struct Root { dir: PathBuf, library: String, pending: Vec<Op>, synced: Vec<Op> }
 
 static ON: AtomicBool = AtomicBool::new(false);
 static ROOTS: Mutex<Vec<Root>> = Mutex::new(Vec::new());
@@ -58,7 +70,7 @@ pub fn watch(dir: &Path, library: &str) {
     if library.is_empty() { return }
     let mut roots = ROOTS.lock().unwrap();
     if let Some(r) = roots.iter_mut().find(|r| r.dir == dir) { r.library = library.to_string(); return }
-    roots.push(Root { dir: dir.to_path_buf(), library: library.to_string(), pending: vec![] });
+    roots.push(Root { dir: dir.to_path_buf(), library: library.to_string(), pending: vec![], synced: vec![] });
     ON.store(true, Ordering::Relaxed);
 }
 
@@ -75,10 +87,11 @@ pub fn unrecorded<R>(f: impl FnOnce() -> R) -> R {
 
 /// From `vfs`: a write that succeeded.
 pub(crate) fn saw(op: Op) {
-    if !ON.load(Ordering::Relaxed) || QUIET.with(|q| q.get()) > 0 { return }
+    if !ON.load(Ordering::Relaxed) { return }
+    let quiet = QUIET.with(|q| q.get()) > 0;
     let mut roots = ROOTS.lock().unwrap();
     let path = match &op { Op::Write(p) | Op::Remove(p) => p, Op::Rename(a, b) => if roots.iter().any(|r| a.starts_with(&r.dir)) { a } else { b } };
-    if let Some(r) = roots.iter_mut().find(|r| path.starts_with(&r.dir)) { r.pending.push(op) }
+    if let Some(r) = roots.iter_mut().find(|r| path.starts_with(&r.dir)) { if quiet { r.synced.push(op) } else { r.pending.push(op) } }
 }
 
 /// `p` relative to `dir`, `/`-separated; None for what isn't a library file (Quiet's own `.quiet/`, a temporary file).
@@ -204,29 +217,36 @@ fn save(library: &str, notes: Notes) {
 #[cfg(not(target_family = "wasm"))]
 pub fn flush(dir: &Path) {
     if !ON.load(Ordering::Relaxed) { return }
-    let (library, ops) = {
+    let (library, ops, synced) = {
         let mut roots = ROOTS.lock().unwrap();
         let Some(r) = roots.iter_mut().find(|r| r.dir == dir) else { return };
-        if r.pending.is_empty() { return }
-        (r.library.clone(), std::mem::take(&mut r.pending))
+        if r.pending.is_empty() && r.synced.is_empty() { return }
+        (r.library.clone(), std::mem::take(&mut r.pending), std::mem::take(&mut r.synced))
     };
     let actor = crate::provenance::actor();
     let t = now_ms();
     let ops: Vec<(Op2, u64)> = ops.iter().filter_map(|o| relative(dir, o)).map(|o| (o, t)).collect();
-    if ops.is_empty() { return }
     let who = actor.kind.is_agent().then(|| actor.writer_name());
     match actor.kind {
         crate::provenance::ActorKind::Sync | crate::provenance::ActorKind::External => {}
+        _ if ops.is_empty() => {}
         _ => {
             // Quiet's own saves only mark or take away notes: most touch none, and nothing is copied or written then.
             let held = notes(&library);
-            if who.is_none() && !affects(&held, &ops) { return }
-            let mut n = (*held).clone();
-            let b = batch();
-            apply(&mut n, &ops, who.as_deref().map(|w| (w, b.as_str())));
-            save(&library, n)
+            if who.is_some() || affects(&held, &ops) {
+                let mut n = (*held).clone();
+                let b = batch();
+                apply(&mut n, &ops, who.as_deref().map(|w| (w, b.as_str())));
+                save(&library, n)
+            }
         }
     }
+    // The folder's own history (`objects`): what was written, as files now, by whom the notes say.
+    let paths = |ops: &[Op2]| -> Vec<String> { ops.iter().flat_map(|o| match o { Op2::Write(p) | Op2::Remove(p) => vec![p.clone()], Op2::Rename(a, b) => vec![a.clone(), b.clone()] }).collect() };
+    let ops: Vec<Op2> = ops.into_iter().map(|(o, _)| o).collect();
+    let moves: Vec<(String, String)> = ops.iter().filter_map(|o| match o { Op2::Rename(a, b) => Some((a.clone(), b.clone())), _ => None }).collect();
+    let theirs = paths(&synced.iter().filter_map(|o| relative(dir, o)).collect::<Vec<_>>());
+    crate::objects::flushed(dir, &paths(&ops), &moves, &theirs, actor.kind, &|ps| trailer(&notes(&library), ps));
 }
 #[cfg(target_family = "wasm")]
 pub fn flush(_dir: &Path) {}
@@ -292,7 +312,9 @@ pub fn library_of(dir: &Path) -> Option<String> {
 #[cfg(not(target_family = "wasm"))]
 pub fn trailer_for(dir: &Path, paths: &[String]) -> String {
     flush(dir);
-    library_of(dir).map(|l| trailer(&notes(&l), paths)).unwrap_or_default()
+    let mut t = library_of(dir).map(|l| trailer(&notes(&l), paths)).unwrap_or_default();
+    if !paths.is_empty() && let Some(p) = PERSON_NAME.lock().unwrap().clone() { t += &format!("{PERSON}{p}\n") }
+    t
 }
 #[cfg(target_family = "wasm")]
 pub fn trailer_for(_dir: &Path, _paths: &[String]) -> String { String::new() }

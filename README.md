@@ -177,22 +177,18 @@ Thanks to everyone who has helped build Quiet. Issues are welcome; for now we pr
 
 [![Contributors](https://raw.githubusercontent.com/s1dashu/quiet-md/contributors-assets/docs/images/contributors.svg?v=1)](https://github.com/s1dashu/quiet-md/graphs/contributors)
 
-## Community
-
-WeChat users can scan the code below to join our user group. A Discord server is coming soon.
-
-<img src="docs/images/wechat-group.webp" alt="WeChat user group" width="200">
-
 ## Recent updates
 
+- **0.2.6** (Dec 10): a table view for folders; properties get tags, aliases and a date picker; HTML blocks and .mdx files kept as written; drag table rows and columns; better videos and pictures; zoomable Mermaid diagrams; JSON formatting; a default page width; many fixes.
+  - **Folder tables**: a folder page's View menu has Table: one row per page, one column per property, edited, filtered, sorted and grouped in place; a new row is a new page; renaming or removing a property says how many pages change and undoes as one.
+  - **Properties**: `tag:` and `#tag` search, aliases found by search, `@` and `[[alias]]`; #tags in the text are links and the search completes tags; one new calendar for properties, data tables, reminders and countdowns; sturdier front matter; `quiet props` on the command line.
+  - **Markdown**: HTML blocks and inline tags come back exactly as written; .mdx files open, import and stay intact (#612); merged table cells stay merged (#615).
+  - **Tables, pictures, video**: drag rows and columns by a grip; turn cells into equations; pictures side by side and a default width for new ones; videos show their first frame; pictures from lazy-loading pages paste whole (#607).
+  - **Version history**: stored a new way, on by default; old history comes in in the background and the old copy is kept; versions follow renames and Markdown ⇄ Quiet document conversions; an agent's rounds and synced changes are recorded; a size limit (the larger of 200 MB and half the folder).
+  - **Comments, sync, document info**: comment cards redesigned (the column on the page's own background, a lighter shadow, Feishu-style underlines, cards that open in place, selectable words), each with its own menu to delete and undo; sync settles a clash online by keeping the later change (the other stays in history) and asks only after long offline rounds; Document information is off by default and shows only the last change.
+  - **Also**: Mermaid diagrams open larger (#614); format or compact JSON (#590); a default page width (#585); turn off the versions kept on this computer (#611); bold in fonts without a bold weight; fixes for indented paragraphs (#625), pasted text taken for code (#619) and the sidebar's folder names (#623), pasting over a selection (#632) and pictures from hotlink-protected sites (#626); a smoother phone app (#620, #624).
+- **0.2.5** (Dec 9): a simpler Settings › Sync, conflicts found and settled in one place, version history with who made each change, and faster sync.
 - **0.2.4** (Dec 9): tabs and split panes, comments, spell checking, a document info row, Markdown properties and a masonry view for pictures; a first sync several times faster, sign-in by email code or Apple, and many sync fixes.
-  - **Tabs and split panes**: ⌘T opens a tab, ⌘W closes it, ⇧⌘T reopens one; drag a tab or a sidebar page to a pane's edge to split side by side or stacked; ⌘-click or middle-click opens a tab behind. The page header's + opens the New menu, and Typewriter mode moves to ⌃⌘T.
-  - **Comments**: on text, a block or the whole page (⌘⌥M), in a column beside the text; reply, react, @-mention and resolve; a folder's Comments lists them all. Markdown files stay as written, and comments sync.
-  - **Sync**: 1,000 notes go up in about 20 s instead of 70 and come down in about 10; sign in with an emailed code or with Apple; Manage Storage frees cloud space; works behind PAC and SOCKS proxies (Settings › Network & Privacy › Proxy); pictures and PDFs anywhere in a folder, empty folders and renamed top-level folders sync.
-  - **Writing**: spelling and grammar checking with the system's checker; a row under the title with when a note was created and modified; front matter as a properties panel; Markdown reference links (#598).
-  - **Folders and tables**: a masonry view for folders of pictures; turn off Wrap lines per table column or data table field; cells copied from WPS or Excel paste as a table; SiYuan databases import as data tables.
-  - **Also**: adding a code project no longer asks first; a green update button in the header; Copy Path in the document menu; fixes for Windows attachments (#596) and right-to-left titles (#597).
-  - **Android (beta)**: a signed arm64 APK to download from the release page for the first time; it syncs with the same account.
 - **0.2.3** (Dec 5): fixes signing in to sync with Google on the desktop, which failed in 0.2.2.
 - **0.2.2** (Dec 5): Sync across devices (beta), Vim mode, pinyin search, justified text and first-line indent, a sort of its own for each folder, full keyboard control, and Mermaid diagrams are back; almost no CPU at rest; Markdown files and Obsidian vaults kept far more faithfully.
 - **0.2.1** (Dec 1): the app is now called Quiet, large libraries use far less memory and feel smoother, and many fixes for what people reported after 0.2.0.

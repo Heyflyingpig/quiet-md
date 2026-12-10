@@ -279,6 +279,8 @@ impl Cloud {
 
     /// Whether `file` (on disk) has edits from another device waiting for a pick: the sidebar's dot.
     pub fn has_conflict(file: &Path, cx: &App) -> bool { cx.try_global::<Cloud>().is_some_and(|c| c.conflicted.contains(file)) }
+    /// Whether any such file is under `dir` (a folder's row, a top-level folder's heading).
+    pub fn conflict_under(dir: &Path, cx: &App) -> bool { cx.try_global::<Cloud>().is_some_and(|c| c.conflicted.iter().any(|f| f.starts_with(dir))) }
     /// Whether any file has (the sidebar asks each row only then).
     pub fn any_conflict(cx: &App) -> bool { cx.try_global::<Cloud>().is_some_and(|c| !c.conflicted.is_empty()) }
 

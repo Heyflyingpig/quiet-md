@@ -67,6 +67,11 @@ pub fn who_of(c: &Commit, path: &str) -> String { named(c, |ps| ps.iter().any(|p
 fn named(c: &Commit, mine: impl Fn(&[String]) -> bool) -> String {
     let mut w: Vec<String> = crate::writers::parse(&c.message).into_iter().filter(|l| mine(&l.2)).map(|l| l.0).collect();
     w.dedup();
+    // the person the device's saves were by (你的资料): for 你, or for the device alone
+    if let Some(p) = crate::writers::person(&c.message) {
+        if w.is_empty() { w.push(p.to_string()) } else { for x in w.iter_mut().filter(|x| *x == crate::writers::YOU) { *x = p.to_string() } }
+        w.dedup();
+    }
     if w.is_empty() { c.device_name.clone() } else { format!("{} · {}", w.join("、"), c.device_name) }
 }
 
@@ -286,6 +291,16 @@ mod tests {
     }
 
     fn page(blocks: &[&str]) -> String { crate::docxml::serialize(&crate::model::Document { blocks: blocks.iter().map(|t| crate::model::Block::text(t)).collect(), ..Default::default() }) }
+
+    /// 你的资料's name on a commit (`Quiet-Person:`): it names the device's saves, and stands for 你 beside an agent.
+    #[test]
+    fn a_person_names_their_saves() {
+        let c = |m: &str| Commit { id: "a".into(), time_ms: 1, author: String::new(), device: "d".into(), device_name: "Mac".into(), message: m.into() };
+        assert_eq!(who(&c("m")), "Mac");
+        assert_eq!(who(&c("m\n\nQuiet-Person: 韩梅梅\n")), "韩梅梅 · Mac");
+        assert_eq!(who(&c("m\n\nQuiet-By: Codex\tr1\ta.md\nQuiet-By: 你\t\ta.md\nQuiet-Person: 韩梅梅\n")), "Codex、韩梅梅 · Mac");
+        assert_eq!(crate::writers::person("Quiet-Person:  \n"), None);
+    }
 
     fn folder(files: &[(&str, &str)]) -> PathBuf {
         let d = crate::vfs::temp_dir().join(format!("quiet-hist-{}", uuid::Uuid::new_v4().simple()));

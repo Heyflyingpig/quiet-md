@@ -107,7 +107,7 @@ impl Store {
             let front = self.front_matter_of(id);
             self.create_markdown_in(&doc, &front, parent)?
         } else { self.create_from_in(&doc, parent)? };
-        if !m.width.is_standard() { self.set_width(&new, m.width)?; }
+        if let Some(w) = m.width { self.set_width(&new, w)?; }
         copies.push((id.to_string(), new.clone()));
         Ok(new)
     }

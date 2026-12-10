@@ -42,7 +42,7 @@ fn on(cx: &mut Cx) -> OnAct {
 fn folder(key: &str, name: &str, state: SyncState) -> FolderSync { FolderSync { key: key.into(), name: name.into(), library: Some(format!("lib-{key}")), state, conflicts: 0 } }
 
 fn bar(place: conflict::Place, theirs: &str, places: usize) -> conflict::Bar {
-    conflict::Bar { record: "record.json".into(), device: "Han’s iPad".into(), place, theirs: theirs.into(), places, reverse: false, outside: false }
+    conflict::Bar { record: "record.json".into(), device: "Han’s iPad".into(), place, theirs: theirs.into(), places, reverse: false, outside: false, stale: false }
 }
 
 pub fn sync(g: &mut Gallery, _w: &mut Window, cx: &mut Cx) -> Div {

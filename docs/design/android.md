@@ -35,6 +35,7 @@ The root crate is a binary; rustc won't also make a cdylib of it, so `build-rust
   - **Share**: 分享… sends the document's file to the share sheet through a FileProvider.
 - **Sync**: as on the desktop. In addition, the network callback syncs at once when the device comes back online.
 - **Links**: `quietmd://` is registered on QuietActivity (`VIEW`, `BROWSABLE`). The link of an `ACTION_VIEW` intent, at launch or through `onNewIntent` while running, goes to GPUI's `on_open_urls` (`GpuiNative.openUrl`, held until GPUI has started), then to the same `open_link` as on the desktop and iOS.
+- **Launcher long press** (`src/home_shortcuts.rs`): a dynamic shortcut 新建文档 (`QuietActivity.setHomeShortcuts`, set at launch and when the language changes, so it follows the app's language). It opens QuietActivity with `ACTION_VIEW` and the data `quiet-shortcut:new`, which takes the links' way in; `open_link` makes a new document where ⌘N would and asks for the keyboard. `quiet-shortcut:` is no registered scheme, so no link can name it.
 
 ## 3. Google OAuth clients
 

@@ -126,6 +126,27 @@ fn find(n: &Handle, name: &str) -> Option<Handle> {
     n.children.borrow().iter().find_map(|c| find(c, name))
 }
 
+/// Whether all the text in `n` (white space aside) is inside a `<code>`.
+fn all_in_code(n: &Handle) -> bool {
+    let mut code = false;
+    fn walk(n: &Handle, code: &mut bool) -> bool {
+        n.children.borrow().iter().all(|c| match &c.data {
+            NodeData::Text { contents } => contents.borrow().trim().is_empty(),
+            NodeData::Element { .. } if tag(c).as_deref() == Some("code") => { *code = true; true }
+            NodeData::Element { .. } => walk(c, code),
+            _ => true,
+        })
+    }
+    walk(n, &mut code) && code
+}
+
+/// The box a code editor puts its copy in: `white-space: pre` in a monospace face.
+fn editor_code(st: &[(String, String)]) -> bool {
+    let get = |k: &str| st.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
+    let mono = get("font-family").is_some_and(|f| ["monospace", "menlo", "consolas", "monaco", "courier", "sf mono", "jetbrains mono", "fira code"].iter().any(|m| f.contains(m)));
+    get("white-space") == Some("pre") && mono
+}
+
 /// Declarations of the inline `style` attribute, lowercased.
 fn style(n: &Handle) -> Vec<(String, String)> {
     attr(n, "style")
@@ -357,7 +378,9 @@ fn node(n: &Handle, ctx: &Ctx, out: &mut Vec<Block>, para: &mut RichText) {
                         out.push(Block::new(BlockKind::Quote, RichText::default()).with_children(kids));
                     }
                 }
-                "pre" if code_lang(n).is_some() || find(n, "code").is_some() => {
+                // Code only when it says so (#619): a language, or all its text in `<code>`; a word
+                // marked as code in a preformatted note doesn't make the note code.
+                "pre" if code_lang(n).is_some() || all_in_code(n) => {
                     flush(para, ctx, out);
                     out.push(code(n));
                 }
@@ -372,6 +395,12 @@ fn node(n: &Handle, ctx: &Ctx, out: &mut Vec<Block>, para: &mut RichText) {
                         b.align = bctx.align.unwrap_or_default();
                         out.push(b);
                     }
+                }
+                // A code editor's copy (VS Code, Cursor): one box in a monospace face keeping its
+                // white space, a line in each `<div>`.
+                "div" if editor_code(&st) => {
+                    flush(para, ctx, out);
+                    out.push(code(n));
                 }
                 "table" => {
                     flush(para, ctx, out);
@@ -593,7 +622,7 @@ fn code(pre: &Handle) -> Block {
     let text = text.replace("\r\n", "\n");
     let text = text.strip_suffix('\n').unwrap_or(&text).to_string();
     let lang = code_lang(pre).map_or(crate::lang::from_token(""), |l| crate::lang::resolve(&l).to_string());
-    Block::new(BlockKind::Code { lang, caption: None, wrap: false, show_code: false }, RichText::plain(text))
+    Block::new(BlockKind::Code { lang, caption: None, wrap: false, show_code: false, raw: false }, RichText::plain(text))
 }
 
 /// Language from `language-x` / `lang-x` / `highlight-source-x` classes or a
@@ -631,8 +660,37 @@ fn code_lang(pre: &Handle) -> Option<String> {
     None
 }
 
+/// Where a lazy-loading page (公众号, 知乎, most blogs) keeps a picture's address until it scrolls
+/// into view, `src` being a placeholder meanwhile (#607: the pictures below the fold came in broken).
+const LAZY_SRC: [&str; 8] = ["data-src", "data-original", "data-actualsrc", "data-original-src", "data-lazy-src", "data-lazyload", "data-url", "data-echo"];
+
+/// A web address as written in a page: protocol-relative ones are https.
+fn web_url(s: &str) -> Option<String> {
+    let s = s.trim();
+    let s = match s.strip_prefix("//") { Some(r) => format!("https://{r}"), None => s.to_string() };
+    let l = s.to_ascii_lowercase();
+    (l.starts_with("http://") || l.starts_with("https://")).then_some(s)
+}
+
+/// The picture an `<img>` shows once loaded: its lazy address first, then `src` unless that's a
+/// placeholder (an inline SVG or GIF, or nothing), then the largest of `srcset`.
+fn image_src(n: &Handle) -> Option<String> {
+    if let Some(u) = LAZY_SRC.iter().find_map(|k| attr(n, k).and_then(|v| web_url(&v))) { return Some(u) }
+    let src = attr(n, "src").map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let placeholder = src.as_deref().is_none_or(|s| { let l = s.to_ascii_lowercase(); l.starts_with("data:image/svg") || l.starts_with("data:image/gif") });
+    let set = || attr(n, "srcset").or_else(|| attr(n, "data-srcset")).and_then(|v| {
+        // "a.jpg 1x, b.jpg 2x" / "a.jpg 400w, b.jpg 800w": the last is the largest.
+        v.split(',').filter_map(|c| c.split_whitespace().next().and_then(web_url)).next_back()
+    });
+    match src {
+        Some(_) if placeholder => set().or(src),
+        Some(s) => Some(web_url(&s).unwrap_or(s)),
+        None => set(),
+    }
+}
+
 fn image(n: &Handle) -> Option<Block> {
-    let src = attr(n, "src")?.trim().to_string();
+    let src = image_src(n)?;
     let l = src.to_ascii_lowercase();
     let src = if l.starts_with("http://") || l.starts_with("https://") || l.starts_with("data:image/") {
         src
@@ -1224,8 +1282,11 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
             last_list = false;
             continue;
         }
-        // Fenced code (closed or running to the end).
-        if let Some((fc, n, info)) = fence(line).filter(|_| !off.code_divider) {
+        // Fenced code: closed, or in a file running to the end. Pasted text
+        // needs its closing fence (#619): a stray ``` line in copied prose
+        // would turn everything after it into code.
+        let closes = |fc: char, n: usize| lines[i + 1..].iter().any(|l| fence(l).is_some_and(|(c2, n2, rest)| c2 == fc && n2 >= n && rest.is_empty()));
+        if let Some((fc, n, info)) = fence(line).filter(|&(fc, n, _)| !off.code_divider && (off.file || closes(fc, n))) {
             let mut code = vec![];
             let mut j = i + 1;
             while j < lines.len() {
@@ -1243,8 +1304,20 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
             // (`dataview`, `query`, a plugin's): guessing one would rewrite it on the next save.
             let word = info.split_whitespace().next().unwrap_or("");
             let lang = if off.file { crate::lang::from_token(word) } else { crate::lang::resolve(word).to_string() };
-            out.push(Block::new(BlockKind::Code { lang, caption: None, wrap: false, show_code: false }, RichText::plain(code.join("\n"))));
+            out.push(Block::new(BlockKind::Code { lang, caption: None, wrap: false, show_code: false, raw: false }, RichText::plain(code.join("\n"))));
             i = j + 1;
+            last_list = false;
+            continue;
+        }
+        // An HTML block (`<div align="center">`, `<details>`, a comment), or MDX's JSX
+        // (`<Note>`) and `import` / `export` lines: its lines as they are, written back so.
+        // (a picture alone on its line stays the picture it is read as below)
+        let para = i > 0 && !lines[i - 1].trim().is_empty() && !lines[i - 1].trim_start().starts_with('#');
+        if off.file && let Some(n) = html_block_len(&lines[i..], para).filter(|&n| !(n == 1 && html_image_line(body).is_some())) {
+            let lang = if esm_line(body) { "JavaScript" } else { "HTML" };
+            let text = lines[i..i + n].join("\n");
+            out.push(Block::new(BlockKind::Code { lang: lang.into(), caption: None, wrap: false, show_code: false, raw: true }, RichText::plain(text)));
+            i += n;
             last_list = false;
             continue;
         }
@@ -1372,6 +1445,135 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
         i += 1;
     }
     out
+}
+
+/// How an HTML block a line opens ends: at the first line holding this (CommonMark's kinds 1–5),
+/// or before a blank line (kinds 6 and 7, MDX's JSX and `import` / `export` lines).
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum HtmlEnd { At(&'static str), Blank }
+
+/// CommonMark's block-level tags (kind 6).
+const HTML_BLOCK_TAGS: &[&str] = &["address", "article", "aside", "base", "basefont", "blockquote", "body", "caption", "center", "col", "colgroup", "dd",
+    "details", "dialog", "dir", "div", "dl", "dt", "fieldset", "figcaption", "figure", "footer", "form", "frame", "frameset", "h1", "h2", "h3", "h4",
+    "h5", "h6", "head", "header", "hr", "html", "iframe", "legend", "li", "link", "main", "menu", "menuitem", "nav", "noframes", "ol", "optgroup",
+    "option", "p", "param", "search", "section", "summary", "table", "tbody", "td", "tfoot", "th", "thead", "title", "tr", "track", "ul"];
+
+/// The HTML block `line` opens, if it does (CommonMark 4.6, and MDX's JSX components and
+/// `import` / `export` lines); `para`: the line goes on from a paragraph, which only kinds 1–6
+/// interrupt.
+fn html_block_start(line: &str, para: bool) -> Option<HtmlEnd> {
+    let t = line.trim_start_matches(' ');
+    if line.len() - t.len() > 3 { return None }
+    let lower = t.get(..t.len().min(12)).map(str::to_ascii_lowercase).unwrap_or_default();
+    // (MDX: what a line at the left edge imports or exports, whole)
+    if line.len() == t.len() && esm_line(t) { return Some(HtmlEnd::Blank) }
+    if !t.starts_with('<') { return None }
+    let after = |n: usize| t[n..].chars().next().is_none_or(|c| c.is_whitespace() || c == '>');
+    for (open, close) in [("<script", "</script>"), ("<pre", "</pre>"), ("<style", "</style>"), ("<textarea", "</textarea>")] {
+        if lower.starts_with(open) && after(open.len()) { return Some(HtmlEnd::At(close)) }
+    }
+    if t.starts_with("<!--") { return Some(HtmlEnd::At("-->")) }
+    if t.starts_with("<?") { return Some(HtmlEnd::At("?>")) }
+    if t.starts_with("<![CDATA[") { return Some(HtmlEnd::At("]]>")) }
+    if t.starts_with("<!") && t[2..].starts_with(|c: char| c.is_ascii_alphabetic()) { return Some(HtmlEnd::At(">")) }
+    let name_at = if t.starts_with("</") { 2 } else { 1 };
+    let name: String = t[name_at..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
+    let ends = |rest: &str| rest.is_empty() || rest.starts_with(|c: char| c.is_whitespace()) || rest.starts_with('>') || rest.starts_with("/>");
+    if !name.is_empty() && HTML_BLOCK_TAGS.contains(&name.to_ascii_lowercase().as_str()) && ends(&t[name_at + name.len()..]) { return Some(HtmlEnd::Blank) }
+    // A JSX component (`<Note>`, `<CardGroup cols={2}>`, `</Tabs>`) or fragment (`<>`), as MDX reads one.
+    if t[name_at..].starts_with(|c: char| c.is_ascii_uppercase()) || t.starts_with("<>") || t.starts_with("</>") { return Some(HtmlEnd::Blank) }
+    // Kind 7: any other whole tag alone on its line, but not going on from a paragraph.
+    let n = inline_html(t).filter(|_| !para && !t.starts_with("<!"))?;
+    let raw = ["script", "style", "pre", "textarea"].contains(&name.to_ascii_lowercase().as_str());
+    (t[n..].trim().is_empty() && !raw).then_some(HtmlEnd::Blank)
+}
+
+/// MDX's ESM: `import … from '…'` / `import '…'`, `export const …`, `export default …`.
+fn esm_line(t: &str) -> bool {
+    static ESM: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(
+        r#"^(?:import\s+(?:[\w$*{},\s]+?\s+from\s+)?(?:'[^'
+]+'|"[^"
+]+")\s*;?\s*$|export\s+(?:default|const|let|var|function|class|async)|export\s*[{*])"#).unwrap());
+    ESM.is_match(t)
+}
+
+/// How many of `lines` the HTML block the first opens takes, if it opens one; `para` as for
+/// `html_block_start`.
+fn html_block_len(lines: &[&str], para: bool) -> Option<usize> {
+    match html_block_start(lines.first()?, para)? {
+        HtmlEnd::At(end) => {
+            let found = lines.iter().position(|l| l.to_ascii_lowercase().contains(end));
+            Some(found.map_or(lines.len(), |k| k + 1))
+        }
+        HtmlEnd::Blank => Some(lines.iter().position(|l| l.trim().is_empty()).unwrap_or(lines.len())),
+    }
+}
+
+/// `text` (a code block's) reads back from a Markdown file as one HTML block holding all of
+/// it, as `Code { raw }` writes it: the reader takes it so again.
+pub fn reads_as_html_block(text: &str) -> bool {
+    let lines: Vec<&str> = text.split('\n').collect();
+    !text.trim().is_empty() && html_block_len(&lines, false) == Some(lines.len()) && !(lines.len() == 1 && html_image_line(text.trim()).is_some())
+}
+
+/// A line of a paragraph that would open an HTML block (or be a picture) when read: its first
+/// `<` is escaped, or an `import` / `export` line's first letter written as a character reference.
+pub fn hold_html_start(line: &str) -> Option<String> {
+    let t = line.trim_start_matches(' ');
+    let lead = line.len() - t.len();
+    if html_block_start(line, false).is_none() && html_image_line(t.trim_end()).is_none() { return None }
+    if t.starts_with('<') { return Some(format!("{}\\{t}", &line[..lead])) }
+    let c = t.chars().next()?;
+    Some(format!("{}&#{};{}", &line[..lead], c as u32, &t[c.len_utf8()..]))
+}
+
+/// The raw HTML `s` starts with, as it may sit among words (CommonMark 6.6): an open tag
+/// with its attributes, a closing tag or a comment. Its length.
+pub fn inline_html(s: &str) -> Option<usize> {
+    let b = s.as_bytes();
+    if b.first() != Some(&b'<') { return None }
+    if let Some(r) = s.strip_prefix("<!--") { return r.find("-->").map(|k| 4 + k + 3).filter(|_| !r.starts_with('>') && !r.starts_with("->")) }
+    let name = |k: usize| -> usize {
+        if !b.get(k).is_some_and(u8::is_ascii_alphabetic) { return 0 }
+        b[k..].iter().take_while(|c| c.is_ascii_alphanumeric() || **c == b'-').count()
+    };
+    if s.starts_with("</") {
+        let n = name(2);
+        if n == 0 { return None }
+        let mut k = 2 + n;
+        while b.get(k).is_some_and(u8::is_ascii_whitespace) { k += 1 }
+        return (b.get(k) == Some(&b'>')).then_some(k + 1);
+    }
+    let n = name(1);
+    if n == 0 { return None }
+    let mut k = 1 + n;
+    loop {
+        let ws = b[k..].iter().take_while(|c| c.is_ascii_whitespace()).count();
+        let at = k + ws;
+        match b.get(at) {
+            Some(b'>') => return Some(at + 1),
+            Some(b'/') if b.get(at + 1) == Some(&b'>') => return Some(at + 2),
+            Some(c) if ws > 0 && (c.is_ascii_alphabetic() || *c == b'_' || *c == b':') => {
+                k = at + b[at..].iter().take_while(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b':' | b'-')).count();
+                // `= value`, unquoted or in quotes.
+                let ws2 = b[k..].iter().take_while(|c| c.is_ascii_whitespace()).count();
+                if b.get(k + ws2) == Some(&b'=') {
+                    k += ws2 + 1;
+                    k += b[k..].iter().take_while(|c| c.is_ascii_whitespace()).count();
+                    match b.get(k) {
+                        Some(&q @ (b'"' | b'\'')) => k += 1 + b[k + 1..].iter().position(|&c| c == q)? + 1,
+                        Some(_) => {
+                            let v = b[k..].iter().take_while(|c| !c.is_ascii_whitespace() && !matches!(c, b'"' | b'\'' | b'=' | b'<' | b'>' | b'`')).count();
+                            if v == 0 { return None }
+                            k += v;
+                        }
+                        None => return None,
+                    }
+                }
+            }
+            _ => return None,
+        }
+    }
 }
 
 /// `![alt][label]` (or `![alt][]`, `![alt]`) filling the whole line, to a definition of the
@@ -2130,6 +2332,26 @@ mod tests {
         assert_eq!((cell_text(t, 0, 1), cell_text(t, 1, 1)), ("常用中间件".into(), "12".into()));
     }
 
+    /// #607: copied from a lazy-loading page, the pictures not yet scrolled to carry a placeholder in
+    /// `src` and the picture in a data- attribute (公众号 `data-src`, 知乎 `data-actualsrc` /
+    /// `data-original`), or only a `srcset`.
+    #[test]
+    fn lazy_pictures_paste_their_real_address() {
+        let srcs = |html: &str| html_to_blocks(html).into_iter().filter_map(|b| match b.kind { super::BlockKind::Image { src, .. } => Some(src), _ => None }).collect::<Vec<_>>();
+        let page = concat!(
+            r#"<p>a</p><img src="https://mmbiz.qpic.cn/1.png" data-src="https://mmbiz.qpic.cn/1.png">"#,
+            r#"<img src="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%3E%3C/svg%3E" data-src="https://mmbiz.qpic.cn/2.png?wx_fmt=png">"#,
+            r#"<img src="data:image/svg+xml;utf8,&lt;svg/&gt;" data-actualsrc="https://pic1.zhimg.com/3.jpg" data-original="https://pic1.zhimg.com/3_r.jpg">"#,
+            r#"<img data-original="//pic2.zhimg.com/4.jpg">"#,
+            r#"<img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" srcset="https://x.y/5-400.jpg 400w, https://x.y/5-800.jpg 800w">"#,
+            r#"<img src="//cdn.x.y/6.png"><img src="data:image/png;base64,iVBORw0KGgo=">"#,
+        );
+        assert_eq!(srcs(page), [
+            "https://mmbiz.qpic.cn/1.png", "https://mmbiz.qpic.cn/2.png?wx_fmt=png", "https://pic1.zhimg.com/3_r.jpg",
+            "https://pic2.zhimg.com/4.jpg", "https://x.y/5-800.jpg", "https://cdn.x.y/6.png", "data:image/png;base64,iVBORw0KGgo=",
+        ]);
+    }
+
     #[test]
     fn sheet_with_its_picture_pastes_as_a_table() {
         let html = Some(html_to_blocks("<table><tr><td>a</td><td>b</td></tr></table>"));
@@ -2525,5 +2747,49 @@ mod tests {
         let x = xml("<table><tr><th>a</th><th>b</th></tr><tr><td colspan=2>c</td></tr></table>");
         assert!(x.contains("<table"), "{x}");
         assert!(x.contains("colspan=\"2\""), "{x}");
+    }
+}
+
+/// #619: pasted text becomes a code block only when it is plainly code.
+#[cfg(test)]
+mod code_paste_tests {
+    use crate::model::BlockKind;
+    fn kinds(b: &[crate::model::Block]) -> Vec<bool> {
+        b.iter().map(|b| matches!(b.kind, BlockKind::Code { .. })).collect()
+    }
+
+    #[test]
+    fn prose_stays_text() {
+        let md = |s| kinds(&super::markdown_to_blocks(s, super::Off::default()));
+        // A stray fence in copied prose, closed nowhere.
+        assert_eq!(md("说明如下：\n```\n这是正文\n还是正文"), [false, false, false, false]);
+        assert_eq!(md("~~~\n分隔线下面的正文"), [false, false]);
+        // Indented lines, a tab, full-width spaces: paragraphs.
+        assert_eq!(md("    四个空格开头的段落\n第二段"), [false, false]);
+        assert_eq!(md("\t制表符开头\n\u{3000}\u{3000}首行缩进"), [false, false]);
+        let html = |s| kinds(&super::html_to_blocks(s));
+        // A preformatted note with a word marked as code in it.
+        assert_eq!(html("<pre>看 <code>foo</code> 这个词\n第二行</pre>"), [false, false]);
+        assert_eq!(html("<pre>普通文字\n第二行</pre>"), [false, false]);
+        assert_eq!(html("<p><code>inline</code> 正文</p>"), [false]);
+        // White space kept, but not in a monospace face (a chat app's message).
+        assert_eq!(html("<div style=\"white-space: pre\">一\n二</div>"), [false]);
+    }
+
+    #[test]
+    fn code_still_pastes_as_code() {
+        let md = |s| kinds(&super::markdown_to_blocks(s, super::Off::default()));
+        assert_eq!(md("前面\n```rust\nfn main() {}\n```\n后面"), [false, true, false]);
+        let html = |s| kinds(&super::html_to_blocks(s));
+        assert_eq!(html("<pre><code>let x = 1;\nlet y = 2;</code></pre>"), [true]);
+        assert_eq!(html("<pre data-lang=\"python\">print(1)</pre>"), [true]);
+        // VS Code's copy.
+        let vscode = "<div style=\"color: #3b3b3b;background-color: #ffffff;font-family: Menlo, Monaco, 'Courier New', monospace;font-weight: normal;font-size: 12px;line-height: 18px;white-space: pre;\"><div><span style=\"color: #0000ff;\">fn</span><span> main() {</span></div><div><span>    run();</span></div><div><span>}</span></div></div>";
+        let b = super::html_to_blocks(vscode);
+        assert_eq!(kinds(&b), [true]);
+        assert_eq!(b[0].text.text, "fn main() {\n    run();\n}");
+        // An unclosed fence in a whole file still runs to the end.
+        let file = super::markdown_to_blocks("```\ncode", super::Off { file: true, ..Default::default() });
+        assert_eq!(kinds(&file), [true]);
     }
 }

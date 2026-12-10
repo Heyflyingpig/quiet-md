@@ -22,9 +22,10 @@ static FEISHU: AtomicBool = AtomicBool::new(false);
 static LANG: AtomicU8 = AtomicU8::new(Lang::En as u8);
 static MOTION_HIGH: AtomicBool = AtomicBool::new(false);
 static TYPEWRITER: AtomicBool = AtomicBool::new(false);
-static DOC_INFO: AtomicBool = AtomicBool::new(true);
+static DOC_INFO: AtomicBool = AtomicBool::new(false);
 static PARAGRAPH_FOCUS: AtomicBool = AtomicBool::new(false);
 static TITLE_MODE: AtomicU8 = AtomicU8::new(0);
+static PAGE_WIDTH: AtomicU8 = AtomicU8::new(0);
 static PREFS: RwLock<Option<Preferences>> = RwLock::new(None);
 
 /// The active document theme draws blocks the 飞书 way (else Craft's).
@@ -58,6 +59,9 @@ pub fn typewriter() -> bool { TYPEWRITER.load(Ordering::Relaxed) }
 /// 外观 › 标题 (#558): 0 the theme's size, 1 small, 2 hidden (`Preferences::title_size`).
 pub fn title_mode() -> u8 { TITLE_MODE.load(Ordering::Relaxed) }
 fn title_mode_of(pref: &str) -> u8 { match pref { "small" => 1, "hidden" => 2, _ => 0 } }
+/// 外观 › 默认页宽 (#585, #604): the width of a document that hasn't picked its own in 「…」.
+pub fn page_width() -> crate::store::PageWidth { [crate::store::PageWidth::Standard, crate::store::PageWidth::Wide, crate::store::PageWidth::Full][PAGE_WIDTH.load(Ordering::Relaxed) as usize % 3] }
+fn page_width_of(pref: &str) -> u8 { match pref { "wide" => 1, "full" => 2, _ => 0 } }
 /// 外观 › 文档信息: the row under a title with when it was made and last changed (`editor/reading.rs`).
 pub fn doc_info() -> bool { DOC_INFO.load(Ordering::Relaxed) }
 /// 段落聚焦 is on (typewriter.rs).
@@ -133,6 +137,8 @@ pub struct Preferences {
     pub appearance: String,
     /// The last version that opened this library (changelog.rs).
     pub seen_version: String,
+    /// The last version whose ready package a toast offered (update.rs): once per version.
+    pub update_offered: String,
     /// 动画: "high" animates folding, the selection and hover; empty keeps them instant.
     pub motion: String,
     /// 快捷新建 (⌘N) 的默认类型: "doc", "markdown", or empty to repeat the last one.
@@ -151,22 +157,29 @@ pub struct Preferences {
     /// 外观 › 窗口背景: paint the window opaque instead of letting the desktop
     /// show through the sidebar material.
     pub opaque_window: bool,
+    /// 表情样式: "" Fluent Emoji (src/emoji_style.rs), "system" the system's.
+    #[serde(default)]
+    pub emoji_style: String,
     /// 外观 › 文档大纲 off: no heading outline (nor its button) beside the page.
     #[serde(default)]
     pub hide_outline: bool,
     /// 外观 › 文档大纲 右侧 (#518): the outline in the right margin instead of the left.
     #[serde(default)]
     pub outline_right: bool,
-    /// 评论署名: the name comments from this computer carry; empty: the account's.
+    /// 你的资料 › 昵称 (`profile`): the name comments and the version history from this computer
+    /// carry; empty: the cloud account's, else the system account's. Read from the old 评论署名 too.
+    #[serde(default, alias = "comment_author")]
+    pub profile_name: String,
+    /// 你的资料 › 头像: the picture's file in the settings folder (`profile::save_avatar`); empty: none.
     #[serde(default)]
-    pub comment_author: String,
+    pub profile_avatar: String,
+    /// 编辑 › 评论栏: "demand" (需要时打开: a page opens with the pane folded, no marks in the
+    /// margin) or empty (始终显示).
+    #[serde(default)]
+    pub comment_pane: String,
     /// The sidebar hidden by hand (⌘\\ or its button): new main windows open with it hidden (#510).
     #[serde(default)]
     pub sidebar_closed: bool,
-    /// 单独打开的文件收起侧栏 (#468): a Markdown file opened on its own (打开文件…, Open With,
-    /// an attachment; local_files.rs) gets a window without the sidebar, whatever the main window's.
-    #[serde(default)]
-    pub local_sidebar_closed: bool,
     /// 外观 › 界面字号: "small" or "large"; empty is the 13pt standard.
     pub ui_font: String,
     /// 外观 › 界面字体: the family the sidebar, menus and settings are drawn in
@@ -187,6 +200,9 @@ pub struct Preferences {
     /// "hidden" (drawn only while the caret is in it or it is empty); empty is the theme's size.
     #[serde(default)]
     pub title_size: String,
+    /// 外观 › 默认页宽: "wide" or "full"; empty is 标准. A document's own width wins.
+    #[serde(default)]
+    pub page_width: String,
     /// When 稍后 put off moving the library to real folders (Unix seconds; 0 never).
     pub migrate_later: u64,
     /// 查找 › `.*`: the find box takes regular expressions.
@@ -242,9 +258,14 @@ pub struct Preferences {
     pub grammar_check: bool,
     /// 拼写和语法 › 语言: a dictionary as the system names it (`en_GB`), or empty: each paragraph's own.
     pub spell_lang: String,
-    /// 外观 › 文档信息: the row under the title (创建时间, 最近修改), on as in Feishu; each document
-    /// picks its items or hides it (`store::InfoRow`).
+    /// 外观 › 文档信息: the row under the title (创建时间, 最近修改), off unless turned on; each document
+    /// picks its items or hides it (`store::InfoRow`). Saved as `doc_info_row`: until 0.2.5 every
+    /// preferences file wrote `doc_info: true` (then the default), so that key is left unread.
+    #[serde(rename = "doc_info_row")]
     pub doc_info: bool,
+    /// 编辑 › 插入图片的默认宽度: "" a new picture keeps its own size (no wider than the page),
+    /// "fit" the page's width, "half" half of it.
+    pub image_width: String,
 }
 
 /// A week between asks to move the library to real folders.
@@ -283,7 +304,7 @@ fn system_lang() -> Lang {
 impl Default for Preferences {
     fn default() -> Self {
         let lang = system_lang();
-        Preferences { theme: String::new(), feishu: true, english: lang != Lang::Zh, language: lang.code().into(), remote_images: true, quick_hotkey: true, auto_update: true, usage_stats: None, appearance: String::new(), seen_version: String::new(), motion: String::new(), new_default: String::new(), last_new: String::new(), search_engine: String::new(), start_folder: false, browser: String::new(), opaque_window: false, hide_outline: false, outline_right: false, comment_author: String::new(), sidebar_closed: false, local_sidebar_closed: false, ui_font: String::new(), ui_family: String::new(), doc_family: String::new(), code_family: String::new(), doc_size: String::new(), title_size: String::new(), migrate_later: 0, find_regex: false, backspace_to_title: true, cjk_spacing: false, font_favorites: vec![], recent_doc_fonts: vec![], recent_ui_fonts: vec![], recent_code_fonts: vec![], quick_note_folder: String::new(), quick_note_path: String::new(), quick_note_name: String::new(), quick_note_drop_empty: false, sync_proxy: String::new(), typewriter: false, paragraph_focus: false, vim: false, vim_ime: true, spell_check: true, grammar_check: false, spell_lang: String::new(), doc_info: true }
+        Preferences { theme: String::new(), feishu: true, english: lang != Lang::Zh, language: lang.code().into(), remote_images: true, quick_hotkey: true, auto_update: true, usage_stats: None, appearance: String::new(), seen_version: String::new(), update_offered: String::new(), motion: String::new(), new_default: String::new(), last_new: String::new(), search_engine: String::new(), start_folder: false, browser: String::new(), opaque_window: false, emoji_style: String::new(), hide_outline: false, outline_right: false, profile_name: String::new(), profile_avatar: String::new(), comment_pane: String::new(), sidebar_closed: false, ui_font: String::new(), ui_family: String::new(), doc_family: String::new(), code_family: String::new(), doc_size: String::new(), title_size: String::new(), page_width: String::new(), migrate_later: 0, find_regex: false, backspace_to_title: true, cjk_spacing: false, font_favorites: vec![], recent_doc_fonts: vec![], recent_ui_fonts: vec![], recent_code_fonts: vec![], quick_note_folder: String::new(), quick_note_path: String::new(), quick_note_name: String::new(), quick_note_drop_empty: false, sync_proxy: String::new(), typewriter: false, paragraph_focus: false, vim: false, vim_ime: true, spell_check: true, grammar_check: false, spell_lang: String::new(), doc_info: false, image_width: String::new() }
     }
 }
 
@@ -361,12 +382,15 @@ static THEMES_DIR: std::sync::Mutex<std::path::PathBuf> = std::sync::Mutex::new(
 fn apply(p: Preferences) {
     FEISHU.store(p.feishu, Ordering::Relaxed);
     LANG.store(p.lang() as u8, Ordering::Relaxed);
+    // The Home Screen's long-press items, in this language (`home_shortcuts`; nothing off a phone).
+    crate::home_shortcuts::install();
     crate::model::set_untitled(translate(crate::model::UNTITLED, p.lang()));
     MOTION_HIGH.store(p.motion == "high", Ordering::Relaxed);
     TYPEWRITER.store(p.typewriter, Ordering::Relaxed);
     DOC_INFO.store(p.doc_info, Ordering::Relaxed);
     PARAGRAPH_FOCUS.store(p.paragraph_focus, Ordering::Relaxed);
     TITLE_MODE.store(title_mode_of(&p.title_size), Ordering::Relaxed);
+    PAGE_WIDTH.store(page_width_of(&p.page_width), Ordering::Relaxed);
     VIM.store(p.vim, Ordering::Relaxed);
     VIM_IME.store(p.vim_ime, Ordering::Relaxed);
     SPELL_CHECK.store(p.spell_check, Ordering::Relaxed);
@@ -635,13 +659,60 @@ pub(crate) fn group(id: impl Into<ElementId>, title: Option<&'static str>, rows:
     div().w_full().flex().flex_col().gap(px(crate::design::geo().label_gap)).children(title.map(caption)).child(card)
 }
 
+/// A pressable row of a `group` card rounds its outer corners as the card does, so its hover
+/// fill stays inside the card (a clip here is square: the card's own corners don't trim it).
+pub(crate) fn card_edges<E: Styled>(e: E, first: bool, last: bool) -> E {
+    let r = px(crate::design::geo().card_r);
+    let e = if first { e.rounded_t(r) } else { e };
+    if last { e.rounded_b(r) } else { e }
+}
+
 pub(crate) fn caption(t: &'static str) -> Div {
     div().px(px(4.)).text_size(px(theme::ui_font())).line_height(px(theme::ui_font() + 5.)).font_weight(FontWeight::SEMIBOLD).text_color(Theme::sidebar_section()).child(t)
 }
 
-/// One setting: `design::Item`, its control on the right.
-pub(crate) fn row(title: impl Into<SharedString>, desc: Option<SharedString>, control: impl IntoElement) -> Div {
-    div().w_full().child(crate::design::Item::new(title).description(desc).child(control))
+thread_local! {
+    /// The settings page being drawn is a phone's (`render_settings`): a field's or a choice's row stacks.
+    static NARROW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// A setting's control, as `row` lays it out on a phone: a field, a dropdown or a segmented choice
+/// goes under the words, the card's width; a switch or a button stays at the right.
+pub(crate) trait RowControl: IntoElement + Sized {
+    fn stacks(&self) -> bool { false }
+    fn fill(self) -> AnyElement { self.into_any_element() }
+}
+impl RowControl for Field {
+    fn stacks(&self) -> bool { true }
+    fn fill(self) -> AnyElement { self.w_full().max_w_full().into_any_element() }
+}
+impl RowControl for Segmented { fn stacks(&self) -> bool { true } }
+impl RowControl for crate::design::focus::Focusable {}
+impl RowControl for crate::design::Button {}
+impl RowControl for Div {}
+impl RowControl for Stateful<Div> {}
+impl RowControl for AnyElement {}
+
+/// A control of a few parts holding a field (a field and its 添加): stacks as a field does, `0` laid
+/// out to the card's width (`narrow`).
+#[derive(IntoElement)]
+pub(crate) struct Wide(pub Div);
+impl RenderOnce for Wide { fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement { self.0 } }
+impl RowControl for Wide {
+    fn stacks(&self) -> bool { true }
+    fn fill(self) -> AnyElement { self.0.w_full().into_any_element() }
+}
+
+/// The settings page being drawn is a phone's: what stacks goes under the words.
+pub(crate) fn narrow() -> bool { NARROW.get() }
+
+/// One setting: `design::Item`, its control on the right; on a phone a field's, a dropdown's or a
+/// segmented choice's under the words instead, the card's width, so the words keep the width to read
+/// in (in 0.2.5 a 200pt field beside them left four characters to a line).
+pub(crate) fn row(title: impl Into<SharedString>, desc: Option<SharedString>, control: impl RowControl) -> Div {
+    let stack = NARROW.get() && control.stacks();
+    let control = if stack { control.fill() } else { control.into_any_element() };
+    div().w_full().child(crate::design::Item::new(title).description(desc).stacked(stack).child(control))
 }
 
 fn desc(s: &'static str) -> Option<SharedString> { Some(s.into()) }
@@ -1614,7 +1685,7 @@ impl Workspace {
         if (p.vim, p.vim_ime) != (old.vim, old.vim_ime) && let Some(ed) = &self.editor { ed.update(cx, |e, cx| e.vim_pref_changed(cx)); }
         let spelling_changed = (p.spell_check, p.grammar_check, &p.spell_lang) != (old.spell_check, old.grammar_check, &old.spell_lang);
         if spelling_changed { crate::spelling::bump(); }
-        if p.theme_id() != old.theme_id() || p.lang() != old.lang() || p.doc_family != old.doc_family || p.doc_size != old.doc_size || p.title_size != old.title_size || p.code_family != old.code_family || p.ui_family != old.ui_family || spelling_changed || sync_dark(cx) {
+        if p.theme_id() != old.theme_id() || p.lang() != old.lang() || p.doc_family != old.doc_family || p.doc_size != old.doc_size || p.title_size != old.title_size || p.page_width != old.page_width || p.code_family != old.code_family || p.ui_family != old.ui_family || spelling_changed || sync_dark(cx) {
             refresh_all(self, cx);
         }
         cx.notify();
@@ -1698,7 +1769,7 @@ impl Workspace {
             .child(div().px(px(sb::SB_X)).flex().flex_col().gap(px(sb::ROW_GAP))
                 .child(div().h(px(sb::ROW_H)).flex().items_center().pl(px(4.))
                     .child(div().px(px(4.)).text_size(px(theme::ui_font())).line_height(px(theme::ui_font() + 7.)).font_weight(FontWeight::SEMIBOLD).text_color(Theme::sidebar_section()).child(tr("设置", "Settings"))))
-                .child(crate::design::focus::Roving::new("settings-nav", div().flex().flex_col().gap(px(sb::ROW_GAP)).children(NAV.iter().map(|p| nav_row(*p, cx)).collect::<Vec<_>>())).picks()))
+                .child(crate::design::focus::Roving::new("settings-nav", div().flex().flex_col().gap(px(sb::ROW_GAP)).children(NAV.iter().filter(|p| !(cfg!(mobile) && **p == Some(Page::Agents))).map(|p| nav_row(*p, cx)).collect::<Vec<_>>())).picks()))
             .into_any_element()
     }
 
@@ -1784,6 +1855,7 @@ impl Workspace {
     pub(crate) fn render_settings(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let phone = phone(window);
         self.settings_phone.set(phone);
+        NARROW.set(phone);
         if phone && self.settings_index { return self.render_settings_index(cx) }
         let page = self.settings_page;
         let sync_sub = if page == Page::Sync { crate::cloud::Cloud::view(cx).sub } else { None };
@@ -1797,14 +1869,24 @@ impl Workspace {
             Page::Agents => crate::agent_connect::page(cx),
             Page::About => self.about_page(cx),
         };
+        // A phone's bar takes the page's title over as it scrolls under it, with a hairline below, as
+        // its folder pages' bar does (#624: the title was cut in half under the bar instead).
+        let title = sync_sub.map_or(page.title(), |s| s.title());
+        let shown = if phone { ((-f32::from(self.settings_scroll.offset().y) - 18.) / 10.).clamp(0., 1.) } else { 0. };
         div().flex_1().min_w_0().h_full().flex().flex_col().bg(Theme::bg_body()).text_color(Theme::text()).font_family(theme::ui_family())
             // The bar only drags the window; the page title heads the centred column.
-            .child(div().h(px(crate::app::HEADER_H)).flex_none().flex().items_center().title_bar()
+            .child(div().relative().h(px(crate::app::HEADER_H)).flex_none().flex().items_center().title_bar()
+                .when(phone, |d| d
+                    .child(div().absolute().top_0().bottom_0().left(px(96.)).right(px(96.)).flex().items_center().justify_center().opacity(shown)
+                        .child(div().truncate().text_size(px(17.)).font_weight(FontWeight::SEMIBOLD).text_color(Theme::text()).child(crate::ui::ui_text(title))))
+                    .child(div().absolute().left_0().right_0().bottom_0().h(px(0.5)).bg(crate::ui::list_line()).opacity(shown)))
                 // A phone's page goes back to 设置's list, as iOS pushes one (the drawer holds the documents' sidebar).
                 .when(phone, |d| d.pl(px(crate::sidebar::TOUCH_BUTTON_X)).child(crate::ui::header_icon("settings-back", "arrow-left").tip(tr("返回", "Back"), None)
                     .on_click(cx.listener(|w, _, _, cx| w.close_settings(cx)))))
                 .when(!phone && self.tabs.corner.get(), |d| d.pl(px(theme::traffic_lights_w())).child(self.header_navigation(cx))))
-            .child(div().id("settings-content").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.settings_scroll).child(crate::design::scroll::bar_corners("settings-content", &self.settings_scroll, 0., crate::design::scroll::WINDOW_R))
+            .child(div().id("settings-content").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.settings_scroll)
+                .when(phone, |d| d.on_scroll(cx.listener(|_, _: &ScrollEvent, _, cx| cx.notify())))
+                .child(crate::design::scroll::bar_corners("settings-content", &self.settings_scroll, 0., crate::design::scroll::WINDOW_R))
                 .child(div().w_full().flex().flex_col().items_center().px(px(if phone { 16. } else { 32. })).pb(px(64.))
                     .child(div().w_full().max_w(px(COLUMN_W)).flex().flex_col().gap(px(28.))
                         .child(div().flex().items_center().gap(px(16.))
@@ -1813,7 +1895,7 @@ impl Workspace {
                                 .when_some(sync_sub, |d, _| d.child(div().ml(px(-6.)).child(crate::design::Button::ghost("sync-back").icon("arrow-left").tip(tr("返回", "Back"), Some("Esc"))
                                     .relative().child(self.folder_page.track("sync-back"))
                                     .on_click(cx.listener(|w, _, window, cx| w.cloud_act(crate::cloud::ui::Act::Go(None), window, cx))))))
-                                .child(div().flex_1().min_w_0().px(px(if sync_sub.is_some() { 0. } else { 4. })).text_size(px(22.)).line_height(px(28.)).font_weight(FontWeight::SEMIBOLD).child(sync_sub.map_or(page.title(), |s| s.title()))))
+                                .child(div().flex_1().min_w_0().px(px(if sync_sub.is_some() { 0. } else { 4. })).text_size(px(22.)).line_height(px(28.)).font_weight(FontWeight::SEMIBOLD).child(title)))
                             .when(page == Page::Shortcuts, |d| d.child(self.shortcut_actions(cx))))
                         .child(body))))
             .into_any_element()
@@ -1839,6 +1921,8 @@ impl Workspace {
         };
         let g = crate::design::geo();
         div().w_full().flex().flex_col().gap(px(g.section_gap))
+            // who you are here, signed in or not: comments and the version history go by it
+            .child(group("group-profile", Some(tr("你的资料", "Profile")), self.profile_rows(cx)))
             // On the web a visit always opens on its folder's page and has no files opened alone.
             .child(group("group-general", Some(tr("基本", "Basics")), [
                 Some(row(tr("界面语言", "Interface language"), None, {
@@ -1852,8 +1936,6 @@ impl Workspace {
                 (!cfg!(target_family = "wasm")).then(|| row(tr("启动时打开", "On launch"), desc(tr("上次阅读的文档，或文档文件夹。", "The document read last, or the documents folder.")),
                     segmented("pref-start", &[tr("上次文档", "Last document"), tr("文档文件夹", "Documents folder")], p.start_folder as usize,
                         |w, i, cx| w.set_pref(|p| p.start_folder = i == 1, cx), cx)).into_any_element()),
-                (!cfg!(target_family = "wasm") && !cfg!(mobile)).then(|| row(tr("单独打开的文件收起侧栏", "No sidebar for files opened alone"), desc(tr("用「打开文件…」或系统的打开方式打开的 Markdown 文件，在新窗口里不显示侧栏。", "Markdown files opened with Open File… or the system’s Open With get a window without the sidebar.")),
-                    switch("pref-local-sidebar", p.local_sidebar_closed).on_click(cx.listener(|w, _, _, cx| w.set_pref(|p| p.local_sidebar_closed = !p.local_sidebar_closed, cx)))).into_any_element()),
             ].into_iter().flatten().collect()))
             .child(group("group-links", Some(tr("链接与搜索", "Links and search")), links.into_iter().chain([
                 // 网页搜索 opens the selection in the browser; which site is the
@@ -1919,12 +2001,19 @@ impl Workspace {
             ]))
             // the web has no note windows and no global shortcut
             .when(!cfg!(target_family = "wasm"), |d| d.child(group("group-quick-notes", Some(tr("快速笔记", "Quick notes")), self.quick_notes(cx)))))
-            .child(group("group-comments", Some(tr("评论", "Comments")), vec![
-                row(tr("评论署名", "Comment name"), desc(tr("你在这台设备上写的评论和回复显示的名字。留空则用系统账户的名字。", "The name your comments and replies on this device carry. Empty uses your account's name.")),
-                    crate::design::Field::new("pref-comment-author").sized(crate::design::FieldSize::Sm).w(px(200.))
-                        .child(div().flex_1().min_w_0().child(self.comment_author_field.clone()))).into_any_element(),
+            .child(group("group-images", Some(tr("图片", "Pictures")), vec![
+                row(tr("插入图片的默认宽度", "Width of new pictures"), desc(tr("拖入、粘贴或选取的图片插入时的宽度。之后仍可拖动图片边缘调整；把图片拖到另一张图片的左右两侧，可以并排放在一行。", "How wide a dropped, pasted or picked picture comes in. You can still drag its edges later; drag a picture to the left or right of another to put them side by side.")), {
+                    let sel = match p.image_width.as_str() { "fit" => 1, "half" => 2, _ => 0 };
+                    self.select("image-width", vec![tr("原始大小", "Original size"), tr("适应页宽", "Page width"), tr("页宽的一半", "Half the page")], sel,
+                        |w, i, cx| w.set_pref(|p| p.image_width = ["", "fit", "half"][i].into(), cx), cx)
+                }).into_any_element(),
             ]))
-            .child(group("group-history", None, vec![self.history_row(cx)]))
+            .child(group("group-comments", Some(tr("评论", "Comments")), vec![
+                row(tr("评论栏", "Comments pane"), desc(tr("需要时打开：文档不再自动展开评论栏，点顶栏的评论按钮打开；鼠标停在评论的文字上可以快速查看。", "When needed: documents don’t open the pane on their own; the Comments button in the top bar opens it. Rest the pointer on commented text for a quick look.")),
+                    segmented("pref-comment-pane", &[tr("始终显示", "Always"), tr("需要时打开", "When needed")], usize::from(p.comment_pane == "demand"),
+                        |w, i, cx| w.set_pref(|p| p.comment_pane = if i == 1 { "demand".into() } else { String::new() }, cx), cx)).into_any_element(),
+            ]))
+            .child(group("group-history", Some(tr("版本历史", "Version history")), self.history_rows(cx)))
             .child(self.spelling_group(cx))
             .into_any_element()
     }
@@ -1999,6 +2088,10 @@ impl Workspace {
                     Some(row(tr("动画", "Animation"), Some(tr("克制：切换即时，只有拖拽带动画。丰富：展开收起、选中和悬停也带动画。", "Low: switching is instant, only dragging animates. High: folding, selection and hover animate too.").into()),
                         segmented("motion", &[tr("克制", "Low"), tr("丰富", "High")], usize::from(prefs().motion == "high"),
                             |w, i, cx| w.set_pref(|p| p.motion = ["", "high"][i].into(), cx), cx)).into_any_element()),
+                    // 表情样式: Fluent Emoji's pictures, the same on every desktop, or the system's
+                    crate::emoji_style::available().then(|| row(tr("表情样式", "Emoji style"), Some(tr("Fluent：最常用的表情在 macOS、Windows 和 Linux 上画得一样，其余仍用系统的。", "Fluent: the most used emoji look the same on macOS, Windows and Linux; the rest stay the system's.").into()),
+                        segmented("emoji-style", &["Fluent", tr("系统", "System")], usize::from(prefs().emoji_style == "system"),
+                            |w, i, cx| { w.set_pref(|p| p.emoji_style = ["", "system"][i].into(), cx); crate::emoji_style::apply(cx); cx.refresh_windows(); }, cx)).into_any_element()),
                     // 窗口背景: the sidebar sits on the desktop material by
                     // default; a busy wallpaper behind it can be distracting. (A browser has none; iOS neither.)
                     (!cfg!(target_family = "wasm") && !cfg!(mobile)).then(|| row(tr("窗口背景", "Window background"), Some(tr("默认让侧栏透出桌面的毛玻璃。开启后整个窗口不透明，背景里动的东西不会透进来。", "By default the sidebar shows the desktop through a frosted surface. Turn this on for an opaque window.").into()),
@@ -2043,17 +2136,24 @@ impl Workspace {
                             let next = (pt + d).clamp(themes::DOC_MIN, themes::DOC_MAX);
                             if next != pt { w.set_doc_size_soon(format!("{next}"), cx) }
                         };
-                        div().flex_none().flex().flex_col().items_end().gap(px(10.))
+                        // five choices are wider than a phone: there they wrap to a second line rather than run off the card
+                        div().flex_none().max_w_full().flex().flex_col().when(cfg!(mobile), |d| d.items_start()).when(!cfg!(mobile), |d| d.items_end()).gap(px(10.))
                             .child(segmented("doc-size", &[tr("小", "Small"), tr("标准", "Default"), tr("大", "Large"), tr("特大", "Extra large"), tr("自定义", "Custom")], sel,
                                 move |w, i, cx| {
                                     DOC_CUSTOM.with(|c| c.set(i == 4));
                                     // 自定义 starts at the size in force; a preset brings its own
                                     w.set_pref(|p| p.doc_size = if i == 4 { format!("{pt}") } else { themes::DOC_PRESETS[i].into() }, cx)
-                                }, cx))
+                                }, cx).when(cfg!(mobile), |s| s.max_w_full().flex_wrap().h_auto()))
                             .when(custom, |d| d.child(div().flex_none().flex().items_center().gap(px(12.))
                                 .child(button("doc-size-minus", "−").on_click(cx.listener(step(-1.))))
                                 .child(div().w(px(56.)).flex().items_center().justify_center().text_size(px(theme::ui_font())).text_color(Theme::text()).child(format!("{pt} pt")))
                                 .child(button("doc-size-plus", "+").on_click(cx.listener(step(1.))))))
+                    }).into_any_element(),
+                    // 默认页宽 (#585, #604): what a document takes until its 「…」 › 页宽 picks one.
+                    row(tr("默认页宽", "Default page width"), desc(tr("文档的正文宽度。在单篇文档的「…」菜单里选过页宽的，按它自己的。", "How wide a note's text runs. A note given its own width in its ··· menu keeps it.")), {
+                        let sel = page_width_of(&prefs().page_width) as usize;
+                        segmented("page-width", &[tr("标准", "Standard"), tr("较宽", "Wide"), tr("全宽", "Full width")], sel,
+                            |w, i, cx| w.set_pref(|p| p.page_width = ["", "wide", "full"][i].into(), cx), cx)
                     }).into_any_element(),
                     // 标题 (#558): the page title's size, or none above the text until the caret goes to it.
                     row(tr("标题", "Title"), desc(tr("文档顶部的大标题。隐藏后只在光标移到标题时显示，标题和文件名不受影响。", "The large title at the top of a note. When hidden it shows only while the caret is in it; the title and file name stay.")), {
@@ -2061,7 +2161,7 @@ impl Workspace {
                         segmented("title-size", &[tr("标准", "Default"), tr("小", "Small"), tr("隐藏", "Hidden")], sel,
                             |w, i, cx| w.set_pref(|p| p.title_size = ["", "small", "hidden"][i].into(), cx), cx)
                     }).into_any_element(),
-                    // 文档信息: the row under the title, as Feishu shows one (each document can still hide it or pick its items).
+                    // 文档信息: the row under the title, off by default (each document can still hide it or pick its items).
                     row(tr("文档信息", "Document info"), desc(tr("在标题下方显示创建时间和最近修改时间。", "Shows when a note was created and last modified, under its title.")),
                         switch("pref-doc-info", prefs().doc_info).on_click(cx.listener(|w, _, _, cx| w.set_pref(|p| p.doc_info = !p.doc_info, cx)))).into_any_element(),
                     // 文档大纲 (#518): which margin the outline takes, or none (`hide_outline` stays the off switch).
@@ -2176,15 +2276,51 @@ impl Workspace {
         rows
     }
 
-    /// 通用 › 编辑 › 版本历史: the snapshots kept for each document.
-    fn history_row(&self, cx: &mut Context<Self>) -> AnyElement {
-        row(tr("版本历史", "Version history"),
-            desc(tr("每篇文档保留的历史版本数（1–30 份）", "Snapshots kept for each document (1–30)")),
-            // narrower on iOS, where a phone's row leaves the description little room
-            div().flex_none().flex().items_center().gap(px(if cfg!(mobile) { 4. } else { 12. }))
-                .child(button("history-minus", "−").on_click(cx.listener(|w, _, window, cx| w.change_history_limit(-1, window, cx))))
-                .child(div().w(px(if cfg!(mobile) { 28. } else { 40. })).flex().items_center().justify_center().text_size(px(theme::ui_font())).text_color(Theme::text()).child(self.history_limit.to_string()))
-                .child(button("history-plus", "+").on_click(cx.listener(|w, _, window, cx| w.change_history_limit(1, window, cx))))).into_any_element()
+    /// 通用 › 版本历史: whether this computer keeps versions of each document (#611), how many, and clearing them.
+    fn history_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let on = self.store.keeps_history();
+        // a phone is no computer (on Chinese 本机 says either)
+        let phone = cfg!(mobile);
+        let mut rows = vec![row(if phone { tr("在这台设备上保存历史版本", "Keep versions on this device") } else { tr("保存本机历史版本", "Keep versions on this computer") },
+            desc(tr("每篇文档的旧版本存在文件夹的 .quiet 里。云同步的历史版本另外保存，不受影响。", "Each document's earlier versions are kept in its folder's .quiet. Cloud sync keeps its own history, which this doesn't change.")),
+            switch("pref-local-history", on).on_click(cx.listener(move |w, _, window, cx| {
+                // Off asks first; on is at once.
+                if on { w.confirm = Some(crate::app::Confirm::HistoryOff); cx.notify() } else { w.set_keeps_history(true, window, cx) }
+            }))).into_any_element()];
+        if on {
+            rows.push(row(tr("保留份数", "Versions kept"),
+                desc(tr("每篇文档保留的历史版本数（1–30 份）", "Snapshots kept for each document (1–30)")),
+                // narrower on iOS, where a phone's row leaves the description little room
+                div().flex_none().flex().items_center().gap(px(if cfg!(mobile) { 4. } else { 12. }))
+                    .child(button("history-minus", "−").on_click(cx.listener(|w, _, window, cx| w.change_history_limit(-1, window, cx))))
+                    .child(div().w(px(if cfg!(mobile) { 28. } else { 40. })).flex().items_center().justify_center().text_size(px(theme::ui_font())).text_color(Theme::text()).child(self.history_limit.to_string()))
+                    .child(button("history-plus", "+").on_click(cx.listener(|w, _, window, cx| w.change_history_limit(1, window, cx))))).into_any_element());
+        }
+        rows.push(row(if phone { tr("清除这台设备上的历史版本", "Clear versions on this device") } else { tr("清除本机历史版本", "Clear versions on this computer") },
+            desc(if phone { tr("删除这台设备上保存的所有版本，包括命名的版本。文档本身和云端历史不变。", "Deletes every version kept on this device, named ones too. Your documents and the cloud's history stay.") }
+                else { tr("删除已经保存的所有本机版本，包括命名的版本。文档本身和云端历史不变。", "Deletes every version kept on this computer, named ones too. Your documents and the cloud's history stay.") }),
+            button("history-clear", tr("清除…", "Clear…")).on_click(cx.listener(|w, _, _, cx| {
+                let (n, bytes) = w.store.history_usage();
+                w.confirm = Some(crate::app::Confirm::ClearHistory(n, bytes));
+                cx.notify()
+            }))).into_any_element());
+        rows
+    }
+
+    /// 保存本机历史版本 on or off, in every top-level folder; the history drawers follow.
+    pub(crate) fn set_keeps_history(&mut self, on: bool, _window: &mut Window, cx: &mut Context<Self>) {
+        if let Err(e) = self.store.set_keeps_history(on) { self.show_toast_kind(crate::editor_ui::ToastKind::Error, &e.to_string(), cx); }
+        for handle in cx.windows().into_iter().filter_map(|w| w.downcast::<Workspace>()) { let _ = handle.update(cx, |_, _, cx| cx.notify()); }
+        cx.notify();
+    }
+
+    /// 清除本机历史版本, once asked: every open top-level folder's snapshots.
+    pub(crate) fn clear_history(&mut self, cx: &mut Context<Self>) {
+        match self.store.clear_history() {
+            Ok(()) => self.show_toast_kind(crate::editor_ui::ToastKind::Success, if cfg!(mobile) { tr("已清除这台设备上的历史版本", "Cleared the versions on this device") } else { tr("已清除本机历史版本", "Cleared the versions on this computer") }, cx),
+            Err(e) => self.show_toast_kind(crate::editor_ui::ToastKind::Error, &e.to_string(), cx),
+        }
+        cx.notify();
     }
 
     fn about_page(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -2193,19 +2329,25 @@ impl Workspace {
             .child(div().text_size(px(20.)).line_height(px(26.)).font_weight(FontWeight::SEMIBOLD).child("Quiet"))
             .child(div().text_size(px(theme::ui_font())).line_height(px(theme::ui_font() + 5.)).text_color(Theme::text_caption()).child(format!("{} {}", tr("版本", "Version"), env!("CARGO_PKG_VERSION"))))
             .child(div().text_size(px(theme::ui_font())).line_height(px(theme::ui_font() + 7.)).text_color(Theme::text_caption()).child(if cfg!(target_os = "macos") { tr("本地优先的笔记应用：无需账号，文档就是你电脑上的文件。", "Local-first notes: no account, your documents are files on your Mac.") }
+                // a phone signs in to sync: no "no account" there
+                else if cfg!(mobile) { tr("本地优先的笔记应用：文档就是你设备上的文件。", "Local-first notes: your documents are files on your device.") }
                 else { tr("本地优先的笔记应用：无需账号，文档就是你电脑上的文件。", "Local-first notes: no account, your documents are files on your computer.") })))
-            // the web is always the latest build: nothing to update
-            .when(!cfg!(target_family = "wasm"), |d| d.child(group("group-update", None, vec![update_row(cx).into_any_element()])))
+            // the web is always the latest build, iOS updates through the App Store / TestFlight: nothing to update here
+            .when(!cfg!(any(target_family = "wasm", target_os = "ios")), |d| d.child(group("group-update", None, vec![update_row(cx).into_any_element()])))
             // The guides of this version beside the ones there are (a first launch's, maybe older).
             .child(group("group-guide", None, vec![row(tr("开始指南", "Getting started"), desc(tr("把这个版本的开始指南放进一个新文件夹，已有的指南和文档不变。", "Puts this version’s guide in a new folder; your existing guides and documents stay as they are.")),
                 button("import-guide", tr("导入最新的开始指南", "Import the latest guide")).on_click(cx.listener(|w, _, window, cx| w.import_guides(window, cx)))).into_any_element()]))
-            .child(group("group-repo", None, vec![row(tr("项目主页", "Project page"), Some(REPO.trim_start_matches("https://").into()),
-                button("open-repo", tr("打开", "Open")).on_click(|_, _, cx| { crate::editor::open_link(cx, REPO); })).into_any_element()]))
+            .child(group("group-repo", None, vec![
+                row(tr("官网", "Website"), Some(SITE.trim_start_matches("https://").into()),
+                    button("open-site", tr("打开", "Open")).on_click(|_, _, cx| { crate::editor::open_link(cx, SITE); })).into_any_element(),
+                row(tr("项目主页", "Project page"), Some(REPO.trim_start_matches("https://").into()),
+                    button("open-repo", tr("打开", "Open")).on_click(|_, _, cx| { crate::editor::open_link(cx, REPO); })).into_any_element()]))
             .into_any_element()
     }
 }
 
-/// 关于 › 项目主页: the source repository, opened in the 打开链接 browser.
+/// 关于 › 官网 and 项目主页: the website and the source repository, opened in the 打开链接 browser.
+const SITE: &str = "https://quiet.md";
 const REPO: &str = "https://github.com/s1dashu/quiet-md";
 
 /// The header's update button, only once a new version has downloaded and
@@ -2248,7 +2390,7 @@ fn update_row(cx: &mut Context<Workspace>) -> Div {
         State::Checking => (tr("正在检查更新…", "Checking for updates…").into(), None),
         State::Current => (tr("已是最新版本", "Quiet is up to date").into(), None),
         State::Available(m) => (crate::localized_format!("新版本 {} 可用", "Version {} is available", m.version).into(), None),
-        State::Downloading(m) => (crate::localized_format!("正在下载 {}… {:.0}%", "Downloading {}… {:.0}%", m.version, crate::update::progress(m) * 100.).into(), None),
+        State::Downloading(m) => (crate::localized_format!("正在后台下载 {}（{:.0}%）", "Downloading {} in the background ({:.0}%)", m.version, crate::update::progress(m) * 100.).into(), desc(tr("下载完成后会提示你重启。", "Quiet asks you to restart once it has downloaded."))),
         State::Ready(m, _) => (crate::localized_format!("{} 已准备好", "{} is ready to install", m.version).into(), desc(tr("重启后完成更新，打开的文档会先保存。", "Quiet restarts to finish; open documents are saved first."))),
         State::Installing(m) => (crate::localized_format!("{} 将在退出后安装", "{} installs when Quiet quits", m.version).into(), None),
         State::Failed(e) => (tr("更新失败", "Update failed").into(), Some(e.clone().into())),
@@ -2263,11 +2405,12 @@ fn update_row(cx: &mut Context<Workspace>) -> Div {
 }
 
 /// The app icon resampled once to 176px, its size at 88pt on a 2x screen.
-/// GPUI samples images bilinearly without mipmaps, so the 1024px file shrunk
-/// 5.8× on the GPU skips most of its pixels and the edges come out jagged.
+/// GPUI samples images bilinearly without mipmaps, so a large file shrunk on the
+/// GPU skips most of its pixels and the edges come out jagged. The embedded copy is
+/// 352px (`sips -z 352 352` of the 1024px source, which only packaging reads).
 /// On a 1x screen the 2:1 step is still an exact box filter.
 pub(crate) fn about_icon() -> ImageSource {
-    const PATH: &str = "branding/app-icon.png";
+    const PATH: &str = "branding/app-icon-352.png";
     static ICON: LazyLock<Option<Arc<RenderImage>>> = LazyLock::new(|| {
         let bytes = crate::assets::get(PATH)?;
         let mut buf = image::imageops::resize(&image::load_from_memory(bytes).ok()?.into_rgba8(), 176, 176, image::imageops::FilterType::Lanczos3);
@@ -2448,6 +2591,7 @@ pub(crate) fn localize(text: &str, english: bool) -> &str {
         "$$文字$$" => "$$text$$",
         "转为公式" => "Convert to equation",
         "只有同一段里的文字能转为公式" => "Only text within one paragraph can become an equation",
+        "单元格里没有能转为公式的文字" => "No text in these cells can become an equation",
         "--- 或 ***" => "--- or ***",
         "阅读模式" => "Reading mode",
         "已切换为阅读模式" => "Switched to reading mode",
@@ -2478,6 +2622,7 @@ pub(crate) fn localize(text: &str, english: bool) -> &str {
         "已复制为 Markdown" => "Copied as Markdown",
         "为当前窗口选择合适页宽" => "Choose a page width for this window",
         "默认" => "Default",
+        "标准" => "Standard",
         "较宽" => "Wide",
         "全宽" => "Full width",
         "几秒前" => "a few seconds ago",
@@ -2863,6 +3008,7 @@ pub(crate) fn localize(text: &str, english: bool) -> &str {
         "新建选项" => "Create option",
         "新记录默认填入创建日期" => "Default to the creation date",
         "无法读取数据库" => "Could not read the database",
+        "无法读取文件夹" => "Could not read the folder",
         "无结果" => "No results",
         "日历" => "Calendar",
         "日历视图" => "Calendar view",
@@ -3052,7 +3198,7 @@ fn diagnostic_for(message: &str, english: bool) -> String {
         ("恢复的文档原是文档库以外的文件，已放进文档库", "The restored document was a file outside the library; it was put in the library"),
         ("上次未完成的格式升级留下的记录无效，没有按它清理（记录保留为 {}）", "The record left by an unfinished format upgrade is invalid and was not used for cleanup (kept as {})"),
         ("{}还在 iCloud 上没有下载，这次没有读取", "{} is still only in iCloud and wasn't read this time"),
-        ("{}还在 iCloud 上没有下载，没有写入，以免覆盖其他设备的内容", "{} is still only in iCloud and wasn't written, so as not to overwrite another device's data"),
+        ("{}被 iCloud 移到了云端（优化 Mac 储存空间），这次没能下载回来；为免覆盖其他设备的内容，没有保存。请确认已联网、iCloud 云盘正常，稍后再试", "{} was moved to iCloud (Optimise Mac Storage) and couldn't be downloaded in time, so nothing was saved, so as not to overwrite another device's data. Check that you're online and iCloud Drive is working, then try again"),
         ("这篇文档还在从 iCloud 下载，请稍后再打开", "This document is still downloading from iCloud. Open it again in a moment."),
         ("恢复文档 {} 失败，已恢复的文档保留在文档库", "Could not restore document {}. Documents already restored remain in Documents."),
         ("文档已恢复，回收站索引清理失败：{}", "Document restored, but the Trash index could not be cleaned up: {}"),
@@ -3270,6 +3416,25 @@ mod prefs_tests {
         assert!(super::quick_new_markdown(&last, false), "no fixed type: the last one made");
         assert!(super::quick_new_markdown(&Preferences::default(), true), "no fixed type: Markdown in a Markdown folder");
         assert!(!super::quick_new_markdown(&Preferences::default(), false));
+    }
+
+    /// 默认页宽 (#585, #604): older preferences are 标准; a document's own width is in the
+    /// index as before, and a document that never picked one has none and follows this.
+    #[test]
+    fn default_page_width() {
+        use crate::store::{Meta, PageWidth};
+        let old: Preferences = serde_json::from_str("{\"theme\":\"craft\"}").unwrap();
+        assert_eq!(super::page_width_of(&old.page_width), 0);
+        assert_eq!(["", "wide", "full"].map(super::page_width_of), [0, 1, 2]);
+        let none = Meta::default();
+        assert_eq!(none.width, None);
+        let json = serde_json::to_string(&none).unwrap();
+        assert!(!json.contains("width"));
+        let wide: Meta = serde_json::from_str(&json.replacen('{', "{\"width\":\"wide\",", 1)).unwrap();
+        assert_eq!(wide.width, Some(PageWidth::Wide));
+        // 标准 picked on purpose is written, so 较宽 as the default doesn't widen it.
+        let std = Meta { width: Some(PageWidth::Standard), ..none.clone() };
+        assert!(serde_json::to_string(&std).unwrap().contains("\"width\":\"standard\""));
     }
 
     /// #510: preferences from before the sidebar was remembered open it; a hidden one is read back.

@@ -502,7 +502,8 @@ impl Workspace {
         div().relative().flex_1().min_w_0().h_full().flex().flex_col()
             .child(self.phone_bar(lead, title, shown, trail, window))
             .child(column)
-            .child(fab)
+            // Under the open drawer 新建 would straddle its edge: it goes until the drawer closes.
+            .when(!self.sidebar_open, |d| d.child(fab))
             .into_any_element()
     }
 

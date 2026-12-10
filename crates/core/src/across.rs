@@ -525,7 +525,7 @@ mod tests {
         assert!(entry(&mut a, &p1).is_none() && entry(&mut a, &f).is_none() && entry(&mut a, &p2).is_none());
         let e1 = entry(&mut b, &p1).unwrap();
         assert!(e1.meta.pinned && e1.meta.created == created, "the index's fields come along");
-        assert!(entry(&mut b, &p2).unwrap().meta.width == PageWidth::Wide);
+        assert!(entry(&mut b, &p2).unwrap().meta.width == Some(PageWidth::Wide));
         assert_eq!(entry(&mut b, &p2).unwrap().meta.parent.as_deref(), Some(g.as_str()));
         // The picture is the target's own now; the source keeps its copy (other pages may use it).
         assert!(lb.read("项目/甲.xml").contains("src=\".assets/pic.png\""));

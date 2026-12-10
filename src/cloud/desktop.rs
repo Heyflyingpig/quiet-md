@@ -218,6 +218,7 @@ pub fn rebuild(cx: &mut App) {
         Some(u) if rt.token.is_some() || (rt.device.is_none() && super::sync_first()) => AccountState::SignedIn { email: u.email.clone(), name: u.name.clone(), picture: u.picture.as_deref().map(|p| runtime::avatar_path(&rt.home, p)).filter(|p| p.exists()).map(|p| p.to_string_lossy().into_owned()) },
         _ => AccountState::SignedOut,
     };
+    crate::profile::set_account(match &account { AccountState::SignedIn { name, picture, .. } => Some((name.clone(), picture.clone())), _ => None });
     let signed_in = matches!(account, AccountState::SignedIn { .. } | AccountState::Expired { .. });
     let folders = tops.iter().map(|(key, name, path, _)| {
         let link = c.link(key);
@@ -912,7 +913,12 @@ pub fn mirror_push(key: &str, root: PathBuf, force: bool, cx: &mut App) -> Task<
         let mut api = ctx.home.api(ctx.http.clone(), local::platform());
         api.token = Some(ctx.token.clone());
         let src = fdl_core::remote::cloud::history::CloudHistory::new(&ctx.run(), api, &lib, Some(root));
-        place.run(&key, &src, &*local::http_for(&m.url, None), force)
+        // iOS has no `http_for` (its HTTP is NSURLSession's): the app's own client reaches the repository too
+        #[cfg(target_os = "ios")]
+        let http = { let _ = &m; ctx.http.clone() };
+        #[cfg(not(target_os = "ios"))]
+        let http = local::http_for(&m.url, None);
+        place.run(&key, &src, &*http, force)
     })
 }
 

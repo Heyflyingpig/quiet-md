@@ -85,7 +85,10 @@ pub fn source_of(message: &str) -> Option<&str> { message.lines().rev().find_map
 /// Export `src` into `dest` (new, empty, or an earlier export of the same history).
 pub fn export(src: &dyn Source, dest: &Path, o: &Options) -> Result<Outcome> {
     let branch = format!("refs/heads/{}", o.branch);
-    let repo = open_or_init(dest, o.checkout, &branch)?;
+    let mut repo = open_or_init(dest, o.checkout, &branch)?;
+    // The reflog names a committer; without git's user.name/email (a machine that never ran git) the
+    // branch couldn't move. The commits carry their own author and committer either way.
+    repo.committer_or_set_fallback("Quiet", "export@quiet.md").context("Git 仓库没有提交者")?;
     let tip = repo.find_reference(branch.as_str()).ok().and_then(|r| r.into_fully_peeled_id().ok()).map(|i| i.detach());
     let commits = src.commits()?;
     // Where the earlier export stopped.

@@ -72,7 +72,7 @@
 | `Card` | `Card::new(id)` | — | `.child()`（默认一列） | 同 `Button`，另有 `ParentElement` |
 | `Item` | `Item::new(title)` | — | `.description(Option<s>)`；`.child()` 是右边的控件 | `Styled`、`ParentElement` |
 | `Separator` | `Separator::new()` | `.vertical()` | — | `Styled` |
-| `Toast` | `Toast::new(ToastTone::{Success, Error, Info}, 标题)`，可加 `.description(s)`、`.action(名字, 回调)`、`.close_button()`；`toast::show(窗口, toast, cx)` 放进那个窗口的堆叠（Sonner：宽 356、圆角 18、13 号字、Lucide 的线框图标；标题和描述各自换行，最多 3 行后加省略号） | — | — | 直接放（组件库的样例） |
+| `Toast` | `Toast::new(ToastTone::{Success, Error, Info}, 标题)`，可加 `.description(s)`、`.action(名字, 回调)`、`.cancel(名字, 回调)`（Sonner 的 cancel，次要按钮放在操作前，如「稍后」）、`.close_button()`、`.lasting()`（不自动消失，等按钮关掉，Sonner 的 `duration: Infinity`）；`toast::show(窗口, toast, cx)` 放进那个窗口的堆叠（Sonner：宽 356、圆角 18、13 号字、Lucide 的线框图标；标题和描述各自换行，最多 3 行后加省略号） | — | — | 直接放（组件库的样例） |
 | `Toggle` | `Toggle::new(id)`（默认 sm） | `.sized(ToggleSize::{Default 36, Sm 32, Lg 40})`、`.outline()` | `.icon(name)` / `.editor_icon(name)`、`.label(s)`、`.pressed(bool)`（`aria-pressed`：`muted` 底，深色弹层上提一档）、`.disabled(bool)` | 同 `Button` |
 | `ButtonGroup` | `ButtonGroup::new().child(button)…` | — | 子元素紧挨着，里侧圆角变直角、里侧左边框去掉；`.separator(ButtonGroupSeparator::new())` | `Styled` |
 | `ButtonGroupSeparator` | `ButtonGroupSeparator::new()` | — | 1px `input` 竖线，和这一行一样高，上下各缩 1 | `Styled` |

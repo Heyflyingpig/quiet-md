@@ -969,3 +969,30 @@ fn guide_import_makes_a_folder_of_its_own() {
     assert!(ok(&lib, &["guide"]).contains("# quiet"));
     let _ = std::fs::remove_dir_all(&lib);
 }
+
+/// `quiet props` reads and writes 属性 as the panel under the title does:
+/// only the lines of what changed are rewritten in a Markdown file.
+#[test]
+fn props_read_and_write_front_matter() {
+    let lib = library(&[("周报", "本周")]);
+    std::fs::write(lib.join("笔记.md"), "---\n# 读书\ntitle: 三体\n评分: \"5\"\n旧: x\ntags: 日记\n---\n\n正文\n").unwrap();
+    let v = json(&lib, &["props", "笔记"]);
+    let ps = v["properties"].as_array().unwrap();
+    assert_eq!(ps[0], serde_json::json!({ "name": "title", "type": "text", "value": "三体" }));
+    assert_eq!(ps[3], serde_json::json!({ "name": "tags", "type": "list", "value": ["日记"] }));
+    ok(&lib, &["props", "笔记", "--set", "状态=在读", "--set", "截止=2026-12-20", "--add", "tags=科幻,小说", "--type", "评分=number", "--unset", "旧", "--rename", "title=书名"]);
+    assert_eq!(std::fs::read_to_string(lib.join("笔记.md")).unwrap(),
+        "---\n# 读书\n书名: 三体\n评分: 5\ntags:\n  - 日记\n  - 科幻\n  - 小说\n状态: 在读\n截止: 2026-12-20\n---\n\n正文\n");
+    ok(&lib, &["props", "笔记", "--remove", "tags=日记", "--set", "评分=4.5"]);
+    let v = json(&lib, &["props", "笔记"]);
+    let get = |n: &str| v["properties"].as_array().unwrap().iter().find(|p| p["name"] == n).cloned().unwrap();
+    assert_eq!(get("tags")["value"], serde_json::json!(["科幻", "小说"]));
+    assert_eq!(get("评分"), serde_json::json!({ "name": "评分", "type": "number", "value": "4.5" }));
+    assert_eq!(get("截止")["type"], "date");
+    // a Quiet document holds them too; --yaml replaces them all, and nothing left leaves none
+    ok(&lib, &["props", "周报", "--set", "done=true"]);
+    assert_eq!(json(&lib, &["props", "周报"])["properties"][0], serde_json::json!({ "name": "done", "type": "checkbox", "value": true }));
+    ok(&lib, &["props", "笔记", "--yaml", ""]);
+    assert_eq!(std::fs::read_to_string(lib.join("笔记.md")).unwrap(), "正文\n");
+    assert!(!quiet(&lib, &["props", "笔记", "--unset", "无"]).status.success());
+}

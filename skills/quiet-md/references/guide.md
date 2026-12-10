@@ -76,6 +76,9 @@ quiet pin|unpin ITEM…        the sidebar's 置顶 list
 quiet info ITEM              where, created/modified, words, characters, size, versions
 quiet props DOC [--icon EMOJI|none] [--cover FILE|none] [--width standard|wide|full]
               [--reading on|off] [--refs on|off] [--outline on|off] [--info-row off|created,modified]
+              [--set K=V] [--type K=text|list|number|checkbox|date|datetime] [--add K=ITEM]
+              [--remove K=ITEM] [--rename OLD=NEW] [--unset K] [--yaml TEXT]
+                             属性 (front matter): each flag repeats; only changed lines are rewritten
 quiet convert DOC --to md|doc [--force]      error confirm lists what would be lost
 quiet export DOC --to FILE.md [--all] [--force]   --all: pictures and files in FILE.assets/; a board: FILE.svg
 

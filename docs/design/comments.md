@@ -30,7 +30,7 @@ pub struct Reply { pub id: String, pub author: String, pub at: u64 /* ms */, pub
 - `Document::comments: Vec<Thread>`，按创建先后排。
 - `Marks::comments: Vec<String>`（排好序、去重）。`typing_marks` 不带它：在评论文字末尾接着打字不算进评论，在中间打字算（飞书一样）。
 - `Block::comments: Vec<String>`：只给没有可标记文字的块。代码块因为「代码块不带样式」的不变量也用整块锚点。
-- 署名：设置里的「评论署名」，默认取系统用户全名；CLI 用 `--author`（Agent 写自己的名字，如 `Claude`、`Codex`）。
+- 署名：设置 › 通用 › 你的资料的昵称（`profile::name`，旧的「评论署名」迁过来），留空用云账号的名字，再没有用系统账户名；头像同样来自你的资料，否则云账号的头像，否则名字首字；CLI 用 `--author`（Agent 写自己的名字，如 `Claude`、`Codex`）。
 
 ## 2. 编辑内核（`editor::Core`）
 

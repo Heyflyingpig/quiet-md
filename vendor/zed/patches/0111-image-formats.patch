@@ -1,0 +1,76 @@
+Decode only the picture formats Quiet opens: no dds, exr, ff, hdr, qoi or tga in image. The binary loses exr and the other decoders (about 0.6 MB on macOS arm64).
+
+diff --git a/crates/gpui/Cargo.toml b/crates/gpui/Cargo.toml
+index 3300a445059559dd598e3993bf9df8a7589d17f3..016f8e58485d5c33445cccb58e68a47354a28dc4 100644
+--- a/crates/gpui/Cargo.toml
++++ b/crates/gpui/Cargo.toml
+@@ -77,7 +77,7 @@ gpui_macros.workspace = true
+ gpui_shared_string.workspace = true
+ http_client.workspace = true
+ icu_segmenter.workspace = true
+-image.workspace = true
++image = { version = "0.25.1", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "pnm", "rayon", "tiff", "webp"] } # quiet.md: no dds, exr, ff, hdr, qoi or tga (0111)
+ inventory.workspace = true
+ itertools.workspace = true
+ log.workspace = true
+diff --git a/crates/gpui_apple/Cargo.toml b/crates/gpui_apple/Cargo.toml
+index 2503ed08bd5b0ecb8a479daa0af9b9f7166f5edc..ff3dc5fbaf7ffa6f0d7f0d275ac3fc785f5c7d54 100644
+--- a/crates/gpui_apple/Cargo.toml
++++ b/crates/gpui_apple/Cargo.toml
+@@ -37,7 +37,7 @@ futures.workspace = true
+ # WARNING: If you change this, you must also publish a new version of zed-font-kit to crates.io
+ font-kit = { workspace = true, optional = true, features = ["source"] }
+ gpui_util.workspace = true
+-image.workspace = true
++image = { version = "0.25.1", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "pnm", "rayon", "tiff", "webp"] } # quiet.md: no dds, exr, ff, hdr, qoi or tga (0111)
+ libc.workspace = true
+ log.workspace = true
+ mach2.workspace = true
+diff --git a/crates/gpui_macos/Cargo.toml b/crates/gpui_macos/Cargo.toml
+index c6362c402477b89aceb7ee44fa383c2ba2ee1f88..5cbd3258f43398df9653737dd1c33958f5aee548 100644
+--- a/crates/gpui_macos/Cargo.toml
++++ b/crates/gpui_macos/Cargo.toml
+@@ -38,7 +38,7 @@ foreign-types.workspace = true
+ futures.workspace = true
+ gpui_apple.workspace = true
+ gpui_util.workspace = true
+-image.workspace = true
++image = { version = "0.25.1", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "pnm", "rayon", "tiff", "webp"] } # quiet.md: no dds, exr, ff, hdr, qoi or tga (0111)
+ itertools.workspace = true
+ log.workspace = true
+ objc2.workspace = true
+diff --git a/crates/gpui_wgpu/Cargo.toml b/crates/gpui_wgpu/Cargo.toml
+index b355d17d05e1b471808cec004f20e6848a0d1f0b..caa1bae1c2cad95a881309a66c11bfb88530455e 100644
+--- a/crates/gpui_wgpu/Cargo.toml
++++ b/crates/gpui_wgpu/Cargo.toml
+@@ -27,7 +27,7 @@ cosmic-text = "0.19.0"
+ unicode-script = "0.5"
+ etagere.workspace = true
+ itertools.workspace = true
+-image = { workspace = true, optional = true }
++image = { version = "0.25.1", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "pnm", "rayon", "tiff", "webp"], optional = true } # quiet.md: no dds, exr, ff, hdr, qoi or tga (0111)
+ log.workspace = true
+ parking_lot.workspace = true
+ profiling.workspace = true
+@@ -56,7 +56,7 @@ wgpu = { workspace = true, features = ["webgl"] }
+ [dev-dependencies]
+ criterion.workspace = true
+ gpui = { workspace = true, features = ["bench-support"] }
+-image.workspace = true
++image = { version = "0.25.1", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "pnm", "rayon", "tiff", "webp"] } # quiet.md: no dds, exr, ff, hdr, qoi or tga (0111)
+ # Validate shaders with the same Naga revision that wgpu uses at runtime.
+ naga = { git = "https://github.com/gfx-rs/wgpu", rev = "cddb2f5d80dc0009b2ef6767635140cacf90a007", features = ["wgsl-in"] }
+ 
+diff --git a/crates/gpui_windows/Cargo.toml b/crates/gpui_windows/Cargo.toml
+index 4eaca09ce3d1065dc8877fd4b223faf34c163c89..da0118525676ba0b5c55ca51e83e2816c0a2876f 100644
+--- a/crates/gpui_windows/Cargo.toml
++++ b/crates/gpui_windows/Cargo.toml
+@@ -28,7 +28,7 @@ etagere.workspace = true
+ futures.workspace = true
+ gpui.workspace = true
+ gpui_util.workspace = true
+-image.workspace = true
++image = { version = "0.25.1", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "pnm", "rayon", "tiff", "webp"] } # quiet.md: no dds, exr, ff, hdr, qoi or tga (0111)
+ itertools.workspace = true
+ log.workspace = true
+ parking_lot.workspace = true

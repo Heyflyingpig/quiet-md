@@ -588,8 +588,11 @@ fn sync_inner(run: &Run, link: &Link, folder: &dyn Folder, assume: bool, paused:
         let part = if s.bytes.1 == 0 { these } else { (these as u128 * s.bytes.0.min(s.bytes.1) as u128 / s.bytes.1 as u128) as u64 };
         progress(Phase::FirstUpload, (files + s.files.0).min(all_files), all_files, Some(((bytes + part).min(all_bytes), all_bytes)));
     };
+    // Who made the head: when, and whether on this computer (another app here: a preview, the CLI).
+    let other = |c: Option<&str>| c.and_then(|c| remote.commit_obj(c).ok()).map(|c| engine::Other { time: c.time, same_machine: c.device == run.device.id || c.device_name == run.device.name });
     let mut o = Options::new(&copy, &message);
     o.record_conflict = Some(&record);
+    o.other = Some(&other);
     // This device's own metadata, by the id its library files go by (FORMAT 6's).
     let own = crate::store::device().id;
     o.own = Some(&own);

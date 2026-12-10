@@ -5,6 +5,10 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ApplicationInfo
+import android.content.pm.ShortcutInfo
+import android.content.pm.ShortcutManager
+import android.graphics.drawable.Icon
+import android.net.Uri
 import android.net.ConnectivityManager
 import android.net.Network
 import android.os.Build
@@ -139,6 +143,24 @@ class QuietActivity : GpuiActivity() {
                 startActivity(Intent.createChooser(send, null))
             }.onFailure { android.util.Log.w("Quiet", "share failed: $it") }
         }
+    }
+
+    /**
+     * The launcher's long-press items (src/home_shortcuts.rs): type and title, one item per two
+     * lines. Each opens this Activity with ACTION_VIEW and the type as its data, which
+     * GpuiActivity hands to the app as a link is, at launch or while running.
+     */
+    fun setHomeShortcuts(items: String) {
+        runCatching {
+            val lines = items.split('\n')
+            val shortcuts = (0 until lines.size / 2).map { i ->
+                val (type, title) = lines[2 * i] to lines[2 * i + 1]
+                val open = Intent(Intent.ACTION_VIEW, Uri.parse(type), this, QuietActivity::class.java)
+                ShortcutInfo.Builder(this, type.substringAfter(':')).setShortLabel(title).setLongLabel(title)
+                    .setIcon(Icon.createWithResource(this, R.drawable.ic_shortcut_new)).setIntent(open).build()
+            }
+            getSystemService(ShortcutManager::class.java)?.dynamicShortcuts = shortcuts
+        }.onFailure { android.util.Log.w("Quiet", "shortcuts failed: $it") }
     }
 
     fun cancelGoogleSignIn() { runOnUiThread { signIn?.cancel(); signIn = null } }

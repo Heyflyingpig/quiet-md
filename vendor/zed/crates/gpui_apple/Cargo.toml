@@ -38,23 +38,7 @@ etagere = "0.2"
 futures = "0.3.34"
 font-kit = { package = "zed-font-kit", version = "0.14.1-zed", default-features = false, optional = true, features = ["source"] }
 gpui_util = { path = "../gpui_util" }
-image = { version = "0.25.1", default-features = false, features = [
-    "bmp",
-    "dds",
-    "exr",
-    "ff",
-    "gif",
-    "hdr",
-    "ico",
-    "jpeg",
-    "png",
-    "pnm",
-    "qoi",
-    "rayon",
-    "tga",
-    "tiff",
-    "webp",
-] }
+image = { version = "0.25.1", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "pnm", "rayon", "tiff", "webp"] }
 libc = "0.2"
 log = { version = "0.4", default-features = false, features = ["std"] }
 mach2 = "0.6"

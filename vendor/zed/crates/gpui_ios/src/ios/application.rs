@@ -164,6 +164,14 @@ impl IosApplicationState {
         self.open_urls.with(|callback| callback(urls));
     }
 
+    /// quiet.md: a Home Screen quick action (UIApplicationShortcutItem) goes to `on_open_urls`
+    /// as its type, which the app picks so that no link could carry it.
+    fn perform_shortcut(&self, item: &NSObject) {
+        let kind: Option<Retained<NSString>> = unsafe { msg_send![item, type] };
+        let Some(kind) = kind else { return };
+        self.open_urls.with(|callback| callback(vec![kind.to_string()]));
+    }
+
     fn continue_user_activity(&self, activity: &NSUserActivity) {
         if &*activity.activityType() != unsafe { NSUserActivityTypeBrowsingWeb } {
             return;
@@ -198,6 +206,11 @@ impl SceneConnectionOptions {
         #[unsafe(method(userActivities))]
         #[unsafe(method_family = none)]
         fn user_activities(&self) -> Option<Retained<NSSet<NSUserActivity>>>;
+
+        // quiet.md: the Home Screen quick action the app was launched from, if any.
+        #[unsafe(method(shortcutItem))]
+        #[unsafe(method_family = none)]
+        fn shortcut_item(&self) -> Option<Retained<NSObject>>;
     );
 }
 
@@ -288,6 +301,20 @@ define_class!(
             unsafe { msg_send![super(this), init] }
         }
 
+        // quiet.md: a quick action picked while the app was running.
+        #[unsafe(method(windowScene:performActionForShortcutItem:completionHandler:))]
+        fn perform_action_for_shortcut_item(
+            &self,
+            scene: &UIWindowScene,
+            item: &NSObject,
+            completion: &block2::DynBlock<dyn Fn(objc2::runtime::Bool)>,
+        ) {
+            if let Some(platform) = self.platform_for_scene(scene) {
+                platform.application.perform_shortcut(item);
+            }
+            completion.call((objc2::runtime::Bool::YES,));
+        }
+
         #[unsafe(method(renderFrame:))]
         fn render_frame(&self, _display_link: &CADisplayLink) {
             if let Some(platform) = self.ivars().upgrade() {
@@ -326,6 +353,10 @@ define_class!(
                 for activity in activities.iter() {
                     application.continue_user_activity(&activity);
                 }
+            }
+            // quiet.md: launched from a quick action (UIKit then skips performActionForShortcutItem).
+            if let Some(item) = options.shortcut_item() {
+                application.perform_shortcut(&item);
             }
 
             application.stop_display_link();

@@ -337,6 +337,8 @@ fn to_calls(cmd: &str, a: &mut Args, input: &mut Input) -> R<(Vec<(String, Value
         ("props", _) => {
             with_doc(&mut v, false)?;
             for (o, k) in [("icon", "icon"), ("cover", "cover"), ("width", "width"), ("reading", "reading"), ("refs", "refs"), ("outline", "outline"), ("info-row", "info_row")] { put(&mut v, k, a.get(o)); }
+            put(&mut v, "yaml", a.get("yaml"));
+            for k in ["set", "unset", "type", "add", "remove", "rename"] { if !a.all(k).is_empty() { v[k] = json!(a.all(k)); } }
             for (o, k) in [("cover-x", "cover_x"), ("cover-y", "cover_y")] { if let Some(x) = a.get(o) { v[k] = json!(x.parse::<f64>().map_err(|_| fail("bad_args", format!("--{o}: a number from -1 to 1")))?); } }
             "props"
         }

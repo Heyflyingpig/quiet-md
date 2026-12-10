@@ -469,6 +469,8 @@ impl Workspace {
             Confirm::EmptyTrash => self.empty_trash(cx),
             Confirm::EmptyTrashOf(key, _, _) => self.empty_trash_of(&key, cx),
             Confirm::Space(a) => a.run(cx),
+            Confirm::HistoryOff => self.set_keeps_history(false, window, cx),
+            Confirm::ClearHistory(..) => self.clear_history(cx),
             #[cfg(not(target_family = "wasm"))]
             Confirm::RestoreFolder => self.restore_folder(window, cx),
             #[cfg(target_family = "wasm")]
@@ -603,6 +605,23 @@ impl Workspace {
                 true,
             ),
             Confirm::Space(a) => { let (t, b, ok, danger) = a.text(); (t, b, ok, danger) }
+            Confirm::HistoryOff => (
+                // a phone is no computer
+                if cfg!(mobile) { crate::settings::tr("不再在这台设备上保存历史版本？", "Stop keeping versions on this device?") } else { crate::settings::tr("不再保存本机历史版本？", "Stop keeping versions on this computer?") }.to_string(),
+                if cfg!(mobile) { crate::settings::tr("以后改文档时，这台设备不再记录旧版本。已经保存的版本会留着，可以在这里手动清除。云同步的历史版本照常保存，不受影响。",
+                    "From now on, this device won't keep earlier versions of your documents. The versions already kept stay, and you can clear them here. Cloud sync keeps its own history as before.") }
+                else { crate::settings::tr("以后改文档时，这台电脑不再记录旧版本。已经保存的版本会留着，可以在这里手动清除。云同步的历史版本照常保存，不受影响。",
+                    "From now on, this computer won't keep earlier versions of your documents. The versions already kept stay, and you can clear them here. Cloud sync keeps its own history as before.") }.to_string(),
+                crate::settings::tr("不再保存", "Stop keeping"),
+                false,
+            ),
+            Confirm::ClearHistory(n, bytes) => (
+                if cfg!(mobile) { crate::settings::tr("清除这台设备上的历史版本？", "Clear the versions on this device?") } else { crate::settings::tr("清除本机历史版本？", "Clear the versions on this computer?") }.to_string(),
+                format!("{} {}", crate::localized_count!(*n, "{} 个版本（{}）将被删除，无法恢复。", "The {} version ({}) will be deleted. This cannot be undone.", "The {} versions ({}) will be deleted. This cannot be undone.", *n, crate::docinfo::format_size(*bytes)),
+                    crate::settings::tr("文档本身和云同步的历史版本不变。", "Your documents and the cloud's history stay.")),
+                crate::settings::tr("清除", "Clear"),
+                true,
+            ),
             Confirm::RestoreFolder => (
                 crate::settings::tr("恢复到此版本？", "Restore this version?").to_string(),
                 crate::settings::tr("改过的文件会回到那时的样子，之后新建的文件会留着。这次恢复会记成一次新的改动，可以撤回。", "Changed files go back to how they were. Files made since stay. The restore is kept as a new change you can undo.").to_string(),

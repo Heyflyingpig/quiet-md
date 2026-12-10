@@ -247,6 +247,18 @@ mod tests {
         let s = Shortcuts { custom: yield_to_custom(&base, mine), base };
         assert_eq!(s.custom, custom(&[("workspace::FocusSearch", "cmd-["), ("nav_history::GoBack", "")]));
     }
+    #[test]
+    fn json_shortcuts_stay_clear_of_add_comment_and_altgr() {
+        use crate::editor::keymap::{AddComment, CompactJson, FormatJson};
+        let keys = |b: KeyBinding| pc_binding(b).unwrap().keystrokes().iter().map(unparse).collect::<Vec<_>>();
+        let fmt = keys(KeyBinding::new("alt-shift-m", FormatJson, Some("Editor")));
+        let cmp = keys(KeyBinding::new("alt-shift-n", CompactJson, Some("Editor")));
+        let comment = keys(KeyBinding::new("cmd-alt-m", AddComment, Some("Editor")));
+        assert_eq!(fmt, ["alt-shift-m"]);
+        assert_eq!(cmp, ["alt-shift-n"]);
+        assert_ne!(fmt, comment);
+        assert_ne!(cmp, comment);
+    }
 }
 /// Mac key notation (⌘ ⌥ ⇧ ⌃, "⌘ + Shift + 7") as Windows writes it, the way
 /// `pc_binding` maps the keys: ⌘ is Ctrl, ⌘ ⌃ C (inline code) is
@@ -412,6 +424,8 @@ fn info(name: &str) -> Option<(usize, &'static str, &'static str)> {
         "Paste" => (2, "粘贴", "Paste"),
         "SelectAll" => (2, "全选", "Select all"),
         "PastePlain" => (2, "粘贴为纯文本", "Paste as plain text"),
+        "FormatJson" => (2, "格式化 JSON", "Format JSON"),
+        "CompactJson" => (2, "压缩 JSON", "Compact JSON"),
         "Link" => (2, "插入链接", "Insert link"),
         "InsertReminder" => (2, "插入提醒", "Insert reminder"),
         "MoveBlockUp" => (2, "上移当前块", "Move block up"),

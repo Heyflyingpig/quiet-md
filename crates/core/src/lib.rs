@@ -37,6 +37,7 @@ pub mod merge;
 pub mod merge_file;
 #[cfg(not(target_family = "wasm"))]
 pub mod mirror;
+pub mod objects;
 pub mod model;
 pub mod natural;
 pub mod palette;

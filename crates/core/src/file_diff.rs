@@ -26,7 +26,7 @@ pub struct FileDiff {
 
 fn ext(path: &str) -> String { path.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default() }
 
-fn markdown(path: &str) -> bool { matches!(ext(path).as_str(), "md" | "markdown" | "mdown") }
+fn markdown(path: &str) -> bool { crate::shown::kind_of_name(path).is_some_and(|(_, md)| md) }
 
 /// `bytes` read as a page, if it is one.
 pub fn page(path: &str, bytes: &[u8]) -> Option<crate::model::Document> {

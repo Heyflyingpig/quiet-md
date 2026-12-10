@@ -1,11 +1,12 @@
-"""An attachment Quiet edits itself opens in a window of its own (scratch library).
+"""An attachment Quiet edits itself opens in a tab of its own (scratch library, 2026-12-10).
 
 A Markdown file and a PDF are inserted into a page as attachments (视频或文件). Then:
-the Markdown card, clicked, opens in a second window that edits the attachment's own
-file; saving there changes that file and the size on the card in the first window; the
-card clicked again opens no third window; its eye still asks for Quick Look; the PDF
-still asks for Quick Look and opens no window; with the second window closed, a double
-click on the card opens it again. Quick Look is only logged in a scripted run.
+the Markdown card, clicked, opens in a second tab, in the same window, that edits the
+attachment's own file; saving there changes that file and the size on the card back in
+the first tab; the card clicked again brings that tab forward, no third tab; its eye
+still asks for Quick Look; the PDF still asks for Quick Look and opens no tab; with the
+attachment's tab closed, a double click on the card opens it again. Quick Look is only
+logged in a scripted run.
 
 Build with --release --features devtools. Needs Pillow. FDL_BIN selects another build.
 """
@@ -19,11 +20,12 @@ import tempfile
 from PIL import Image, ImageChops
 
 here = Path(__file__).resolve().parent
-work = Path(tempfile.mkdtemp(prefix="quiet-attachment-window-"))
+work = Path(tempfile.mkdtemp(prefix="quiet-attachment-tab-"))
 doc_id = "aaaaaaaa-0000-0000-0000-000000000001"
 W, H = 1200, 850
 # The Markdown card (its name and size, its eye), the PDF's preview under it, the line above them.
-CARD, EYE, PDF, AWAY = "480 248", "708 248", "600 520", "800 192"
+# The tab strip shows throughout (a blank tab opened first), the page under it STRIP_H lower.
+CARD, EYE, PDF, AWAY = "480 284", "708 284", "600 556", "800 228"
 
 source = work / "source"
 (source / "docs").mkdir(parents=True)
@@ -43,6 +45,10 @@ notes = "# Meeting notes\n\nFirst line.\n"
 
 steps = f"""resize {W} {H}
 wait 1500
+key cmd-t
+wait 500
+key cmd-1
+wait 500
 move 1150 820
 # the caret after BODY, then both attachments on lines of their own
 key cmd-f
@@ -66,15 +72,14 @@ click {AWAY}
 move 1150 820
 wait 400
 shot card
-windows 1
+tabs 2
 # the first click picks the card, the second opens it
 click {CARD}
 wait 700
 click {CARD}
 wait 1500
-windows 2
-window 1
-wait 800
+tabs 3
+windows 1
 showing meeting-notes
 shot window
 key cmd-f
@@ -86,44 +91,50 @@ wait 300
 key cmd-s
 wait 800
 shot window-edited
-window 0
+key cmd-1
 wait 800
+showing Attachments
 click {AWAY}
 move 1150 820
 wait 400
 shot card-after
-# open already: no third window
+# open already: its tab comes forward, no third
 wait 700
 click {CARD}
 wait 700
 click {CARD}
 wait 1000
-windows 2
+tabs 3
+showing meeting-notes
+key cmd-1
+wait 800
 # the eye is Quick Look as before
 click {EYE}
 wait 500
-windows 2
-# a PDF is not ours to edit: Quick Look, no window
+tabs 3
+# a PDF is not ours to edit: Quick Look, no tab
 click {AWAY}
 wait 700
 click {PDF}
 wait 700
 click {PDF}
 wait 800
-windows 2
-# closed, then a double click
-window 1
+tabs 3
+showing Attachments
+# its tab closed, then a double click
+key cmd-2
+wait 500
 key cmd-w
 wait 800
-windows 1
-window 0
+tabs 2
+key cmd-1
+wait 800
 click {AWAY}
 wait 700
 dclick {CARD}
 wait 1500
-windows 2
-window 1
-wait 500
+tabs 3
+windows 1
 showing meeting-notes
 quit
 """
@@ -135,7 +146,7 @@ subprocess.run([sys.executable, str(here / "run.py"), str(script), str(source), 
                env=dict(os.environ, FDL_NOBLINK="1"), check=True, timeout=120)
 log = (run / "log").read_text(errors="replace")
 
-# The window edited the attachment where it is; nothing else of that name was made.
+# The tab edited the attachment where it is; nothing else of that name was made.
 found = [p for p in (run / "lib").rglob("meeting-notes*") if ".quiet" not in p.parts]
 assert len(found) == 1 and ".assets" in found[0].parts, f"expected the attachment only, found {found}"
 edited = found[0].read_text()
@@ -147,7 +158,7 @@ def crop(name, box):
     im = Image.open(run / (name + ".png")).convert("RGB")
     sx, sy = im.width / W, im.height / H
     return im.crop((round(box[0] * sx), round(box[1] * sy), round(box[2] * sx), round(box[3] * sy)))
-size_line, name_line = (410, 250, 560, 268), (410, 230, 560, 249)
+size_line, name_line = (410, 286, 560, 304), (410, 266, 560, 285)
 assert ImageChops.difference(crop("card", size_line), crop("card-after", size_line)).getbbox(), f"card size not refreshed; see {run}"
 assert ImageChops.difference(crop("card", name_line), crop("card-after", name_line)).getbbox() is None, f"card moved; see {run}"
 

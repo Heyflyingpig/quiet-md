@@ -157,6 +157,7 @@
 | 文档菜单 | 页宽、阅读模式、显示引用列表、目录、文档信息栏 | `quiet props DOC --width/--reading/--refs/--outline/--info-row` | 有 |
 | 文档菜单 | 打字机、段落聚焦、专注、置顶窗口、快捷键 | — | 只属于界面（窗口和视图状态，不存进文档库） |
 | 文档 | 文档图标、封面（含位置） | `quiet props DOC --icon/--cover/--cover-x/--cover-y` | 有（应用里的预设封面图要在应用里选） |
+| 属性栏 | 属性的值、类型、列表项、重命名、删除、源码 | `quiet props DOC --set/--type/--add/--remove/--rename/--unset/--yaml`，`quiet props DOC` 列出 | 有 |
 | 文档 | 编辑正文：插入、转换、移动、缩进块、待办 | `insert`/`replace`/`delete`/`move`（`--into` 即缩进）/`set` | 有 |
 | 文档 | 块菜单 › 对齐、背景色、文字颜色、高亮 | `quiet set DOC#REF --align/--bg/--color/--highlight` | 有 |
 | 文档 | 行内格式（粗体、链接、行内颜色…） | `replace`/`set --text` 写行内 Markdown | 部分（行内的颜色要用 `--as xml` 读出后整块 `replace` 不了；只有整块的颜色和高亮有参数） |
@@ -175,7 +176,7 @@
 | 评论 | 选中文字 › 评论（⌘⌥M）、块菜单 › 评论 | `quiet comment DOC#REF TEXT [--quote P [--occurrence N]]` | 有（CLI 一次只能选一个块里的文字，跨块的选区要在应用里） |
 | 评论 | 全文评论 | `quiet comment DOC --page TEXT` | 有 |
 | 评论 | 回复、编辑、删除回复、解决、重新打开、删除评论 | `quiet comment reply\|edit\|solve\|reopen\|delete DOC ID …` | 有 |
-| 评论 | 设置 › 编辑 › 评论署名 | `--author NAME`、`QUIET_AUTHOR` | 部分（CLI 不读应用的署名设置，默认用系统账户名） |
+| 评论 | 设置 › 通用 › 你的资料 › 昵称 | `--author NAME`、`QUIET_AUTHOR` | 部分（CLI 不读应用的署名设置，默认用系统账户名） |
 | 导入 | 导入 Markdown / TXT / DocxXML / CSV / Excalidraw | `quiet import FILE…` | 有 |
 | 导入 | 导入文件夹、Obsidian 导入副本、Typora、其他 Markdown 文件夹 | `quiet import DIR`（层级、front matter 和文件时间、`![[嵌入]]`） | 有（实现见下面「导入」） |
 | 导入 | 思源笔记 | `quiet import <工作空间\|data\|笔记本\|.sy.zip>`（core `siyuan::import`），报告在 JSON 的 `siyuan` 里 | 部分（应用另建一篇「导入报告」文档，CLI 只输出报告，不建文档） |
