@@ -536,6 +536,8 @@ fn fake_status(state: &str) -> CloudStatus {
         "e2ee-waiting" | "e2ee-asking" => {
             let mut s = fake_status("synced");
             s.e2ee = fdl_core::remote::cloud::status::E2ee { on: true, waiting: true, encrypted: vec!["lib-k1".into()], pairing: Some(Pairing::Asking { digits: (state == "e2ee-asking").then(|| "4729".into()) }), ..Default::default() };
+            // two encrypted folders this device can't name yet: locked, not downloaded
+            s.elsewhere = ["lib-x1", "lib-x2"].map(|id| fdl_core::remote::cloud::api::Library { id: id.into(), enc: Some(fdl_core::remote::cloud::api::ENC_E2EE.into()), meta: Some("sealed".into()), files: 12, bytes: 3 << 20, ..Default::default() }).to_vec();
             s
         }
         "offline" => CloudStatus { account, usage, folders: vec![folder("k1", "Quiet.md", SyncState::Offline, true)], elsewhere: vec![], ..Default::default() },
@@ -576,10 +578,15 @@ fn fake_status(state: &str) -> CloudStatus {
             export: Some(fdl_core::remote::cloud::api::Export { id: "x1".into(), status: "ready".into(), history: false, created: now - 600_000, ready: Some(now - 300_000), expires: Some(now + 86_400_000 - 300_000), bytes: 48 << 20, files: 2310, url: None }),
             sign_ins: vec![fdl_core::remote::cloud::api::SignInMethod { provider: "google".into(), email: "han.meimei@example.com".into() }],
             e2ee: fdl_core::remote::cloud::status::E2ee { on: true, encrypted: vec!["lib-k1".into()], recovery: true,
-                devices: vec![E2eeDevice { id: "e1".into(), name: "Han’s MacBook Pro".into(), here: true, via: String::new() }, E2eeDevice { id: "e2".into(), name: "Han’s iPhone".into(), here: false, via: "recovery".into() }], ..Default::default() },
+                devices: vec![E2eeDevice { id: "e1".into(), name: "Han’s MacBook Pro".into(), here: true, since: 1_765_000_000_000, ..Default::default() }, E2eeDevice { id: "e2".into(), name: "Han’s iPhone".into(), via: "recovery".into(), since: 1_765_100_000_000, ..Default::default() },
+                    E2eeDevice { id: "e3".into(), name: "Han’s MacBook Pro".into(), since: 1_765_200_000_000, ..Default::default() }], ..Default::default() },
             ..Default::default() },
     }
 }
+
+/// An end-to-end encrypted cloud folder this device can't name yet (no keys here): shown locked, never
+/// downloaded (under a made-up name it would come down as an empty 「Quiet」, then 「Quiet (2)」…).
+pub fn locked(l: &fdl_core::remote::cloud::api::Library) -> bool { l.encrypted() && l.name.is_empty() }
 
 /// Where a cloud folder named `name` goes by default: 文稿/<name>, or `<name> (2)`… when that is taken.
 /// A folder of that name holding only the guides as seeded (`guides::pristine`), synced with

@@ -39,6 +39,8 @@ const OWN_WRITE: Duration = Duration::from_secs(5);
 const EDITING: Duration = Duration::from_secs(300);
 /// A request this often while editing keeps the connection (the HTTP client drops one idle 55 s): no new TLS handshake on the next push.
 const WARM: Duration = Duration::from_secs(30);
+/// Encrypted folders' names as opened (library id → the sealed name, and the name): asked once.
+static NAMES: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, (String, String)>>> = std::sync::LazyLock::new(Default::default);
 /// What quitting waits for an upload under way.
 pub const QUIT_WAIT: Duration = Duration::from_secs(5);
 
@@ -270,7 +272,9 @@ impl Runtime {
             if let Some(l) = super::e2ee::look(&home, &api) { let _ = tx.send(Event::E2ee(super::e2ee::News::Look(l))); }
             let (usage, sign_ins) = me.ok().map(|m| (m.usage, m.sign_ins)).unzip();
             if home.self_hosted() && let Some(info) = api.status().ok().and_then(|s| s.server) { let _ = tx.send(Event::Server(info)); }
-            let libraries = api.libraries().map_err(|e| log(&format!("cloud: the account's folders: {e}"))).ok();
+            let mut libraries = api.libraries().map_err(|e| log(&format!("cloud: the account's folders: {e}"))).ok();
+            // an encrypted folder's name is sealed: opened here, or left empty (locked: no keys here yet)
+            if let Some(libs) = &mut libraries { home.open_names(&api, libs, &mut NAMES.lock().unwrap_or_else(|e| e.into_inner())) }
             let _ = tx.send(Event::Account { token: api.token.clone(), usage, sign_ins, libraries, sessions: api.sessions().ok(), deleted: api.deleted().ok(), export: api.exports().ok().map(|e| e.into_iter().next()) });
         });
     }

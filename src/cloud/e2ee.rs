@@ -64,7 +64,7 @@ pub fn joins(home: &Home, api: &Api) -> Vec<E2eeJoin> { home.join_requests_at(ap
 
 fn devices(u: &Unlocked) -> Vec<E2eeDevice> {
     let mut out: Vec<E2eeDevice> = u.members.devices.iter().filter(|(_, d)| d.revoked.is_none())
-        .map(|(id, d)| E2eeDevice { id: id.clone(), name: u.device_name(id).unwrap_or_default(), here: *id == u.device.id, via: if d.via == "device" { String::new() } else { d.via.to_string() } }).collect();
+        .map(|(id, d)| E2eeDevice { id: id.clone(), name: u.device_name(id).unwrap_or_default(), here: *id == u.device.id, via: if d.via == "device" { String::new() } else { d.via.to_string() }, since: d.time }).collect();
     out.sort_by_key(|d| !d.here);
     out
 }
@@ -156,6 +156,9 @@ pub struct State {
     /// Requests put aside with 忽略 (not this person's): not offered again (they run out in ten minutes).
     ignored: HashSet<String>,
     pub last_joins: Option<Instant>,
+    /// The turn of a 用恢复码找回 (or password) under way, and why the last one didn't work: its dialog waits for it.
+    recover: Option<u64>,
+    recover_error: Option<String>,
 }
 
 /// What the runtime gives a pairing or an action to run with.
@@ -185,6 +188,8 @@ impl State {
             recovery: l.recovery,
             remind: l.recovery && !l.escrowed && !l.reminded && l.devices.len() == 1,
             password: l.password,
+            recovering: self.recover.is_some_and(|t| t == self.turn && self.running.as_ref().is_some_and(|(_, stop)| !stop.load(Ordering::SeqCst))),
+            recover_error: self.recover_error.clone(),
             ..Default::default()
         }
     }
@@ -221,6 +226,7 @@ impl State {
             News::Pairing(g, p) => if g == self.turn && self.running() { self.pairing = Some(p) },
             News::Ended(g, r) => {
                 if g != self.turn { return after }
+                if self.recover.take() == Some(g) { self.recover_error = r.as_ref().err().map(|e| stopped_text(e)) }
                 let kind = self.running.take().map(|(k, stop)| (k, stop.load(Ordering::SeqCst)));
                 self.answer = None;
                 match (kind, r) {
@@ -261,6 +267,8 @@ impl State {
         let kind = match what { Start::Allow(_) => Kind::Allow, Start::Ask | Start::Join(_) | Start::Recover(_) | Start::Password(_) => Kind::Ask, Start::Show => Kind::Show };
         self.turn += 1;
         let turn = self.turn;
+        self.recover = matches!(what, Start::Recover(_) | Start::Password(_)).then_some(turn);
+        if self.recover.is_some() { self.recover_error = None }
         let stop = Arc::new(AtomicBool::new(false));
         let (atx, arx) = channel();
         self.answer = (kind != Kind::Ask).then_some(atx);

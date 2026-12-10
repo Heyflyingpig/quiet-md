@@ -2562,4 +2562,12 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("存为模板", "Şablon olarak kaydet"),
     ("已存为模板，在「新建 › 从模板新建」里使用", "Şablon olarak kaydedildi: Yeni › Şablondan altında bulabilirsiniz"),
     ("存为模板失败：{}", "Şablon olarak kaydedilemedi: {}"),
+    ("端到端加密 · 这台设备加入后才能打开", "Uçtan uca şifreli · bu cihaz katıldığında açılır"),
+    ("加密的文件夹", "Şifreli klasör"),
+    ("{}加入", "{} katıldı"),
+    ("正在设置…", "Ayarlanıyor…"),
+    ("正在找回，网络慢时要一两分钟…", "Kurtarılıyor. Yavaş bir ağda bir iki dakika sürer…"),
+    ("{} 个加密的文件夹还打不开", "{} şifreli klasör henüz açılamıyor"),
+    ("在另一台设备上允许，或输入恢复码：在已登录的电脑或手机上打开 设置 › 同步，点「允许」。", "Başka bir cihazda izin verin ya da kurtarma kodunuzu girin: oturum açık bir bilgisayarda veya telefonda Ayarlar › Eşitleme'yi açıp İzin Ver'i seçin."),
+    ("输入恢复码…", "Kurtarma kodunu gir…"),
 ];

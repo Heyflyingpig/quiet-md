@@ -2563,4 +2563,12 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("存为模板", "Enregistrer comme modèle"),
     ("已存为模板，在「新建 › 从模板新建」里使用", "Enregistré comme modèle : retrouvez-le dans Nouveau › À partir d’un modèle"),
     ("存为模板失败：{}", "Impossible d’enregistrer comme modèle : {}"),
+    ("端到端加密 · 这台设备加入后才能打开", "Chiffré de bout en bout · s’ouvre une fois cet appareil ajouté"),
+    ("加密的文件夹", "Dossier chiffré"),
+    ("{}加入", "Ajouté {}"),
+    ("正在设置…", "Configuration…"),
+    ("正在找回，网络慢时要一两分钟…", "Récupération en cours. Sur un réseau lent, cela prend une ou deux minutes…"),
+    ("{} 个加密的文件夹还打不开", "{} dossiers chiffrés ne s’ouvrent pas encore"),
+    ("在另一台设备上允许，或输入恢复码：在已登录的电脑或手机上打开 设置 › 同步，点「允许」。", "Autorisez-le sur un autre appareil, ou saisissez votre code de récupération : ouvrez Réglages › Synchronisation sur un ordinateur ou un téléphone connecté et choisissez Autoriser."),
+    ("输入恢复码…", "Saisir le code de récupération…"),
 ];

@@ -188,7 +188,9 @@ impl Workspace {
 
         // Coming: the account's folders not here yet (each downloads by itself, `desktop::join_all`), or,
         // before the account's first answer (its folders come with its space), a row of them, not 还没有文件夹.
-        let coming = signed_in && (!s.elsewhere.is_empty() || s.usage.is_none());
+        // (an encrypted one this device has no keys for isn't coming: it waits, locked, said in the banner above)
+        let locked = s.elsewhere.iter().filter(|l| crate::cloud::locked(l)).count();
+        let coming = signed_in && (s.elsewhere.len() > locked || s.usage.is_none());
         let grid = coming.then(|| div().pt(px(8.)).px(px(pad)).child(self.skeleton_cards(if phone { 4 } else { n.max(2) }, 0, n, col_w, card_h, gap, window)));
 
         let expired = matches!(s.account, AccountState::Expired { .. }).then(|| div().id("cloud-expired").mx(px(pad)).mb(px(8.)).px(px(16.)).py(px(12.)).rounded(px(14.)).bg(color::muted())
@@ -198,7 +200,8 @@ impl Workspace {
             .child(crate::design::Button::primary("cloud-sign-in-again").label(tr("重新登录", "Sign in again")).on_click(cx.listener(|_, _, _, cx| Cloud::sign_in(cx)))));
 
         // Nothing in the cloud either: make the first folder (it syncs from the start).
-        let empty = (!coming).then(|| div().mx(px(32.)).pt(px(72.)).flex().flex_col().items_center().gap(px(10.))
+        let banner = self.e2ee_banner(pad, cx);
+        let empty = (!coming && locked == 0).then(|| div().mx(px(32.)).pt(px(72.)).flex().flex_col().items_center().gap(px(10.))
             .child(icon("folder", 40., color::muted_foreground()))
             .child(div().text_size(px(text(17.))).font_weight(FontWeight::SEMIBOLD).text_color(color::foreground()).child(tr("还没有文件夹", "No folders yet")))
             .child(div().max_w(px(320.)).text_center().text_size(px(text(15.))).line_height(px(text(20.))).text_color(color::muted_foreground())
@@ -209,6 +212,7 @@ impl Workspace {
         let column = div().id("cloud-home-rows").flex_1().min_h_0().overflow_y_scroll().track_scroll(&HOME_SCROLL.with(|s| s.clone()))
             .child(div().w_full().flex().flex_col().when(!phone, |d| d.pt(px(8.)))
                 .children(expired)
+                .children(banner)
                 .children(grid)
                 .children(empty)
                 .child(div().h(px(bottom + 32.))));

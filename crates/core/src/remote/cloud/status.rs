@@ -94,11 +94,19 @@ pub struct E2ee {
     /// The recovery password is on (设置 › 同步 › 端到端加密 › 高级, §6.4).
     #[serde(default)]
     pub password: bool,
+    /// 用恢复码找回 (or the password) under way: its dialog waits with a spinner.
+    #[serde(default)]
+    pub recovering: bool,
+    /// Why the last 用恢复码找回 didn't work (a mistyped code), for its dialog.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recover_error: Option<String>,
 }
 
 impl E2ee {
     pub fn is_off(&self) -> bool { !self.on }
 }
+
+fn is_zero(n: &u64) -> bool { *n == 0 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct E2eeDevice {
@@ -109,6 +117,9 @@ pub struct E2eeDevice {
     /// that came in another way stands out on the others).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub via: String,
+    /// When it was added (ms since 1970, the adding device's clock): two of one name told apart.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub since: u64,
 }
 
 /// A new device asking to be let in: its pairing, and when the service opened it (ms since 1970; the

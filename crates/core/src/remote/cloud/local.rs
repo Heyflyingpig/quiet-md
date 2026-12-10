@@ -604,6 +604,23 @@ impl Home {
     pub fn note_trusted(&self, u: &Unlocked) { self.set_trusted(&u.trusted()) }
 
     /// What a sync of encrypted `library` needs: its keys, read again once if this device's are behind (rotated since).
+    /// The encrypted libraries' names opened (the service keeps them sealed, `meta`), each found in
+    /// `known` first (library id → the sealed name and what it opened to) and put there; one this
+    /// device has no keys for keeps an empty name: shown locked, never downloaded under a made-up one.
+    pub fn open_names(&self, api: &Api, libs: &mut [Library], known: &mut std::collections::HashMap<String, (String, String)>) {
+        let mut u = None;
+        for l in libs.iter_mut().filter(|l| l.encrypted() && l.name.is_empty()) {
+            let Some(meta) = l.meta.clone() else { continue };
+            if let Some((m, n)) = known.get(&l.id) && *m == meta { l.name = n.clone(); continue }
+            if u.is_none() { match self.unlocked(api) { Ok(Some(x)) => u = Some(x), _ => return } }
+            let Ok(v) = self.vault(api, &l.id) else { continue };
+            let Some(u) = &u else { return };
+            let Ok(n) = u.lock().unwrap().open_name(&v, &meta) else { continue };
+            known.insert(l.id.clone(), (meta, n.clone()));
+            l.name = n;
+        }
+    }
+
     pub fn vault(&self, api: &Api, library: &str) -> Result<Arc<super::e2ee::vault::Vault>> {
         let u = self.unlocked(api)?.ok_or_else(|| Error::Locked(LOCKED.into()))?;
         let mut u = u.lock().unwrap();

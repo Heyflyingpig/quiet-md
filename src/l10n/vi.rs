@@ -2550,4 +2550,12 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("存为模板", "Lưu làm mẫu"),
     ("已存为模板，在「新建 › 从模板新建」里使用", "Đã lưu làm mẫu: dùng trong Mới › Từ mẫu"),
     ("存为模板失败：{}", "Không lưu được làm mẫu: {}"),
+    ("端到端加密 · 这台设备加入后才能打开", "Mã hóa đầu cuối · mở được khi thiết bị này tham gia"),
+    ("加密的文件夹", "Thư mục được mã hóa"),
+    ("{}加入", "Tham gia {}"),
+    ("正在设置…", "Đang đặt…"),
+    ("正在找回，网络慢时要一两分钟…", "Đang khôi phục. Mạng chậm có thể mất một hai phút…"),
+    ("{} 个加密的文件夹还打不开", "Chưa mở được {} thư mục được mã hóa"),
+    ("在另一台设备上允许，或输入恢复码：在已登录的电脑或手机上打开 设置 › 同步，点「允许」。", "Cho phép trên thiết bị khác, hoặc nhập mã khôi phục: mở Cài đặt › Đồng bộ trên máy tính hoặc điện thoại đã đăng nhập rồi chọn Cho phép."),
+    ("输入恢复码…", "Nhập mã khôi phục…"),
 ];

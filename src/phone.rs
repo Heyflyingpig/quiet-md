@@ -464,7 +464,9 @@ impl Workspace {
                     .child(div().text_size(px(17.)).text_color(color::muted_foreground()).child(tr("搜索", "Search")))
                     .on_click(cx.listener(|w, _, window, cx| w.open_search(window, cx)))))
             .child(div().h(px(TITLE_H)).flex_none().px(px(16.)).text_size(px(34.)).line_height(px(41.)).font_weight(FontWeight::BOLD).text_color(color::foreground()).truncate()
-                .child(ui_text(title.clone())));
+                .child(ui_text(title.clone())))
+            // end-to-end encryption needing the person: this device waiting to be let in, a new device asking
+            .children(self.e2ee_banner(16., cx));
         // Its folder still coming down (a first download): skeleton cards after what is here, not 还是空的.
         let downloading = self.first_downloading(&fid, cx);
         if entries.is_empty() && !downloading {

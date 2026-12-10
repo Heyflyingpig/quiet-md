@@ -283,6 +283,8 @@ pub fn open(i: Input, cx: &mut App) {
 /// Stops when the setup moves on. Polls the active window, so nothing in the app's own focus handling changes.
 #[cfg(not(target_family = "wasm"))]
 pub fn watch(cx: &mut App) {
+    // a phone pastes the token in the field: iOS asks 允许粘贴 for every read the person didn't start
+    if cfg!(mobile) { return }
     cx.spawn(async move |cx| {
         let mut front = true;
         loop {

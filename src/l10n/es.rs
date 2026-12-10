@@ -2559,4 +2559,12 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("存为模板", "Guardar como plantilla"),
     ("已存为模板，在「新建 › 从模板新建」里使用", "Guardado como plantilla: encuéntrala en Nuevo › Desde plantilla"),
     ("存为模板失败：{}", "No se pudo guardar como plantilla: {}"),
+    ("端到端加密 · 这台设备加入后才能打开", "Cifrado de extremo a extremo · se abre cuando este dispositivo se una"),
+    ("加密的文件夹", "Carpeta cifrada"),
+    ("{}加入", "Se unió {}"),
+    ("正在设置…", "Configurando…"),
+    ("正在找回，网络慢时要一两分钟…", "Recuperando. Con una red lenta tarda uno o dos minutos…"),
+    ("{} 个加密的文件夹还打不开", "{} carpetas cifradas aún no se pueden abrir"),
+    ("在另一台设备上允许，或输入恢复码：在已登录的电脑或手机上打开 设置 › 同步，点「允许」。", "Permítelo en otro dispositivo o introduce tu código de recuperación: abre Ajustes › Sincronización en un ordenador o teléfono con la sesión iniciada y elige Permitir."),
+    ("输入恢复码…", "Introducir código de recuperación…"),
 ];
