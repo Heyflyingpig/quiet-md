@@ -2413,6 +2413,8 @@ impl Editor {
         if !self.guard(window, cx) {
             return;
         }
+        // words selected in a comment card: those, not the page's selection
+        if self.copy_card_words(cx) { return }
         self.copy_selection(cx);
     }
 
@@ -2923,6 +2925,7 @@ impl Editor {
 
     pub fn on_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
+        self.cm.text_sel = None;
         self.tables.quiet_caption = None;
         let was = self.core.sel.is_collapsed().then_some(self.core.sel.head);
         self.touch.menu = false;

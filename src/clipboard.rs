@@ -11,6 +11,14 @@ pub struct FakeClipboard {
 
 pub static FAKE_CLIPBOARD: std::sync::Mutex<Option<FakeClipboard>> = std::sync::Mutex::new(None);
 
+/// Plain text onto the clipboard, or a script's stand-in for it (devtools `clip`).
+pub fn write_text(text: String, cx: &mut gpui::App) {
+    match FAKE_CLIPBOARD.lock().unwrap().as_mut() {
+        Some(f) => *f = FakeClipboard { text, ..Default::default() },
+        None => cx.write_to_clipboard(gpui::ClipboardItem::new_string(text)),
+    }
+}
+
 /// The HTML other apps copied beside the text, `item` as read from the
 /// clipboard. macOS: the `public.html` flavor of the general pasteboard, or
 /// the older `Apple HTML pasteboard type` some apps still write (gpui reads

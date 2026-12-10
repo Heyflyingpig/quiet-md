@@ -151,3 +151,7 @@
 回应存在回复的 `reactions` 里（表情、谁），DocxXML 写成 `<reaction>`，Markdown 存在 sidecar。
 CLI 用 `quiet comment react DOC ID 👍 [--reply RID] --author 名字` 写，`quiet comments` 读（JSON 有 `reactions`），
 脚本 API 是 `doc.react(id, emoji, {reply, author})`。这一阶段不接 Agent。
+
+## 卡片文字可选（0.2.6）
+
+引用行、正文和每条回复都能像页面一样拖选：双击选词（中文按字，与页面相同）、三击选段，选区用页面的 `Theme::selection()`，⌘C 复制，卡片右键菜单顶上多一项「复制」。选区只在一段文字之内，不跨回复。拖选和双击不选中卡片、卡片不动；单击（按下松开没移动）仍选中卡片，点 @文档照常打开。每条回复的「···」菜单里有「复制」，复制整条回复，手机上没有拖选（GPUI 没有系统选择手柄），就用这一项。测试：`tools/harness/comment_select_copy.py`。
