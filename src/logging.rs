@@ -68,10 +68,10 @@ fn frames() -> String {
     #[cfg(unix)]
     let (n, base) = {
         #[repr(C)] struct DlInfo { fname: *const i8, fbase: *mut c_void, sname: *const i8, saddr: *mut c_void }
-        unsafe extern "C" { fn backtrace(buf: *mut *mut c_void, size: i32) -> i32; fn dladdr(addr: *const c_void, info: *mut DlInfo) -> i32; }
+        unsafe extern "C" { fn dladdr(addr: *const c_void, info: *mut DlInfo) -> i32; }
         let mut info = DlInfo { fname: std::ptr::null(), fbase: std::ptr::null_mut(), sname: std::ptr::null(), saddr: std::ptr::null_mut() };
         unsafe { dladdr(frames as *const c_void, &mut info) };
-        (unsafe { backtrace(ips.as_mut_ptr(), 64) }.max(0) as usize, info.fbase)
+        (stack(&mut ips), info.fbase)
     };
     #[cfg(windows)]
     let (n, base) = {
@@ -83,6 +83,35 @@ fn frames() -> String {
     let (n, base) = (0usize, std::ptr::null_mut::<c_void>());
     let ips: Vec<String> = ips[..n].iter().map(|p| format!("{p:?}")).collect();
     format!("base {base:?} {} frames: {}", std::env::consts::ARCH, ips.join(" "))
+}
+
+/// libc's `backtrace` (macOS, glibc).
+#[cfg(all(unix, not(target_os = "android")))]
+fn stack(ips: &mut [*mut std::ffi::c_void; 64]) -> usize {
+    unsafe extern "C" { fn backtrace(buf: *mut *mut std::ffi::c_void, size: i32) -> i32; }
+    unsafe { backtrace(ips.as_mut_ptr(), 64) }.max(0) as usize
+}
+
+/// Android's bionic has `backtrace` only from API 33: a library that names it doesn't load on
+/// older phones at all (#663: 0.2.6 closed at once on Android 10). The unwinder the NDK links in.
+#[cfg(target_os = "android")]
+fn stack(ips: &mut [*mut std::ffi::c_void; 64]) -> usize {
+    use std::ffi::c_void;
+    unsafe extern "C" {
+        fn _Unwind_Backtrace(cb: extern "C" fn(*mut c_void, *mut c_void) -> i32, arg: *mut c_void) -> i32;
+        fn _Unwind_GetIP(ctx: *mut c_void) -> usize;
+    }
+    struct Walk<'a> { ips: &'a mut [*mut c_void; 64], n: usize }
+    extern "C" fn step(ctx: *mut c_void, arg: *mut c_void) -> i32 {
+        let w = unsafe { &mut *(arg as *mut Walk) };
+        if w.n == w.ips.len() { return 5 } // _URC_END_OF_STACK
+        w.ips[w.n] = unsafe { _Unwind_GetIP(ctx) } as *mut c_void;
+        w.n += 1;
+        0
+    }
+    let mut w = Walk { ips, n: 0 };
+    unsafe { _Unwind_Backtrace(step, &mut w as *mut Walk as *mut c_void) };
+    w.n
 }
 
 /// One line to the log file and stderr.

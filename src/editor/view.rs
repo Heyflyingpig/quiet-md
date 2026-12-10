@@ -1423,19 +1423,18 @@ impl Editor {
         self.core.sel = Selection::caret(Pos::new(first, 0));
     }
 
-    fn pick_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Several at once, inserted in the order picked (#634).
+    pub(super) fn pick_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
-            multiple: false,
+            multiple: true,
             prompt: Some(crate::settings::text("插入图片").into()),
             extensions: None,
         });
         cx.spawn_in(window, async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = rx.await
-                && let Some(p) = paths.into_iter().next()
-            {
-                let _ = this.update_in(cx, |e, window, cx| e.insert_image_file(&p, window, cx));
+            if let Ok(Ok(Some(paths))) = rx.await {
+                let _ = this.update_in(cx, |e, window, cx| for p in &paths { e.insert_image_file(p, window, cx) });
             }
         })
         .detach();
@@ -2992,8 +2991,9 @@ impl Editor {
     }
 
     pub fn on_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        // A caret counts as tapped on only when it showed: this note in focus.
-        let showing = self.focus.is_focused(window);
+        // A caret counts as tapped on only when it showed: this note in focus and, on a touch
+        // screen, the keyboard up (a tap that brings the keyboard back only places the caret, #642).
+        let showing = self.focus.is_focused(window) && (!self.touch.on || self.read_only || window.insets().ime.bottom > px(0.));
         window.focus(&self.focus, cx);
         self.cm.text_sel = None;
         self.hide_peek(cx);

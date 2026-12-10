@@ -367,10 +367,10 @@ impl Workspace {
     fn phone_row(&self, e: &Entry, last: bool, cx: &mut Context<Self>) -> AnyElement {
         let folder = e.meta.folder.is_some() && e.note.is_none();
         let x = self.swiped(&e.id, false);
-        let sub = if folder {
-            let n = self.entries.iter().filter(|c| c.meta.parent.as_deref() == Some(e.id.as_str())).count();
-            crate::localized_count!(n, "{} 项", "{} item", "{} items", n)
-        } else { crate::ui::format_visit(if e.meta.modified > 0 { e.meta.modified } else { e.meta.created }) };
+        // A folder's count sits at the row's right end, as on the desktop, its name alone on the row (#643);
+        // a page's date under its title.
+        let count = folder.then(|| self.entries.iter().filter(|c| c.meta.parent.as_deref() == Some(e.id.as_str())).count().to_string());
+        let sub = (!folder).then(|| crate::ui::format_visit(if e.meta.modified > 0 { e.meta.modified } else { e.meta.created }));
         let (id, rec, key) = (e.id.clone(), self.phone.rows.clone(), e.id.clone());
         // Carried away: its place an empty row, as on a folder page's list.
         if self.card_dragging(&e.id) {
@@ -386,8 +386,9 @@ impl Workspace {
             .child(div().flex_1().min_w_0().h_full().pr(px(12.)).flex().items_center().when(!last, |d| d.border_b_1().border_color(list_line()))
                 .child(div().flex_1().min_w_0()
                     .child(div().text_size(px(text(17.))).line_height(px(text(22.))).text_color(Theme::text()).truncate().child(ui_text(display_title(&e.title))))
-                    .child(div().text_size(px(text(13.))).line_height(px(text(18.))).text_color(Theme::text_caption()).truncate().child(sub)))
+                    .when_some(sub, |d, sub| d.child(div().text_size(px(text(13.))).line_height(px(text(18.))).text_color(Theme::text_caption()).truncate().child(sub))))
                 .when(e.meta.pinned, |d| d.child(icon("pin-filled", 14., Theme::pinned()).ml(px(8.)).flex_none()))
+                .when_some(count, |d, n| d.child(div().ml(px(8.)).flex_none().text_size(px(text(15.))).text_color(Theme::text_caption()).child(n)))
                 .when(folder, |d| d.child(icon("chevron-right", 16., color::muted_foreground()).ml(px(6.)).flex_none())))
             // An open row's tap closes it; otherwise it opens the page.
             .on_click(cx.listener(move |w, _, window, cx| if open { w.close_swipe(cx) } else { w.open(&id, window, cx) }));
@@ -419,6 +420,16 @@ impl Workspace {
         let fid = self.folder_current.clone().unwrap_or_default();
         let title = self.entries.iter().find(|e| e.id == fid).map(|e| display_title(&e.title)).unwrap_or_else(|| tr("文件夹", "Folder").to_string());
         let entries = self.level_entries(Some(&fid));
+        // A top-level folder's page puts its pinned pages first, wherever in it they live, in the
+        // drawer's 置顶 order (#645: they showed only in the drawer).
+        let entries: Rc<Vec<Entry>> = if self.at_root(&crate::phone_nav::Place::Folder(fid.clone())) {
+            let pins: Vec<Entry> = fdl_core::pins::sorted(self.entries.iter()).into_iter()
+                .filter(|e| e.id != fid && (e.meta.parent.as_deref() == Some(fid.as_str()) || self.ancestors(&e.id).iter().any(|a| a.id == fid))).cloned().collect();
+            if pins.is_empty() { entries } else {
+                let first: std::collections::HashSet<String> = pins.iter().map(|e| e.id.clone()).collect();
+                Rc::new(pins.into_iter().chain(entries.iter().filter(|e| !first.contains(&e.id)).cloned()).collect())
+            }
+        } else { entries };
         let scroll = self.phone_scroll_handle();
         // A page newly shown starts under its search field, as a pushed list does on iOS.
         if self.phone.shown.as_ref() != Some(&fid) {

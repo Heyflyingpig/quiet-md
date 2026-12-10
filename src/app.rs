@@ -2671,7 +2671,7 @@ impl Render for Workspace {
         let crumb_menu = self.render_crumb_menu(cx);
         let search = self.render_search(window, cx);
         let doc_menu = self.render_doc_menu(window, cx);
-        let doc_info = self.render_doc_info(cx);
+        let doc_info = self.render_doc_info(window, cx);
         let comments_page = self.render_comments_page(window, cx);
         let email_login = self.render_email_login(window, cx);
         let e2ee_recover = self.render_e2ee_recover(window, cx);

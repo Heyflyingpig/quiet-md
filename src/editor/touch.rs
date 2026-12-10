@@ -1,7 +1,7 @@
 //! Touch editing (docs/design/mobile.md 3.1), laid out as Feishu's iOS editor
 //! lays it out: handles on both ends of a selection and one edit menu hung
 //! over it (no format toolbar floating there too); a bar docked on the
-//! keyboard (格式 Aa, 插入, the block's menu, 待办, indents, undo / redo,
+//! keyboard (格式 Aa, 插入, the block's menu, 图片, 待办, indents, undo / redo,
 //! the keyboard away), its Aa opening the formats over it; and a tap that
 //! shows a block's handle where a mouse would hover, only where the margin
 //! has room for it (never over the text: a phone's page has none). All drawn
@@ -367,6 +367,12 @@ impl Editor {
             .child(format)
             .child(insert)
             .child(block)
+            // 图片 on the bar itself, used too often for the + menu (#636)
+            .child(tool("kb-image", "image").on_mouse_down(MouseButton::Left, cx.listener(|e: &mut Editor, _: &MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                e.touch.format = false;
+                e.pick_image(window, cx);
+            })))
             .child(tool("kb-todo", "todo").on_mouse_down(MouseButton::Left, act(Box::new(k::TurnTodo))))
             .child(tool("kb-indent", "indent-increase").on_mouse_down(MouseButton::Left, act(Box::new(k::Tab))))
             .child(tool("kb-outdent", "indent-decrease").on_mouse_down(MouseButton::Left, act(Box::new(k::ShiftTab))))

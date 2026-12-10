@@ -46,7 +46,7 @@ class QuietActivity : GpuiActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (debuggable) registerReceiver(testIme, IntentFilter(TEST_IME), Context.RECEIVER_EXPORTED)
+        if (debuggable) androidx.core.content.ContextCompat.registerReceiver(this, testIme, IntentFilter(TEST_IME), androidx.core.content.ContextCompat.RECEIVER_EXPORTED)
         getSystemService(ConnectivityManager::class.java)?.registerDefaultNetworkCallback(network)
     }
 
