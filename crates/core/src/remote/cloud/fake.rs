@@ -118,6 +118,9 @@ impl FakeCloud {
         o.1.1[n - 1] ^= 1;
     }
 
+    /// A stored object's kind and bytes.
+    pub fn object(&self, sha: &str) -> Option<(Kind, Vec<u8>)> { self.inner.lock().unwrap().objects.iter().find(|((_, s), _)| s == sha).map(|(_, o)| o.clone()) }
+
     /// Every object id stored.
     pub fn object_ids(&self) -> Vec<(Sha, Kind)> { self.inner.lock().unwrap().objects.iter().map(|((_, s), (k, _))| (s.clone(), *k)).collect() }
 

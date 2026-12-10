@@ -156,3 +156,69 @@ export async function diff(a: string | null, b: string | null, fetch: (sha: stri
 }
 
 export const OBJECT_VERSION: number = protocol.object_version;
+
+// ---- Encrypted libraries (docs/design/cloud-e2ee.md §3.2, §7) ----
+// An encrypted object is an envelope: "QX1\0" ‖ kind ‖ epoch ‖ nrefs ‖ refs ‖ nonce ‖ ciphertext, as
+// crates/core/src/remote/cloud/e2ee/keys.rs writes it. The service reads only the kind, the epoch
+// and the refs (the ids it names: what completeness checks and garbage collection follow); its id
+// is keyed, so it can't be checked here. test/e2ee.test.ts reads the Rust side's vectors.
+
+const MAGIC = [0x51, 0x58, 0x31, 0x00];
+const KIND_BYTES: Record<number, Kind> = { 1: "blob", 2: "tree", 3: "commit", 4: "chunks" };
+export const ID_BYTES = 20;
+
+export interface Envelope { kind: Kind; epoch: number; refs: string[] }
+
+export const isSealed = (b: Uint8Array): boolean => b.length >= 4 && MAGIC.every((m, i) => b[i] === m);
+
+export function parseEnvelope(b: Uint8Array): Envelope {
+  if (b.length < 11 || !isSealed(b)) throw new BadObject("not an encrypted object");
+  const kind = KIND_BYTES[b[4]];
+  if (!kind) throw new BadObject("an encrypted object of an unknown kind");
+  const epoch = ((b[5] << 24) | (b[6] << 16) | (b[7] << 8) | b[8]) >>> 0;
+  const n = (b[9] << 8) | b[10];
+  const body = 11 + n * ID_BYTES;
+  if (b.length < body + 24 + 16) throw new BadObject("an encrypted object cut short");
+  const refs: string[] = [];
+  for (let i = 0; i < n; i++) refs.push([...b.subarray(11 + i * ID_BYTES, 11 + (i + 1) * ID_BYTES)].map((x) => x.toString(16).padStart(2, "0")).join(""));
+  return { kind, epoch, refs };
+}
+
+/**
+ * Whether `bytes` may be stored as object `sha` of `kind`: a plain object's id is checked; an
+ * encrypted one's id is keyed (only the devices can check it), so its header must name the kind
+ * and parse, and `sealed` must be allowed (the service's E2EE flag).
+ */
+export async function acceptable(kind: Kind, sha: string, bytes: Uint8Array, sealed: boolean): Promise<boolean> {
+  if (sealed && isSealed(bytes)) { try { return parseEnvelope(bytes).kind === kind; } catch { return false; } }
+  return (await objectSha(kind, bytes)) === sha;
+}
+
+/**
+ * The objects commit `next` reaches that commit `prev` doesn't, found without reading any names:
+ * level by level, what is new on one side is compared with what is gone on the other, so the work
+ * follows the change, as `introduced` does by name (a subtree moved to another depth is walked
+ * whole: more work, never a wrong answer). `refs` gives a stored node's refs, `[]` for a leaf,
+ * null when it isn't stored (listed in `missing`, not followed).
+ */
+export async function introducedRefs(next: string, prev: string | null, refs: (sha: string) => Promise<string[] | null>): Promise<{ added: string[]; missing: string[] }> {
+  const added: string[] = [], missing: string[] = [];
+  const seen = new Set<string>();
+  let fresh = [next], gone = prev ? [prev] : [];
+  while (fresh.length) {
+    // What both sides have at this level is the same subtree: neither is followed.
+    const f = new Set(fresh), g = new Set(gone);
+    const nf = fresh.filter((s) => !g.has(s) && !seen.has(s)), ng = gone.filter((s) => !f.has(s));
+    const nextFresh: string[] = [], nextGone: string[] = [];
+    for (const s of nf) {
+      seen.add(s);
+      added.push(s);
+      const r = await refs(s);
+      if (r === null) missing.push(s); else nextFresh.push(...r);
+    }
+    for (const s of ng) { const r = await refs(s); if (r) nextGone.push(...r); }
+    fresh = [...new Set(nextFresh)];
+    gone = [...new Set(nextGone)];
+  }
+  return { added, missing };
+}

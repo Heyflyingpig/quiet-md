@@ -193,7 +193,7 @@ impl QuietCloud {
     }
 
     /// The id an object is stored under: a plaintext blob id → its sealed blob's, in an encrypted library.
-    fn stored_id(&self, sha: &str) -> Sha {
+    pub(crate) fn stored_id(&self, sha: &str) -> Sha {
         if !self.sealed() { return sha.into() }
         self.located.lock().unwrap().get(sha).cloned().unwrap_or_else(|| sha.into())
     }

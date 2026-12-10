@@ -988,3 +988,53 @@ fn a_removed_device_moves_the_head_no_more() {
     assert!(e.contains("removed device"), "{e}");
     assert!(!a.files().contains_key("y.md"));
 }
+
+/// An encrypted library as a device writes it, for the service's tests (cloud/test/e2ee.test.ts):
+/// two commits under a known key, each with the objects it adds, and the strings none of them may
+/// show. Encryption is random, so the file isn't compared byte for byte: every object in it must
+/// open under the key it names (a known answer). `QUIET_WRITE_E2EE_VECTORS=1` writes it again.
+#[test]
+fn encrypted_vectors_open_and_hold_no_plaintext() {
+    use base64::Engine;
+    let path = format!("{SHARED}/e2ee-library.json");
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let secrets = ["绝密内容-alpha-7c1f", "机密计划-文件名", "项目X-目录", "blockid-5f0e9a2d", "Sida-MacBook-秘", "commit-message-秘"];
+    if std::env::var("QUIET_WRITE_E2EE_VECTORS").is_ok() {
+        let (cloud, token, lib) = setup();
+        let lib_name = "lib-e2ee-vectors";
+        let vault = Arc::new(e2ee::vault::Vault::new(lib_name, &[(1, [0x42; 32])], ed25519_dalek::SigningKey::from_bytes(&[0x24; 32])).unwrap());
+        let a = device(&cloud, &token, &lib, "Sida-MacBook-秘").with_vault(vault);
+        let mut seen = std::collections::HashSet::new();
+        let mut commits = vec![];
+        let steps: [Vec<(String, Option<Vec<u8>>)>; 2] = [
+            vec![change("项目X-目录/机密计划-文件名.md", Some("<title>绝密内容-alpha-7c1f</title>\n<p id=\"blockid-5f0e9a2d\">x</p>\n")), change("项目X-目录/第二.md", Some("beta 绝密内容-alpha-7c1f"))],
+            vec![change("项目X-目录/机密计划-文件名.md", Some("<title>绝密内容-alpha-7c1f</title>\n<p id=\"blockid-5f0e9a2d\">y</p>\n"))],
+        ];
+        let mut parent: Option<String> = None;
+        for ch in steps {
+            let c = a.commit("main", parent.as_deref(), &ch, "commit-message-秘").unwrap();
+            let id = a.stored_id(&c);
+            let mut objects = vec![];
+            for (s, k) in cloud.object_ids() { if seen.insert(s.clone()) { objects.push(serde_json::json!([s, k.name(), b64.encode(cloud.object(&s).unwrap().1)])) } }
+            // The commit last: what a device sends with the head move.
+            objects.sort_by_key(|o| o[1] == "commit");
+            commits.push(serde_json::json!({ "commit": id, "parent": parent.as_ref().map(|p| a.stored_id(p)), "objects": objects }));
+            parent = Some(c);
+        }
+        let out = serde_json::json!({ "library": lib_name, "epoch": 1, "key": e2ee::hex(&[0x42; 32]), "secrets": secrets, "commits": commits });
+        std::fs::write(&path, serde_json::to_string_pretty(&out).unwrap() + "\n").unwrap();
+    }
+    let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let key: [u8; 32] = e2ee::unhex(v["key"].as_str().unwrap()).unwrap().try_into().unwrap();
+    let lk = e2ee::keys::LibraryKey::derive(&key, v["library"].as_str().unwrap(), 1);
+    let mut all = vec![];
+    for c in v["commits"].as_array().unwrap() {
+        for o in c["objects"].as_array().unwrap() {
+            let bytes = b64.decode(o[2].as_str().unwrap()).unwrap();
+            let opened = lk.open_object(o[0].as_str().unwrap(), &bytes).unwrap();
+            assert_eq!(opened.kind.name(), o[1].as_str().unwrap());
+            all.extend(bytes);
+        }
+    }
+    for s in secrets { assert!(!all.windows(s.len()).any(|w| w == s.as_bytes()), "{s}") }
+}

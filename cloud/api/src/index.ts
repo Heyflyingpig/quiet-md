@@ -7,7 +7,7 @@
 
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { P, decodeBatch, decodeFramed, encodeBatch, encodeFramed, type ChangesFrom, type DeleteAccount, type Head, type HistoryOf, type LinkSignIn, type MoveHead, type NewExport, type NewLibrary, type Push, type RenameLibrary, type Restore, type Shas, type ClearHistory } from "../../shared/api";
-import { isKind, isSha, objectSha, type Kind } from "../../shared/objects";
+import { acceptable, isKind, isSha, type Kind } from "../../shared/objects";
 import { authenticate, emailStart, link, signIn, signInApple, signInEmail, unlink, type Who } from "./auth";
 import type { Env } from "./env";
 import { ApiError, body, errorResponse, fail, json, newId, now } from "./http";
@@ -242,6 +242,9 @@ async function index(env: Env, lib: string, m: Extract<Moved, { ok: true }>) {
   await env.DB.prepare("UPDATE libraries SET head = ?, seq = ?, bytes = ?, files = ?, updated_at = ? WHERE id = ? AND seq < ?").bind(head.commit, head.seq, m.bytes, m.files, now(), lib, head.seq).run();
 }
 
+/** Whether encrypted libraries are on (cloud-e2ee.md §11). */
+const e2ee = (env: Env) => env.E2EE === "opt-in" || env.E2EE === "default";
+
 async function putObject(req: Request, env: Env, who: Who, account: AccountStub, sha: string): Promise<Response> {
   const kind = req.headers.get(P.headers.object);
   if (!isSha(sha) || !isKind(kind)) fail("bad_request", `an object id and ${P.headers.object}`);
@@ -249,7 +252,7 @@ async function putObject(req: Request, env: Env, who: Who, account: AccountStub,
   if (len > P.max_request_bytes) fail("too_large", "an object is at most 32 MB");
   const bytes = new Uint8Array(await req.arrayBuffer());
   if (bytes.length > P.max_request_bytes) fail("too_large", "an object is at most 32 MB");
-  if ((await objectSha(kind as Kind, bytes)) !== sha) fail("bad_object", "the object doesn't match its id");
+  if (!(await acceptable(kind as Kind, sha, bytes, e2ee(env)))) fail("bad_object", "the object doesn't match its id");
   if (!(await account.take("upload", bytes.length, P.upload_bytes_per_hour, 3_600_000))) fail("rate_limited", "uploading too much at once", { retry_after: 60 });
   if (kind === "blob" && bytes.length > INLINE_BLOB) {
     if (!(await account.reserve(sha, bytes.length))) fail("quota_exceeded", "the account's space is full");
@@ -332,7 +335,7 @@ async function store(env: Env, who: Who, account: AccountStub, objs: [string, Ki
   for (const [sha, kind, b] of objs) {
     if (!isSha(sha)) fail("bad_request", "an object id");
     if (kind !== "blob" && b.length > 4 * 1024 * 1024) fail("too_large", "a tree, commit or chunk list is at most 4 MB");
-    if ((await objectSha(kind, b)) !== sha) fail("bad_object", `object ${sha} doesn't match its id`);
+    if (!(await acceptable(kind, sha, b, e2ee(env)))) fail("bad_object", `object ${sha} doesn't match its id`);
   }
   if (!objs.length) return;
   if (!(await account.take("upload", size, P.upload_bytes_per_hour, 3_600_000))) fail("rate_limited", "uploading too much at once", { retry_after: 60 });

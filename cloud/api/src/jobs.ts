@@ -18,7 +18,7 @@
 
 import * as zlib from "node:zlib";
 import { P } from "../../shared/api";
-import { BadObject, decodeChunks, decodeCommit, decodeTree, stored } from "../../shared/objects";
+import { BadObject, decodeChunks, decodeCommit, decodeTree, isSealed, parseEnvelope, stored } from "../../shared/objects";
 import type { Account } from "./account";
 import { centralHeader, component, dataDescriptor, end, localHeader, versionName, wallClock } from "./zip";
 
@@ -178,6 +178,9 @@ function markOld(a: Account, sha: string, lib: string, path: string, epoch: numb
   leaf(sha);
   const b = r.bytes ? new Uint8Array(r.bytes as ArrayBuffer) : null;
   try {
+    // An encrypted object: what it names is in its refs; no paths, so its history ends only with
+    // the commits that reach it (cloud-e2ee.md §7).
+    if (b && isSealed(b)) { const refs = parseEnvelope(b).refs; for (const x of refs) push(x, ""); return 1 + refs.length; }
     if (r.kind === "commit" && b) { push(decodeCommit(b).tree, ""); return 2; }
     if (r.kind === "tree" && b) {
       const items = decodeTree(b);
@@ -221,6 +224,7 @@ function mark(a: Account, sha: string, epoch: number, cur: number): number {
   const push = (s: string) => a.sql.exec("INSERT OR IGNORE INTO gc_todo (sha) VALUES (?)", s);
   const b = r.bytes ? new Uint8Array(r.bytes as ArrayBuffer) : null;
   try {
+    if (b && isSealed(b)) { const refs = parseEnvelope(b).refs; for (const x of refs) push(x); return 1 + refs.length; }
     if (r.kind === "commit" && b) { push(decodeCommit(b).tree); return 2; }
     if (r.kind === "tree" && b) {
       const items = decodeTree(b);
@@ -255,6 +259,9 @@ async function finishGc(a: Account, user: string, s: any): Promise<Step> {
 
 class ExportFailed extends Error {}
 
+/** Only a device can read an encrypted library's commits: the export leaves them out (cloud-e2ee.md §9). */
+const sealedCommit = (a: Account, sha: string) => { const b = a.small(sha, "commit"); return !!b && isSealed(b); };
+
 /** Bytes waiting for a part to fill up, kept between steps. */
 class Carry {
   private parts: Uint8Array[] = [];
@@ -286,6 +293,7 @@ class Carry {
 function commitOf(a: Account, sha: string) {
   const b = a.small(sha, "commit");
   if (!b) throw new ExportFailed(`commit ${sha} isn't stored`);
+
   return decodeCommit(b);
 }
 
@@ -325,9 +333,11 @@ async function exportStep(a: Account, user: string, s: any): Promise<Step> {
         const lib = env.LIBRARY.get(env.LIBRARY.idFromName(l.id));
         const commits = s.history ? await lib.commits(user) : [];
         const head = s.history ? commits[commits.length - 1]?.commit ?? null : (await lib.head()).commit;
+        if (head && sealedCommit(a, head)) continue;
         if (head) { const c = commitOf(a, head); todo(null, c.tree, l.name, 0, c.time); }
         let prev: string | null = null;
         for (const x of commits) {
+          if (sealedCommit(a, x.commit)) continue;   // after a library was encrypted
           const c = commitOf(a, x.commit);
           if (c.tree !== prev) todo(prev, c.tree, `${l.name} (history)`, 1, c.time);
           prev = c.tree;
