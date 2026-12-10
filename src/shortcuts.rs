@@ -84,9 +84,9 @@ fn pc_binding(binding: KeyBinding) -> Option<KeyBinding> {
     if keys == "cmd-backspace" { return None; }
     // Ctrl+Shift+C is 行内代码 there, so 复制为 Markdown takes M. Not Ctrl+Alt:
     // Windows reads Ctrl+Alt as AltGr, which types a letter on many layouts (#290).
-    // 后退 / 前进 also take Alt+← / Alt+→ there, as in browsers and Explorer:
+    // 后退 / 前进 also take Alt+← / Alt+→ there, as in browsers and Explorer, and 上层文件夹 Alt+↑:
     // kept as written (Alt with an arrow is otherwise Ctrl, the word moves).
-    if binding.action().name().contains("nav_history::") && matches!(keys.as_str(), "alt-left" | "alt-right") { return load(&keys, &binding); }
+    if binding.action().name().contains("nav_history::") && matches!(keys.as_str(), "alt-left" | "alt-right" | "alt-up") { return load(&keys, &binding); }
     let keys = if binding.action().name().ends_with("::InlineCode") { "ctrl-shift-c".to_string() } else if binding.action().name().ends_with("::CopyMarkdown") { "ctrl-shift-m".to_string() }
         // 复制路径 / 复制相对路径: Shift+Alt+C / R, VS Code's Windows Copy Path, not Ctrl+Alt (AltGr)
         else if binding.action().name().ends_with("::CopyPath") { "shift-alt-c".to_string() } else if binding.action().name().ends_with("::CopyRelativePath") { "shift-alt-r".to_string() } else { keys.split(' ').map(|key| match key {
@@ -205,6 +205,7 @@ mod tests {
         assert_eq!(keys(KeyBinding::new("cmd-]", GoForward, None)), ["ctrl-]"]);
         assert_eq!(keys(KeyBinding::new("alt-left", GoBack, None)), ["alt-left"]);
         assert_eq!(keys(KeyBinding::new("alt-right", GoForward, None)), ["alt-right"]);
+        assert_eq!(keys(KeyBinding::new("alt-up", crate::nav_history::GoUp, None)), ["alt-up"]);
         assert_eq!(keys(KeyBinding::new("cmd-alt-b", crate::app::ToggleSidebar, None)), ["ctrl-alt-b"]);
         for words in [KeyBinding::new("alt-left", crate::editor::keymap::WordLeft, Some("Editor")), KeyBinding::new("alt-right", crate::input::WordRight, Some("TextField"))] {
             assert_ne!(pc_binding(words).unwrap().keystrokes().iter().map(unparse).collect::<Vec<_>>(), ["alt-left"]);
@@ -398,6 +399,7 @@ fn info(name: &str) -> Option<(usize, &'static str, &'static str)> {
         "ToggleDarkMode" => (0, "切换深色 / 浅色", "Toggle dark mode"),
         "GoBack" => (0, "后退", "Back"),
         "GoForward" => (0, "前进", "Forward"),
+        "GoUp" => (0, "上层文件夹", "Enclosing folder"),
         "FocusSearch" => (0, "搜索文档", "Search documents"),
         "ToggleShortcuts" => (0, "查看快捷键", "Show shortcuts"),
         "FocusNextPart" => (0, "焦点移到下一个区域", "Focus next part"),

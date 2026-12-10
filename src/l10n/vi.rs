@@ -29,6 +29,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("前往", "Đi"),
     ("后退", "Quay lại"),
     ("前进", "Tiến tới"),
+    ("上层文件夹", "Thư mục chứa"),
     ("最小化", "Thu nhỏ"),
     ("缩放", "Thu phóng"),
     ("进入 / 退出全屏幕", "Vào / Thoát chế độ toàn màn hình"),

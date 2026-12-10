@@ -1720,6 +1720,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("前往", "Git"),
     ("后退", "Geri"),
     ("前进", "İleri"),
+    ("上层文件夹", "Üst klasör"),
     ("复制路径", "Yolu kopyala"),
     ("复制相对路径", "Göreli yolu kopyala"),
     ("已复制路径", "Yol kopyalandı"),

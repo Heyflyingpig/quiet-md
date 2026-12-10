@@ -8,7 +8,7 @@
 use crate::app::Workspace;
 use gpui::*;
 
-actions!(nav_history, [GoBack, GoForward]);
+actions!(nav_history, [GoBack, GoForward, GoUp]);
 
 /// Entries kept behind the current document.
 const MAX: usize = 100;
@@ -82,11 +82,14 @@ impl NavHistory {
 /// ⌘[ / ⌘] (Ctrl+[ / Ctrl+] on Windows and Linux, where Alt+← / Alt+→ work
 /// too, kept as written by `shortcuts::pc_binding`). In a board ⌘[ / ⌘] stay
 /// 下移一层 / 上移一层: its context is deeper.
+/// 上层文件夹: ⌘↑ as in the Finder, Alt+↑ as in Explorer (#641). Typing in a page, ⌘↑ stays the
+/// editor's 移到文首 (its context is deeper); the 前往 menu's item works there too.
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([KeyBinding::new("cmd-[", GoBack, None), KeyBinding::new("cmd-]", GoForward, None)]);
     #[cfg(target_family = "wasm")]
     web::listen(cx);
-    if !crate::shortcuts::mac() { cx.bind_keys([KeyBinding::new("alt-left", GoBack, None), KeyBinding::new("alt-right", GoForward, None)]); }
+    if crate::shortcuts::mac() { cx.bind_keys([KeyBinding::new("cmd-up", GoUp, None)]); }
+    else { cx.bind_keys([KeyBinding::new("alt-left", GoBack, None), KeyBinding::new("alt-right", GoForward, None), KeyBinding::new("alt-up", GoUp, None)]); }
 }
 
 /// The 前往 menu.
@@ -94,7 +97,7 @@ pub fn menu() -> Menu {
     use crate::settings::tr;
     Menu {
         name: tr("前往", "Go").into(),
-        items: vec![MenuItem::action(tr("后退", "Back"), GoBack), MenuItem::action(tr("前进", "Forward"), GoForward)],
+        items: vec![MenuItem::action(tr("后退", "Back"), GoBack), MenuItem::action(tr("前进", "Forward"), GoForward), MenuItem::action(tr("上层文件夹", "Enclosing Folder"), GoUp)],
         disabled: false,
     }
 }
@@ -114,6 +117,19 @@ impl Workspace {
         #[cfg(target_family = "wasm")]
         if web::step(dir) { return }
         self.go_now(dir, window, cx);
+    }
+
+    /// 上层文件夹: a page's folder, a folder's own folder; a top-level folder (or a file opened from
+    /// outside) has none above it.
+    pub(crate) fn go_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.layer_open(window) { return }
+        let at = match self.view {
+            crate::app::View::Doc => self.current.clone(),
+            crate::app::View::Folder => self.folder_current.clone(),
+            _ => None,
+        };
+        let Some(up) = at.and_then(|id| self.ancestors(&id).last().map(|e| e.id.clone())) else { return };
+        self.open_folder(&up, window, cx);
     }
 
     pub(crate) fn go_now(&mut self, dir: Dir, window: &mut Window, cx: &mut Context<Self>) {

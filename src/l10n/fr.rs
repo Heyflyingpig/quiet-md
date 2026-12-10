@@ -1721,6 +1721,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("前往", "Aller"),
     ("后退", "Précédent"),
     ("前进", "Suivant"),
+    ("上层文件夹", "Dossier parent"),
     ("复制路径", "Copier le chemin"),
     ("复制相对路径", "Copier le chemin relatif"),
     ("已复制路径", "Chemin copié"),
