@@ -322,11 +322,17 @@ impl Workspace {
             .title(title)
             .description(lede)
             .child(body)
-            .footer(div().w_full().flex().items_center().gap(px(8.)).child(div().flex_1().children(other))
-                .children(f.busy.then(|| Spinner::new(16.).id("e2ee-form-busy")))
-                .child(Button::outline("e2ee-recover-cancel").label(tr("取消", "Cancel")).on_click(cx.listener(|w, _, window, cx| w.close_e2ee_form(window, cx))))
-                .child(Button::primary("e2ee-recover-go").label(go).disabled(f.busy).on_click(cx.listener(|w, _, window, cx| w.submit_e2ee_form(window, cx)))
-                    .relative().children(crate::devtools::anchor_probe("e2ee-recover-go"))));
+            .footer({
+                let buttons = div().flex().items_center().justify_end().gap(px(8.))
+                    .children(f.busy.then(|| Spinner::new(16.).id("e2ee-form-busy")))
+                    .child(Button::outline("e2ee-recover-cancel").label(tr("取消", "Cancel")).on_click(cx.listener(|w, _, window, cx| w.close_e2ee_form(window, cx))))
+                    .child(Button::primary("e2ee-recover-go").label(go).disabled(f.busy).on_click(cx.listener(|w, _, window, cx| w.submit_e2ee_form(window, cx)))
+                        .relative().children(crate::devtools::anchor_probe("e2ee-recover-go")));
+                // A phone's card has no room for the switch beside the buttons (Use the Recovery Password
+                // Instead pushed Recover off it): the switch on its own line over them
+                if crate::theme::compact(vw) { div().w_full().flex().flex_col().gap(px(8.)).children(other).child(buttons) }
+                else { div().w_full().flex().items_center().gap(px(8.)).child(div().flex_1().children(other)).child(buttons) }
+            });
         Some(crate::design::scrim().child(dialog).into_any_element())
     }
 }

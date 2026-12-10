@@ -548,10 +548,17 @@ pub fn request(svc: &dyn KeyService, device: DeviceKeys, name: &str, ui: &dyn Pa
             Asked::Waiting => {}
         }
         // Nobody in the pairing yet: as often as the app says (not at all in the background); then every 400 ms.
+        // The wait is cut short when cancelled: the request closes at once, not after the wait, or a device that
+        // got its keys another way meanwhile (a recovery code) finds its own request still open and shows it as
+        // a new device asking.
         loop {
             if ui.cancelled() { a.refuse(svc); return fail("pairing cancelled") }
             let pace = if a.unanswered() { ui.pace() } else { Some(std::time::Duration::from_millis(400)) };
-            std::thread::sleep(pace.unwrap_or(std::time::Duration::from_secs(1)));
+            let until = std::time::Instant::now() + pace.unwrap_or(std::time::Duration::from_secs(1));
+            while let Some(left) = until.checked_duration_since(std::time::Instant::now()).filter(|d| !d.is_zero()) {
+                if ui.cancelled() { a.refuse(svc); return fail("pairing cancelled") }
+                std::thread::sleep(left.min(std::time::Duration::from_millis(100)));
+            }
             if pace.is_some() { break }
         }
     })();
