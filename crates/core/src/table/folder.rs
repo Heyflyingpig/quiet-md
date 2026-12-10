@@ -175,6 +175,7 @@ pub fn load_with(dir: &Path, name: &str, views: Option<&str>, cache: &mut Cache,
     let table = take(stable_id(IdKind::Table, hash(name), 0, 0, |_| false), &mut taken);
     let title = take(col_id("\u{0}title", &taken), &mut taken);
     let mut t = Table { id: table, name: name.to_string(), next_auto: 1, ..Default::default() };
+    // named in Chinese here; the app names it in the interface's language (views find it by "\0title", not by name)
     t.fields.push(Field { id: title, name: "标题".into(), ty: FieldType::Text, opts: FieldOpts::default(), desc: String::new() });
     let mut folder = Folder { dir: dir.to_path_buf(), table, title, ..Default::default() };
     for k in &keys {

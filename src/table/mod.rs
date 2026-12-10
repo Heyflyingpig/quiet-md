@@ -164,7 +164,10 @@ impl BaseState {
         let Some(src) = self.folder.as_mut() else { return };
         (src.loading, src.cache) = (None, cache);
         match r {
-            Ok((base, map)) => { self.doc.replace(base); self.doc.dirty = Dirty::default(); src.map = map; src.asked.clear(); self.error = None; self.stamp = Self::folder_stamp(&self.path); }
+            Ok((mut base, map)) => {
+                // the pages' titles: a column of no page's properties, named in the interface's language
+                if let Some(f) = base.table_mut(map.table).and_then(|t| t.fields.iter_mut().find(|f| f.id == map.title)) { f.name = crate::settings::label("标题"); }
+                self.doc.replace(base); self.doc.dirty = Dirty::default(); src.map = map; src.asked.clear(); self.error = None; self.stamp = Self::folder_stamp(&self.path); }
             Err(e) => self.error = Some(format!("{}：{e}", crate::settings::label("无法读取文件夹")).into()),
         }
     }
