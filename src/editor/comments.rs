@@ -582,8 +582,7 @@ impl Editor {
             }, |_, _, _, _| {}).absolute().size_full();
             body = body.child(div().absolute().left(px(PAD)).top(px(y - HEAD)).w(px(CARD_W)).child(div().relative().child(card).child(measure)));
         }
-        // set apart by its ground, not a rule: it starts under the top bar, whose buttons (over its
-        // corner) stay the bar's, and a line there would either float or claim them
+        // on the page's white, no rule beside it: a line would float under the top bar or claim its buttons
         let col = div().id("cm-pane").absolute().top_0().right_0().bottom_0().w(px(COLUMN))
             .bg(pane_ground())
             // no hitbox block: a pane behind (a split) is brought forward by its own press first, seen through it
@@ -1312,10 +1311,9 @@ fn card(id: impl Into<ElementId>, active: bool) -> Stateful<Div> {
         .border_1().map(|d| if active { d.bg(color::popover()).border_color(gpui::transparent_black()).shadow(crate::design::shadow::popover()) } else { d.bg(color::card()).border_color(color::border()) })
 }
 
-/// The 评论 column's ground: `muted` (in the dark `muted/50` over the page, where `muted` is the
-/// cards' own face), so the column
-/// reads as a pane of its own beside the note with no rule along it.
-pub fn pane_ground() -> Hsla { if crate::theme::dark() { color::background().blend(color::muted_half()) } else { color::muted() } }
+/// The 评论 column's ground: the page's own (maintainer 2026-12-10: no grey, no rule, no edge);
+/// its cards are told apart by their 1px edge, the picked one by its lift.
+pub fn pane_ground() -> Hsla { color::background() }
 
 /// The box a comment or reply is typed in: a line high, growing with what is typed.
 fn input_box(id: &'static str, f: &Entity<TextField>, focused: bool, cx: &App) -> impl IntoElement {
