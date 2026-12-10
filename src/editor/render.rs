@@ -765,23 +765,13 @@ impl R<'_> {
             }
         };
         let el = self.text_el(b.id, &b.text, spec, b.align, None);
-        // To-do rows get a faint 4px-rounded fill while hovered or holding the caret.
-        let todo = matches!(b.kind, BlockKind::Todo { .. });
-        let core = &self.ed.core;
-        let caret_here = self.focused && core.sel.is_collapsed() && core.sel.head.block == id && !core.in_block_mode();
+        // A to-do row has no fill of its own, hovered or holding the caret, as no other block does (#658).
         div()
             .child(
                 div()
                     .id(("row", id.0))
                     .flex()
                     .when(rtl, |d| d.flex_row_reverse())
-                    .when(todo, |d| {
-                        d.mx(px(-3.))
-                            .px(px(3.))
-                            .rounded(px(6.))
-                            .when(caret_here, |d| d.bg(Theme::block_bg_area()))
-                            .hover(|s| s.bg(Theme::block_bg_area()))
-                    })
                     .child(
                         div()
                             .flex_none()
@@ -2581,23 +2571,13 @@ fn list_item_feishu(&self, b: &Block, siblings: &[Block], idx: usize, env: Env, 
             }
         };
         let el = self.text_el(b.id, &b.text, spec, b.align, None);
-        // To-do rows get a faint 4px-rounded fill while hovered or holding the caret.
-        let todo = matches!(b.kind, BlockKind::Todo { .. });
-        let core = &self.ed.core;
-        let caret_here = self.focused && core.sel.is_collapsed() && core.sel.head.block == id && !core.in_block_mode();
+        // A to-do row has no fill of its own, hovered or holding the caret, as no other block does (#658).
         div()
             .child(
                 div()
                     .id(("row", id.0))
                     .flex()
                     .when(rtl, |d| d.flex_row_reverse())
-                    .when(todo, |d| {
-                        d.mx(px(-2.))
-                            .px(px(2.))
-                            .rounded(px(4.))
-                            .when(caret_here, |d| d.bg(Theme::block_bg_area()))
-                            .hover(|s| s.bg(Theme::block_bg_area()))
-                    })
                     .child(
                         div()
                             .flex_none()

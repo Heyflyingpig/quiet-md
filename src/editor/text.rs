@@ -1535,11 +1535,9 @@ impl RichTextElement {
         let ix = eq.geom.ix;
         let v = eq.view;
         let hovered = !deleted && self.hovered(eq, window);
+        // Hovered, only its words take the link's hover colour, as a web link's do (#658: no fill).
         if self.selection.as_ref().is_some_and(|s| s.start <= ix && ix + 3 <= s.end) {
             window.paint_quad(fill(v, Theme::selection()));
-        } else if hovered {
-            let a = if self.pressed(ix) { 0.2 } else { 0.1 };
-            window.paint_quad(fill(v, Theme::primary_500().opacity(a)).corner_radii(px(4.)));
         }
         let o = eq.origin;
         let ib = Bounds::new(point(o.x + px(icon[0]), o.y + px(icon[1])), size(px(icon[2]), px(icon[2])));
