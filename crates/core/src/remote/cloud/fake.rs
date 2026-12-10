@@ -17,6 +17,10 @@ use std::sync::Mutex;
 
 type Hook = Box<dyn FnOnce() + Send>;
 
+/// User ids unique across every fake cloud in a run: what is kept per account outside the cloud (the
+/// test escrow, one for the whole run once a test sets it) never mixes two tests' accounts.
+static NEXT_USER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 #[derive(Default)]
 pub struct FakeCloud {
     inner: Mutex<Inner>,
@@ -213,7 +217,7 @@ impl Inner {
         let user = match self.users.values().find(|u| u.email == email) {
             Some(u) => u.clone(),
             None => {
-                let u = User { id: format!("u{}", self.users.len() + 1), email: email.into(), name: email.split('@').next().unwrap_or(email).into(), picture: None, plan: "beta".into() };
+                let u = User { id: format!("u{}", NEXT_USER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)), email: email.into(), name: email.split('@').next().unwrap_or(email).into(), picture: None, plan: "beta".into() };
                 self.users.insert(u.id.clone(), u.clone());
                 u
             }
