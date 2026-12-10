@@ -109,6 +109,19 @@ fn records_of(svc: &dyn KeyService) -> Result<Vec<Record>> {
 
 fn recovery_recipient(rk: &RecoveryKey) -> Recipient { held_recipient("recovery", rk) }
 
+/// An id goes on the log once, ever (a removed device stays there, revoked): a device let in
+/// again (removed elsewhere, then paired or recovered) comes in under a new one.
+fn unused_id(device: &mut DeviceKeys, members: &Members) {
+    if members.devices.contains_key(&device.id) { device.id = format!("{}-{}", device.id, hex(&super::random::<4>())) }
+}
+
+/// [`unused_id`] before a pairing, read from the log as it stands (the holder checks it again).
+fn unused_on_log(svc: &dyn KeyService, mut device: DeviceKeys) -> Result<DeviceKeys> {
+    let records = records_of(svc)?;
+    if !records.is_empty() { unused_id(&mut device, &verify(&records, None, None)?) }
+    Ok(device)
+}
+
 /// A key held off the devices (the recovery key, the escrow key) as the log names it.
 fn held_recipient(kind: &str, k: &RecoveryKey) -> Recipient {
     Recipient { kind: kind.into(), sign: hex(k.signer().verifying_key().as_bytes()), xwing: b64::enc(&k.recipient().public().to_bytes()), params: None }
@@ -193,7 +206,7 @@ pub fn recover(svc: &dyn KeyService, rk: &RecoveryKey, device: DeviceKeys, name:
     let arks = open_boxes(svc, &rk.recipient(), &members)?;
     if !arks.contains_key(&members.epoch) { return fail("the recovery key hasn't been given the newest key") }
     let mut u = Unlocked { device, members, records, arks };
-    if u.members.devices.contains_key(&u.device.id) { u.device.id = format!("{}-{}", u.device.id, hex(&super::random::<4>())) }
+    unused_id(&mut u.device, &u.members);
     let ark = u.arks[&u.members.epoch].clone();
     let boxes: Vec<KeyBox> = u.arks.iter().map(|(e, k)| seal_box(&u.device.public(), *e, k)).collect();
     svc.put_key_boxes(&boxes, &[])?;
@@ -590,6 +603,7 @@ pub enum Asked {
 
 impl Asking {
     pub fn start(svc: &dyn KeyService, device: DeviceKeys, name: &str) -> Result<Asking> {
+        let device = unused_on_log(svc, device)?;
         let id = svc.pair_open()?;
         let (req, commit) = super::pair::Request::new(&id);
         let a = Asking { ib: Inbox::new(&id, "n:"), start: now_ms(), device: Some(device), name: name.into(), stage: Stage::Key(req) };
@@ -670,6 +684,7 @@ impl Asking {
 /// match, gets the keys. `device` is this device's own keys, made for it.
 pub fn join(svc: &dyn KeyService, device: DeviceKeys, name: &str, how: Join, ui: &dyn PairUi) -> Result<Unlocked> {
     use super::pair::{Scan, Typed, normalise_code};
+    let device = unused_on_log(svc, device)?;
     let (id, base, mut mb);
     match how {
         Join::Qr(uri) => {

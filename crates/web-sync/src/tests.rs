@@ -579,7 +579,19 @@ fn a_browser_let_in_opens_the_encrypted_folders() {
     assert!(!matches!(s.state, SyncState::Synced { .. }), "{s:?}");
     assert!(!o.path.join("after.xml").exists(), "nothing written after the removal opens here");
     assert!(web.home.device_keys().is_none(), "a removed browser lets its keys go: {s:?}");
-    assert!(matches!(web.keys().unwrap(), Unlock::Asking { .. }), "and asks to be let in again");
+    let Unlock::Asking { pairing, .. } = web.keys().unwrap() else { panic!("and asks to be let in again") };
+    // Let in again: under a new id (the old one stays on the log, revoked), and what was written meanwhile opens.
+    let (dh, dapi2) = (Home::at(&desk.data, BASE), desk.api(cloud.clone(), "macos"));
+    let holder = std::thread::spawn(move || {
+        while !dh.join_requests(&dapi2).contains(&pairing) { std::thread::sleep(std::time::Duration::from_millis(20)) }
+        let u = dh.unlocked(&dapi2).unwrap().unwrap();
+        acc::allow(&dapi2, &mut u.lock().unwrap(), &pairing, &Yes(Default::default())).unwrap();
+    });
+    while web.ask_step().unwrap() != Unlock::Ready { std::thread::sleep(std::time::Duration::from_millis(20)) }
+    holder.join().unwrap();
+    let s = web.sync(&lib.id, false, None, &|_| {});
+    assert!(matches!(s.state, SyncState::Synced { .. }), "{s:?}");
+    assert!(vfs::read_to_string(o.path.join("after.xml")).unwrap().contains("移除之后-5c2e"));
 
     web.forget_all().unwrap();
     assert!(web.home.device_keys().is_none(), "signing out takes this browser's keys");
