@@ -34,6 +34,10 @@ pub trait KeyService {
     /// Every end-to-end encrypted library of the account, as the service lists them: a rotation
     /// gives each a key in the new epoch, not only those this device knows of.
     fn encrypted_libraries(&self) -> Result<Vec<String>>;
+    /// Signs out the device with this id on the log, wherever it is signed in (§6.6 step 1): what
+    /// it could still push after the `revoke` and before anyone writes again can't be told from
+    /// what it wrote before. Services with no sign-ins of their own have nothing to do.
+    fn sign_out_device(&self, _device: &str) -> Result<()> { Ok(()) }
 }
 
 // ------------------------------------------------------------ this device's own keys
@@ -329,6 +333,9 @@ impl Unlocked {
     pub fn revoke(&mut self, svc: &dyn KeyService, device: &str) -> Result<()> {
         if device == self.device.id { return fail("a device can't remove itself: remove it from another one") }
         let gone = self.members.devices.get(device).filter(|d| d.revoked.is_none()).ok_or_else(|| Error("no such device on the list".into()))?.clone();
+        // Signed out first, so it pushes nothing more meanwhile; not signed in anywhere (or a service
+        // that can't say) is no reason not to remove it.
+        let _ = svc.sign_out_device(device);
         let me = self.device.signer();
         self.append(svc, Action::Revoke { device: device.into() }, &me)?;
         self.turn_off(svc, "escrow")?;

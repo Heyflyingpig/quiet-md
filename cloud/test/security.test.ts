@@ -231,6 +231,20 @@ describe("sessions per device", () => {
     m.ws.close();
   });
 
+  it("signs out the device removed from end-to-end encryption, by its id on the device list", async () => {
+    const email = "remove-device@example.com";
+    const as = async (device_id: string) => ((await (await call(null, "POST", "/v1/auth/google", { id_token: `dev:${email}`, device_id, device_name: device_id, platform: "macos" })).json()) as any).token as string;
+    const mac = await as("mac-0001-aaaa"), pc = await as("pc-0002-bbbb"), pc2 = await as("pc-0002-bbbb"), other = await as("pc-0002-bbbbbb");
+    // Let in again after a removal, it is on the list as `<id>-<suffix>`: its sessions end all the same.
+    const r = await call(mac, "DELETE", "/v1/sessions?device=pc-0002-bbbb-1a2b3c4d");
+    expect(await r.json()).toEqual({ revoked: 2, current: false });
+    for (const t of [pc, pc2]) expect((await call(t, "GET", "/v1/me")).status).toBe(401);
+    for (const t of [mac, other]) expect((await call(t, "GET", "/v1/me")).status).toBe(200);
+    expect(await (await call(mac, "DELETE", "/v1/sessions?device=pc-0002-bbbb")).json()).toEqual({ revoked: 0, current: false });
+    expect((await call(mac, "DELETE", "/v1/sessions?device=mac-0001-aaaa")).status).toBe(400);
+    expect((await call(mac, "DELETE", "/v1/sessions?device=%27%20OR%201")).status).toBe(400);
+  });
+
   it("moves a device's last use on as it syncs, not once an hour", async () => {
     const cli = await signIn("last-seen@example.com");
     const lib = await newLibrary(cli);

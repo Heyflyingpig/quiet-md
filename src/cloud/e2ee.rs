@@ -79,19 +79,7 @@ fn fresh(home: &Home, api: &Api) -> Result<Unlocked, String> {
 
 /// What a pairing that stopped says to the person (the core's reasons are for logs).
 /// Two or more devices asking at once: none is let in (one may be forged), the new device asks again.
-pub fn several_text() -> String { crate::settings::tr("有多个设备同时请求加入，为了安全没有允许。请在新设备上取消，再重新发起。", "Several devices are asking to join at once, so none was let in, to be safe. Cancel on the new device and ask again.").into() }
-
-fn stopped_text(e: &str) -> String {
-    use crate::settings::tr;
-    if e.starts_with("password: ") { tr("恢复密码不对，请再输一次。", "That recovery password isn’t right. Try again.").into() }
-    else if e == "several asking" { several_text() }
-    else if e.starts_with("recovery: ") { tr("恢复码不对，请对照着再输一次。", "That recovery code isn’t right. Check it and try again.").into() }
-    else if e.contains("didn't match") && e.contains("digits") { tr("数字不一样，已经取消，没有共享任何内容。", "The digits didn’t match, so it stopped. Nothing was shared.").into() }
-    else if e.contains("stopped the pairing") { tr("另一台设备没有允许。", "The other device didn’t allow it.").into() }
-    else if e.contains("not asking") { tr("这个二维码已经失效，请在另一台设备上重新打开。", "This code is no longer valid. Open it again on the other device.").into() }
-    else if e.contains("ran out of time") { tr("等了太久，已经取消。", "It waited too long and stopped.").into() }
-    else { crate::localized_format!("没有完成：{}", "It didn’t finish: {}", e) }
-}
+use super::ui::e2ee::stopped_text;
 
 /// What the screens do during a pairing: show its code and digits through the status; 允许's digits wait for
 /// the person's answer (the new device's side just shows them: the device letting it in decides).

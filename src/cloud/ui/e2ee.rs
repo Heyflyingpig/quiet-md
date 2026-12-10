@@ -26,6 +26,23 @@ fn recover_link(on: &OnAct) -> AnyElement {
         .relative().children(crate::devtools::anchor_probe("sync-e2ee-recover")).into_any_element()
 }
 
+pub fn several_text() -> String { crate::settings::tr("有多个设备同时请求加入，为了安全没有允许。请在新设备上取消，再重新发起。", "Several devices are asking to join at once, so none was let in, to be safe. Cancel on the new device and ask again.").into() }
+
+/// What a pairing or a recovery that stopped says to the person (its error, from the engine).
+pub(crate) fn stopped_text(e: &str) -> String {
+    use crate::settings::tr;
+    // The web worker's errors come as the engine's `Error` says them: what it says inside is the same.
+    let e = e.strip_prefix("end-to-end encrypted, locked here: ").unwrap_or(e);
+    if e.starts_with("password: ") { tr("恢复密码不对，请再输一次。", "That recovery password isn’t right. Try again.").into() }
+    else if e == "several asking" { several_text() }
+    else if e.starts_with("recovery: ") { tr("恢复码不对，请对照着再输一次。", "That recovery code isn’t right. Check it and try again.").into() }
+    else if e.contains("didn't match") && e.contains("digits") { tr("数字不一样，已经取消，没有共享任何内容。", "The digits didn’t match, so it stopped. Nothing was shared.").into() }
+    else if e.contains("stopped the pairing") { tr("另一台设备没有允许。", "The other device didn’t allow it.").into() }
+    else if e.contains("not asking") { tr("这个二维码已经失效，请在另一台设备上重新打开。", "This code is no longer valid. Open it again on the other device.").into() }
+    else if e.contains("ran out of time") { tr("等了太久，已经取消。", "It waited too long and stopped.").into() }
+    else { crate::localized_format!("没有完成：{}", "It didn’t finish: {}", e) }
+}
+
 fn join_title() -> &'static str {
     if crate::cloud::web_client() { tr("让这个浏览器加入", "Let this browser in") } else if crate::cloud::sync_first() { tr("让这台设备加入", "Let this device in") } else { tr("让这台电脑加入", "Let this computer in") }
 }

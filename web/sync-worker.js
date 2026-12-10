@@ -219,6 +219,14 @@ async function handle(m) {
     case "focus": for (const id of ids()) await sync(id, false); if (unlock?.state === "error") await checkKeys(); return refreshAccount();
     case "account": return refreshAccount();
     case "keys": clearTimeout(askTimer); return checkKeys();
+    case "recover": {
+      // 用恢复码找回: let in by the words (or the recovery password), no other device needed.
+      if (signedOut || !account) return post({ t: "recovered", error: "sign in" });
+      clearTimeout(askTimer);
+      const k = JSON.parse(w.recover(m.text, !!m.password));
+      post({ t: "recovered", error: k.error ? k.error.message : null });
+      return k.error ? checkKeys() : onKeys(k);
+    }
     case "open": return openLibrary(m.library, m.made ? JSON.parse(m.made) : null);
     case "close": {
       const s = libs.get(m.id); if (s) { stopLive(s); clearTimeout(s.timer); clearTimeout(s.retry); libs.delete(m.id); }
@@ -436,7 +444,7 @@ async function askStep() { if (!signedOut && account) onKeys(JSON.parse(w.ask_st
 function onKeys(k) {
   clearTimeout(askTimer);
   const was = unlock?.state;
-  unlock = k.error ? { state: "error", kind: k.error.kind } : k;
+  unlock = k.error ? { state: "error", kind: k.error.kind, message: k.error.message } : k;
   post({ t: "e2ee", unlock: JSON.stringify(unlock) });
   if (k.error) { if (k.error.kind === "auth") return later(expired); askTimer = setTimeout(() => later(checkKeys), ASK_AGAIN); return; }
   if (k.state === "asking") askTimer = setTimeout(() => later(askStep), ASK);

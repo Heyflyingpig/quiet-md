@@ -812,6 +812,7 @@ impl super::e2ee::account::KeyService for Api {
     fn encrypted_libraries(&self) -> super::e2ee::Result<Vec<String>> {
         self.libraries().map(|l| l.into_iter().filter(|l| l.encrypted()).map(|l| l.id).collect()).map_err(e2)
     }
+    fn sign_out_device(&self, device: &str) -> super::e2ee::Result<()> { self.revoke_device(device).map(|_| ()).map_err(e2) }
 }
 
 fn e2(e: Error) -> super::e2ee::Error { super::e2ee::Error(e.to_string()) }
@@ -894,6 +895,8 @@ impl Api {
     pub fn revoke(&self, id: Option<&str>) -> Result<api::Revoked> {
         self.call("DELETE", &id.map_or_else(|| "/v1/sessions".into(), |i| format!("/v1/sessions/{i}")), None)
     }
+    /// Ends the sessions of the device with this id on the end-to-end device log (removed there).
+    pub fn revoke_device(&self, device: &str) -> Result<api::Revoked> { self.call("DELETE", &format!("/v1/sessions?device={device}"), None) }
     pub fn libraries(&self) -> Result<Vec<Library>> { self.call::<Libraries>("GET", "/v1/libraries", None).map(|l| l.libraries) }
     pub fn create(&self, name: &str) -> Result<Library> { self.call("POST", "/v1/libraries", Some(serde_json::to_value(NewLibrary { name: name.into(), format: api::FORMAT, ..Default::default() }).expect("encodes"))) }
     pub fn remove(&self, id: &str) -> Result<()> { self.call::<serde_json::Value>("DELETE", &format!("/v1/libraries/{id}"), None).map(|_| ()) }

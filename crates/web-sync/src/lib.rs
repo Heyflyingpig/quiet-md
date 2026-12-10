@@ -280,6 +280,8 @@ mod bind {
         pub fn keys(&mut self) -> String { match self.w.keys() { Ok(u) => serde_json::to_string(&u).expect("encodes"), Err(e) => err(&e).to_string() } }
         pub fn ask_step(&mut self) -> String { match self.w.ask_step() { Ok(u) => serde_json::to_string(&u).expect("encodes"), Err(e) => err(&e).to_string() } }
         pub fn stop_asking(&mut self) { self.w.stop_asking() }
+        /// 用恢复码找回: the words, or the recovery password. As `keys`.
+        pub fn recover(&mut self, text: &str, password: bool) -> String { match self.w.recover(text, password) { Ok(u) => serde_json::to_string(&u).expect("encodes"), Err(e) => err(&e).to_string() } }
         /// Let in: the encrypted libraries that waited for it open (`Worker::open_waiting`), with the
         /// account's list as `account` has it. `[opened]`.
         pub fn open_waiting(&mut self, libraries: &str) -> String {
