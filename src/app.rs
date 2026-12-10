@@ -2209,6 +2209,8 @@ impl Workspace {
             return;
         }
         let Some(ed) = self.editor.clone() else { return };
+        // a 数据库's record (its 笔记 cell points here): the table, at that record
+        if self.entries.iter().any(|e| e.id == id && e.meta.kind == crate::store::DocKind::Table) { return ed.update(cx, |e, cx| e.reveal_record(ordinal, window, cx)); }
         ed.update(cx, |e, cx| {
             let mut n = 0;
             let mut target = None;

@@ -91,6 +91,30 @@ pub fn block_text(root: &std::path::Path, r: &TableRef) -> String {
     base.tables.iter().map(|t| csv::plain_text(&base, t)).collect::<Vec<_>>().join("\n")
 }
 
+/// What a 数据表 file's 笔记 cells point at, for the notes' 反向引用: per cell, the note's path from
+/// the library's top, its record's place in its table and that record's title (its first field).
+/// `rel` is the file's own path from there.
+#[cfg(not(target_family = "wasm"))]
+pub fn note_links(root: &std::path::Path, rel: &str) -> Vec<(String, usize, String)> {
+    let Ok(base) = sqlite::load(&root.join(rel)) else { return vec![] };
+    let mut out = vec![];
+    for t in &base.tables {
+        let notes: Vec<&Field> = t.fields.iter().filter(|f| f.ty == FieldType::Note).collect();
+        if notes.is_empty() { continue }
+        for (i, r) in t.records.iter().enumerate() {
+            for f in &notes {
+                let Value::Text(href) = r.get(f.id) else { continue };
+                let Some(note) = field::note_rel(rel, href) else { continue };
+                let title = t.primary().filter(|p| p.ty != FieldType::Note).map(|p| field::display_in(&base, p, r.get(p.id))).unwrap_or_default();
+                out.push((note, i, if title.trim().is_empty() { format!("#{}", i + 1) } else { title.replace(['\n', '\r'], " ") }));
+            }
+        }
+    }
+    out
+}
+#[cfg(target_family = "wasm")]
+pub fn note_links(_root: &std::path::Path, _rel: &str) -> Vec<(String, usize, String)> { vec![] }
+
 /// A 数据表 file as lines of text, a line per row (版本历史 counts changes on these).
 pub fn diff_text(path: &std::path::Path) -> String {
     if !sqlite::available() { return String::new() }

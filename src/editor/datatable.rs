@@ -166,6 +166,15 @@ impl Editor {
         cx.notify();
     }
 
+    /// A standalone 数据库 opened from a note's 反向引用: its table full-pane, the `index`th record of
+    /// the table shown selected and in sight.
+    pub fn reveal_record(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.table_file { return }
+        self.open_table_file(window, cx);
+        let Some(view) = self.datatables.open.and_then(|id| self.datatables.views.get(&id)).map(|v| v.0.clone()) else { return };
+        view.update(cx, |v, cx| v.reveal_record(index, cx));
+    }
+
     /// The header's breadcrumb: back from a block's full view to its page.
     pub fn close_open_table(&mut self, window: &mut Window, cx: &mut Context<Self>) { if !self.table_file { self.close_table(window, cx); } }
 
