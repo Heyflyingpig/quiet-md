@@ -72,13 +72,16 @@ pub enum E2eeAct {
     /// 用恢复码找回: this device gets the keys with the account's recovery words.
     Recover(String),
     /// Join through another device's QR code (`quietmd://pair?…`): a phone's scan or the link opened.
-    #[allow(dead_code)] // mobile's scan_pair and open_link send it (领域 12)
+    #[cfg_attr(not(mobile), allow(dead_code))] // open_link sends it, a scanned code's or the system camera's (领域 12)
     JoinQr(String),
 }
 
 /// 扫码加入: the phone's own scanner (VisionKit on iOS, Google Code Scanner on Android), its code handed to
 /// `Cloud::e2ee(E2eeAct::JoinQr(code))`. 领域 12 (mobile) fills this in; nothing on a computer.
-pub fn scan_pair(_cx: &mut App) {}
+pub fn scan_pair(_cx: &mut App) {
+    #[cfg(mobile)]
+    if let Err(m) = ui::mobile::scan_pair() { desktop::toast(_cx, crate::design::ToastTone::Error, m.into()) }
+}
 
 /// Which side a conflict bar's button keeps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -2185,4 +2185,11 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("输入导出过的恢复码，这台电脑就能打开同步的文件夹。", "Introduce un código de recuperación que hayas exportado y este ordenador podrá abrir tus carpetas sincronizadas."),
     ("输入导出过的恢复码，这台设备就能打开同步的文件夹。", "Introduce un código de recuperación que hayas exportado y este dispositivo podrá abrir tus carpetas sincronizadas."),
     ("恢复码不对，请对照着再输一次。", "Ese código de recuperación no es correcto. Revísalo y vuelve a intentarlo."),
+    ("扫描另一台设备上的二维码", "Escanea el código QR de tu otro dispositivo"),
+    ("Quiet 没有使用相机的权限，可以在系统设置里打开。", "Quiet no tiene permiso para usar la cámara. Puedes activarlo en Ajustes."),
+    ("这台设备上没有可用的相机。", "No hay ninguna cámara disponible en este dispositivo."),
+    ("这台设备不能在 Quiet 里扫码，可以用系统相机扫另一台设备上的二维码。", "Este dispositivo no puede escanear en Quiet. Escanea el código de tu otro dispositivo con la cámara del sistema."),
+    ("这个二维码已经失效，请在另一台设备上重新打开。", "Este código ya no es válido. Vuelve a abrirlo en el otro dispositivo."),
+    ("扫码功能正在下载，请稍后再试。", "El escáner se está descargando. Vuelve a intentarlo en un momento."),
+    ("没能打开扫码，可以用系统相机扫另一台设备上的二维码。", "No se pudo abrir el escáner. Escanea el código de tu otro dispositivo con la cámara del sistema."),
 ];

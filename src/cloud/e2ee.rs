@@ -80,6 +80,7 @@ fn stopped_text(e: &str) -> String {
     if e.starts_with("recovery: ") { tr("恢复码不对，请对照着再输一次。", "That recovery code isn’t right. Check it and try again.").into() }
     else if e.contains("didn't match") && e.contains("digits") { tr("数字不一样，已经取消，没有共享任何内容。", "The digits didn’t match, so it stopped. Nothing was shared.").into() }
     else if e.contains("stopped the pairing") { tr("另一台设备没有允许。", "The other device didn’t allow it.").into() }
+    else if e.contains("not asking") { tr("这个二维码已经失效，请在另一台设备上重新打开。", "This code is no longer valid. Open it again on the other device.").into() }
     else if e.contains("ran out of time") { tr("等了太久，已经取消。", "It waited too long and stopped.").into() }
     else { crate::localized_format!("没有完成：{}", "It didn’t finish: {}", e) }
 }
@@ -251,6 +252,9 @@ impl State {
             let api = w.api();
             let r = (|| match what {
                 Start::Allow(id) => {
+                    // A code scanned off another screen (a browser's `quietmd://allow?p=`) names a pairing: only one
+                    // of this account's devices asking is let in, else nothing is done.
+                    if !acc::pending(&api).map_err(|e| e.0)?.contains(&id) { return Err("not asking: the code is no longer valid".to_string()) }
                     let mut u = fresh(&w.home, &api)?;
                     let new = acc::allow(&api, &mut u, &id, &ui).map_err(|e| e.0)?;
                     let name = u.device_name(&new).unwrap_or_default();

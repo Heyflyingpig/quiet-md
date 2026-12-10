@@ -27,6 +27,7 @@ pub extern "system" fn Java_org_holool_gpui_GpuiNative_start(mut env: JNIEnv, _:
         if let Some(tmp) = dir(&mut env, &activity, "getCacheDir") { unsafe { std::env::set_var("TMPDIR", &tmp) } }
         for (k, v) in env_extras(&mut env, &activity) { unsafe { std::env::set_var(k, v) } }
         keystore(&mut env, &activity);
+        fdl_core::remote::cloud::local::set_escrow(Box::new(BlockStore::default()));
         if let Some(m) = string(&mut env, &activity, "deviceName") { fdl_core::store::set_device_name(&m) }
         gpui_android::initialize(&mut env, activity, surface, width, height, scale)?;
         crate::main();
@@ -76,6 +77,37 @@ fn keystore(env: &mut JNIEnv, activity: &JObject) {
         Ok(s) => keyring_core::set_default_store(s),
         Err(e) => crate::logging::write(&format!("android keystore unavailable: {e}")),
     }
+}
+
+/// End-to-end encryption's escrow key in Google's Block Store (QuietActivity.escrowGet / escrowPut /
+/// escrowAvailable, BlockStore.kt), the core's [`fdl_core::remote::cloud::local::Escrow`]: a new phone on the
+/// same Google account unlocks with nothing asked (cloud-e2ee.md §6.2). Only where Block Store's cloud copy is
+/// end-to-end encrypted (a screen lock). What was read or written is remembered: the settings page asks whether it is there.
+#[derive(Default)]
+struct BlockStore { seen: Mutex<std::collections::HashMap<(String, String), String>> }
+
+impl fdl_core::remote::cloud::local::Escrow for BlockStore {
+    fn get(&self, service: &str, account: &str) -> Option<String> {
+        let k = (service.to_string(), account.to_string());
+        if let Some(t) = self.seen.lock().unwrap_or_else(|e| e.into_inner()).get(&k) { return Some(t.clone()) }
+        let t = with_activity(|env, a| {
+            let (s, u) = (env.new_string(service)?, env.new_string(account)?);
+            let v = env.call_method(a, "escrowGet", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;", &[JValue::Object(&s), JValue::Object(&u)])?.l()?;
+            if v.is_null() { return Ok(None) }
+            Ok(Some(String::from(env.get_string(&JString::from(v))?)))
+        }).flatten().filter(|t| !t.is_empty())?;
+        self.seen.lock().unwrap_or_else(|e| e.into_inner()).insert(k, t.clone());
+        Some(t)
+    }
+    fn put(&self, service: &str, account: &str, text: &str) -> bool {
+        let ok = with_activity(|env, a| {
+            let (s, u, t) = (env.new_string(service)?, env.new_string(account)?, env.new_string(text)?);
+            env.call_method(a, "escrowPut", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Z", &[JValue::Object(&s), JValue::Object(&u), JValue::Object(&t)])?.z()
+        }).unwrap_or(false);
+        if ok { self.seen.lock().unwrap_or_else(|e| e.into_inner()).insert((service.into(), account.into()), text.into()); }
+        ok
+    }
+    fn available(&self) -> bool { with_activity(|env, a| env.call_method(a, "escrowAvailable", "()Z", &[])?.z()).unwrap_or(false) }
 }
 
 /// The system's Back (the button, or the swipe in from either side): what Esc would close goes
@@ -154,6 +186,15 @@ pub fn open_url(url: &str) {
     let Ok(env) = vm.attach_current_thread() else { return };
     let Ok(u) = env.new_string(url) else { return };
     call("openUrl", "(Ljava/lang/String;)V", &[JValue::Object(&u)]);
+}
+
+/// 扫码 (QuietActivity.scanQr): Google's code scanner; a `quietmd://` code read comes back as a link.
+pub fn scan_qr() -> bool {
+    use crate::settings::tr;
+    let Some((vm, _)) = HOST.get() else { return false };
+    let Ok(env) = vm.attach_current_thread() else { return false };
+    let (Ok(d), Ok(f)) = (env.new_string(tr("扫码功能正在下载，请稍后再试。", "The scanner is still downloading. Try again in a moment.")), env.new_string(tr("没能打开扫码，可以用系统相机扫另一台设备上的二维码。", "The scanner didn’t open. Scan the code on your other device with the system camera instead."))) else { return false };
+    call("scanQr", "(Ljava/lang/String;Ljava/lang/String;)V", &[JValue::Object(&d), JValue::Object(&f)])
 }
 
 pub fn cancel_google_sign_in() { call("cancelGoogleSignIn", "()V", &[]); }

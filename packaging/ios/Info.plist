@@ -30,6 +30,9 @@
 			</array>
 		</dict>
 	</array>
+	<!-- 扫码 when this device is let into end-to-end encrypted sync (src/ios_scan.rs). -->
+	<key>NSCameraUsageDescription</key>
+	<string>Quiet uses the camera to scan the code shown on your other device, so this one can open your encrypted notes.</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<!-- Only HTTPS and the system's TLS: exempt from export documentation. -->

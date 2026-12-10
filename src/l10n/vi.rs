@@ -2176,4 +2176,11 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("输入导出过的恢复码，这台电脑就能打开同步的文件夹。", "Nhập mã khôi phục bạn đã xuất, máy tính này sẽ mở được các thư mục đồng bộ."),
     ("输入导出过的恢复码，这台设备就能打开同步的文件夹。", "Nhập mã khôi phục bạn đã xuất, thiết bị này sẽ mở được các thư mục đồng bộ."),
     ("恢复码不对，请对照着再输一次。", "Mã khôi phục không đúng. Hãy kiểm tra rồi thử lại."),
+    ("扫描另一台设备上的二维码", "Quét mã QR trên thiết bị kia của bạn"),
+    ("Quiet 没有使用相机的权限，可以在系统设置里打开。", "Quiet chưa được phép dùng camera. Bạn có thể bật trong Cài đặt."),
+    ("这台设备上没有可用的相机。", "Thiết bị này không có camera khả dụng."),
+    ("这台设备不能在 Quiet 里扫码，可以用系统相机扫另一台设备上的二维码。", "Thiết bị này không quét được trong Quiet. Hãy quét mã trên thiết bị kia bằng camera hệ thống."),
+    ("这个二维码已经失效，请在另一台设备上重新打开。", "Mã này không còn hợp lệ. Hãy mở lại trên thiết bị kia."),
+    ("扫码功能正在下载，请稍后再试。", "Trình quét vẫn đang tải xuống. Hãy thử lại sau giây lát."),
+    ("没能打开扫码，可以用系统相机扫另一台设备上的二维码。", "Không mở được trình quét. Hãy quét mã trên thiết bị kia bằng camera hệ thống."),
 ];

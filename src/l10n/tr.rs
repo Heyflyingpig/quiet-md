@@ -2188,4 +2188,11 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("输入导出过的恢复码，这台电脑就能打开同步的文件夹。", "Dışa aktardığınız bir kurtarma kodunu girin; bu bilgisayar eşitlenen klasörlerinizi açabilsin."),
     ("输入导出过的恢复码，这台设备就能打开同步的文件夹。", "Dışa aktardığınız bir kurtarma kodunu girin; bu cihaz eşitlenen klasörlerinizi açabilsin."),
     ("恢复码不对，请对照着再输一次。", "Bu kurtarma kodu doğru değil. Kontrol edip yeniden deneyin."),
+    ("扫描另一台设备上的二维码", "Diğer cihazınızdaki QR kodunu tarayın"),
+    ("Quiet 没有使用相机的权限，可以在系统设置里打开。", "Quiet'in kamerayı kullanma izni yok. Ayarlar'dan açabilirsiniz."),
+    ("这台设备上没有可用的相机。", "Bu cihazda kullanılabilir bir kamera yok."),
+    ("这台设备不能在 Quiet 里扫码，可以用系统相机扫另一台设备上的二维码。", "Bu cihaz Quiet içinde tarama yapamıyor. Diğer cihazınızdaki kodu sistem kamerasıyla tarayın."),
+    ("这个二维码已经失效，请在另一台设备上重新打开。", "Bu kod artık geçerli değil. Diğer cihazda yeniden açın."),
+    ("扫码功能正在下载，请稍后再试。", "Tarayıcı hâlâ indiriliyor. Birazdan yeniden deneyin."),
+    ("没能打开扫码，可以用系统相机扫另一台设备上的二维码。", "Tarayıcı açılamadı. Diğer cihazınızdaki kodu sistem kamerasıyla tarayın."),
 ];

@@ -237,3 +237,20 @@ impl Workspace {
         cx.defer_in(window, move |w, window, cx| { w.open_folder(&row, window, cx); });
     }
 }
+
+/// 扫码 when this device is let into end-to-end encrypted sync (cloud-e2ee.md §6.3): the platform's own
+/// scanner (iOS: `ios_scan`'s camera screen; Android: Google's code scanner, QuietActivity.scanQr). The
+/// other device's `quietmd://pair?…` code comes back as a link does, as when the system camera opens it
+/// (`local_files::open_link`). Err: what to say instead (no camera here, or it isn't allowed).
+#[cfg(mobile)]
+pub fn scan_pair() -> Result<(), &'static str> {
+    #[cfg(target_os = "ios")]
+    return match crate::ios_scan::scan() {
+        crate::ios_scan::Scan::Started => Ok(()),
+        crate::ios_scan::Scan::Denied => Err(tr("Quiet 没有使用相机的权限，可以在系统设置里打开。", "Quiet isn’t allowed to use the camera. You can turn it on in Settings.")),
+        crate::ios_scan::Scan::Unavailable => Err(tr("这台设备上没有可用的相机。", "There’s no camera available on this device.")),
+    };
+    #[cfg(target_os = "android")]
+    return if crate::android::has_play_services() && crate::android::scan_qr() { Ok(()) }
+        else { Err(tr("这台设备不能在 Quiet 里扫码，可以用系统相机扫另一台设备上的二维码。", "This device can’t scan in Quiet. Scan the code on your other device with the system camera instead.")) };
+}

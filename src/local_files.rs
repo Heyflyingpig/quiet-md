@@ -100,6 +100,21 @@ impl Workspace {
         crate::logging::write(&format!("link {url}"));
         // The Home Screen's long-press menu (`home_shortcuts`), which no link can name.
         if let Some(kind) = url.strip_prefix(crate::home_shortcuts::PREFIX) { return self.home_shortcut(kind, window, cx) }
+        // End-to-end encryption's pairing codes (cloud-e2ee.md §6.3), scanned in the app (`cloud::scan_pair`) or
+        // by the system camera: another device's `pair?` to join it; a browser's `allow?p=<pairing>` to let it in
+        // (only if this account has it asking; the four digits still compared). Phones only: a computer scans nothing.
+        #[cfg(mobile)]
+        if let Some(rest) = url.get(10..).filter(|_| url.get(..10).is_some_and(|p| p.eq_ignore_ascii_case("quietmd://"))) {
+            let act = if rest.starts_with("pair?") { Some(crate::cloud::E2eeAct::JoinQr(url.to_string())) }
+                else if let Some(q) = rest.strip_prefix("allow?") { q.split('&').find_map(|kv| kv.strip_prefix("p=")).filter(|id| !id.is_empty()).map(|id| crate::cloud::E2eeAct::Allow(id.to_string())) }
+                else { None };
+            if let Some(act) = act {
+                // Settings › Sync is where the pairing's four digits show (its notices).
+                self.open_settings(crate::settings::Page::Sync, cx);
+                crate::cloud::Cloud::e2ee(act, cx);
+                return cx.notify();
+            }
+        }
         let missing = |w: &mut Self, msg: &str, cx: &mut Context<Self>| { w.show_toast_kind(ToastKind::Error, msg, cx); cx.notify(); };
         match Target::parse(url) {
             Err(e) => missing(self, &crate::localized_format!("无法打开链接：{}", "Could not open the link: {}", e), cx),

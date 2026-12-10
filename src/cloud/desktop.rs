@@ -169,7 +169,7 @@ fn apply(e: Event, cx: &mut App) {
 
 /// A toast in the first window; the same words again within a minute are not shown twice (a list asked again
 /// as the space refreshes, a retry).
-fn toast(cx: &mut App, tone: crate::design::ToastTone, m: String) {
+pub(super) fn toast(cx: &mut App, tone: crate::design::ToastTone, m: String) {
     static LAST: std::sync::Mutex<Option<(String, std::time::Instant)>> = std::sync::Mutex::new(None);
     if let Ok(mut last) = LAST.lock() {
         if last.as_ref().is_some_and(|(t, at)| *t == m && at.elapsed() < std::time::Duration::from_secs(60)) { return }
