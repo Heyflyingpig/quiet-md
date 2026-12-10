@@ -33,9 +33,69 @@ pub(super) const MIN: f32 = 32.;
 const FALLBACK: (f32, f32) = (480., 270.);
 const FORMATS: [&str; 6] = ["jpeg", "jpg", "png", "gif", "webp", "bmp"];
 
+/// What a picture block can be made of: `FORMATS`, and SVG, kept as a PNG drawn from it (#648).
+fn takes(ext: &str) -> bool { FORMATS.contains(&ext) || is_svg_ext(ext) }
+
+fn is_svg_ext(ext: &str) -> bool { matches!(ext, "svg" | "svg+xml") }
+
 /// A file a picture block can be made of, by its extension.
 fn is_image_name(p: &Path) -> bool {
-    p.extension().and_then(|s| s.to_str()).is_some_and(|e| FORMATS.contains(&e.to_ascii_lowercase().as_str()))
+    p.extension().and_then(|s| s.to_str()).is_some_and(|e| takes(&e.to_ascii_lowercase()))
+}
+
+/// Text that is one SVG document and nothing else (ChatGPT's 复制 on an SVG code block).
+pub(super) fn is_svg_text(t: &str) -> bool {
+    let t = t.trim();
+    let body = t.strip_prefix("<?xml").and_then(|r| r.split_once("?>")).map_or(t, |(_, r)| r.trim_start());
+    body.starts_with("<svg") && t.ends_with("</svg>") && svg_size(t.as_bytes()).is_some()
+}
+
+/// The fonts an SVG's text is drawn in: the system's, read once, on the first SVG.
+fn svg_fonts() -> std::sync::Arc<resvg::usvg::fontdb::Database> {
+    static DB: std::sync::OnceLock<std::sync::Arc<resvg::usvg::fontdb::Database>> = std::sync::OnceLock::new();
+    DB.get_or_init(|| {
+        let mut db = resvg::usvg::fontdb::Database::new();
+        db.load_system_fonts();
+        std::sync::Arc::new(db)
+    }).clone()
+}
+
+fn svg_tree(bytes: &[u8]) -> Option<resvg::usvg::Tree> {
+    let opt = resvg::usvg::Options { fontdb: svg_fonts(), ..Default::default() };
+    resvg::usvg::Tree::from_data(bytes, &opt).ok()
+}
+
+/// An SVG's own size, in points.
+fn svg_size(bytes: &[u8]) -> Option<(f32, f32)> {
+    let opt = resvg::usvg::Options::default();
+    let s = resvg::usvg::Tree::from_data(bytes, &opt).ok()?.size();
+    (s.width() >= 1. && s.height() >= 1.).then(|| (s.width(), s.height()))
+}
+
+/// An SVG drawn as a PNG (#648): twice its size, at least 512 and at most 4096 pixels on its longer
+/// side, so it stays sharp shown at its own size on a Retina screen.
+fn svg_to_png(bytes: &[u8]) -> Result<Vec<u8>, &'static str> {
+    let tree = svg_tree(bytes).ok_or(BAD_DIMS)?;
+    // Nothing drawn (a lazy page's placeholder): no picture.
+    if !tree.root().has_children() { return Err(BAD_DIMS) }
+    let size = tree.size();
+    let long = size.width().max(size.height());
+    if long < 1. { return Err(BAD_DIMS) }
+    let scale = (2. * long).clamp(512., 4096.) / long;
+    let (w, h) = (((size.width() * scale).round() as u32).max(1), ((size.height() * scale).round() as u32).max(1));
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(w, h).ok_or(BAD_DIMS)?;
+    resvg::render(&tree, resvg::tiny_skia::Transform::from_scale(scale, scale), &mut pixmap.as_mut());
+    // tiny-skia keeps premultiplied alpha; a PNG wants it straight.
+    let mut rgba = pixmap.take();
+    for px in rgba.as_chunks_mut::<4>().0 {
+        let a = px[3] as u32;
+        if a > 0 && a < 255 {
+            for c in &mut px[..3] { *c = ((*c as u32 * 255 + a / 2) / a).min(255) as u8 }
+        }
+    }
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_raw(w, h, rgba).ok_or(BAD_DIMS)?.write_to(&mut png, image::ImageFormat::Png).map_err(|_| BAD_DIMS)?;
+    Ok(png.into_inner())
 }
 const MAX_BYTES: u64 = 20 * 1024 * 1024;
 pub(super) const BAD_FORMAT: &str = "图片格式仅支持 jpeg、jpg、png、gif、webp、bmp";
@@ -1429,6 +1489,20 @@ impl Editor {
         cx.notify();
     }
 
+    /// #639: the picture `frac` of the room it has (the page, or its column), keeping its shape; one undo step.
+    pub(super) fn set_image_fraction(&mut self, id: BlockId, frac: f32, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((g, container)) = self.image_geo(id) else { return };
+        let w = clampf((container * frac).round(), MIN, container.max(MIN));
+        if (g.w - w).abs() < 0.5 || g.w <= 0. { return }
+        let h = w * g.h / g.w;
+        self.core.checkpoint(EditKind::Other);
+        if let Some(BlockKind::Image { width, height, .. }) = self.core.block_mut(id).map(|b| &mut b.kind) {
+            *width = Some(w);
+            *height = Some(h);
+        }
+        self.changed_preserving_viewport(window, cx);
+    }
+
     pub(super) fn end_resize(&mut self, cx: &mut Context<Self>) {
         if let Some(r) = self.img.resize.take() {
             if r.changed {
@@ -1735,6 +1809,30 @@ impl Editor {
                     ),
             );
             widths.push(tw::TOGGLE);
+        }
+        if !cropping && ok {
+            // #639: 25 / 50 / 75 / 100% of the room the picture has (the page, or its column), one undo step each.
+            let now = self.image_geo(id).map(|(g, c)| g.w / c.max(1.));
+            let g = crate::design::geo();
+            let mut style = window.text_style();
+            style.font_family = crate::theme::ui_family().into();
+            bar = bar.child(sep());
+            widths.push(tw::SEPARATOR);
+            for (key, pct) in [("itb-w25", 25u8), ("itb-w50", 50), ("itb-w75", 75), ("itb-w100", 100)] {
+                let text = format!("{pct}%");
+                let lw = f32::from(window.text_system().shape_line(text.clone().into(), px(g.text), &[style.to_run(text.len())], None).width);
+                let on = now.is_some_and(|f| (f * 100. - pct as f32).abs() < 0.5);
+                bar = bar.child(
+                    Toggle::new(key).label(text).pressed(on)
+                        .tip_above(match pct { 25 => crate::settings::tr("页宽的 25%", "25% of the page"), 50 => crate::settings::tr("页宽的 50%", "50% of the page"), 75 => crate::settings::tr("页宽的 75%", "75% of the page"), _ => crate::settings::tr("页宽的 100%", "100% of the page") }, None)
+                        .on_mouse_down(MouseButton::Left, cx.listener(move |e, _, window, cx| {
+                            cx.stop_propagation();
+                            window.prevent_default();
+                            e.set_image_fraction(id, pct as f32 / 100., window, cx);
+                        })),
+                );
+                widths.push((lw + 20.).max(32.));
+            }
         }
         if !cropping {
             bar = bar.child(sep()).child(
@@ -2516,15 +2614,12 @@ impl Editor {
     }
 
     /// A new picture (dropped, pasted or picked) takes 设置 › 编辑 › 插入图片的默认宽度: its own
-    /// size (no wider than the page), the page's width, or half of it.
+    /// size (no wider than the page), or 25 / 50 / 75 / 100% of the page's width.
     pub(super) fn size_new_image(&self, b: &mut Block) {
         let BlockKind::Image { width, .. } = &mut b.kind else { return };
         let page = self.content_width();
-        match crate::settings::prefs().image_width.as_str() {
-            "fit" => *width = Some(page.round()),
-            "half" => *width = Some((page / 2.).round()),
-            _ => {}
-        }
+        let share = match crate::settings::prefs().image_width.as_str() { "25" => 0.25, "half" | "50" => 0.5, "75" => 0.75, "fit" | "100" => 1., _ => return };
+        *width = Some((page * share).round());
     }
 
     /// The picture whose left or right edge `p` is at, the side (true: left) and the upright line:
@@ -2559,7 +2654,7 @@ impl Editor {
     pub(super) fn insert_files(&mut self, paths: &[PathBuf], target: Option<(BlockId, DropPlace)>, side: Option<bool>, window: &mut Window, cx: &mut Context<Self>) {
         let (pics, others): (Vec<&PathBuf>, Vec<&PathBuf>) = paths.iter().partition(|p| {
             let ext = p.extension().and_then(|s| s.to_str()).unwrap_or_default().to_ascii_lowercase();
-            FORMATS.contains(&ext.as_str())
+            takes(&ext)
         });
         let mut blocks = vec![];
         let mut err = None;
@@ -2735,9 +2830,17 @@ fn remote_srcs(blocks: &[Block], out: &mut Vec<String>) {
     }
 }
 
+/// Bytes that begin as an SVG document does (after any XML declaration, doctype or comment).
+fn looks_svg(bytes: &[u8]) -> bool {
+    let head = String::from_utf8_lossy(&bytes[..bytes.len().min(1024)]);
+    let head = head.trim_start_matches('\u{feff}').trim_start();
+    head.starts_with("<svg") || (head.starts_with('<') && head.contains("<svg"))
+}
+
 /// A downloaded remote image (no extension in the cache) as a new asset.
 fn adopt_file(cached: &Path) -> Option<PathBuf> {
     let bytes = fdl_core::vfs::read(cached).ok()?;
+    if looks_svg(&bytes) { return store_image(&bytes, "svg").ok() }
     let ext = match image::guess_format(&bytes).ok()? {
         image::ImageFormat::Png => "png",
         image::ImageFormat::Jpeg => "jpg",
@@ -2778,7 +2881,8 @@ fn download(url: &str, dest: &Path, referer: Option<&str>) -> bool {
     let fetched = curl.status().is_ok_and(|s| s.success());
     drop(curl);
     let ok = fetched
-        && image::ImageReader::open(&tmp).ok().and_then(|r| r.with_guessed_format().ok()).and_then(|r| r.into_dimensions().ok()).is_some()
+        && (image::ImageReader::open(&tmp).ok().and_then(|r| r.with_guessed_format().ok()).and_then(|r| r.into_dimensions().ok()).is_some()
+            || fdl_core::vfs::read(&tmp).is_ok_and(|b| looks_svg(&b) && svg_size(&b).is_some()))
         && fdl_core::vfs::rename(&tmp, dest).is_ok();
     if !ok {
         let _ = fdl_core::vfs::remove_file(&tmp);
@@ -2823,7 +2927,8 @@ pub(crate) fn clipboard_image_data(img: &gpui::Image) -> Result<(std::borrow::Co
         ImageFormat::Gif => "gif",
         ImageFormat::Webp => "webp",
         ImageFormat::Bmp => "bmp",
-        ImageFormat::Svg | ImageFormat::Ico | ImageFormat::Pnm => return Err(BAD_FORMAT),
+        ImageFormat::Svg => "svg",
+        ImageFormat::Ico | ImageFormat::Pnm => return Err(BAD_FORMAT),
         ImageFormat::Tiff => {
             let im = image::ImageReader::with_format(std::io::Cursor::new(&img.bytes), image::ImageFormat::Tiff)
                 .decode().map_err(|_| BAD_DIMS)?;
@@ -2839,8 +2944,10 @@ pub(crate) fn clipboard_image_data(img: &gpui::Image) -> Result<(std::borrow::Co
 /// The picture copied into `assets`, as an image block.
 fn image_block_named(assets: &Path, bytes: &[u8], ext: &str, name: Option<&str>) -> Result<Block, &'static str> {
     let path = store_image_in(assets, bytes, ext, name)?;
+    // An SVG's PNG is drawn at twice its size or more: shown at the SVG's own width.
+    let width = if is_svg_ext(&ext.to_ascii_lowercase()) { svg_size(bytes).map(|(w, _)| w.round()) } else { None };
     let mut b = Block::new(
-        BlockKind::Image { src_kind: "src".into(), src: path.to_string_lossy().to_string(), width: None, height: None, caption: None, crop: None },
+        BlockKind::Image { src_kind: "src".into(), src: path.to_string_lossy().to_string(), width, height: None, caption: None, crop: None },
         RichText::default(),
     );
     b.align = Align::Center;
@@ -2857,13 +2964,19 @@ pub(crate) fn store_image_named(bytes: &[u8], ext: &str, name: Option<&str>) -> 
 
 /// `store_image_named` into `assets`: an import names the library it writes to, never the one in front.
 fn store_image_in(assets: &Path, bytes: &[u8], ext: &str, name: Option<&str>) -> Result<PathBuf, &'static str> {
-    let ext = ext.to_ascii_lowercase();
-    if !FORMATS.contains(&ext.as_str()) {
+    let mut ext = ext.to_ascii_lowercase();
+    if !takes(&ext) {
         return Err(BAD_FORMAT);
     }
     if bytes.len() as u64 > MAX_BYTES {
         return Err(TOO_BIG);
     }
+    let drawn;
+    let bytes = if is_svg_ext(&ext) {
+        drawn = svg_to_png(bytes)?;
+        ext = "png".into();
+        &drawn[..]
+    } else { bytes };
     image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
         .ok()
@@ -2884,7 +2997,7 @@ pub(crate) fn image_block_from_file(p: &Path) -> Result<Block, &'static str> { i
 /// `image_block_from_file`, copied into `assets`.
 pub(crate) fn image_block_from_file_in(assets: &Path, p: &Path) -> Result<Block, &'static str> {
     let ext = p.extension().and_then(|s| s.to_str()).unwrap_or_default().to_ascii_lowercase();
-    if !p.fs_is_file() || !FORMATS.contains(&ext.as_str()) {
+    if !p.fs_is_file() || !takes(&ext) {
         return Err(BAD_FORMAT);
     }
     if fdl_core::vfs::metadata(p).map(|m| m.len()).unwrap_or(0) > MAX_BYTES {
@@ -2918,7 +3031,7 @@ pub(crate) fn local_file(src: &str) -> Option<PathBuf> {
 
 pub(crate) fn is_local_image_file(p: &Path) -> bool {
     let ext = p.extension().and_then(|x| x.to_str()).unwrap_or_default().to_ascii_lowercase();
-    p.fs_is_absolute() && FORMATS.contains(&ext.as_str()) && p.fs_is_file()
+    p.fs_is_absolute() && takes(&ext) && p.fs_is_file()
 }
 
 /// File name of a remote image's download in `assets/remote`.
@@ -2954,7 +3067,13 @@ pub(crate) fn localize_images_in(assets: &Path, blocks: &mut Vec<Block>) {
         let local = if let Some(data) = src.strip_prefix("data:image/") {
             let Some((head, payload)) = data.split_once(',') else { return false };
             let ext = head.split(';').next().unwrap_or_default().replace("jpeg", "jpg");
-            let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(payload.trim()) else { return false };
+            let bytes = if head.contains(";base64") || !is_svg_ext(&ext) {
+                let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(payload.trim()) else { return false };
+                bytes
+            } else {
+                // `data:image/svg+xml,%3Csvg…` / `;utf8,<svg…`: the SVG written out.
+                fdl_core::paste::percent_decode_str(payload).into_bytes()
+            };
             image_block_named(assets, &bytes, &ext, None)
         } else if let Some(file) = local_file(src) {
             // Any absolute path, Windows' `C:\…` too: never left pointing at the folder it came from.
@@ -2980,9 +3099,48 @@ pub(crate) fn localize_images_in(assets: &Path, blocks: &mut Vec<Block>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{cap, clipboard_image_data, decode_kept, decode_png, local_file, local_image_path, pasted_remote, BAD_DIMS};
+    use super::{cap, clipboard_image_data, decode_kept, decode_png, image_block_from_file_in, image_block_named, is_image_name, is_local_image_file, is_svg_text, local_file, local_image_path, localize_images_in, looks_svg, pasted_remote, BAD_DIMS};
     use crate::model::{Block, BlockKind, RichText};
     use gpui::ImageFormat;
+
+    /// #648: an SVG file, a `data:` SVG written out or in base64, and SVG code become a PNG drawn
+    /// sharp from it, shown at the SVG's own width; an empty one is refused.
+    #[test]
+    fn svg_pictures_come_in_as_sharp_pngs() {
+        use base64::Engine;
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="60" viewBox="0 0 120 60"><rect width="120" height="60" fill="#3b82f6"/><circle cx="30" cy="30" r="20" fill="#fff"/></svg>"##;
+        let dir = std::env::temp_dir().join(format!("quiet-svg-{}", uuid::Uuid::new_v4()));
+        let assets = dir.join(".assets");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("logo.svg");
+        std::fs::write(&file, svg).unwrap();
+        assert!(is_local_image_file(&file) && is_image_name(&file));
+        let check = |b: &Block| {
+            let BlockKind::Image { src, width, .. } = &b.kind else { panic!("not a picture") };
+            assert!(src.ends_with(".png"), "{src}");
+            assert_eq!(*width, Some(120.));
+            let (w, h) = image::image_dimensions(src).unwrap();
+            assert_eq!((w, h), (512, 256), "twice its size, at least 512 on the long side");
+            let px = image::open(src).unwrap().to_rgba8();
+            assert_eq!(px.get_pixel(2, 2).0, [0x3b, 0x82, 0xf6, 255]);
+            assert_eq!(px.get_pixel(128, 128).0, [255, 255, 255, 255]);
+        };
+        check(&image_block_from_file_in(&assets, &file).unwrap());
+        let percent = svg.replace('<', "%3C").replace('>', "%3E").replace('#', "%23").replace('"', "'");
+        let b64 = base64::engine::general_purpose::STANDARD.encode(svg);
+        for src in [format!("data:image/svg+xml,{percent}"), format!("data:image/svg+xml;utf8,{svg}").replace('#', "%23"), format!("data:image/svg+xml;base64,{b64}")] {
+            let mut blocks = vec![Block::new(BlockKind::Image { src_kind: "src".into(), src, width: None, height: None, caption: None, crop: None }, RichText::default())];
+            localize_images_in(&assets, &mut blocks);
+            assert_eq!(blocks.len(), 1);
+            check(&blocks[0]);
+        }
+        assert!(is_svg_text(&format!("<?xml version=\"1.0\"?>\n{svg}\n")));
+        assert!(!is_svg_text("<svg> is how a picture starts"));
+        check(&image_block_named(&assets, svg.as_bytes(), "svg", None).unwrap());
+        assert!(looks_svg(format!("<?xml version=\"1.0\"?><!-- x -->{svg}").as_bytes()) && !looks_svg(b"\x89PNG"));
+        assert!(image_block_named(&assets, br#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>"#, "svg", None).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// #626: a pasted picture is fetched with the page it came from as the Referer, then its own site,
     /// then none; one the browser named no page for, its site then none.

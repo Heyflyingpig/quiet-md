@@ -2589,6 +2589,12 @@ impl Editor {
             }
         } else if let Some(b) = internal {
             self.core.paste_blocks(b);
+        } else if let Some(svg) = text.as_deref().filter(|t| rich_target && super::image::is_svg_text(t)) {
+            // SVG code (ChatGPT's 复制 on an SVG block): the picture it draws (#648); ⌘⇧V keeps the code.
+            match super::image::image_block_from(svg.trim().as_bytes(), "svg") {
+                Ok(mut b) => { self.size_new_image(&mut b); self.core.paste_blocks(vec![b, Block::text("")]) }
+                Err(msg) => self.toast(msg, cx),
+            }
         } else if let Some(files) = file_refs.filter(|f| rich_target && !f.is_empty() && !f.iter().all(|p| super::image::is_local_image_file(p))) {
             // Files besides pictures (a PDF copied in the Finder; any file pasted on the web):
             // in as a drop puts them, the pictures first and the rest as attachments after them.

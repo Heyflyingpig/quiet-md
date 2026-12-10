@@ -706,6 +706,9 @@ fn image(n: &Handle) -> Option<Block> {
     Some(b)
 }
 
+/// `%XX` escapes decoded (a `data:` URI's payload written out).
+pub fn percent_decode_str(s: &str) -> String { percent_decode(s) }
+
 fn percent_decode(s: &str) -> String {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
