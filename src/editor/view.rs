@@ -24,6 +24,11 @@ const BLINK_FOR: Duration = Duration::from_secs(10);
 
 pub enum EditorEvent {
     Changed,
+    /// An Obsidian `.base`'s table (#498): rows made, renamed or deleted, for the library to do as a
+    /// folder table's are (`folder_table.rs`), in folder `.0`.
+    FolderOps(std::path::PathBuf, Entity<crate::table::BaseState>, Vec<fdl_core::table::folder::Change>),
+    /// An Obsidian `.base`'s row opened: the page at that path.
+    OpenPath(std::path::PathBuf),
     /// ⌘S: write to disk now instead of waiting for the autosave debounce.
     Save,
     /// Toolbar 更多 → 文档库内搜索: the search dialog with this query.

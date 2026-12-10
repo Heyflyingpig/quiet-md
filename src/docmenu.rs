@@ -313,7 +313,9 @@ impl Workspace {
         // 新建子文档 (#357): under a document of the library.
         // not on iOS: child pages stay low-key there (the sheet below leaves it out too)
         let child = matches!(page, Page::Doc | Page::Board) && !cfg!(mobile) && self.takes_children(&id);
-        let list = items(page, child);
+        // an `.html` or a `.base` is read, never written: no versions of it to keep or look back on
+        let read_only_file = entry.is_some_and(|e| e.meta.read_only_file());
+        let list: Vec<Item> = items(page, child).into_iter().filter(|i| !(read_only_file && matches!(i, Item::History))).collect();
         let child_id = id.clone();
         let window_id = id.clone();
         // → opens a row's submenu from the keyboard, as the pointer resting on it does

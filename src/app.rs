@@ -1297,7 +1297,8 @@ impl Workspace {
             e.core.markdown = e.markdown;
             e.board_file = meta.as_ref().is_some_and(|m| m.kind == crate::store::DocKind::Board);
             e.doc_id = id.to_string();
-            e.table_file = meta.as_ref().is_some_and(|m| m.kind == crate::store::DocKind::Table);
+            // an Obsidian `.base` is a table of its folder's pages, over the pane as a 数据表 file is
+            e.table_file = meta.as_ref().is_some_and(|m| m.kind == crate::store::DocKind::Table || m.obsidian_base());
             e.html_file = html_path;
             if let Some(m) = &meta {
                 e.created = m.created;
@@ -1339,6 +1340,8 @@ impl Workspace {
             }
             EditorEvent::OpenRelative(url) => this.open_relative(url, window, cx),
             EditorEvent::OpenFile(path) => this.open_attachment(path, window, cx),
+            EditorEvent::OpenPath(path) => this.open_local_path(path, "", window, cx),
+            EditorEvent::FolderOps(dir, state, ops) => this.base_table_ops(dir, state, ops.clone(), window, cx),
             EditorEvent::OpenDoc(id) => this.open(id, window, cx),
             EditorEvent::OpenDocAt(id, ordinal) => this.open_at(id, *ordinal, window, cx),
             EditorEvent::HideRefs => this.ask_refs(false, cx),

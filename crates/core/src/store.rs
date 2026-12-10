@@ -140,9 +140,14 @@ impl Meta {
     pub fn attachment(&self) -> bool { self.path.as_deref().is_some_and(|p| Path::new(p).components().any(|c| c.as_os_str() == ASSETS)) }
     /// Titled by its file name, not by a title inside it: Markdown and
     /// everything that is not a document.
-    pub fn named_by_file(&self) -> bool { self.markdown || !self.kind.is_doc() || self.html() }
+    pub fn named_by_file(&self) -> bool { self.markdown || !self.kind.is_doc() || self.read_only_file() }
     /// An `.html` page (#438): read, never written (`html_page`).
-    pub fn html(&self) -> bool { self.kind.is_doc() && !self.markdown && crate::html_page::is_html_name(base_name(self.path.as_deref().unwrap_or(&self.rel))) }
+    pub fn html(&self) -> bool { self.kind.is_doc() && !self.markdown && crate::html_page::is_html_name(self.file_name()) }
+    /// An Obsidian `.base` (#498): a folder's pages as a table, the file read, never written (`table::obsidian_base`).
+    pub fn obsidian_base(&self) -> bool { self.kind.is_doc() && !self.markdown && crate::table::obsidian_base::is_base_name(self.file_name()) }
+    /// A page of another program's file that Quiet reads and never writes: an `.html`, a `.base`.
+    pub fn read_only_file(&self) -> bool { self.kind.is_doc() && !self.markdown && read_only_name(self.file_name()) }
+    fn file_name(&self) -> &str { base_name(self.path.as_deref().unwrap_or(&self.rel)) }
     /// An older build's 收藏 is 置顶 (the maintainer, 2026-11-26): the next
     /// write says `pinned` and drops `starred`, so taking it again changes nothing.
     pub(crate) fn take_star(&mut self) { if self.starred > 0 { if !self.pinned { self.pinned_at = self.starred; } self.pinned = true; self.starred = 0; } }
@@ -180,6 +185,9 @@ impl DocKind {
     /// skip `.excalidraw` the same way). By name only: `shown::ours` looks inside.
     pub fn of_name(name: &str) -> Option<(DocKind, bool)> { crate::shown::kind_of_name(name) }
 }
+
+/// A file name nothing here writes, only reads: an `.html` page, an Obsidian `.base`.
+pub fn read_only_name(name: &str) -> bool { crate::html_page::is_html_name(name) || crate::table::obsidian_base::is_base_name(name) }
 
 /// A 数据表 file, by its name.
 fn table_file(p: &Path) -> bool { p.file_name().and_then(|n| n.to_str()).and_then(DocKind::of_name).is_some_and(|k| k.0 == DocKind::Table) }
@@ -2481,6 +2489,8 @@ impl Store {
     fn named_by_file(&self, id: &str) -> bool { self.index.get(id).is_some_and(Meta::named_by_file) }
     /// An `.html` page, which nothing here writes (`Meta::html`).
     pub fn is_html(&self, id: &str) -> bool { self.index.get(id).is_some_and(Meta::html) }
+    /// A page nothing here writes: an `.html`, a `.base` (`Meta::read_only_file`).
+    pub fn is_read_only_file(&self, id: &str) -> bool { self.index.get(id).is_some_and(Meta::read_only_file) }
 
     /// The folder of a 本机文件, which its images are relative to.
     fn base(&self, id: &str) -> Option<PathBuf> {
@@ -2567,6 +2577,8 @@ impl Store {
     fn parse_doc(&self, id: &str, text: &str) -> Result<Document> {
         if self.kind(id) == DocKind::Board { return crate::whiteboard::parse_file(text, &self.markdown_title(id)); }
         if self.kind(id) == DocKind::Table { return Ok(crate::table::file_doc(&self.markdown_title(id), &self.index[id].rel)); }
+        // an Obsidian Base: a table of its folder's pages, as its views say (the editor reads them)
+        if self.index.get(id).is_some_and(Meta::obsidian_base) { return Ok(crate::table::file_doc(&self.markdown_title(id), &self.index[id].rel)); }
         if self.is_html(id) {
             // named by its file, as a Markdown page is
             let mut doc = crate::html_page::read(text, "", self.path(id).parent());
@@ -3116,7 +3128,7 @@ impl Store {
         let mut kept = false;
         for (k, text, mut doc, was, wiki) in docs {
             // (an HTML page's links are its own: never rewritten)
-            if self.is_html(&k) { continue }
+            if self.is_read_only_file(&k) { continue }
             let dir = parent_rel(&self.index[&k].rel).to_string();
             let relinked = doc.map_links(&mut |h| layout::rebase_link(&was, &dir, h, &moved));
             let relinked = (!wiki.is_empty() && crate::markdown::retarget_wiki(&mut doc.blocks, &mut |t| wiki.get(t.trim()).cloned())) | relinked;
@@ -3728,7 +3740,7 @@ impl Store {
     /// is put back under its budget now, else by the caller once after many (`versions::fit_budget`).
     pub(crate) fn keep_version(&self, id: &str, previous: &str, force: bool, budget: bool) {
         // As a save keeps them: not a 本机文件's, a 数据表 its own way.
-        if self.index.get(id).is_none_or(Meta::local) || self.kind(id) == DocKind::Table || self.is_html(id) { return }
+        if self.index.get(id).is_none_or(Meta::local) || self.kind(id) == DocKind::Table || self.is_read_only_file(id) { return }
         let s = self.settings();
         if !s.keeps_history() { return }
         let ext = if self.is_markdown(id) { "md" } else { "xml" };
@@ -3802,7 +3814,7 @@ impl Store {
 
     /// `save_editor_since`'s merge, when the file changed outside since it was read.
     fn merge_outside(&mut self, id: &str, doc: &Document) -> Result<Option<Meta>> {
-        if self.kind(id) != DocKind::Doc || self.is_html(id) { return Ok(None) }
+        if self.kind(id) != DocKind::Doc || self.is_read_only_file(id) { return Ok(None) }
         let Some(base) = self.loaded.borrow().get(id).cloned() else { return Ok(None) };
         let disk = self.read_doc_text(id)?;
         if base == disk || self.serialize_doc(id, doc, Some(&disk)) == disk { return Ok(None) }
@@ -3923,7 +3935,7 @@ impl Store {
     }
 
     fn write_doc_against(&mut self, id: &str, doc: &Document, disk: Option<String>, overwrite: bool) -> Result<Meta> {
-        anyhow::ensure!(!self.is_html(id), "HTML 文件只能阅读，不能修改");
+        anyhow::ensure!(!self.is_read_only_file(id), "{}只能阅读，不能修改", if self.is_html(id) { "HTML 文件" } else { "这个文件" });
         // 评论 say what their anchors cover now (`comments::refresh_quotes`).
         let refreshed;
         let doc = if doc.comments.is_empty() { doc } else { let mut d = doc.clone(); crate::comments::refresh_quotes(&mut d); refreshed = d; &refreshed };
@@ -4893,7 +4905,7 @@ impl Store {
     pub fn save_version_now(&self, id: &str) -> Result<bool> {
         if !self.settings().keeps_history() { anyhow::bail!("本机历史版本已关闭（设置 › 通用 › 版本历史）") }
         if self.kind(id) == DocKind::Table { return self.snapshot_table(id, true); }
-        anyhow::ensure!(!self.is_html(id), "HTML 文件只能阅读，没有历史版本");
+        anyhow::ensure!(!self.is_read_only_file(id), "这个文件只能阅读，没有历史版本");
         if self.recording() { return Ok(self.commit_now(id)?.is_some()) }
         let text = crate::vfs::read_to_string(self.path(id))?;
         let ext = if self.is_markdown(id) { "md" } else { "xml" };
@@ -5001,7 +5013,7 @@ impl Store {
     pub fn convert(&mut self, id: &str, markdown: bool) -> Result<()> {
         let _lock = self.begin_write()?;
         let m = self.index.get(id).cloned().ok_or_else(|| anyhow::anyhow!("文档不存在"))?;
-        anyhow::ensure!(!self.flat && m.folder.is_none() && m.kind.is_doc() && !m.local() && !m.rel.is_empty() && !m.html(), "这篇文档不能转换格式");
+        anyhow::ensure!(!self.flat && m.folder.is_none() && m.kind.is_doc() && !m.local() && !m.rel.is_empty() && !m.read_only_file(), "这篇文档不能转换格式");
         if m.markdown == markdown { return Ok(()); }
         // A folder's 正文 is DocxXML (`subdocs::note_shape`): as Markdown it would be a page of its own.
         anyhow::ensure!(!(markdown && subdocs::note_shape(&m)), "文件夹的正文不能转换为 Markdown");
@@ -5738,6 +5750,27 @@ mod tests {
         assert!(!lib.0.join("设计.html").fs_exists());
         assert_eq!(crate::vfs::read_to_string(lib.0.join("说明.html")).unwrap(), html, "renamed, as it was");
         assert!(s.versions(&id).is_empty());
+    }
+
+    /// #498: an Obsidian `.base` is listed by its file's name and opens as a page holding the table
+    /// of its folder (the editor reads the views); nothing writes it, a rename renames the file only.
+    #[test]
+    fn an_obsidian_base_is_a_table_page_never_written() {
+        let lib = Lib::new("obsidian-base");
+        let text = "views:\n  - type: table\n    name: 全部\n";
+        let s = lib.open();
+        crate::vfs::write(lib.0.join("书单.base"), text).unwrap();
+        drop(s);
+        let mut s = lib.open();
+        let e = s.list().into_iter().find(|e| e.title == "书单").expect("listed by its file's name");
+        assert!(e.meta.obsidian_base() && e.meta.read_only_file() && !e.meta.html() && e.meta.named_by_file());
+        let id = e.id;
+        let d = s.load_for_edit(&id, false).unwrap();
+        let crate::model::BlockKind::DataTable(t) = &d.blocks[0].kind else { panic!("a table block") };
+        assert_eq!(t.src, "书单.base");
+        assert!(s.save(&id, &d).is_err() && s.save_version_now(&id).is_err() && s.convert(&id, true).is_err());
+        s.rename(&id, "读书").unwrap();
+        assert_eq!(crate::vfs::read_to_string(lib.0.join("读书.base")).unwrap(), text);
     }
 
     /// A Markdown table's column set not to wrap still doesn't after reopening, the file keeping its bytes.

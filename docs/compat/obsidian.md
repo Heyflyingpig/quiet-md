@@ -5,7 +5,7 @@
 ## 结论
 
 - **现在能如实说**：直接打开 Obsidian 库原地编辑；没改的文件不写，没改的块逐字节保留；wikilink、图片嵌入、标注、脚注、公式、front matter 保存后都还在；改名会更新 `[[…]]`。
-- **还不能说**「Obsidian compatible」：改过的块里，若干常用写法会被转义或改写（下表「⚠ 改义」）；合并校验失败时整篇按标准形式重写；属性、标签、笔记嵌入、Canvas、Bases 都不支持。
+- **还不能说**「Obsidian compatible」：改过的块里，若干常用写法会被转义或改写（下表「⚠ 改义」）；合并校验失败时整篇按标准形式重写；属性、标签、笔记嵌入、Canvas 都不支持；Bases 只能按它的视图看，视图不写回（见下）。
 
 ## 风险排序（修复顺序）
 
@@ -15,7 +15,7 @@
 4. ~~新建默认 `.xml`~~：2026-12-02 已修。Obsidian 库和 `.md` 占多数的文件夹里，⌘N 和快速笔记默认建 `.md`（设置里把快捷新建固定为「文档」时除外）。新库在 `.quiet/` 里写一份 `.gitignore`（只写一次），排除本机文件。`.quiet/` 本身仍然会出现在同步盘里。
 5. 笔记 / PDF 嵌入不渲染、块 ID 链接不跳转（用户定：不做新功能）；改名更新 `![[…]]` 已修。
 6. 属性栏已有（2026-12-05）；还不认 `aliases` / `tags`，没有标签索引（front-matter.md 第二期）。
-7. `.canvas`、`.base` 被忽略；`==高亮==`、`%%注释%%` 显示成原文。
+7. `.canvas` 被忽略，`.base` 打开成它所选文件夹的表格；`==高亮==`、`%%注释%%` 显示成原文。
 
 ## 使用方式
 
@@ -24,7 +24,7 @@
 | 直接打开库 | 添加顶层文件夹（`top_folders.rs`） | 原地编辑 `.md`；库里新增 `.quiet/`（自带 `.gitignore`）。插图先放进 `.assets/`，保存时复制到 Obsidian 的附件文件夹，文件里链接的是那份副本 |
 | 复制导入 | 从其他应用导入 → Obsidian（`src/import_sources.rs`，`ImportKind::Folder`） | 复制进 Quiet 的库，原库不动 |
 
-库里能看到的文件：`.md` / `.markdown` / `.mdown` / `.mdx`、图片、PDF 等白名单类型（`shown::LIBRARY_FILES`）。`.canvas`、`.base` 不显示（缺失，见下）。
+库里能看到的文件：`.md` / `.markdown` / `.mdown` / `.mdx`、图片、PDF 等白名单类型（`shown::LIBRARY_FILES`）。`.canvas` 不显示（缺失，见下）；`.base` 显示，打开是表格（部分，见下）。
 
 ## 语法矩阵
 
@@ -45,7 +45,8 @@
 | Quiet 写进库的东西 | — | `.quiet/`（每设备元数据、`history/` 最多 200 MiB、`trash/`、`local/`）；第一次插图建 `.assets/`；删除进 `.quiet/trash/` 而不是 Obsidian 的 `.trash/`；改标题即改文件名 | — | workspaces.md:126 | 待补（Store 级） |
 | 内嵌 base64 图片 | 等价改写 | 抽到 `.assets/b64-*` | 下次保存时那一块改写为文件引用 | `data_images::absorb` | — |
 | `.obsidian/` | 不碰 | 扫描跳过 | — | `markdown::INTERNAL_FOLDERS`、扫描跳过点开头 | 待补（Store 级） |
-| `.canvas` / `.base` | 缺失 | 不显示；`[[Board.canvas]]` 读成链接，`![[Tasks.base]]` 显示为原文 | 不变 | — | `compat_obsidian` |
+| `.canvas` | 缺失 | 不显示；`[[Board.canvas]]` 读成链接 | 不变 | — | `compat_obsidian` |
+| `.base` | 部分 | 侧栏显示，打开是它所选文件夹的表格，筛选、排序、列照 `.base`（见下「Obsidian Bases」）；`![[Tasks.base]]` 显示为原文 | 不变（`.base` 只读，单元格改的是各页属性） | — | `obsidian_base`、`tools/harness/obsidian_base.py` |
 
 ### 链接与嵌入
 
@@ -142,5 +143,5 @@
 
 | 日期 | 变化 | 影响 |
 |---|---|---|
-| — | Obsidian Bases（`.base`，YAML 定义的数据库视图） | 还不显示；`![[x.base]]` 原文保留。读取已在 core（`table::obsidian_base`，#498）：`.base` 映射成它所选文件夹的文件夹表（`file.inFolder` / `file.folder ==`，没写就是 `.base` 所在文件夹）。`table` / `cards` 视图都映射成表格视图，`order` 是列顺序（其余列隐藏），`sort` 映射成排序，`groupBy` 映射成分组，`and`/`or` 里的 `==` `!=` `>` `>=` `<` `<=`、`.contains()`、`.isEmpty()`、`file.hasTag()` 映射成筛选；公式、`limit`、其他视图类型和映射不了的条件跳过并列出，不猜。侧栏显示和打开（UI 入口）和数据表领域一起做 |
+| — | Obsidian Bases（`.base`，YAML 定义的数据库视图） | 部分（#498）：`.base` 在侧栏显示，打开是它所选文件夹的文件夹表（`file.inFolder` / `file.folder ==` 从库根算，库根是最近的含 `.obsidian` 的上级；没写就是 `.base` 所在文件夹），铺满窗格（`table::obsidian_base::views_for`）。`table` / `cards` 视图都映射成表格视图（名字照原样），`order` 是列顺序（其余列隐藏），`sort` 映射成排序，`groupBy` 映射成分组，`and`/`or` 里的 `==` `!=` `>` `>=` `<` `<=`、`.contains()`、`.isEmpty()`、`file.hasTag()` 映射成筛选；公式、`limit`、其他视图类型和映射不了的条件跳过，打开时用一条提示说「.base 里有 N 项没有用上」，不猜。`.base` 只读：在这里改了筛选、排序、列都不保存，下次打开仍以文件为准；单元格照常能改，写回各页的属性；新建、改名、删除行和文件夹表一样由文档库来做。它和同一文件夹的文件夹表各用各的视图，一边改了单元格，另一边立刻重读。`![[x.base]]` 嵌入仍是原文 |
 | — | JSON Canvas（`.canvas`，开放格式） | 不显示。可评估映射到画板（Excalidraw）只读预览或导入 |
