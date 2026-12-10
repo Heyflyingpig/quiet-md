@@ -135,6 +135,11 @@ pub struct TextField {
     /// Touch: the edit menu (粘贴, 全选…) hangs over the field, after a long press or a tap on the caret.
     /// A phone's keyboard has no paste key, so without it nothing could be pasted in (a recovery code).
     touch_menu: bool,
+    /// The touch menu is the system's (iOS: its 粘贴 reads the clipboard without the 允许粘贴 prompt).
+    system_menu: bool,
+    /// A finger (or the mouse) is down on the field: the system menu waits for it to lift, as
+    /// showing it takes the touch away from the field (UIKit cancels it), which then reads as a tap.
+    held: bool,
     /// The field's window bounds, as last drawn: the touch menu hangs from them.
     bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
 }
@@ -218,6 +223,8 @@ impl TextField {
             scroll: Rc::new(Cell::new(px(0.))),
             history: History::default(),
             touch_menu: false,
+            system_menu: false,
+            held: false,
             bounds: Rc::new(Cell::new(None)),
         }
     }
@@ -570,16 +577,20 @@ impl TextField {
         // touch: a tap on the caret of the field being typed in shows the edit menu, another tap hides it
         let on_caret = crate::design::touch() && self.focus.is_focused(window) && self.sel.is_empty() && ev.click_count == 1;
         let menu = std::mem::take(&mut self.touch_menu);
+        self.held = true;
         window.focus(&self.focus, cx);
         // A tap in a field brings a phone's keyboard back: Android shows it only when asked, and a
         // field focused all along (the keyboard put away, or the code field after 发送) never asked (#620).
         window.request_virtual_keyboard();
         let i = self.index_for(ev.position);
-        // double click: the word under the pointer (as in any text field); triple: everything
-        if ev.click_count >= 3 { self.select_all_text(cx); return; }
+        // double click: the word under the pointer (as in any text field); triple: everything. A
+        // finger's brings the edit menu over what it picked out, as a long press does.
+        let touch = crate::design::touch();
+        if ev.click_count >= 3 { self.select_all_text(cx); self.touch_menu = touch; return; }
         if ev.click_count == 2 {
             let w = self.text.split_word_bound_indices().map(|(s, w)| s..s + w.len()).find(|r| r.contains(&i) || r.end == i && i == self.text.len());
             match w { Some(r) => self.select_range(r, cx), None => self.select_all_text(cx) }
+            self.touch_menu = touch;
             return;
         }
         self.selecting = true;
@@ -625,6 +636,19 @@ impl TextField {
         cx.notify();
     }
 
+    /// The touch menu as the system's edit menu, over the middle of the field's top (it goes under
+    /// when there is no room): false where there is none. Closed without a choice, the menu is off.
+    fn show_system_menu(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
+        let Some(b) = self.bounds.get() else { return false };
+        let items = self.menu_items();
+        let list = items.iter().map(|&it| EditMenuItem { label: it.label().into(), paste: it == crate::editor::touch::Item::Paste }).collect();
+        let this = cx.entity().downgrade();
+        self.system_menu = window.show_edit_menu(point(b.center().x, b.top()), list, move |i, window, cx| {
+            this.update(cx, |f, cx| match i { Some(i) => f.menu_act(items[i], window, cx), None => { f.touch_menu = false; cx.notify() } }).ok();
+        }, cx);
+        self.system_menu
+    }
+
     /// The touch menu over the field, from its left edge, clear of the box drawn around it (under it
     /// when there is no room above).
     fn touch_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -647,8 +671,9 @@ impl TextField {
         }
     }
 
-    fn on_up(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
+    fn on_up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.selecting = false;
+        if std::mem::take(&mut self.held) { cx.notify() }
     }
 
     // utf16 helpers
@@ -830,7 +855,12 @@ impl Render for TextField {
         let focus = self.focus.clone();
         let pointer_hidden = self.pointer_hidden;
         let bounds = self.bounds.clone();
-        let menu = (crate::design::touch() && focused && self.touch_menu).then(|| self.touch_menu(cx)).flatten();
+        let wanted = crate::design::touch() && focused && self.touch_menu;
+        // the system's edit menu where there is one (moved along each frame), else one drawn here
+        let wait = self.held && cfg!(target_os = "ios");
+        let system = wanted && (wait || self.show_system_menu(window, cx));
+        if (!system || wait) && std::mem::take(&mut self.system_menu) { window.hide_edit_menu() }
+        let menu = (wanted && !system).then(|| self.touch_menu(cx)).flatten();
         div()
             .id(("text-field", self.id.0))
             .track_focus(&self.focus)
