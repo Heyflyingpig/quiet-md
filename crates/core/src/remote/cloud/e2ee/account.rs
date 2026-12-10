@@ -119,6 +119,10 @@ fn unused_id(device: &mut DeviceKeys, members: &Members) {
     if members.devices.contains_key(&device.id) { device.id = format!("{}-{}", device.id, hex(&super::random::<4>())) }
 }
 
+/// The id a device signs in under, for its id on the log: a UUID, with `-<suffix>` once it was let
+/// in again ([`unused_id`]); the service matches its sessions (a browser's add the tab) from there.
+fn signed_in_as(id: &str) -> &str { if id.len() > 36 && id.as_bytes()[36] == b'-' && id[..36].bytes().filter(|&b| b == b'-').count() == 4 { &id[..36] } else { id } }
+
 /// [`unused_id`] before a pairing, read from the log as it stands (the holder checks it again).
 fn unused_on_log(svc: &dyn KeyService, mut device: DeviceKeys) -> Result<DeviceKeys> {
     let records = records_of(svc)?;
@@ -335,7 +339,7 @@ impl Unlocked {
         let gone = self.members.devices.get(device).filter(|d| d.revoked.is_none()).ok_or_else(|| Error("no such device on the list".into()))?.clone();
         // Signed out first, so it pushes nothing more meanwhile; not signed in anywhere (or a service
         // that can't say) is no reason not to remove it.
-        let _ = svc.sign_out_device(device);
+        let _ = svc.sign_out_device(signed_in_as(device));
         let me = self.device.signer();
         self.append(svc, Action::Revoke { device: device.into() }, &me)?;
         self.turn_off(svc, "escrow")?;

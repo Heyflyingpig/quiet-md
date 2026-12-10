@@ -4857,13 +4857,13 @@ async function revokeSessions(env, user, id, current = null) {
 __name(revokeSessions, "revokeSessions");
 async function revokeDevice(env, user, device, current = null) {
   if (!/^[A-Za-z0-9-]{8,80}$/.test(device)) fail("bad_request", "device: its id on the device list");
-  const which = " AND device_id != '' AND (device_id = ? OR ? LIKE device_id || '-%')";
-  const rows = (await env.DB.prepare(`SELECT token_hash FROM sessions WHERE user_id = ? AND revoked_at IS NULL${which}`).bind(user, device, device).all()).results;
+  const which = " AND device_id != '' AND (device_id = ? OR device_id LIKE ? || '-%' OR ? LIKE device_id || '-%')";
+  const rows = (await env.DB.prepare(`SELECT token_hash FROM sessions WHERE user_id = ? AND revoked_at IS NULL${which}`).bind(user, device, device, device).all()).results;
   if (current !== null && rows.some((r) => r.token_hash === current)) fail("bad_request", "that is this device");
   if (!rows.length) return { revoked: 0, current: false };
   const t = now();
   await env.DB.batch([
-    env.DB.prepare(`UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL${which}`).bind(t, user, device, device),
+    env.DB.prepare(`UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL${which}`).bind(t, user, device, device, device),
     env.DB.prepare("INSERT INTO audit (user_id, kind, detail, time) VALUES (?, 'sessions_revoked', ?, ?)").bind(user, `device ${rows.length}`, t)
   ]);
   await closeFeeds(env, user, rows.map((r) => sessionId(r.token_hash)));

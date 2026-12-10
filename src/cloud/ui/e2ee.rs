@@ -38,6 +38,8 @@ pub(crate) fn stopped_text(e: &str) -> String {
     else if e.starts_with("recovery: ") { tr("恢复码不对，请对照着再输一次。", "That recovery code isn’t right. Check it and try again.").into() }
     else if e.contains("didn't match") && e.contains("digits") { tr("数字不一样，已经取消，没有共享任何内容。", "The digits didn’t match, so it stopped. Nothing was shared.").into() }
     else if e.contains("stopped the pairing") { tr("另一台设备没有允许。", "The other device didn’t allow it.").into() }
+    // the request gone from the service: the other device said no and closed it, or it ran out
+    else if e.contains("no such pairing") { tr("另一台设备没有允许，或者等得太久已经失效。", "The other device didn’t allow it, or it waited too long.").into() }
     else if e.contains("not asking") { tr("这个二维码已经失效，请在另一台设备上重新打开。", "This code is no longer valid. Open it again on the other device.").into() }
     else if e.contains("ran out of time") { tr("等了太久，已经取消。", "It waited too long and stopped.").into() }
     // the connection's and the service's own words ("offline: The request timed out.") are for the log
@@ -379,8 +381,8 @@ impl Workspace {
         let vw = f32::from(window.viewport_size().width);
         let phone = crate::cloud::sync_first();
         let (title, lede, go) = match f.kind {
-            FormKind::Words => (tr("用恢复码找回", "Use a Recovery Code"), if phone { tr("输入导出过的恢复码，这台设备就能打开同步的文件夹。", "Enter a recovery code you exported, and this device can open your synced folders.") } else { tr("输入导出过的恢复码，这台电脑就能打开同步的文件夹。", "Enter a recovery code you exported, and this computer can open your synced folders.") }.to_string(), tr("找回", "Recover")),
-            FormKind::Password => (tr("用恢复密码找回", "Use the Recovery Password"), if phone { tr("输入设置过的恢复密码，这台设备就能打开同步的文件夹。", "Enter the recovery password you set, and this device can open your synced folders.") } else { tr("输入设置过的恢复密码，这台电脑就能打开同步的文件夹。", "Enter the recovery password you set, and this computer can open your synced folders.") }.to_string(), tr("找回", "Recover")),
+            FormKind::Words => (tr("用恢复码找回", "Use a Recovery Code"), if crate::cloud::web_client() { tr("输入导出过的恢复码，这个浏览器就能打开同步的文件夹。", "Enter a recovery code you exported, and this browser can open your synced folders.") } else if phone { tr("输入导出过的恢复码，这台设备就能打开同步的文件夹。", "Enter a recovery code you exported, and this device can open your synced folders.") } else { tr("输入导出过的恢复码，这台电脑就能打开同步的文件夹。", "Enter a recovery code you exported, and this computer can open your synced folders.") }.to_string(), tr("找回", "Recover")),
+            FormKind::Password => (tr("用恢复密码找回", "Use the Recovery Password"), if crate::cloud::web_client() { tr("输入设置过的恢复密码，这个浏览器就能打开同步的文件夹。", "Enter the recovery password you set, and this browser can open your synced folders.") } else if phone { tr("输入设置过的恢复密码，这台设备就能打开同步的文件夹。", "Enter the recovery password you set, and this device can open your synced folders.") } else { tr("输入设置过的恢复密码，这台电脑就能打开同步的文件夹。", "Enter the recovery password you set, and this computer can open your synced folders.") }.to_string(), tr("找回", "Recover")),
             FormKind::SetPassword => (tr("设置恢复密码", "Set a Recovery Password"), tr("服务器会保存一份用这个密码加密的副本：密码越弱，越容易被猜出。设备丢了、恢复码也找不到时，用它找回文件。", "The server keeps a copy locked with this password: the weaker it is, the easier it is to guess. If your device is lost and the recovery code can’t be found, it gets your files back.").to_string(), tr("设置密码", "Set Password")),
         };
         let input = |id: &'static str, e: &Entity<crate::input::TextField>| div().w_full().relative().child(crate::design::Field::new(id).focused(e.read(cx).is_focused(window)).invalid(f.error.is_some()).child(div().flex_1().min_w_0().child(e.clone()))).children(crate::devtools::anchor_probe(id));
