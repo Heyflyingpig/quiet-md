@@ -122,16 +122,23 @@ fn fits(ty: FieldType, v: &PV) -> bool {
     }
 }
 
-/// What `load` read of each page, by file name, with the size and time it was read at: a
-/// page still so isn't read again (a folder of thousands, looked at again when one changes).
+/// What `load` read of each page, by file name and stamp (a folder of thousands, looked at
+/// again when one changes).
 #[derive(Clone, Debug, Default)]
 pub struct Cache(HashMap<String, (u64, String, String)>);
 
-/// A file's size and time, as one number (`Cache`).
+/// A file's size and time, with its contents when another write could share the same tick.
 pub fn file_stamp(path: &Path) -> Option<u64> {
+    use std::hash::{Hash, Hasher};
     let m = std::fs::metadata(path).ok()?;
-    let t = m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos() as u64;
-    Some(t ^ m.len().rotate_left(48))
+    let modified = m.modified().ok()?;
+    let mut stamp = rustc_hash::FxHasher::default();
+    (m.len(), modified).hash(&mut stamp);
+    // FAT keeps two-second steps and Linux can stamp two quick writes with the same time.
+    if modified.elapsed().unwrap_or_default() < std::time::Duration::from_secs(2) && !crate::vfs::is_dataless(path) {
+        std::fs::read(path).ok()?.hash(&mut stamp);
+    }
+    Some(stamp.finish())
 }
 
 /// `dir`'s pages as a table named `name`. `views`: the views as `views_json` wrote them (None: one 表格视图).
@@ -680,21 +687,24 @@ mod tests {
         assert_eq!(std::fs::read_to_string(d.path().join("三.md")).unwrap(), "---\ntags: [散文]\n---\n");
     }
 
-    /// A page read once isn't read again while it is the same; one changed is.
+    /// Two writes can land in the same filesystem tick and keep the same size.
     #[test]
-    fn a_folder_read_again_reads_only_what_changed() {
+    fn a_folder_read_again_notices_a_same_size_and_time_edit() {
         let d = dir(&[("一.md", "---\n评分: 5\n---\n"), ("二.md", "---\n评分: 4\n---\n")]);
+        let path = d.path().join("一.md");
+        let before = std::fs::metadata(&path).unwrap();
         let mut cache = Cache::default();
         let n = std::sync::atomic::AtomicUsize::new(0);
         load_with(d.path(), "库", None, &mut cache, &n).unwrap();
         assert_eq!(n.load(std::sync::atomic::Ordering::Relaxed), 2);
-        // a stale cache entry for 一.md would show here if it were used: it isn't, the file's time is different
-        cache.0.get_mut("二.md").unwrap().2 = "评分: 9\n".into();
-        std::fs::write(d.path().join("一.md"), "---\n评分: 6\n---\n").unwrap();
+        std::fs::write(&path, "---\n评分: 6\n---\n").unwrap();
+        std::fs::OpenOptions::new().write(true).open(&path).unwrap().set_modified(before.modified().unwrap()).unwrap();
+        let after = std::fs::metadata(&path).unwrap();
+        assert_eq!((after.len(), after.modified().unwrap()), (before.len(), before.modified().unwrap()));
         let (base, f) = load_with(d.path(), "库", None, &mut cache, &n).unwrap();
         let score = col(&base, "评分");
         assert_eq!(base.tables[0].record(rec(&base, &f, "一.md")).unwrap().get(score), &Value::Number(6.));
-        assert_eq!(base.tables[0].record(rec(&base, &f, "二.md")).unwrap().get(score), &Value::Number(9.), "the same file: read from the cache");
+        assert_eq!(base.tables[0].record(rec(&base, &f, "二.md")).unwrap().get(score), &Value::Number(4.));
     }
 
     #[test]
