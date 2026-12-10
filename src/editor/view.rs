@@ -2542,6 +2542,10 @@ impl Editor {
             ClipboardEntry::ExternalPaths(files) => Some(files.paths()),
             _ => None,
         }));
+        // A picture file copied in the Finder comes with a bitmap too (its icon, a small thumbnail):
+        // the file itself wins while it can be read; WeChat's, out of reach, still gives its bitmap
+        // (#450, from Acaibird's patch).
+        let originals = file_refs.is_some_and(|f| !f.is_empty() && f.iter().all(|p| super::image::is_local_image_file(p)));
         // Over selected blocks (⌘A twice) the paste replaces them (#632), in one undo step.
         let over_blocks = self.core.in_block_mode();
         if over_blocks {
@@ -2589,6 +2593,12 @@ impl Editor {
             }
         } else if let Some(b) = internal {
             self.core.paste_blocks(b);
+        } else if let Some(svg) = text.as_deref().filter(|t| rich_target && super::image::is_svg_text(t)) {
+            // SVG code (ChatGPT's 复制 on an SVG block): the picture it draws (#648); ⌘⇧V keeps the code.
+            match super::image::image_block_from(svg.trim().as_bytes(), "svg") {
+                Ok(mut b) => { self.size_new_image(&mut b); self.core.paste_blocks(vec![b, Block::text("")]) }
+                Err(msg) => self.toast(msg, cx),
+            }
         } else if let Some(files) = file_refs.filter(|f| rich_target && !f.is_empty() && !f.iter().all(|p| super::image::is_local_image_file(p))) {
             // Files besides pictures (a PDF copied in the Finder; any file pasted on the web):
             // in as a drop puts them, the pictures first and the rest as attachments after them.
@@ -2601,7 +2611,7 @@ impl Editor {
             if fake.is_none() { super::image::note_pasted_page(&remote, crate::clipboard::clipboard_source_url(item.as_ref())); }
             self.core.paste_blocks(b);
             self.adopt_pasted(remote, cx);
-        } else if let Some(images) = image.filter(|_| rich_target) {
+        } else if let Some(images) = image.filter(|_| rich_target && !originals) {
             let mut blocks = Vec::new();
             for img in images {
                 match super::image::clipboard_image_data(img).and_then(|(bytes, ext)| super::image::image_block_from(&bytes, ext)) {
@@ -2650,7 +2660,7 @@ impl Editor {
         self.changed(window, cx);
     }
 
-    fn on_undo(&mut self, _: &k::Undo, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn on_undo(&mut self, _: &k::Undo, window: &mut Window, cx: &mut Context<Self>) {
         // a comment just deleted comes back first (comments are outside the page's history)
         if self.undo_comment_delete(window, cx) {
             return;

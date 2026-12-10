@@ -2467,7 +2467,7 @@ impl Workspace {
                     )
                     // 评论 (comments.md 5): the column beside the page (a phone's sheet), with how many are open
                     .when_some(self.current.is_some().then(|| self.editor.as_ref().map(|e| { let e = e.read(cx); (e.open_comments(), e.comments_shown()) })).flatten(), |d, (n, shown)| d.child(
-                        seg("doc-comments", "comment").selected(shown).when(n > 0, |b| b.label(n.to_string()).px(crate::ui::header_label_px()))
+                        seg("doc-comments", "comment").selected(shown).children(crate::devtools::anchor_probe("doc-comments")).when(n > 0, |b| b.label(n.to_string()).px(crate::ui::header_label_px()))
                             .tip(if shown { crate::settings::tr("收起评论", "Hide comments") } else if n > 0 { crate::settings::tr("展开评论", "Show comments") } else { crate::settings::tr("评论", "Comments") }, None)
                             .on_click(cx.listener(|w, _, window, cx| if let Some(e) = w.editor.clone() { e.update(cx, |e, cx| e.toggle_comments(window, cx)); })),
                     ))
@@ -2842,6 +2842,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|w, _: &CheckForUpdates, _, cx| { w.open_settings(crate::settings::Page::About, cx); crate::update::check(true, cx); }))
             .on_action(cx.listener(|w, _: &crate::nav_history::GoBack, window, cx| w.go(crate::nav_history::Dir::Back, window, cx)))
             .on_action(cx.listener(|w, _: &crate::nav_history::GoForward, window, cx| w.go(crate::nav_history::Dir::Forward, window, cx)))
+            .on_action(cx.listener(|w, _: &crate::nav_history::GoUp, window, cx| w.go_up(window, cx)))
             .on_action(cx.listener(|w, _: &NewDoc, window, cx| w.new_doc(window, cx)))
             .on_action(cx.listener(|w, _: &ImportDoc, window, cx| w.open_import(window, cx)))
             .on_action(cx.listener(|w, _: &OpenFile, window, cx| w.open_file_dialog(window, cx)))

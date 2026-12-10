@@ -275,7 +275,7 @@ pub struct Preferences {
     #[serde(rename = "doc_info_row")]
     pub doc_info: bool,
     /// 编辑 › 插入图片的默认宽度: "" a new picture keeps its own size (no wider than the page),
-    /// "fit" the page's width, "half" half of it.
+    /// "25", "half" (50), "75" or "fit" (100): that share of the page's width.
     pub image_width: String,
 }
 
@@ -2028,9 +2028,10 @@ impl Workspace {
             .when(!cfg!(target_family = "wasm"), |d| d.child(group("group-quick-notes", Some(tr("快速笔记", "Quick notes")), self.quick_notes(cx)))))
             .child(group("group-images", Some(tr("图片", "Pictures")), vec![
                 row(tr("插入图片的默认宽度", "Width of new pictures"), desc(tr("拖入、粘贴或选取的图片插入时的宽度。之后仍可拖动图片边缘调整；把图片拖到另一张图片的左右两侧，可以并排放在一行。", "How wide a dropped, pasted or picked picture comes in. You can still drag its edges later; drag a picture to the left or right of another to put them side by side.")), {
-                    let sel = match p.image_width.as_str() { "fit" => 1, "half" => 2, _ => 0 };
-                    self.select("image-width", vec![tr("原始大小", "Original size"), tr("适应页宽", "Page width"), tr("页宽的一半", "Half the page")], sel,
-                        |w, i, cx| w.set_pref(|p| p.image_width = ["", "fit", "half"][i].into(), cx), cx)
+                    // the toolbar's steps (#639, #640); "fit" and "half" are 100% and 50% as they were
+                    let sel = match p.image_width.as_str() { "25" => 1, "half" | "50" => 2, "75" => 3, "fit" | "100" => 4, _ => 0 };
+                    self.select("image-width", vec![tr("原始大小", "Original size"), tr("页宽的 25%", "25% of the page"), tr("页宽的 50%", "50% of the page"), tr("页宽的 75%", "75% of the page"), tr("页宽的 100%", "100% of the page")], sel,
+                        |w, i, cx| w.set_pref(|p| p.image_width = ["", "25", "half", "75", "fit"][i].into(), cx), cx)
                 }).into_any_element(),
             ]))
             .child(group("group-comments", Some(tr("评论", "Comments")), vec![
@@ -2863,6 +2864,9 @@ pub(crate) fn localize(text: &str, english: bool) -> &str {
         "替换" => "Replace",
         "请输入代码块名称" => "Enter code block name",
         "输入图片描述" => "Enter image caption",
+        "输入评论" => "Add a comment",
+        "编辑回复" => "Edit reply",
+        "回复" => "Reply",
         "新编号为" => "Start at",
         "继续之前的编号" => "Continue numbering",
         "开始新列表" => "Start new list",

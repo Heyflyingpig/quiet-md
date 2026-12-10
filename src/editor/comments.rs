@@ -80,6 +80,8 @@ pub struct CommentUi {
     /// The last thread deleted (or the thread a reply was deleted from) as it was, and the
     /// document's generation right after: 撤销 and ⌘Z put it back while nothing else changed.
     removed: Option<(fdl_core::editor::core::RemovedComment, u64)>,
+    /// Open threads whose words an edit just took away (kept, 原文已删除): said once in a toast.
+    orphaned: usize,
     /// Cards' heights last frame.
     heights: Rc<RefCell<HashMap<String, f32>>>,
     /// The selection the active thread was last picked from.
@@ -197,7 +199,7 @@ impl CommentUi {
         ];
         (CommentUi {
             // 设置 › 编辑 › 评论栏 需要时打开: a page opens with the pane folded, the top bar's 评论 opens it
-            hidden: on_demand(), active: None, hover: None, draft: None, page_open: false, page_field, page_box: 1, history: false, reacting: None, new_field, reply_field, editing: None, edit_field, menu: None, menu_at: None, ctx_thread: None, removed: None,
+            hidden: on_demand(), active: None, hover: None, draft: None, page_open: false, page_field, page_box: 1, history: false, reacting: None, new_field, reply_field, editing: None, edit_field, menu: None, menu_at: None, ctx_thread: None, removed: None, orphaned: 0,
             heights: Rc::default(), sel_seen: None, spans: Rc::default(), live: Rc::default(), generation: None, sheet: false,
             at: None, picked: vec![], at_box: Rc::default(), tools_box: Rc::default(), anchors_seen: RefCell::default(), pin_off: None, text_sel: None, shown_off: Rc::default(), slide: RefCell::default(), peek: Default::default(),
         }, subs)
@@ -236,7 +238,12 @@ impl Editor {
 
     fn sync_anchors(&mut self) {
         self.cm.generation = Some(self.core.generation);
-        self.cm.spans = Rc::new(comments::spans(&self.core.doc));
+        let before = std::mem::replace(&mut self.cm.spans, Rc::new(comments::spans(&self.core.doc)));
+        // #633: an open thread on the page last frame, still there, its words gone with an edit: the
+        // thread stays (飞书's, 所有评论 marks it 原文已删除) and a toast says so, with 撤销
+        let open = |id: &str| self.core.doc.comments.iter().any(|t| t.id == id && t.solved.is_none() && !t.whole);
+        let gone: HashSet<&str> = before.iter().map(|s| s.id.as_str()).filter(|id| open(id) && !self.cm.spans.iter().any(|s| s.id == *id)).collect();
+        self.cm.orphaned += gone.len();
         self.cm.live = Rc::new(self.core.doc.comments.iter().filter(|t| t.solved.is_none()).map(|t| t.id.clone()).collect());
         if self.cm.active.as_ref().is_some_and(|a| !self.core.doc.comments.iter().any(|t| &t.id == a)) { self.cm.active = None; }
         if self.cm.menu.as_ref().is_some_and(|(a, _)| !self.core.doc.comments.iter().any(|t| &t.id == a)) { self.cm.menu = None; }
@@ -336,19 +343,36 @@ impl Editor {
     /// The top bar's 评论: the pane (or a narrow pane's sheet) unfolded or folded; on a page
     /// without comments, 全文评论 at its end.
     pub fn toggle_comments(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.pane_threads().is_empty() && self.cm.draft.is_none() { return self.start_page_comment(window, cx) }
+        if self.pane_threads().is_empty() && self.cm.draft.is_none() {
+            // no column to show: the page-end box, a second press putting it away (#671); what was typed
+            // in it stays for the next, the page's comments themselves stay at its end
+            if !self.cm.page_open { return self.start_page_comment(window, cx) }
+            self.cm.page_open = false;
+            if self.cm.page_field.read(cx).is_focused(window) { window.focus(&self.focus, cx); }
+            return cx.notify();
+        }
         if !self.wide() {
             self.cm.sheet = !self.cm.sheet;
             if !self.cm.sheet { self.cm.active = None; }
         } else {
             self.cm.hidden = !self.cm.hidden;
             if self.cm.hidden { self.cm.active = None; }
+            // unfolded with none of its words in view: the first comment picked and its words brought
+            // into view, lit (#633: the cards stood beside nothing and nothing said where they were)
+            else if self.cm.active.is_none() && self.cm.draft.is_none() {
+                let ids: Vec<String> = self.pane_threads().iter().map(|t| t.id.clone()).collect();
+                let seen = self.cm.spans.iter().any(|s| ids.contains(&s.id) && self.block_rect(s.block).is_some());
+                if !seen && let Some(first) = ids.first() { let first = first.clone(); return self.show_comment(&first, cx) }
+            }
         }
         cx.notify();
     }
 
     /// Whether the pane is showing (the top bar's button, pressed).
-    pub fn comments_shown(&self) -> bool { if self.wide() { self.comment_column() } else { self.cm.sheet } }
+    pub fn comments_shown(&self) -> bool {
+        if self.cm.page_open && self.pane_threads().is_empty() && self.cm.draft.is_none() { return true }
+        if self.wide() { self.comment_column() } else { self.cm.sheet }
+    }
 
     /// 评论 (⌘⌥M, the toolbar, the menus): a card for a new comment on what is selected.
     pub fn start_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -566,6 +590,15 @@ impl Editor {
     /// frame's layout, with the overlays.
     pub(super) fn comment_layer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.sync_comments();
+        if std::mem::take(&mut self.cm.orphaned) > 0 {
+            let me = cx.entity().downgrade();
+            let t = crate::design::Toast::new(ToastKind::Info, tr("评论的原文已删除", "The commented text was deleted"))
+                .description(tr("评论仍保留，在文件夹「…」菜单的「查看评论」里。", "The comment is kept, under Comments in the folder’s … menu."))
+                .action(tr("撤销", "Undo"), move |window, cx| { let _ = me.update(cx, |e, cx| e.on_undo(&super::keymap::Undo, window, cx)); });
+            // shown after this frame: the toaster draws the windows again
+            let w = window.window_handle();
+            cx.defer(move |cx| crate::design::toast::show(w, t, cx));
+        }
         // a new comment nothing was written in goes once its box is left (clicked away, Esc, another
         // card): no card with only a name and an empty box stays behind. The window going to the
         // back keeps its focus, and the card.
@@ -904,7 +937,7 @@ impl Editor {
         let head = div().h(px(TOOL_H)).flex().items_center().gap(px(4.))
             .child(div().flex_1().min_w_0().child(self.quote_line(Some(&t.id), &quote, active || sheet, cx)))
             .when(active || hovered || sheet || menu_open, |d| d.child(self.card_tools(&tid, cx)));
-        let mut c = card(SharedString::from(format!("cm-{}", t.id)), active || sheet).children(crate::devtools::anchor_probe(format!("card {}", t.quote))).child(head);
+        let mut c = card(SharedString::from(format!("cm-{}", t.id)), active || sheet).children(crate::devtools::anchor_probe(format!("card {}", t.quote))).children(active.then(|| crate::devtools::anchor_probe("cm-active")).flatten()).child(head);
         for r in &shown { c = c.child(self.reply_row(t, r, active || sheet, window, cx)); }
         if many {
             let id = tid.clone();
@@ -1096,7 +1129,9 @@ impl Editor {
             let mine = who.iter().any(|w| *w == author());
             let (t2, r2, e2) = (tid.clone(), rid.clone(), emoji.clone());
             chips = chips.child(div().id(SharedString::from(format!("cm-re-{}-{emoji}", r.id))).h(px(22.)).px(px(6.)).flex().items_center().gap(px(4.)).rounded(px(11.))
-                .bg(if mine { crate::editor_theme::Theme::comment_bg() } else { color::muted() }).text_size(px(12.)).text_color(color::muted_foreground()).cursor_pointer()
+                // yours ringed in the comment colour (GitHub's, Slack's): a click takes it back
+                .border_1().border_color(if mine { crate::theme::Theme::comment_line() } else { gpui::transparent_black() })
+                .bg(if mine { crate::editor_theme::Theme::comment_bg() } else { color::muted() }).text_size(px(12.)).text_color(if mine { color::foreground() } else { color::muted_foreground() }).cursor_pointer()
                 .hover(|s| s.bg(color::accent()))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |e, _, window, cx| e.react(&t2, &r2, &e2, window, cx)))
@@ -1107,7 +1142,9 @@ impl Editor {
                 // 飞书: 👍 at a click; the pointer resting on it opens the other emoji
                 let k = (tid.clone(), rid.clone());
                 let (t2, r2) = (tid.clone(), rid.clone());
-                icon_btn(SharedString::from(format!("cm-react-{}", r.id)), "thumbs-up", 0.).el()
+                // your 👍 given, the button says so (#669): a second click takes it back
+                let liked = r.reactions.iter().any(|(e, w)| e == "👍" && *w == author());
+                icon_btn(SharedString::from(format!("cm-react-{}", r.id)), "thumbs-up", 0.).lit(liked).el().children(crate::devtools::anchor_probe("cm-react"))
                     .on_hover(cx.listener(move |e, on: &bool, _, cx| { if *on && e.cm.reacting.as_ref() != Some(&k) { e.cm.menu = None; e.cm.reacting = Some(k.clone()); cx.notify() } }))
                     .on_click(cx.listener(move |e, _, window, cx| { cx.stop_propagation(); e.react(&t2, &r2, "👍", window, cx) }))
             })
@@ -1151,10 +1188,17 @@ impl Editor {
     /// 回应's picker under a reply's smile.
     fn reaction_picker(&self, thread: &str, reply: &str, cx: &mut Context<Self>) -> AnyElement {
         let mut grid = div().flex().flex_wrap().gap(px(2.)).w(px(5. * 32. + 4. * 2.));
+        let me = author();
+        let given: Vec<String> = self.core.doc.comments.iter().find(|t| t.id == thread).and_then(|t| t.replies.iter().find(|r| r.id == reply))
+            .map(|r| r.reactions.iter().filter(|(_, w)| *w == me).map(|(e, _)| e.clone()).collect()).unwrap_or_default();
         for emoji in REACTIONS {
             let (t, r) = (thread.to_string(), reply.to_string());
+            // yours given: ringed on the comment colour's ground (#670, GitHub's and Slack's), a click takes it back
+            let mine = given.iter().any(|e| e == emoji);
             grid = grid.child(div().id(SharedString::from(format!("cm-pick-{emoji}"))).size(px(32.)).flex().items_center().justify_center().rounded(px(crate::design::R - 6.))
-                .text_size(px(18.)).cursor_pointer().hover(|s| s.bg(color::accent()))
+                .border_1().border_color(if mine { crate::theme::Theme::comment_line() } else { gpui::transparent_black() })
+                .when(mine, |d| d.bg(crate::editor_theme::Theme::comment_bg()))
+                .text_size(px(18.)).cursor_pointer().hover(move |s| if mine { s.bg(crate::theme::Theme::comment_bg_active()) } else { s.bg(color::accent()) })
                 .on_click(cx.listener(move |e, _, window, cx| { cx.stop_propagation(); e.react(&t, &r, emoji, window, cx) }))
                 .child(*emoji));
         }
@@ -1391,7 +1435,11 @@ impl Editor {
     /// A box with @: its bounds kept while focused, the documents panel hung under it.
     fn typed_box(&self, w: Which, id: &'static str, f: &Entity<TextField>, focused: bool, cx: &mut Context<Self>) -> AnyElement {
         let keep = self.cm.at_box.clone();
-        let mut d = div().relative().child(input_box(id, f, focused, cx));
+        // the box's words and hint follow the theme: shadcn's foreground and muted-foreground on its field
+        // (the editor's grey hint vanished on the dark field, #668)
+        let (fg, hint) = (color::foreground(), color::placeholder());
+        if f.read(cx).color != fg || f.read(cx).placeholder_color != hint { f.update(cx, |t, _| { t.color = fg; t.placeholder_color = hint; }); }
+        let mut d = div().relative().child(input_box(id, f, focused, cx)).children(crate::devtools::anchor_probe(id));
         // the @ panel hangs off the box: drawn again when the box moves or grows as it is typed in
         if focused { d = d.child(watch(&keep, self.cm.at.is_some(), cx.entity_id())) }
         if focused && self.cm.at.is_some_and(|a| a.field == w) { d = d.children(self.at_panel(cx)) }
@@ -1436,7 +1484,7 @@ impl Editor {
         self.cm.page_open.hash(&mut h);
         for t in self.core.doc.comments.iter().filter(|t| t.whole && t.solved.is_none()) {
             t.id.hash(&mut h);
-            for r in &t.replies { (&r.id, r.edited, r.text.plain_text()).hash(&mut h); }
+            for r in &t.replies { (&r.id, r.edited, r.text.plain_text(), &r.reactions).hash(&mut h); }
         }
         (self.cm.page_box, self.cm.at, self.cm.hover.as_ref(), self.cm.menu.as_ref(), self.cm.menu_at.map(|p| (p.x.as_f32().to_bits(), p.y.as_f32().to_bits())), self.cm.reacting.as_ref(), self.cm.editing.as_ref()).hash(&mut h);
         h.finish()
@@ -1505,15 +1553,17 @@ fn send_row(id: &'static str, cancel: impl Fn(&ClickEvent, &mut Window, &mut App
 /// A small tool of the pane (a card's, a reply's, the column's): the design system's ghost icon-xs
 /// `Button` (24 square, `muted` under the pointer and while its menu is open), its glyph in
 /// `muted-foreground` (shadcn's secondary actions) and turned by `turn` radians.
-struct IconBtn { id: ElementId, icon: &'static str, turn: f32, selected: bool, disabled: bool }
-fn icon_btn(id: impl Into<ElementId>, icon: &'static str, turn: f32) -> IconBtn { IconBtn { id: id.into(), icon, turn, selected: false, disabled: false } }
+struct IconBtn { id: ElementId, icon: &'static str, turn: f32, selected: bool, disabled: bool, lit: bool }
+fn icon_btn(id: impl Into<ElementId>, icon: &'static str, turn: f32) -> IconBtn { IconBtn { id: id.into(), icon, turn, selected: false, disabled: false, lit: false } }
 impl IconBtn {
     fn selected(mut self, on: bool) -> Self { self.selected = on; self }
+    /// On for you (your 👍 given): the glyph in the comment colour on a pressed ground.
+    fn lit(mut self, on: bool) -> Self { self.lit = on; self.selected |= on; self }
     fn disabled(mut self, on: bool) -> Self { self.disabled = on; self }
     fn tip(self, text: &'static str, _: Option<()>) -> Button { self.el().tip(text, None) }
     fn on_click(self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Button { self.el().on_click(f) }
     fn el(self) -> Button {
-        let fg = color::muted_foreground();
+        let fg = if self.lit { crate::theme::Theme::comment_line() } else { color::muted_foreground() };
         let glyph = |name: &str| { let s = crate::design::icon(name, 16., fg); if self.turn != 0. { s.with_transformation(Transformation::rotate(radians(self.turn))) } else { s } };
         // >>: two chevrons drawn close (no such glyph in the set)
         let svg = if self.icon == "chevrons-right" {

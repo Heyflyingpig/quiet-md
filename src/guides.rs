@@ -123,6 +123,10 @@ const WINDOWS_TEXT: &[(&str, &str)] = &[
     ("<code>⌃ ⌘ T</code>", "<code>Alt+Shift+T</code>"),
     // 专注模式 is Ctrl+Shift+Enter off the Mac (focus.rs: Ctrl+. is the input method's); for the Chinese guides too
     ("<code>⌘ .</code>", "<code>Ctrl+Shift+Enter</code>"),
+    // 上层文件夹 is Alt+↑ off the Mac, in a document too (Ctrl+↑ stays the editor's)
+    ("Press <code>⌘ ↑</code> (Go › Enclosing Folder) to go up to the folder a document is in, or from a folder page to the folder above it, as in the Finder; while you type in a document, <code>⌘ ↑</code> moves to its start instead.",
+     "Press <code>Alt+↑</code> (Go › Enclosing Folder) to go up to the folder a document is in, or from a folder page to the folder above it, as in File Explorer."),
+    ("<code>⌘ ↑</code></p></td><td><p>Enclosing folder", "<code>Alt+↑</code></p></td><td><p>Enclosing folder"),
     // The system-wide quick-note shortcut exists on macOS only.
     ("<p>A global shortcut can open a small note window while you are using another app. Write the thought down, then close the window; it is saved with your documents.</p><ul><li>The global shortcut is on from the start: <code>⌥ Space</code>. If another app already uses it, choose another combination in Settings › Shortcuts, such as <code>⌥ ⇧ Space</code>, or clear it there to turn it off. Registration failures are shown in settings.</li>",
      "<p>A note window is a small window of its own for writing a thought down. Close it when you are done; the note is saved with your documents.</p><ul>"),
@@ -144,6 +148,9 @@ const WINDOWS_TEXT_ZH: &[(&str, &str)] = &[
     ("只要“文稿”文件夹在时间机器的备份范围内，它也会一并受到保护。", "只要“文档”文件夹在你的备份范围内，它也会一并受到保护。"),
     ("按下新的组合键，需包含 Command、Control 或 Option。", "按下新的组合键，需包含 Ctrl 或 Alt。"),
     ("按住 <code>⌥</code> 点击，可以一并展开或收起里面的所有文件夹。", "按住 <code>Alt</code> 点击，可以一并展开或收起里面的所有文件夹。"),
+    ("按 <code>⌘ ↑</code>（前往 › 上层文件夹）回到文档所在的文件夹，在文件夹页里按就回到上一层，和访达一样；在文档里打字时，<code>⌘ ↑</code> 仍是移到文首。",
+     "按 <code>Alt+↑</code>（前往 › 上层文件夹）回到文档所在的文件夹，在文件夹页里按就回到上一层，和文件资源管理器一样。"),
+    ("<code>⌘ ↑</code></p></td><td><p>上层文件夹", "<code>Alt+↑</code></p></td><td><p>上层文件夹"),
     // The system-wide quick-note shortcut exists on macOS only.
     ("<p>使用全局快捷键，即使正在用别的应用，也能随时打开一个小笔记窗口。记下想法后关闭窗口即可，笔记会和你的文档保存在一起。</p><ul><li>全局快捷键默认就开着：<code>⌥ Space</code>。如果已被其他应用占用，可以在 设置 › 快捷键 中换一个组合，比如 <code>⌥ ⇧ Space</code>；不需要时也可以在那里清除。注册失败时，设置中会显示提示。</li>", "<p>笔记窗口是一个独立的小窗口，用来随手记下想法。写完关闭即可，笔记会和你的文档保存在一起。</p><ul>"),
 ];
