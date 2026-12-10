@@ -125,8 +125,11 @@ impl PairUi for Ui {
         }
     }
     fn cancelled(&self) -> bool { self.stop.load(Ordering::SeqCst) }
-    // This device asking by itself looks every 2.5 s while a window of Quiet's is in front, not at all behind.
-    fn pace(&self) -> Option<Duration> { FRONT.load(Ordering::Relaxed).then_some(Duration::from_millis(2500)) }
+    // This device asking by itself looks every 2.5 s while a window of Quiet's is in front; behind, a computer every 10 s
+    // (the person may be at the other device tapping 允许), a phone not at all (the system suspends it anyway).
+    fn pace(&self) -> Option<Duration> {
+        if FRONT.load(Ordering::Relaxed) { Some(Duration::from_millis(2500)) } else if cfg!(mobile) { None } else { Some(Duration::from_secs(10)) }
+    }
 }
 
 /// Whether a window of Quiet's is in front (app.rs's activation observer): this device's own asking reads its mailbox only then.
