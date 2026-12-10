@@ -8,11 +8,13 @@
 //! - [`recovery`]: the 24 words, the optional password, the keys both stand for (§6.2, §6.4).
 //! - [`log`]: the signed, hash-chained device log (§5.3).
 //! - [`pair`]: pairing a new device by QR code or by a typed code (§6.3).
+//! - [`vault`]: what a device holds to sync one library, and the sealed commit (§3.3, §5.2).
 
 pub mod keys;
 pub mod log;
 pub mod pair;
 pub mod recovery;
+pub mod vault;
 pub mod xwing;
 
 #[cfg(test)]

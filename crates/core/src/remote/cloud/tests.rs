@@ -868,3 +868,123 @@ fn pending_records_follow_moved_files_and_settle_gone_ones() {
     let left: Vec<String> = conflict::pending(&data, "k", &root).into_iter().map(|p| p.path).collect();
     assert_eq!(left, ["新/周报.md"]);
 }
+
+// ------------------------------------------------------------ encrypted libraries (cloud-e2ee.md)
+
+/// Two devices of one account: the library key both hold, each its own signing key, both on the list.
+fn vaults(lib: &str) -> (Arc<e2ee::vault::Vault>, Arc<e2ee::vault::Vault>, ed25519_dalek::SigningKey, ed25519_dalek::SigningKey) {
+    let key = *e2ee::keys::new_library_key();
+    let (sa, sb) = (ed25519_dalek::SigningKey::from_bytes(&e2ee::random()), ed25519_dalek::SigningKey::from_bytes(&e2ee::random()));
+    let hex = |k: &ed25519_dalek::SigningKey| k.verifying_key().as_bytes().iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let signers = [(hex(&sa), true), (hex(&sb), true)];
+    let v = |s: &ed25519_dalek::SigningKey| Arc::new(e2ee::vault::Vault::new(lib, &[(1, key)], s.clone()).unwrap().with_signer_keys(&signers));
+    (v(&sa), v(&sb), sa, sb)
+}
+
+impl Dev {
+    fn sealed(cloud: &Arc<FakeCloud>, token: &str, lib: &str, name: &str, vault: &Arc<e2ee::vault::Vault>) -> Dev {
+        Dev { root: temp(name), state: temp(&format!("{name}-state")), remote: device(cloud, token, lib, name).with_vault(vault.clone()) }
+    }
+}
+
+#[test]
+fn an_encrypted_library_syncs_like_a_plain_one() {
+    let (cloud, token, lib) = setup();
+    let (va, vb, _, _) = vaults(&lib);
+    let (a, b) = (Dev::sealed(&cloud, &token, &lib, "Mac", &va), Dev::sealed(&cloud, &token, &lib, "PC", &vb));
+    a.write("周报.md", "a1");
+    a.write("项目/计划.md", "p1");
+    // Past 1 MiB: chunked (§3.3).
+    let big: String = (0..300_000).map(|i| format!("{:x}", i % 16)).collect::<String>().repeat(10);
+    a.write("项目/大.md", &big);
+    assert_eq!(a.sync().unwrap().uploaded, ["周报.md", "项目/大.md", "项目/计划.md"]);
+    assert_eq!(b.sync().unwrap().downloaded, ["周报.md", "项目/大.md", "项目/计划.md"]);
+    assert_eq!(a.files(), b.files());
+    a.write("周报.md", "a2");
+    b.write("新.md", "n");
+    a.sync().unwrap();
+    // The head asked with what changed, as the app does: the service can't say which files, the device compares.
+    let out = b.sync_since().unwrap();
+    assert_eq!(out.downloaded, ["周报.md"]);
+    assert_eq!(out.uploaded, ["新.md"]);
+    a.sync().unwrap();
+    assert_eq!(a.files(), b.files());
+    // A plain device (no keys) can't read it.
+    let plain = Dev::new(&cloud, &token, &lib, "Old");
+    assert!(plain.sync().is_err());
+}
+
+#[test]
+fn the_service_keeps_no_plaintext() {
+    let (cloud, token, lib) = setup();
+    let (va, vb, _, _) = vaults(&lib);
+    let (a, b) = (Dev::sealed(&cloud, &token, &lib, "Sida-MacBook-秘", &va), Dev::sealed(&cloud, &token, &lib, "Office-PC-秘", &vb));
+    let secrets = ["绝密内容-alpha-7c1f", "机密计划-文件名", "项目X-目录", "blockid-5f0e9a2d", "Sida-MacBook-秘", "Office-PC-秘", "beta-contents-9d2e"];
+    a.write("项目X-目录/机密计划-文件名.md", "<title>绝密内容-alpha-7c1f</title>\n<p id=\"blockid-5f0e9a2d\">x</p>\n");
+    a.write("big.md", &"beta-contents-9d2e ".repeat(80_000));
+    a.sync().unwrap();
+    b.sync().unwrap();
+    b.write("项目X-目录/机密计划-文件名.md", "<title>绝密内容-alpha-7c1f</title>\n<p id=\"blockid-5f0e9a2d\">y</p>\n");
+    b.sync().unwrap();
+    a.sync().unwrap();
+    assert_eq!(a.files(), b.files());
+    let stored = cloud.stored();
+    use base64::Engine;
+    for s in secrets {
+        let utf16: Vec<u8> = s.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+        for form in [s.as_bytes().to_vec(), utf16, base64::engine::general_purpose::STANDARD.encode(s).into_bytes()] {
+            assert!(!stored.windows(form.len()).any(|w| w == form.as_slice()), "{s} is on the service");
+        }
+    }
+    // Nor the files' git ids (a plaintext's fingerprint), nor any byte run of the contents.
+    let sha = blob_sha("beta-contents-9d2e ".repeat(80_000).as_bytes());
+    assert!(!stored.windows(40).any(|w| w == sha.as_bytes()));
+    assert!(cloud.object_ids().iter().all(|(s, _)| !s.is_empty()));
+}
+
+#[test]
+fn a_changed_object_or_an_old_head_is_refused() {
+    let (cloud, token, lib) = setup();
+    let (va, vb, _, _) = vaults(&lib);
+    let (a, b) = (Dev::sealed(&cloud, &token, &lib, "Mac", &va), Dev::sealed(&cloud, &token, &lib, "PC", &vb));
+    a.write("x.md", "1");
+    a.sync().unwrap();
+    let first = State::load(&a.state).unwrap().commit;
+    a.write("x.md", "2");
+    a.sync().unwrap();
+    b.sync().unwrap();
+    // The service serves the old head: both devices saw the newer one, both refuse.
+    cloud.set_head(&lib, first.as_deref());
+    let e = format!("{:?}", a.sync().unwrap_err());
+    assert!(e.contains("older version"), "{e}");
+    assert!(b.sync().is_err());
+    assert_eq!(b.files()["x.md"], "2");
+    // A new device has nothing to compare with: it takes the head, but every object is checked.
+    let head = State::load(&a.state).unwrap().commit.unwrap();
+    cloud.set_head(&lib, Some(&head));
+    let c = Dev::sealed(&cloud, &token, &lib, "New", &va);
+    c.sync().unwrap();
+    assert_eq!(c.files()["x.md"], "2");
+    for (blob, _) in cloud.object_ids().into_iter().filter(|(_, k)| *k == Kind::Blob) { cloud.tamper(&blob) }
+    let d = Dev::sealed(&cloud, &token, &lib, "Newer", &va);
+    assert!(d.sync().is_err(), "a changed object doesn't open");
+}
+
+#[test]
+fn a_removed_device_moves_the_head_no_more() {
+    let (cloud, token, lib) = setup();
+    let (sa, sb) = (ed25519_dalek::SigningKey::from_bytes(&e2ee::random()), ed25519_dalek::SigningKey::from_bytes(&e2ee::random()));
+    let hex = |k: &ed25519_dalek::SigningKey| k.verifying_key().as_bytes().iter().map(|b| format!("{b:02x}")).collect::<String>();
+    // B still has the key (removed, the keys not yet rotated); A's list says it was removed.
+    let removed = [(hex(&sa), true), (hex(&sb), false)];
+    let v = |s: &ed25519_dalek::SigningKey| Arc::new(e2ee::vault::Vault::new(&lib, &[(1, [7; 32])], s.clone()).unwrap().with_signer_keys(&removed));
+    let (a, b) = (Dev::sealed(&cloud, &token, &lib, "Mac", &v(&sa)), Dev::sealed(&cloud, &token, &lib, "PC", &v(&sb)));
+    a.write("x.md", "1");
+    a.sync().unwrap();
+    // B pushes straight through its remote (its own sync would refuse the head too).
+    let base = State::load(&a.state).unwrap().commit;
+    b.remote.commit("main", base.as_deref(), &[("y.md".into(), Some(b"from the removed device".to_vec()))], "x").unwrap();
+    let e = format!("{:?}", a.sync().unwrap_err());
+    assert!(e.contains("removed device"), "{e}");
+    assert!(!a.files().contains_key("y.md"));
+}
