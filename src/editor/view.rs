@@ -3458,7 +3458,8 @@ impl Editor {
             self.size_pick = (0, 0);
             self.slash_scroll.set_offset(Point::default());
         } else {
-            self.core.select_block(block);
+            // A handle of one of the selected blocks keeps them all: the menu acts on them (#665).
+            self.core.menu_targets(block);
             self.menu = Some(Menu::Block { block, sub: None });
         }
         cx.notify();
@@ -3471,12 +3472,12 @@ impl Editor {
         }
         match act {
             BlockAct::Cut => {
-                self.core.select_block(block);
+                self.core.menu_targets(block);
                 self.copy_selection(cx);
                 self.core.delete_selected_blocks();
             }
             BlockAct::Copy => {
-                self.core.select_block(block);
+                self.core.menu_targets(block);
                 self.copy_selection(cx);
             }
             BlockAct::Download => {
@@ -3484,7 +3485,7 @@ impl Editor {
                 return cx.notify();
             }
             BlockAct::Delete => {
-                self.core.select_block(block);
+                self.core.menu_targets(block);
                 self.core.delete_selected_blocks();
             }
             BlockAct::Json(f) => {
@@ -3493,20 +3494,21 @@ impl Editor {
                 return self.format_json(f, window, cx);
             }
             BlockAct::Comment => {
-                self.core.select_block(block);
+                self.core.menu_targets(block);
                 return self.start_comment(window, cx);
             }
             BlockAct::Indent => {
-                self.core.select_block(block);
+                self.core.menu_targets(block);
                 self.core.indent();
             }
             BlockAct::Outdent => {
-                self.core.select_block(block);
+                self.core.menu_targets(block);
                 self.core.outdent();
             }
             BlockAct::Align(a) => {
-                if a != Align::Justify || self.justify_allowed(block) {
-                    self.core.set_align(&[block], a);
+                let ids = self.core.menu_targets(block);
+                if a != Align::Justify || ids.iter().all(|&id| self.justify_allowed(id)) {
+                    self.core.set_align(&ids, a);
                 }
             }
             BlockAct::Turn(kind) => {
@@ -3524,7 +3526,7 @@ impl Editor {
                 match children {
                     Some(ids) if matches!(kind, BlockKind::Callout { .. }) => self.core.unwrap_container(&ids),
                     Some(ids) => self.core.turn_into(&ids, kind),
-                    None => self.core.turn_into(&[block], kind),
+                    None => { let ids = self.core.menu_targets(block); self.core.turn_into(&ids, kind) }
                 }
                 self.core.clear_block_sel();
                 // The caret lands in the block that was turned, not wherever it was before.

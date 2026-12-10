@@ -3075,6 +3075,17 @@ impl Core {
         self.cell_sel = None;
     }
 
+    /// What the block menu acts on (#665): the selected blocks when `id`'s handle was among
+    /// them, else `id` alone, selected now.
+    pub fn menu_targets(&mut self, id: BlockId) -> Vec<BlockId> {
+        let ids = self.block_sel_ids();
+        if ids.contains(&id) {
+            return ids;
+        }
+        self.select_block(id);
+        vec![id]
+    }
+
     /// Block selection from `anchor` to `head` in the visible order (a marquee dragged from the
     /// page's margin, Feishu's 框选); either one missing or the title leaves things as they are.
     pub fn select_blocks(&mut self, anchor: BlockId, head: BlockId) {
@@ -4559,6 +4570,23 @@ mod tests {
         assert!(!c.block(code).unwrap().folded, "{}", xml(&c));
         let c = doc("<title>T</title><pre lang=\"plaintext\" folded=\"true\"><code>x</code></pre>");
         assert_eq!(c.sel.head.block, TITLE, "opening never starts inside folded code");
+    }
+
+    #[test]
+    fn block_menu_acts_on_the_selection() {
+        // Three list items selected, the menu opened on the second: colours go on all (#665).
+        let mut c = doc("<title>T</title><ol><li>a</li></ol><ol><li>b</li></ol><ol><li>c</li></ol><p>d</p>");
+        let (a, b, cc, d) = (id(&c, 1), id(&c, 2), id(&c, 3), id(&c, 4));
+        c.select_blocks(a, cc);
+        assert_eq!(c.menu_targets(b), vec![a, b, cc]);
+        assert_eq!(c.block_sel_ids(), vec![a, b, cc]);
+        c.apply_marks_to_blocks(&[a, b, cc], |m| m.text_color = Some(ColorName("red".into())));
+        c.set_block_bg(&[a, b, cc], Some(ColorName("yellow".into())));
+        let x = xml(&c);
+        assert_eq!(x.matches("red").count(), 3, "{x}");
+        // A handle outside the selection takes just its block.
+        assert_eq!(c.menu_targets(d), vec![d]);
+        assert_eq!(c.block_sel_ids(), vec![d]);
     }
 
     #[test]
