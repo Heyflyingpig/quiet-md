@@ -69,7 +69,14 @@ pub enum E2eeAct {
     Remove(String),
     /// 导出恢复码's reminder waved away.
     Dismiss,
+    /// Join through another device's QR code (`quietmd://pair?…`): a phone's scan or the link opened.
+    #[allow(dead_code)] // mobile's scan_pair and open_link send it (领域 12)
+    JoinQr(String),
 }
+
+/// 扫码加入: the phone's own scanner (VisionKit on iOS, Google Code Scanner on Android), its code handed to
+/// `Cloud::e2ee(E2eeAct::JoinQr(code))`. 领域 12 (mobile) fills this in; nothing on a computer.
+pub fn scan_pair(_cx: &mut App) {}
 
 /// Which side a conflict bar's button keeps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -232,6 +239,7 @@ impl Cloud {
                 E2eeAct::Answer(_) | E2eeAct::Cancel | E2eeAct::Retry => { s.e2ee.pairing = None; s.e2ee.joins.clear() }
                 E2eeAct::Remove(id) => s.e2ee.devices.retain(|d| d.id != id),
                 E2eeAct::Dismiss => s.e2ee.remind = false,
+                E2eeAct::JoinQr(_) => s.e2ee.pairing = Some(Pairing::Asking { digits: Some("4729".into()) }),
             });
             return
         }

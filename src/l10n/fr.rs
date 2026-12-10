@@ -2179,4 +2179,5 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("所有设备都丢了时，用它找回云端的文件。抄下来放在安全的地方。", "Si vous perdez un jour tous vos appareils, il permet de récupérer vos fichiers depuis le cloud. Notez-le et gardez-le en lieu sûr."),
     ("手机上显示的也是这四位数吗？", "Le téléphone affiche-t-il les mêmes quatre chiffres ?"),
     ("在手机上登录 Quiet，扫这个码。", "Connectez-vous à Quiet sur votre téléphone et scannez ce code."),
+    ("扫码加入", "Scanner pour rejoindre"),
 ];

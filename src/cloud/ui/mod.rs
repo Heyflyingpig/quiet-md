@@ -75,6 +75,8 @@ pub enum Act {
     E2ee(super::E2eeAct),
     /// 导出恢复码: the recovery words in a dialog, to copy.
     Recovery,
+    /// 扫码加入 (phones): the camera, then the code joins (`crate::cloud::scan_pair`).
+    ScanPair,
     /// Bring back a folder removed from the cloud (library id).
     Restore(String),
     /// Pack every folder in the cloud into a zip (true: with version history).
@@ -344,6 +346,7 @@ impl Workspace {
             }
             Act::Ask(a) => self.confirm = Some(crate::app::Confirm::Space(a)),
             Act::E2ee(a) => Cloud::e2ee(a, cx),
+            Act::ScanPair => crate::cloud::scan_pair(cx),
             Act::Recovery => if let Some(words) = Cloud::recovery_words(cx) { self.confirm = Some(crate::app::Confirm::Space(space::Ask::Recovery { words })) },
             Act::Menu { id, at, items, danger } => {
                 if self.pref_menu.as_ref().is_some_and(|m| m.id() == &id) { self.pref_menu = None } else {

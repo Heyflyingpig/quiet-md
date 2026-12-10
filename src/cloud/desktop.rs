@@ -438,6 +438,7 @@ pub fn e2ee(act: super::E2eeAct, cx: &mut App) {
         A::Cancel => rt.e2ee.cancel(),
         A::Retry => rt.e2ee.retry(w),
         A::ShowQr => rt.e2ee.start(super::e2ee::Start::Show, w),
+        A::JoinQr(uri) => rt.e2ee.start(super::e2ee::Start::Join(uri), w),
         A::Remove(id) => {
             let libs = rt.libraries.iter().filter(|l| l.encrypted()).map(|l| l.id.clone()).collect();
             super::e2ee::revoke(w, id, libs);

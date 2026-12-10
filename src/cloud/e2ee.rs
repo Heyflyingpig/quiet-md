@@ -7,7 +7,7 @@
 
 use super::runtime::{Event, background, log};
 use fdl_core::remote::cloud::api::Library;
-use fdl_core::remote::cloud::e2ee::account::{self as acc, DeviceKeys, Hold, PairUi, Unlocked};
+use fdl_core::remote::cloud::e2ee::account::{self as acc, DeviceKeys, Hold, Join, PairUi, Unlocked};
 use fdl_core::remote::cloud::local::{self, Api, Device, Home, Keys};
 use fdl_core::remote::cloud::status::{E2ee, E2eeDevice, Pairing};
 use fdl_core::remote::Http;
@@ -113,9 +113,10 @@ impl PairUi for Ui {
     fn cancelled(&self) -> bool { self.stop.load(Ordering::SeqCst) }
 }
 
-/// What starts a pairing.
+/// What starts a pairing. `Join`: this device scanned another's QR code (`quietmd://pair?…`, a phone's camera or the
+/// link opened): it joins through it, its digits shown as when asking.
 #[derive(Clone, Debug)]
-pub enum Start { Allow(String), Ask, Show }
+pub enum Start { Allow(String), Ask, Show, Join(String) }
 
 /// End-to-end encryption as the runtime keeps it.
 #[derive(Default)]
@@ -227,7 +228,7 @@ impl State {
     pub fn start(&mut self, what: Start, w: With) {
         if matches!(self.running, Some((Kind::Ask, _))) && !matches!(what, Start::Ask) { self.cancel() }
         if self.running() { return }
-        let kind = match what { Start::Allow(_) => Kind::Allow, Start::Ask => Kind::Ask, Start::Show => Kind::Show };
+        let kind = match what { Start::Allow(_) => Kind::Allow, Start::Ask | Start::Join(_) => Kind::Ask, Start::Show => Kind::Show };
         self.turn += 1;
         let turn = self.turn;
         let stop = Arc::new(AtomicBool::new(false));
@@ -254,8 +255,9 @@ impl State {
                     w.home.keep_unlocked(u);
                     Ok(name)
                 }
-                Start::Ask => {
-                    let u = acc::request(&api, DeviceKeys::generate(&w.device.id), &w.device.name, &ui).map_err(|e| e.0)?;
+                Start::Ask | Start::Join(_) => {
+                    let dk = DeviceKeys::generate(&w.device.id);
+                    let u = match what { Start::Join(uri) => acc::join(&api, dk, &w.device.name, Join::Qr(uri), &ui), _ => acc::request(&api, dk, &w.device.name, &ui) }.map_err(|e| e.0)?;
                     w.home.set_device_keys(&u.device).map_err(|e| e.to_string())?;
                     w.home.keep_unlocked(u);
                     Ok(String::new())

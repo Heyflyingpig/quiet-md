@@ -2166,4 +2166,5 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("所有设备都丢了时，用它找回云端的文件。抄下来放在安全的地方。", "Nếu bạn mất hết thiết bị, mã này giúp lấy lại tệp từ đám mây. Hãy chép lại và cất ở nơi an toàn."),
     ("手机上显示的也是这四位数吗？", "Điện thoại có hiện cùng bốn chữ số này không?"),
     ("在手机上登录 Quiet，扫这个码。", "Đăng nhập Quiet trên điện thoại và quét mã này."),
+    ("扫码加入", "Quét mã để tham gia"),
 ];

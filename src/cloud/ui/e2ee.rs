@@ -9,12 +9,16 @@ use super::*;
 use crate::cloud::E2eeAct;
 use crate::design::{Button, ButtonSize, Card, Item, Notice, Spinner, color, geo, icon};
 use crate::settings::group;
+use gpui::prelude::FluentBuilder;
 use gpui::FontWeight;
 
 fn act(on: &OnAct, a: E2eeAct) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static { send(on, Act::E2ee(a)) }
 
 /// What this device is called in the lists.
 fn here() -> &'static str { if crate::cloud::web_client() { tr("这个浏览器", "This browser") } else if crate::cloud::sync_first() { tr("这台设备", "This device") } else { tr("这台电脑", "This computer") } }
+
+/// A phone joins by scanning another device's code too (`crate::cloud::scan_pair`).
+const MOBILE: bool = cfg!(any(target_os = "ios", target_os = "android"));
 
 fn join_title() -> &'static str { if crate::cloud::sync_first() { tr("让这台设备加入", "Let this device in") } else { tr("让这台电脑加入", "Let this computer in") } }
 
@@ -44,7 +48,7 @@ pub fn alerts(e: &E2ee, on: &OnAct) -> Vec<AnyElement> {
             .action(sm("sync-e2ee-retry", tr("再试一次", "Try Again")).on_click(act(on, E2eeAct::Retry))).into_any_element()),
         (_, true) => out.push(Notice::new(if crate::cloud::sync_first() { tr("打开同步的文件夹之前，要在一台已经登录的设备上允许这台设备：在那台设备上打开 设置 › 同步，点「允许」。", "Before it can open your synced folders, allow this device on one that’s already signed in: open Settings › Sync there and choose Allow.") }
                 else { tr("打开同步的文件夹之前，要在一台已经登录的设备上允许这台电脑：在那台设备上打开 设置 › 同步，点「允许」。", "Before it can open your synced folders, allow this computer on a device that’s already signed in: open Settings › Sync there and choose Allow.") })
-            .title(join_title()).into_any_element()),
+            .title(join_title()).when(MOBILE, |n| n.action(sm("sync-e2ee-scan", tr("扫码加入", "Scan to Join")).on_click(send(on, Act::ScanPair)))).into_any_element()),
         // a new device asking, here
         (Some(Pairing::Allowing { digits: Some(d) }), false) => out.push(Notice::new(tr("新设备上显示的也是这四位数吗？一样就允许，它就能打开你同步的文件夹。", "Does the new device show the same four digits? If so, allow it, and it can open your synced folders."))
             .title(tr("核对数字", "Check the digits")).action(digits(d))
