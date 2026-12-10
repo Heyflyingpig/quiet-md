@@ -1,7 +1,7 @@
 #!/bin/bash
 # Upload release packages to the download.quiet.md R2 bucket: an immutable copy under v<version>/ and the
 # fixed latest/ link the site and README point at; v<version>/ (the package and its .minisig) is also what Settings › Changelog's
-# rollback downloads, so release folders stay. Pass any of the packages (Android's APK too), e.g. a Mac's DMG and ZIP and the installer:
+# rollback downloads, so release folders stay. Pass any of the packages (Android's APK, Windows' portable ZIP and the .deb too), e.g. a Mac's DMG and ZIP and the installer:
 #   scripts/publish-downloads.sh dist-release.XXXX/quiet-md-0.1.2-macos-arm64.{dmg,zip} dist/windows/signed/quiet-md-0.1.2-windows-x64-setup.exe
 # On macOS the DMG is the download (latest/quiet-md-macos-<arch>.dmg) and the ZIP the updater's package: only the
 # ZIP writes latest/update-macos-*.json, so publish both (the ZIP's latest/ link stays for older links).
@@ -160,9 +160,12 @@ for file in "$@"; do
     quiet-md-*-x86_64.AppImage) platform=linux-x86_64; latest=quiet-md-x86_64.AppImage; type=application/octet-stream ;;
     # Android's signed APK (packaging/android/apk.sh): a download only, the app has no updater there.
     quiet-md-*-android-arm64.apk) platform=; latest=quiet-md-android-arm64.apk; type=application/vnd.android.package-archive ;;
+    # Windows' portable ZIP (#565) and the Debian package (#651): downloads only, neither updates itself.
+    quiet-md-*-windows-x64-portable.zip) platform=; latest=quiet-md-windows-x64-portable.zip; type=application/zip ;;
+    quiet-md_*_amd64.deb) platform=; latest=quiet-md_amd64.deb; type=application/vnd.debian.binary-package ;;
     *) echo "Unrecognised package name: $name" >&2; exit 1 ;;
   esac
-  version=${name#quiet-md-}; version=${version%%-*}
+  case "$name" in quiet-md_*) version=${name#quiet-md_}; version=${version%%_*} ;; *) version=${name#quiet-md-}; version=${version%%-*} ;; esac
   [ "$version" = "$expected" ] || { echo "$name is $version but Cargo.toml says $expected" >&2; exit 1; }
   [ -f "$file" ] || { echo "Missing $file" >&2; exit 1; }
   # Refuse a package that does not match the checksum written next to it by the build scripts.
