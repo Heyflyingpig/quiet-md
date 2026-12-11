@@ -1,0 +1,82 @@
+An emoji sequence goes to Segoe UI Emoji whole: DirectWrite falls back character by character, so a keycap's digit, # or * stayed in the line's font apart from its U+20E3 (4️⃣ drawn as a 4 struck over a keycap from another font), a ZWJ family's joiners split it into its people and ©️'s © stayed text. emoji_sequences finds an emoji-capable character with FE0F, a keycap mark, skin tones, tags, or ZWJ and the emoji it joins (not flags, which Segoe UI Emoji draws as letters, nor ZWJ between letters); each goes to the system's Segoe UI Emoji unless its run is already in an emoji font (Quiet's pictures). Test: emoji_sequences_are_found_whole.
+
+diff --git a/crates/gpui_windows/src/direct_write.rs b/crates/gpui_windows/src/direct_write.rs
+index 914ae19ef493660063282f93146b2b3fc2674627..a90af2659cb86f31ee2a1436574a14d9c8a39e25 100644
+--- a/crates/gpui_windows/src/direct_write.rs
++++ b/crates/gpui_windows/src/direct_write.rs
+@@ -605,6 +605,22 @@ impl DirectWriteState {
+                 break_ligatures = !break_ligatures;
+             }
+ 
++            // quiet.md: an emoji sequence goes to Segoe UI Emoji whole. DirectWrite falls back
++            // character by character, so a part the line's font has stays in it and the
++            // sequence comes apart: a keycap's digit, # or * apart from its U+20E3 (a 4 struck
++            // over a keycap drawn in another font, "444"), a ZWJ family's joiners splitting it
++            // into its people, drawn over each other; ©️'s © as text. A run already in an emoji
++            // font (Quiet's pictures) keeps it.
++            for seq in emoji_sequences(text) {
++                let mut at = 0usize;
++                let Some(run) = font_runs.iter().find(|r| { at += r.len; seq.start < at }) else { continue };
++                if self.fonts[run.font_id.0].font_family_h.to_string().contains("Emoji") { continue }
++                let start = text[..seq.start].encode_utf16().count() as u32;
++                let range = DWRITE_TEXT_RANGE { startPosition: start, length: text[seq].encode_utf16().count() as u32 };
++                text_layout.SetFontCollection(&self.system_font_collection, range)?;
++                text_layout.SetFontFamilyName(&HSTRING::from("Segoe UI Emoji"), range)?;
++            }
++
+             // quiet.md: a line that opens with a right-to-left letter reads right
+             // to left, so neutral characters and embedded left-to-right words
+             // take their places as on macOS (CoreText picks the paragraph
+@@ -1253,6 +1269,35 @@ struct RendererContext<'t, 'a, 'b> {
+ 
+ /// quiet.md: characters of right-to-left scripts (Hebrew, Arabic, Syriac,
+ /// Thaana, N'Ko and their presentation forms), as in `gpui::line_layout`.
++/// quiet.md: the byte ranges of the emoji sequences in `text` that per-character fallback would
++/// split (`layout_line_without_separators`): an emoji-capable character with a presentation
++/// selector (FE0F), a keycap mark, skin tones, tags, or ZWJ and the emoji it joins. Flags (two
++/// regional indicators) aren't: Segoe UI Emoji draws them as letters anyway. ZWJ between letters
++/// (Indic and Arabic scripts shape with it) is left to the line's font.
++fn emoji_sequences(text: &str) -> Vec<std::ops::Range<usize>> {
++    let emojiish = |c: u32| c >= 0x1F000 || (0x2000..=0x2BFF).contains(&c) || matches!(c, 0xA9 | 0xAE | 0x3030 | 0x303D | 0x3297 | 0x3299);
++    let base = |c: char| emojiish(c as u32) || c.is_ascii_digit() || c == '#' || c == '*';
++    let marks = |c: u32| matches!(c, 0xFE0F | 0x20E3 | 0x1F3FB..=0x1F3FF | 0xE0020..=0xE007F);
++    let cs: Vec<(usize, char)> = text.char_indices().collect();
++    let (mut out, mut i) = (Vec::new(), 0);
++    while i < cs.len() {
++        if !base(cs[i].1) { i += 1; continue }
++        let mut end = i + 1;
++        loop {
++            match cs.get(end).map(|c| c.1 as u32) {
++                Some(c) if marks(c) => end += 1,
++                Some(0x200D) if cs.get(end + 1).is_some_and(|c| emojiish(c.1 as u32)) => end += 2,
++                _ => break,
++            }
++        }
++        // a digit, # or * only as a keycap: with U+20E3
++        let keycap = cs[i].1.is_ascii() && !cs[i + 1..end].iter().any(|c| c.1 == '\u{20E3}');
++        if end > i + 1 && !keycap { out.push(cs[i].0..cs.get(end).map_or(text.len(), |c| c.0)) }
++        i = end;
++    }
++    out
++}
++
+ fn is_rtl_char(c: char) -> bool {
+     matches!(c as u32, 0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF | 0x10800..=0x10FFF | 0x1E800..=0x1EFFF)
+ }
+@@ -2378,6 +2423,16 @@ mod tests {
+         Ok(())
+     }
+ 
++    #[test]
++    fn emoji_sequences_are_found_whole() {
++        let found = |t: &str| super::emoji_sequences(t).into_iter().map(|r| t[r].to_string()).collect::<Vec<_>>();
++        assert_eq!(found("语4\u{FE0F}\u{20E3}中"), ["4\u{FE0F}\u{20E3}"]);
++        assert_eq!(found("#\u{20E3} *\u{FE0F}\u{20E3} 0\u{FE0F}\u{20E3}"), ["#\u{20E3}", "*\u{FE0F}\u{20E3}", "0\u{FE0F}\u{20E3}"]);
++        assert_eq!(found("a👨\u{200D}👩\u{200D}👧b 👍🏽 ☺\u{FE0F} ©\u{FE0F}"), ["👨\u{200D}👩\u{200D}👧", "👍🏽", "☺\u{FE0F}", "©\u{FE0F}"]);
++        // plain text, single emoji, flags, a digit with a selector but no keycap, ZWJ in Devanagari
++        assert!(found("abc 123 你好 👍 🇨🇳 4\u{FE0F} क्\u{200D}ष").is_empty());
++    }
++
+     #[test]
+     fn test_cluster_map() {
+         let cluster_map = [0];
