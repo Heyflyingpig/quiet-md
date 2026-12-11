@@ -1,6 +1,7 @@
 #!/bin/zsh
 # Build the web demo (wasm32) into an output folder: quiet_md.js, the optimized
-# wasm, assets-late.bin, fonts/ and index.html. Libraries go into <out>/libraries/ separately
+# wasm, the parts fetched when first needed (quiet_katex.js, quiet_mermaid.js and their
+# wasm), assets-late.bin, fonts/ and index.html. Libraries go into <out>/libraries/ separately
 # (web/bundle.py).
 # usage: [FAST=1] web/build.sh <out dir>
 # Needs: rustup target wasm32-unknown-unknown, wasm-bindgen-cli matching
@@ -21,6 +22,15 @@ if [ -z "$FAST" ] && command -v wasm-opt > /dev/null; then
   wasm-opt -Oz --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals --enable-reference-types \
     "$out/quiet_md_bg.wasm" -o "$out/quiet_md_bg.wasm.opt" && mv "$out/quiet_md_bg.wasm.opt" "$out/quiet_md_bg.wasm"
 fi
+# The parts fetched when first needed (crates/web-parts, src/web_parts.rs): quiet_<part>.js and its wasm.
+for part in katex mermaid; do
+  cargo build --profile $profile --target wasm32-unknown-unknown -p quiet_web_parts --lib --features $part
+  "$wb" --target web --no-typescript --out-name quiet_$part --out-dir "$out" "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/$profile/quiet_web_parts.wasm"
+  if [ -z "$FAST" ] && command -v wasm-opt > /dev/null; then
+    wasm-opt -Oz --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals --enable-reference-types \
+      "$out/quiet_${part}_bg.wasm" -o "$out/quiet_${part}_bg.wasm.opt" && mv "$out/quiet_${part}_bg.wasm.opt" "$out/quiet_${part}_bg.wasm"
+  fi
+done
 # What the first screen doesn't draw (build.rs LATE), fetched after it.
 cp "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/$profile/assets-late.bin" "$out/"
 mkdir -p "$out/fonts" "$out/libraries"

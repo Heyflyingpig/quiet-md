@@ -141,6 +141,8 @@
   // ---- boot
   const status = (t) => { document.getElementById("status").textContent = t; };
   const zh = /^zh/i.test(navigator.language || "");
+  // the parts fetched when first needed (src/web_parts.rs): KaTeX, Mermaid
+  window.quietPart = (name) => import(WEB + `quiet_${name}.js`).then(async (m) => { await m.default({ module_or_path: WEB + `quiet_${name}_bg.wasm` }); return m; });
   import(WEB + "quiet_md.js")
     .then(({ default: init }) => init({ module_or_path: WEB + "quiet_md_bg.wasm" }))
     .catch((e) => { console.error(e); status((zh ? "Quiet 无法在这里启动：" : "Quiet could not start here: ") + (e && e.message || e)); });

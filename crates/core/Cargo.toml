@@ -9,6 +9,12 @@ license = "MIT"
 readme = "../../README.md"
 authors = ["s1dashu"]
 
+[features]
+# Mermaid drawn by pele-rs (`diagram::draw`, `board::mermaid`): off in the web client's own
+# build, which fetches crates/web-parts for it the first time a page has a diagram.
+default = ["mermaid"]
+mermaid = ["dep:pele-rs"]
+
 [dependencies]
 anyhow = "1.0.104"
 base64 = "0.22"
@@ -50,7 +56,7 @@ getrandom = "0.3"
 # Mermaid flowcharts as board elements (`board::mermaid`): the vendored renderer the app draws
 # Mermaid blocks with (vendor/pele-rs/README.md); the types the app draws, as the ones not
 # converted are inserted as their picture.
-pele-rs = { path = "../../vendor/pele-rs", default-features = false, features = ["flowchart", "sequence", "class", "state", "er", "gantt", "pie", "mindmap", "journey", "timeline", "git", "quadrantchart", "xychart"] }
+pele-rs = { path = "../../vendor/pele-rs", optional = true, default-features = false, features = ["flowchart", "sequence", "class", "state", "er", "gantt", "pie", "mindmap", "journey", "timeline", "git", "quadrantchart", "xychart"] }
 
 
 # Cloud sync's HTTP (`remote::UreqHttp`): connections kept open between

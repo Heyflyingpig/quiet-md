@@ -10,6 +10,8 @@ const err = console.error.bind(console);
 console.error = (...a) => { window.quietErrors.push(a.map(String).join(" ").slice(0, 600)); err(...a); };
 
 const A = window.QUIET_ASSETS;
+// The parts fetched when first needed (src/web_parts.rs): KaTeX, Mermaid.
+window.quietPart = (name) => import(A.parts[name].js).then(async (m) => { await m.default({ module_or_path: A.parts[name].wasm }); return m; });
 const status = (t) => { document.getElementById("status").textContent = t; };
 if (!("Worker" in window) || !navigator.storage?.getDirectory) status("This browser can't run Quiet. Please use a recent Chrome, Edge, Firefox or Safari.");
 else start();

@@ -20,6 +20,9 @@
 //! measured with the `Measure` given (upstream: a canvas with Excalifont).
 //! No swimlanes (the app's Pele has no `swimlane` type). HTML entities are
 //! decoded by html5ever (upstream: a `<textarea>`'s `innerHTML`).
+// Without pele-rs (the web client's own build: crates/web-parts converts there) only the paste
+// test and `Parsed` are used here.
+#![cfg_attr(not(feature = "mermaid"), allow(dead_code, unused_imports))]
 
 use super::color::parse_color;
 use super::consts::font_family;
@@ -766,8 +769,10 @@ fn attach_orthogonal_start(route: Vec<P>, v: &Vertex) -> Option<Vec<P>> {
 /// An edge's line (arrowheads are drawn as separate shapes).
 fn edge_line(d: &Dom, g: usize) -> Option<usize> { first_desc(d, g, |c| d.tag(c) == "path" && !d.class_has(c, "pele-marker")) }
 
+#[cfg(feature = "mermaid")]
 struct ModelEdge<'a> { e: &'a pele_rs::FlowchartEdge }
 
+#[cfg(feature = "mermaid")]
 /// `parseEdge`.
 fn parse_edge(d: &Dom, me: &ModelEdge, g: usize, label: Option<usize>, vertices: &[Vertex], stepped: bool) -> Option<Edge> {
     let e = me.e;
@@ -802,6 +807,7 @@ fn parse_edge(d: &Dom, me: &ModelEdge, g: usize, label: Option<usize>, vertices:
     })
 }
 
+#[cfg(feature = "mermaid")]
 /// `parsePeleFlowchart`: the flowchart from Pele's model and SVG.
 fn parse_pele_flowchart(model: &pele_rs::FlowchartModel, d: &Dom, font_size: f64, m: MeasureFn, stepped: &dyn Fn() -> bool) -> Graph {
     let nodes = d.by_data_id("pele-node");
@@ -1221,7 +1227,8 @@ fn normalize_linear_points(els: &mut [Value]) {
 // pele/parsePele.js, index.js
 // ---------------------------------------------------------------------------
 
-/// What `parseMermaidToExcalidraw` gives.
+/// What `parseMermaidToExcalidraw` gives (on the web from crates/web-parts, as JSON).
+#[derive(serde::Serialize, serde::Deserialize)]
 pub enum Parsed {
     /// Element skeletons, for `transform::convert_to_excalidraw_elements`.
     Elements(Value),
@@ -1239,7 +1246,9 @@ fn pele_config(curve: &str) -> String {
         "sequence": {"actorMargin": 40. * SPACING_SCALE, "messageMargin": 35. * SPACING_SCALE}}).to_string()
 }
 
+#[cfg(feature = "mermaid")]
 struct Excalifont(Rc<dyn Measure>);
+#[cfg(feature = "mermaid")]
 impl pele_rs::TextMeasurer for Excalifont {
     fn width(&self, text: &str, size: f64, _style: pele_rs::Style) -> f64 { self.0.line_width(text, Font::new(size, font_family::EXCALIFONT)) }
 }
@@ -1247,10 +1256,12 @@ impl pele_rs::TextMeasurer for Excalifont {
 /// The font Pele lays converted diagrams out in (`EXCALIFONT_FONT_FAMILY`).
 const EXCALIFONT_FAMILY: &str = "Excalifont, Xiaolai, sans-serif, Segoe UI Emoji";
 
+#[cfg(feature = "mermaid")]
 fn parse_options(config: &str) -> pele_rs::ParseOptions {
     pele_rs::ParseOptions { limits: pele_rs::Limits { source: MAX_TEXT_SIZE, max_edges: MAX_EDGES, ..Default::default() }, config: Some(config.into()) }
 }
 
+#[cfg(feature = "mermaid")]
 fn render_options(config: &str, m: Option<Rc<dyn Measure>>) -> pele_rs::RenderOptions {
     pele_rs::RenderOptions {
         font_size: Some(DEFAULT_FONT_SIZE), responsive: Some(false), auto_direction: false, config: Some(config.into()),
@@ -1261,6 +1272,7 @@ fn render_options(config: &str, m: Option<Rc<dyn Measure>>) -> pele_rs::RenderOp
 
 const PROBE_ID: &str = "peleStepProbe";
 
+#[cfg(feature = "mermaid")]
 /// `isSteppedDefinition`: whether Pele steps the definition's edges, asked
 /// by drawing it with probe edges that bend appended.
 fn is_stepped_definition(def: &str, config: &str) -> bool {
@@ -1273,6 +1285,7 @@ fn is_stepped_definition(def: &str, config: &str) -> bool {
     EDGE.captures_iter(&r.svg).any(|c| (!flow || c[1].contains(PROBE_ID)) && c[2].contains(['q', 'Q']))
 }
 
+#[cfg(feature = "mermaid")]
 /// `withLineBreakFallback` around parsing: `<br>` retried as `\n`.
 fn parse_model(def: &str, config: &str) -> Result<(pele_rs::ParsedDiagram, String), String> {
     match pele_rs::parse(def, &parse_options(config)) {
@@ -1285,6 +1298,7 @@ fn parse_model(def: &str, config: &str) -> Result<(pele_rs::ParsedDiagram, Strin
     }
 }
 
+#[cfg(feature = "mermaid")]
 /// `parseMermaidToExcalidraw` with `MERMAID_TO_EXCALIDRAW_CONFIG` (flowchart
 /// edges as elbow arrows unless the definition sets its own curve).
 /// Text is measured with `m` in Excalifont.

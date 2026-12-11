@@ -2,7 +2,9 @@
 //! emulation of katex.css (0.16) lays that tree out — glyph runs in the
 //! bundled KaTeX fonts, rules from borders, and KaTeX's SVG paths — and the
 //! result is painted with GPUI. Every equation renders at a fixed 18px with
-//! `\displaystyle` prepended.
+//! `\displaystyle` prepended. On the web katex-rs is a module of its own
+//! (crates/web-parts), fetched the first time a page has an equation; until
+//! it's in, an equation shows its source, faint, where it will be.
 
 use gpui::*;
 use std::cell::RefCell;
@@ -131,8 +133,12 @@ fn on_pixels(at: f32, len: f32, scale: f32) -> (f32, f32) {
 
 type Key = (String, bool, u32, u32, u32);
 
+#[cfg(not(target_family = "wasm"))]
 thread_local! {
     static CTX: katex::KatexContext = katex::KatexContext::default();
+}
+
+thread_local! {
     static CACHE: RefCell<HashMap<Key, Option<Rc<Math>>>> = RefCell::new(HashMap::new());
     static NUMBERS: RefCell<HashMap<String, u32>> = RefCell::new(HashMap::new());
 }
@@ -146,7 +152,9 @@ pub fn numbers_in(src: &str) -> u32 {
     if let Some(n) = NUMBERS.with(|c| c.borrow().get(src).copied()) {
         return n;
     }
-    let n = render_html(src, is_block(src)).map_or(0, |h| h.matches("eqn-num").count() as u32);
+    // (the web, until KaTeX is in: none yet, and nothing kept)
+    let Ok(html) = render_html(src, is_block(src)) else { return 0 };
+    let n = html.map_or(0, |h| h.matches("eqn-num").count() as u32);
     NUMBERS.with(|c| {
         let mut c = c.borrow_mut();
         if c.len() > 2000 {
@@ -164,7 +172,11 @@ pub fn layout(src: &str, display: bool, font_px: f32, color: Hsla, eqno: u32, wi
     if let Some(hit) = CACHE.with(|c| c.borrow().get(&key).cloned()) {
         return hit;
     }
-    let math = render_html(src, display).and_then(|html| {
+    let html = match render_html(src, display) {
+        Ok(html) => html,
+        Err(Loading) => return Some(Rc::new(waiting(src, font_px, color, window))),
+    };
+    let math = html.and_then(|html| {
         let root = parse(&html)?;
         let mut eng = Engine { ts: window.text_system(), eqno };
         Some(Rc::new(eng.root(&root, display, font_px, color)))
@@ -179,17 +191,44 @@ pub fn layout(src: &str, display: bool, font_px: f32, color: Hsla, eqno: u32, wi
     math
 }
 
-fn render_html(src: &str, display: bool) -> Option<String> {
-    let mut settings = katex::types::Settings::default();
-    settings.display_mode = display;
-    settings.output = katex::types::OutputFormat::Html;
-    settings.throw_on_error = true;
+/// The web, KaTeX's module not in yet (it's on its way).
+pub struct Loading;
+
+/// KaTeX's HTML (or MathML) for `src`, `None` when it rejects it.
+fn render_html(src: &str, display: bool) -> Result<Option<String>, Loading> { katex_out(src, display, false) }
+
+fn katex_out(src: &str, display: bool, mathml: bool) -> Result<Option<String>, Loading> {
     let expr = format!("\\displaystyle {}", src.trim());
-    CTX.with(|ctx| {
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| katex::core::render_to_string(ctx, &expr, &settings)))
-            .ok()?
-            .ok()
-    })
+    #[cfg(target_family = "wasm")]
+    return crate::web_parts::katex(&expr, display, mathml).ok_or(Loading);
+    #[cfg(not(target_family = "wasm"))]
+    {
+        let mut settings = katex::types::Settings::default();
+        settings.display_mode = display;
+        settings.output = if mathml { katex::types::OutputFormat::Mathml } else { katex::types::OutputFormat::Html };
+        settings.throw_on_error = true;
+        Ok(CTX.with(|ctx| std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| katex::core::render_to_string(ctx, &expr, &settings))).ok()?.ok()))
+    }
+}
+
+/// Changes when KaTeX's module comes in on the web: rows with equations lay out again.
+pub fn generation() -> u64 {
+    #[cfg(target_family = "wasm")]
+    return crate::web_parts::generation();
+    #[cfg(not(target_family = "wasm"))]
+    0
+}
+
+/// An equation while KaTeX is on its way: its source on one line, faint, at the size and
+/// on the baseline it will have, so the row holds still until it's drawn.
+fn waiting(src: &str, font_px: f32, color: Hsla, window: &Window) -> Math {
+    let text: String = src.split_whitespace().collect::<Vec<_>>().join(" ");
+    let font = Font { family: crate::theme::MONO_FONT.into(), features: FontFeatures::default(), fallbacks: None, weight: FontWeight::NORMAL, style: FontStyle::Normal };
+    let size = font_px * 0.8;
+    let run = TextRun { len: text.len(), font, color: color.opacity(0.35), background_color: None, underline: None, strikethrough: None };
+    let line = window.text_system().shape_line(text.into(), px(size), &[run], None);
+    let (ascent, depth) = (f32::from(line.ascent), f32::from(line.descent));
+    Math { width: f32::from(line.width), ascent, depth, items: vec![Item::Text { x: 0., y: 0., line }], tag: None }
 }
 
 thread_local! {
@@ -200,7 +239,9 @@ thread_local! {
 /// laying anything out, so an invalid `$…$` can fall back to its source text.
 pub fn valid(src: &str) -> bool {
     if let Some(hit) = VALID.with(|c| c.borrow().get(src).copied()) { return hit }
-    let ok = render_html(src, false).is_some();
+    // (the web, until KaTeX is in: shown as an equation, waiting)
+    let Ok(html) = render_html(src, false) else { return true };
+    let ok = html.is_some();
     VALID.with(|c| {
         let mut c = c.borrow_mut();
         if c.len() > 2000 { c.clear(); }
@@ -211,16 +252,7 @@ pub fn valid(src: &str) -> bool {
 
 /// The equation as MathML (`<math>…</math>`), for HTML export.
 pub fn mathml(src: &str) -> Option<String> {
-    let mut settings = katex::types::Settings::default();
-    settings.display_mode = is_block(src);
-    settings.output = katex::types::OutputFormat::Mathml;
-    settings.throw_on_error = true;
-    let expr = format!("\\displaystyle {}", src.trim());
-    CTX.with(|ctx| {
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| katex::core::render_to_string(ctx, &expr, &settings)))
-            .ok()?
-            .ok()
-    })
+    katex_out(src, is_block(src), true).ok().flatten()
 }
 
 // ------------------------------------------------------------------ DOM
@@ -1111,7 +1143,9 @@ impl Engine<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_block, on_pixels, parse, render_html, snap, FONT_PX};
+    use super::{is_block, on_pixels, parse, snap, FONT_PX};
+
+    fn render_html(src: &str, display: bool) -> Option<String> { super::render_html(src, display).ok().flatten() }
 
     #[test]
     fn block_detection() {
@@ -1216,7 +1250,7 @@ mod web_font_tests {
         }
         for src in [r"\frac{a}{b} + \sqrt{x}", r"\sum_{i=1}^{n} i = \frac{n(n+1)}{2}", r"\int_0^1 x^2 \, dx = \frac{1}{3}", r"\lim_{x \to 0} \frac{\sin x}{x} = 1",
             r"A = \begin{pmatrix} 1 & 2 \\ 3 & 4 \end{pmatrix}", r"f(x) = \begin{cases} x & x \ge 0 \\ -x & x < 0 \end{cases}", r"\left[ \frac{a}{b} \right] \Bigg\{ x \Bigg\}", r"\mathbb{E}[X] = \sum_x x \, P(X=x)"] {
-            let root = super::parse(&super::render_html(src, true).unwrap()).unwrap();
+            let root = super::parse(&super::render_html(src, true).ok().flatten().unwrap()).unwrap();
             let m = super::Engine { ts: &ts, eqno: 0 }.root(&root, true, 16., gpui::black());
             assert!(m.width > 0. && m.ascent + m.depth > 0., "{src}");
         }

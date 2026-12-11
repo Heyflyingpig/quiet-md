@@ -584,11 +584,16 @@ pub(crate) fn insert_scene_fitted(me: &mut BoardView, els: &[super::types::Eleme
 /// dialog's retry with `"` as `'` (`convertMermaidToExcalidraw`), the first
 /// error kept.
 pub(crate) fn mermaid_scene(me: &BoardView, def: &str, quotes: bool) -> Result<(Vec<super::types::Element>, std::collections::BTreeMap<String, super::types::FileData>), String> {
-    use super::mermaid::{Parsed, parse_mermaid_to_excalidraw};
+    use super::mermaid::Parsed;
     use super::types::{FileData, ImageStatus};
     let m = me.m.clone();
-    let parsed = match parse_mermaid_to_excalidraw(def, m.clone()) {
-        Err(e) if quotes && def.contains('"') => parse_mermaid_to_excalidraw(&def.replace('"', "'"), m.clone()).map_err(|_| e),
+    #[cfg(not(target_family = "wasm"))]
+    let parse = |d: &str| super::mermaid::parse_mermaid_to_excalidraw(d, m.clone());
+    // the web: in Mermaid's own part, fetched with the dialog (`chrome::mermaid::open`)
+    #[cfg(target_family = "wasm")]
+    let parse = |d: &str| crate::web_parts::mermaid_board(d, m.clone()).unwrap_or_else(|| Err(crate::settings::tr("正在载入 Mermaid…", "Loading Mermaid…").into()));
+    let parsed = match parse(def) {
+        Err(e) if quotes && def.contains('"') => parse(&def.replace('"', "'")).map_err(|_| e),
         r => r,
     }?;
     let mut files = std::collections::BTreeMap::new();

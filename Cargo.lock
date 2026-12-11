@@ -6002,7 +6002,6 @@ dependencies = [
  "objc",
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
- "pele-rs",
  "png 0.18.1",
  "qrcode",
  "quick-xml 0.37.5",
@@ -6027,6 +6026,18 @@ dependencies = [
  "windows 0.61.3",
  "windows-registry 0.5.3",
  "zxcvbn",
+]
+
+[[package]]
+name = "quiet_web_parts"
+version = "0.2.9"
+dependencies = [
+ "fdl_core",
+ "js-sys",
+ "katex-rs",
+ "serde_json",
+ "wasm-bindgen",
+ "web-sys",
 ]
 
 [[package]]

@@ -28,6 +28,8 @@
   console.error = (...a) => { window.quietErrors.push(a.map(String).join(" ").slice(0, 600)); err(...a); };
 </script>
 <script type="module">
+  // The parts fetched when first needed (src/web_parts.rs): KaTeX, Mermaid.
+  window.quietPart = (name) => import(`./quiet_${name}.js`).then(async (m) => { await m.default({ module_or_path: `./quiet_${name}_bg.wasm` }); return m; });
   import init from "./quiet_md.js";
   init().catch(e => { document.getElementById("status").textContent = "This browser could not start the demo (" + e + ")."; console.error(e); });
 </script>

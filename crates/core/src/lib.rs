@@ -14,6 +14,7 @@ pub mod changes;
 pub mod clip_html;
 pub mod comments;
 pub mod data_images;
+pub mod diagram;
 pub mod diff;
 pub mod doc_stats;
 pub mod drop_later;

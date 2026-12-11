@@ -154,6 +154,8 @@ mod usage;
 #[cfg(target_family = "wasm")]
 mod web;
 #[cfg(target_family = "wasm")]
+mod web_parts;
+#[cfg(target_family = "wasm")]
 mod web_state;
 #[cfg(target_family = "wasm")]
 mod web_panel;
