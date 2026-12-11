@@ -13,8 +13,17 @@ use crate::editor_theme::Theme;
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 
-/// The name a new code block gets.
+/// The name a code block of no known language shows until it is named.
 pub const CODE_CAPTION: &str = "代码块";
+
+/// What a code block's header shows: its name, else its language (Python), else 代码块.
+pub fn code_name(caption: Option<&str>, lang: &str) -> String {
+    match caption {
+        Some(c) => c.to_string(),
+        None if !lang.trim().is_empty() && lang != fdl_core::lang::PLAIN => lang.to_string(),
+        None => crate::settings::text(CODE_CAPTION).into(),
+    }
+}
 
 /// Which block a caption field belongs to; the kinds differ only in how the
 /// field is styled and where Enter and Esc send the caret.
@@ -33,7 +42,7 @@ pub(super) fn table_caption_placeholder() -> &'static str {
 /// The text a caption field shows for a block, if the block has one.
 fn caption_text(b: &Block) -> Option<(CaptionKind, String)> {
     match &b.kind {
-        BlockKind::Code { caption, .. } => Some((CaptionKind::Code, caption.clone().unwrap_or_else(|| crate::settings::text(CODE_CAPTION).into()))),
+        BlockKind::Code { caption, lang, .. } => Some((CaptionKind::Code, code_name(caption.as_deref(), lang))),
         BlockKind::Image { caption, .. } => Some((CaptionKind::Image, caption.clone().unwrap_or_default())),
         BlockKind::Table(t) => Some((CaptionKind::Table, t.caption.clone().unwrap_or_default())),
         _ => None,

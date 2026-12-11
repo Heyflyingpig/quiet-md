@@ -4,6 +4,7 @@ mod board;
 mod datatable;
 mod button;
 mod caption;
+pub use caption::code_name;
 mod catalogue;
 mod countdown;
 mod cover;
