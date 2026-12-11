@@ -545,10 +545,6 @@ fn grip(cols: bool, on: bool, group: SharedString, id: (&'static str, u64)) -> S
         .child(card)
 }
 
-fn dot() -> Div {
-    div().absolute().size(px(3.)).rounded_full().bg(Theme::block_placeholder())
-}
-
 /// Shared by the pinned parts of one table during a frame.
 #[derive(Default)]
 struct StickyState {
@@ -782,11 +778,15 @@ impl R<'_> {
                 e.table_insert_at(id, cols, k, window, cx);
             }
         };
-        // The pin grows from its centre (scale 0 → 1, 0.2s).
-        let pin = |src: &'static str, w: f32, h: f32, k: u64| {
-            img(src).absolute().with_animation(("table-pin", k), Animation::new(Duration::from_millis(200)), move |im, t| {
-                im.left(px(w / 2. * (1. - t))).top(px(h / 2. * (1. - t))).w(px(w * t)).h(px(h * t))
-            })
+        // Only where the pointer is: a round "+" centred at (cx, cy) of its zone, growing from its centre
+        // (scale 0 → 1, 0.15s), as 飞书's table does. Nothing marks the other insert points.
+        let plus = |cx0: f32, cy0: f32, k: u64| {
+            const D: f32 = 16.;
+            div().absolute().rounded_full().bg(Theme::primary_500()).flex().items_center().justify_center()
+                .child(crate::ui::icon("plus", 11., gpui::white()))
+                .with_animation(("table-plus", k), Animation::new(Duration::from_millis(150)), move |d, t| {
+                    d.left(px(cx0 - D / 2. * t)).top(px(cy0 - D / 2. * t)).size(px(D * t))
+                })
         };
         let segment_color = |on: bool| {
             if whole {
@@ -839,12 +839,12 @@ impl R<'_> {
                     let hovered = insert == Some((id, true, k));
                     let dl = if k == 0 { 0.5 } else { bx - 2.5 };
                     let zone = div().id(("tcol-ins", key(1, k))).absolute().cursor_control();
-                    // Dot zone 15 × 16 over T−24..T−8 (the segment top is T−10);
-                    // hovered, it grows to the 22 × 24 pin at T−25.4.
+                    // An unmarked zone 15 × 16 over the boundary, above the bar; hovered, it grows to
+                    // 22 × 24 with the round "+" on the boundary.
                     let zone = if hovered {
-                        zone.left(px(bx - 11.)).top(px(-15.4)).w(px(22.)).h(px(24.)).child(pin("editor-icons/column-add.svg", 22., 24., key(1, k)))
+                        zone.left(px(bx - 11.)).top(px(-15.4)).w(px(22.)).h(px(24.)).child(plus(11., 9., key(1, k)))
                     } else {
-                        zone.left(px(dl - 6.)).top(px(-14.)).w(px(15.)).h(px(16.)).child(dot().left(px(6.)).top(px(6.6)))
+                        zone.left(px(dl - 6.)).top(px(-14.)).w(px(15.)).h(px(16.))
                     };
                     seg = seg.child(
                         zone.tip_above(crate::settings::text("插入列"), None)
@@ -886,12 +886,12 @@ impl R<'_> {
                     let below = k > r;
                     let hovered = insert == Some((id, false, k));
                     let zone = div().id(("trow-ins", key(3, k))).absolute().cursor_control();
-                    // Dot zone 19 × 15 centred on the dot at L−17.5; hovered, the
-                    // 24 × 22 pin at L−25.5.
+                    // An unmarked zone 19 × 15 left of the bar on the boundary; hovered, 24 × 22 with
+                    // the round "+" on the boundary.
                     let zone = if hovered {
-                        place(zone.left(px(-15.5)).w(px(24.)), -11.5, 22., below).child(pin("editor-icons/row-add.svg", 24., 22., key(3, k)))
+                        place(zone.left(px(-15.5)).w(px(24.)), -11.5, 22., below).child(plus(9., 11.5, key(3, k)))
                     } else {
-                        place(zone.left(px(-15.5)).w(px(19.)), -8., 15., below).child(dot().left(px(8.)).top(px(6.)))
+                        place(zone.left(px(-15.5)).w(px(19.)), -8., 15., below)
                     };
                     seg = seg.child(
                         zone.tip_above(crate::settings::text("插入行"), None)
