@@ -137,12 +137,16 @@ pub extern "system" fn Java_org_holool_gpui_GpuiNative_insets(
     it: jint,
     ir: jint,
     ib: jint,
+    gl: jint,
+    gt: jint,
+    gr: jint,
+    gb: jint,
 ) {
     if backend::is_initialized() {
         guarded(|| {
             with_platform(|p| {
                 if let Some(s) = p.state() {
-                    s.insets_changed([l, t, r, b, il, it, ir, ib]);
+                    s.insets_changed([l, t, r, b, il, it, ir, ib, gl, gt, gr, gb]);
                 }
             })
         });

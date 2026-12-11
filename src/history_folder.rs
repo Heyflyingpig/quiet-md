@@ -179,7 +179,7 @@ impl Workspace {
         }).detach();
     }
 
-    pub(crate) fn render_folder_history(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(crate) fn render_folder_history(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let h = self.history.as_ref()?;
         let f = h.folder.as_ref()?;
         let ready = h.past.is_some() && !f.busy;
@@ -234,7 +234,8 @@ impl Workspace {
                 .child(Button::outline("history-restore-folder").sized(ButtonSize::Tool).disabled(!ready).label(crate::settings::tr("恢复到此版本", "Restore this version"))
                     .on_click(cx.listener(|w, _, _, cx| { w.confirm = Some(Confirm::RestoreFolder); cx.notify() }))));
         Some(
-            Popover::new("history-drawer").absolute().top(px(HEADER_H + 8.)).right(px(8.)).bottom(px(8.)).w(px(DRAWER_W))
+            Popover::new("history-drawer").absolute().top(px(HEADER_H + 8. + f32::from(window.insets().safe_area.top))).right(px(8.))
+                .bottom(px(8. + f32::from(window.insets().safe_area.bottom))).w(px(DRAWER_W))
                 .flex().flex_col().overflow_hidden()
                 .child(header)
                 // A round edited again since is no failure: a notice (amber dot) with 仍然撤回; anything else, red.

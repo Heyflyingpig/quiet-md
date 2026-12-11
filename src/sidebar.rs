@@ -145,7 +145,7 @@ impl Workspace {
             .child(item("am-account", crate::settings::tr("账号", "Account")).on_click(cx.listener(|w, _, _, cx| { w.account_menu = None; w.open_settings(crate::settings::Page::Sync, cx); cx.notify(); })))
             .child(MenuSeparator::new())
             .child(item("am-sign-out", crate::settings::tr("退出登录", "Sign out")).on_click(cx.listener(|w, _, _, cx| { w.account_menu = None; crate::cloud::Cloud::sign_out(cx); cx.notify(); })));
-        Some(deferred(anchored().anchor(corner).position(pos).snap_to_window_with_margin(px(crate::design::menu::EDGE)).child(menu)).with_priority(2).into_any_element())
+        Some(deferred(anchored().anchor(corner).position(pos).snap_to_window_with_margin(crate::design::menu::margin()).child(menu)).with_priority(2).into_any_element())
     }
 }
 
@@ -238,11 +238,14 @@ impl Workspace {
     }
 
     /// The drawer: the sidebar over the note, a scrim behind it that closes it when tapped.
+    /// It follows a finger and slides (`phone::drawer_pan`): `drawer_out` of it showing, the scrim as dark as that.
     pub(crate) fn render_drawer(&self, sidebar: AnyElement, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let w = self.sidebar_w(window);
+        let out = self.drawer_out(w);
         div().absolute().inset_0()
-            .child(div().id("drawer-scrim").absolute().inset_0().bg(crate::design::color::overlay()).occlude()
-                .on_mouse_down(MouseButton::Left, cx.listener(|w, _, _, cx| { cx.stop_propagation(); w.sidebar_open = false; cx.notify(); })))
-            .child(div().id("drawer").absolute().top_0().left_0().h_full().w(px(self.sidebar_w(window))).flex()
+            .child(div().id("drawer-scrim").absolute().inset_0().bg(crate::design::color::overlay()).opacity(if w > 0. { out / w } else { 1. }).occlude()
+                .on_mouse_down(MouseButton::Left, cx.listener(|w, _, window, cx| { cx.stop_propagation(); w.slide_drawer(false, window, cx); })))
+            .child(div().id("drawer").absolute().top_0().left(px(out - w)).h_full().w(px(w)).flex()
                 .bg(Theme::window()).shadow(crate::design::shadow::dialog()).occlude()
                 // The window's own press tracking sits behind the scrim: a row's tap opens it here.
                 .on_mouse_move(cx.listener(|w, ev: &MouseMoveEvent, window, cx| w.track_sidebar_press(ev, window, cx)))
@@ -253,6 +256,8 @@ impl Workspace {
                     if doc { w.sidebar_open = false; cx.notify(); }
                 }))
                 .child(sidebar))
+            // last, so a row's own sideways pan (its actions) is heard first: a pan left elsewhere puts it back
+            .child(self.drawer_gesture(false, cx))
             .into_any_element()
     }
 
@@ -976,7 +981,7 @@ impl Workspace {
                 .child(item("bm-move", "folder-input", crate::settings::text("移动到")).on_click(cx.listener(|w, _, window, cx| w.batch_move(window, cx))))
                 .child(item("bm-delete", "bin", crate::settings::text("删除")).on_click(cx.listener(|w, _, _, cx| w.ask_batch_delete(cx))));
             return vec![
-                deferred(anchored().anchor(m.corner).position(m.pos).snap_to_window_with_margin(px(8.)).child(menu.fit(crate::design::room(m.pos, m.corner))))
+                deferred(anchored().anchor(m.corner).position(m.pos).snap_to_window_with_margin(crate::design::menu::margin()).child(menu.fit(crate::design::room(m.pos, m.corner))))
                     .with_priority(2)
                     .into_any_element(),
             ];
@@ -1095,7 +1100,7 @@ impl Workspace {
             _ => f32::from(origin.y),
         } + f32::from(scrolled.offset().y);
         let mut out = vec![
-            deferred(anchored().anchor(corner).position(origin).snap_to_window_with_margin(px(8.)).child(menu.fit(room).scroll(&scrolled)))
+            deferred(anchored().anchor(corner).position(origin).snap_to_window_with_margin(crate::design::menu::margin()).child(menu.fit(room).scroll(&scrolled)))
                 .with_priority(2)
                 .into_any_element(),
         ];

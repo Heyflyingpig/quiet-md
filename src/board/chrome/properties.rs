@@ -324,7 +324,7 @@ fn arrowhead_picker(end: End, current: Option<Option<Arrowhead>>, window: &mut W
         .on_key_down(cx.listener(move |me, ev: &KeyDownEvent, window, cx| head_key(me, ev, window, cx)))
         .on_mouse_down_out(cx.listener(move |_, _, _, cx| if pop(cx) == Some(p) { set_pop(None, cx) }));
     b.child(div().absolute().top(px(design::toolbar::TOOLBAR_H - 2. * design::toolbar::TOOLBAR_PAD + design::menu::SIDE_OFFSET)).left_0()
-        .child(deferred(anchored().snap_to_window_with_margin(px(design::menu::EDGE)).child(picker)).with_priority(3)))
+        .child(deferred(anchored().snap_to_window_with_margin(crate::design::menu::margin()).child(picker)).with_priority(3)))
 }
 
 // ---- fonts (`FontPicker`)
@@ -511,7 +511,7 @@ thread_local! {
 /// A picker beside the panel (shadcn's `side="right"`, 4 off the panel's
 /// edge), its top level with its trigger `b` (at the panel's content edge).
 pub(crate) fn beside(b: Bounds<Pixels>, picker: impl IntoElement) -> AnyElement {
-    deferred(anchored().position(point(b.right() + px(PAD + design::menu::SIDE_OFFSET), b.top())).snap_to_window_with_margin(px(design::menu::EDGE)).child(picker)).with_priority(3).into_any_element()
+    deferred(anchored().position(point(b.right() + px(PAD + design::menu::SIDE_OFFSET), b.top())).snap_to_window_with_margin(crate::design::menu::margin()).child(picker)).with_priority(3).into_any_element()
 }
 
 // ---- opacity (`Range`)

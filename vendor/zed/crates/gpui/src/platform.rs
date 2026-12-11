@@ -1251,6 +1251,10 @@ pub struct WindowInsets {
     /// Content inset from an edge by `d` lines up with the display by using a
     /// radius of `radius - d`. (iOS 26+: a concentric `UICornerConfiguration`.)
     pub corner_radii: Corners<Pixels>,
+    /// quiet.md: the edges the system keeps for its own gestures (Android's back swipe under
+    /// gesture navigation: `WindowInsets.Type.systemGestures()`); a pan starting there is the
+    /// system's. Zero where the platform doesn't say (iOS).
+    pub gestures: Edges<Pixels>,
 }
 
 impl WindowInsets {

@@ -376,14 +376,31 @@ impl Editor {
         let next = button("find-next", crate::settings::text("下一处"), false)
             .tip_label("Enter".into(), TipSide::Above)
             .on_click(cx.listener(|e, _, window, cx| e.step_find(true, window, cx)));
-        let body = div()
-            .px(px(20.))
-            .pb(px(20.))
+        // A phone or tablet (Android's 「显示不全」): under 436pt the box spans the page, its buttons share
+        // each row; wider (landscape, a tablet) each field and its buttons share one row, so with the
+        // keyboard up the whole box stays in the strip above it. The desktop's box is as it was.
+        let vw = f32::from(window.viewport_size().width);
+        let narrow = crate::design::touch() && vw < BOX_W + 32.;
+        let inline = crate::design::touch() && !narrow;
+        let pad = if crate::design::touch() { 12. } else { 20. };
+        let grow = |b: Button| if narrow { b.flex_1() } else { b };
+        let replace_all = || grow(button("find-replace-all", crate::settings::text("全部替换"), true)).on_click(cx.listener(|e, _, window, cx| e.replace_all(window, cx)));
+        let replace_one = || grow(button("find-replace", crate::settings::text("替换"), false)).on_click(cx.listener(|e, _, window, cx| e.replace_one(window, cx)));
+        let body = if inline {
+            let row = |d: Div| d.flex().items_center().gap(px(8.));
+            div().px(px(pad)).py(px(pad)).flex().flex_col().gap(px(8.))
+                .child(row(div()).child(div().flex_1().min_w_0().child(input("find-field", &self.find_field, Some(counter), Some(regex_toggle)))).child(prev).child(next))
+                .when(replace, |d| d.child(row(div()).child(label(crate::settings::text("替换为")).flex_none())
+                    .child(div().flex_1().min_w_0().child(input("replace-field", &self.replace_field, None, None))).child(replace_one()).child(replace_all())))
+        } else {
+        div()
+            .px(px(pad))
+            .pb(px(pad))
             .flex()
             .flex_col()
             .child(
                 div()
-                    .mt(px(16.))
+                    .mt(px(if narrow { 12. } else { 16. }))
                     .flex()
                     .flex_col()
                     .when(replace, |d| d.child(label(crate::settings::text("查找"))))
@@ -392,45 +409,39 @@ impl Editor {
             .when(replace, |d| {
                 d.child(
                     div()
-                        .mt(px(14.))
+                        .mt(px(if narrow { 10. } else { 14. }))
                         .flex()
                         .flex_col()
                         .child(label(crate::settings::text("替换为")))
                         .child(div().mt(px(6.)).child(input("replace-field", &self.replace_field, None, None))),
                 )
             })
+            // narrow: 替换 and 全部替换 on a row of their own, then 上一处 and 下一处, each half the row
+            .when(narrow && replace, |d| d.child(div().mt(px(12.)).flex().gap(px(8.)).child(replace_one()).child(replace_all())))
             .child(
                 div()
-                    .mt(px(20.))
+                    .mt(px(if narrow { 8. } else { 20. }))
                     .flex()
                     .justify_end()
                     .gap(px(8.))
-                    .when(replace, |d| {
-                        d.child(
-                            button("find-replace-all", crate::settings::text("全部替换"), true)
-                                .on_click(cx.listener(|e, _, window, cx| e.replace_all(window, cx))),
-                        )
-                        .child(
-                            button("find-replace", crate::settings::text("替换"), false)
-                                .on_click(cx.listener(|e, _, window, cx| e.replace_one(window, cx))),
-                        )
-                    })
-                    .child(prev)
-                    .child(next),
-            );
+                    .when(replace && !narrow, |d| d.child(replace_all()).child(replace_one()))
+                    .child(grow(prev))
+                    .child(grow(next)),
+            )
+        };
         // The popover.
         let el = Popover::new("find-box")
             .absolute()
             .top(px(8.))
-            .right(px(16.))
-            .min_w(px(BOX_W))
+            .when(narrow, |p| p.left(px(8.)).right(px(8.)))
+            .when(!narrow, |p| p.right(px(16.)).min_w(px(BOX_W)))
             .cursor(CursorStyle::Arrow)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 div()
                     .relative()
                     .h(px(44.))
-                    .px(px(20.))
+                    .px(px(pad))
                     .flex()
                     .gap(px(24.))
                     .border_b_1()

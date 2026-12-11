@@ -570,10 +570,10 @@ impl Workspace {
     /// The 版本历史 drawer: a floating card like the app's other panels (popover surface, 13pt text,
     /// rows as menu rows). Header: title, count, 全部 / 已命名; then the versions by day; at the foot,
     /// 保存当前版本 and, for the version being previewed, 另存副本 and 删除.
-    pub(crate) fn render_history(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(crate) fn render_history(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let h = self.history.as_ref()?;
         #[cfg(not(target_family = "wasm"))]
-        if h.folder.is_some() { return self.render_folder_history(cx) }
+        if h.folder.is_some() { return self.render_folder_history(window, cx) }
         let selected = h.selected.clone();
         let renaming = self.version_rename.as_ref().map(|r| (r.name.clone(), r.field.clone()));
         let (locals, clouds) = merged(&h.versions, &h.cloud);
@@ -705,7 +705,10 @@ impl Workspace {
                 .child(Button::destructive("history-delete").sized(ButtonSize::Tool).label(crate::settings::tr("删除", "Delete"))
                     .on_click(cx.listener(|w, _, window, cx| w.delete_selected_version(window, cx)))));
         Some(
-            Popover::new("history-drawer").absolute().top(px(HEADER_H + 8.)).right(px(8.)).bottom(px(8.)).w(px(DRAWER_W))
+            // Under the header and clear of the bars: the note pads its content by the status bar, which
+            // an absolute child doesn't get (it covered half a phone's header, its foot on the home indicator).
+            Popover::new("history-drawer").absolute().top(px(HEADER_H + 8. + f32::from(window.insets().safe_area.top))).right(px(8.))
+                .bottom(px(8. + f32::from(window.insets().safe_area.bottom))).w(px(DRAWER_W))
                 .flex().flex_col().overflow_hidden()
                 .child(header)
                 // A round edited again since is no failure: a notice (amber dot) with 仍然撤回; anything else, red.

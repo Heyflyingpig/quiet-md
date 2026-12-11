@@ -28,9 +28,10 @@ pub(crate) const BAR_H: f32 = 44.;
 const SEARCH_H: f32 = 44.;
 /// The large title's slot: 34pt bold on a 41pt line, 8 under it.
 const TITLE_H: f32 = 49.;
-const ROW_H: f32 = 60.;
-/// A row at the reader's Dynamic Type size: its two lines grow, its padding does not.
-fn row_h() -> f32 { ROW_H - 40. + text(22.) + text(18.) }
+/// A list row: one line, as a single-line UITableView cell or Material list item (48pt at the default size).
+const ROW_H: f32 = 48.;
+/// A row at the reader's Dynamic Type size: its line grows, its padding does not.
+fn row_h() -> f32 { ROW_H - 22. + text(22.) }
 /// One swipe action's width: a glyph alone, as iOS Mail's (the row's icon and date stay in sight).
 const ACTION_W: f32 = 60.;
 /// The same in the drawer, whose rows are shorter.
@@ -83,7 +84,24 @@ pub struct Phone {
     rows: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
     /// A phone's page was drawn in the last frame.
     paged: bool,
+    /// The drawer following a finger, or settling after one let go or ☰ was tapped.
+    drawer: Option<DrawerPull>,
 }
+
+/// The drawer part-way out: `x` of its width `w` showing (0 shut).
+struct DrawerPull {
+    x: f32,
+    w: f32,
+    drag: bool,
+    /// Points a second across, rightward positive, smoothed; and when it was last moved.
+    vel: f32,
+    last: Instant,
+    /// Let go: (since, from, to); at 0 it shuts.
+    settle: Option<(Instant, f32, f32)>,
+}
+
+/// A let-go drawer faster than this (pt/s) goes the way it was flung, however far out.
+const FLING: f32 = 400.;
 
 fn ease(t: f32) -> f32 { 1. - (1. - t).powi(3) }
 
@@ -121,6 +139,83 @@ impl Workspace {
             s.settle = Some((Instant::now(), s.x, 0.));
             cx.notify();
         }
+    }
+
+    /// How far the drawer is out, of its width `w`: following a finger or settling, else all or nothing.
+    pub(crate) fn drawer_out(&self, w: f32) -> f32 {
+        match &self.phone.drawer { Some(d) => d.x.min(w), None => if self.sidebar_open { w } else { 0. } }
+    }
+
+    /// ☰ and the scrim: the drawer slides out or back rather than appearing.
+    pub(crate) fn slide_drawer(&mut self, open: bool, window: &Window, cx: &mut Context<Self>) {
+        let w = self.sidebar_w(window);
+        let from = self.drawer_out(w);
+        self.sidebar_open = true;
+        self.phone.drawer = Some(DrawerPull { x: from, w, drag: false, vel: 0., last: Instant::now(), settle: Some((Instant::now(), from, if open { w } else { 0. })) });
+        cx.notify();
+    }
+
+    /// A touch pan that pulls the drawer: out from a top-level folder's page (`page`: the pan
+    /// started on its content, clear of the system's edge gestures), back over the open drawer.
+    /// Only a pan clearly sideways, so the column's scroll and a row's press and carry keep theirs.
+    /// Returns whether the pan was the drawer's.
+    fn drawer_pan(&mut self, ev: &ScrollEvent, page: bool, window: &Window, cx: &mut Context<Self>) -> bool {
+        if ev.source != ScrollSource::Touch || !self.drawer(window) { return false }
+        let d = ev.delta.pixel_delta(px(20.));
+        let (dx, dy) = (f32::from(d.x), f32::from(d.y));
+        match ev.touch_phase {
+            TouchPhase::Started => {
+                if self.phone.drawer.as_ref().is_some_and(|d| d.settle.is_none()) || dx.abs() <= 2. * dy.abs() { return false }
+                if self.phone.swipe.is_some() || self.phone.held.is_some() || self.batch.is_some() || self.rename.is_some() { return false }
+                let w = self.sidebar_w(window);
+                let from = self.drawer_out(w);
+                let opening = page && !self.sidebar_open && dx > 0.;
+                // over the open drawer only the drawer's listener, after its rows', takes a pan back
+                let closing = !page && self.sidebar_open && dx < 0.;
+                if !opening && !closing { return false }
+                self.sidebar_open = true;
+                self.phone.drawer = Some(DrawerPull { x: (from + dx).clamp(0., w), w, drag: true, vel: 0., last: Instant::now(), settle: None });
+                cx.notify();
+                true
+            }
+            TouchPhase::Moved => {
+                let Some(p) = self.phone.drawer.as_mut().filter(|p| p.drag) else { return false };
+                let dt = p.last.elapsed().as_secs_f32().max(0.004);
+                p.vel = 0.6 * (dx / dt) + 0.4 * p.vel;
+                p.last = Instant::now();
+                p.x = (p.x + dx).clamp(0., p.w);
+                cx.notify();
+                true
+            }
+            TouchPhase::Ended | TouchPhase::Cancelled => {
+                let Some(p) = self.phone.drawer.as_mut().filter(|p| p.drag) else { return false };
+                p.drag = false;
+                // a finger that stopped before lifting flung nothing
+                let vel = if p.last.elapsed().as_secs_f32() > 0.1 { 0. } else { p.vel };
+                let open = if vel > FLING { true } else if vel < -FLING { false } else { p.x > p.w / 2. };
+                p.settle = Some((Instant::now(), p.x, if open { p.w } else { 0. }));
+                cx.notify();
+                true
+            }
+        }
+    }
+
+    /// The listener for those pans: on a top-level folder's page (`page`), the content
+    /// under the bar; over the open drawer, all of it but rows swiped for their actions.
+    pub(crate) fn drawer_gesture(&self, page: bool, cx: &mut Context<Self>) -> AnyElement {
+        let ws = cx.entity();
+        canvas(|b, _, _| b, move |_, b, window, _| {
+            window.on_mouse_event(move |ev: &ScrollEvent, phase, window, cx| {
+                if phase != DispatchPhase::Capture { return }
+                if ev.touch_phase == TouchPhase::Started {
+                    if !b.contains(&ev.position) { return }
+                    // Android's gesture navigation keeps the screen's edges for its back swipe
+                    let edge = window.insets().gestures;
+                    if page && (f32::from(ev.position.x) < f32::from(edge.left) || f32::from(ev.position.x) > f32::from(b.right() - edge.right)) { return }
+                }
+                if ws.update(cx, |w, cx| w.drawer_pan(ev, page, window, cx)) { cx.stop_propagation(); }
+            });
+        }).absolute().inset_0().into_any_element()
     }
 
     /// A touch pan over the list, before the column scrolls: a sideways one pulls
@@ -312,6 +407,14 @@ impl Workspace {
     pub(crate) fn phone_tick(&mut self, window: &mut Window) {
         sheet_tick();
         self.phone.paged = false;
+        if let Some(d) = self.phone.drawer.as_mut() && let Some(a) = d.settle {
+            let (x, moving) = settle(a);
+            d.x = x;
+            if moving { window.request_animation_frame(); } else {
+                if a.2 == 0. { self.sidebar_open = false; }
+                self.phone.drawer = None;
+            }
+        }
         // The drawer's row goes with the drawer; a list's, when the drawer comes over it.
         if self.phone.swipe.as_ref().is_some_and(|s| s.drawer != self.sidebar_open) { self.phone.swipe = None; }
         let Some(s) = self.phone.swipe.as_mut() else { return };
@@ -367,10 +470,12 @@ impl Workspace {
     fn phone_row(&self, e: &Entry, last: bool, cx: &mut Context<Self>) -> AnyElement {
         let folder = e.meta.folder.is_some() && e.note.is_none();
         let x = self.swiped(&e.id, false);
-        // A folder's count sits at the row's right end, as on the desktop, its name alone on the row (#643);
-        // a page's date under its title.
-        let count = folder.then(|| self.entries.iter().filter(|c| c.meta.parent.as_deref() == Some(e.id.as_str())).count().to_string());
-        let sub = (!folder).then(|| crate::ui::format_visit(if e.meta.modified > 0 { e.meta.modified } else { e.meta.created }));
+        // The title alone on the row's left; what tells rows apart (a folder's count, a page's date)
+        // at its right end, small and faint, before a folder's › (#643; the group's 「列表辅助信息影响阅读」).
+        let aux = if folder {
+            let n = self.entries.iter().filter(|c| c.meta.parent.as_deref() == Some(e.id.as_str())).count();
+            crate::localized_count!(n, "{} 项", "{} item", "{} items", n)
+        } else { crate::ui::format_visit(if e.meta.modified > 0 { e.meta.modified } else { e.meta.created }) };
         let (id, rec, key) = (e.id.clone(), self.phone.rows.clone(), e.id.clone());
         // Carried away: its place an empty row, as on a folder page's list.
         if self.card_dragging(&e.id) {
@@ -379,16 +484,14 @@ impl Workspace {
         }
         let over = self.card_drop_over(&e.id);
         let open = self.phone.swipe.is_some();
-        // Pulled, the row gives up its right end to the actions: the icon and the date stay where they are.
+        // Pulled, the row gives up its right end to the actions, its date or count moving left with it.
         let face = div().id(SharedString::from(format!("phone-row-{}", e.id))).relative().mr(px(x)).h(px(row_h())).pl(px(16.)).flex().items_center()
             .bg(if over { Theme::sidebar_drop() } else { Theme::bg_body() }).active(|s| s.bg(Theme::fill_hover()))
             .child(crate::folder_page::entry_icon(e))
             .child(div().flex_1().min_w_0().h_full().pr(px(12.)).flex().items_center().when(!last, |d| d.border_b_1().border_color(list_line()))
-                .child(div().flex_1().min_w_0()
-                    .child(div().text_size(px(text(17.))).line_height(px(text(22.))).text_color(Theme::text()).truncate().child(ui_text(display_title(&e.title))))
-                    .when_some(sub, |d, sub| d.child(div().text_size(px(text(13.))).line_height(px(text(18.))).text_color(Theme::text_caption()).truncate().child(sub))))
+                .child(div().flex_1().min_w_0().text_size(px(text(17.))).line_height(px(text(22.))).text_color(Theme::text()).truncate().child(ui_text(display_title(&e.title))))
                 .when(e.meta.pinned, |d| d.child(icon("pin-filled", 14., Theme::pinned()).ml(px(8.)).flex_none()))
-                .when_some(count, |d, n| d.child(div().ml(px(8.)).flex_none().text_size(px(text(15.))).text_color(Theme::text_caption()).child(n)))
+                .child(div().ml(px(8.)).flex_none().text_size(px(text(13.))).line_height(px(text(18.))).text_color(Theme::text_placeholder()).child(aux))
                 .when(folder, |d| d.child(icon("chevron-right", 16., color::muted_foreground()).ml(px(6.)).flex_none())))
             // An open row's tap closes it; otherwise it opens the page.
             .on_click(cx.listener(move |w, _, window, cx| if open { w.close_swipe(cx) } else { w.open(&id, window, cx) }));
@@ -497,9 +600,11 @@ impl Workspace {
         let lead = match self.back_button(cx) {
             Some(back) if !self.at_root(&crate::phone_nav::Place::Folder(fid.clone())) => back,
             _ => crate::design::Button::ghost("open-sidebar").icon(crate::sidebar::toggle_glyph(false))
-                .on_click(cx.listener(|w, _, _, cx| { w.sidebar_open = true; cx.notify(); })).into_any_element(),
+                .on_click(cx.listener(|w, _, window, cx| w.slide_drawer(true, window, cx))).into_any_element(),
         };
         let trail = self.phone_bar_buttons(&fid, cx);
+        // A top-level folder's page: a pan right anywhere under the bar pulls the drawer out.
+        let pull = self.at_root(&crate::phone_nav::Place::Folder(fid.clone())).then(|| self.drawer_gesture(true, cx));
         let parent = Some(fid);
         let fab = div().id("phone-new").absolute().right(px(20.)).bottom(px(bottom.max(12.) + 12.)).size(px(FAB)).rounded_full()
             .bg(color::primary()).shadow(crate::design::shadow::popover()).flex().items_center().justify_center().active(|s| s.opacity(0.7))
@@ -514,7 +619,8 @@ impl Workspace {
             }));
         div().relative().flex_1().min_w_0().h_full().flex().flex_col()
             .child(self.phone_bar(lead, title, shown, trail, window))
-            .child(column)
+            // first, so its listener hears a pan before the rows' and the column's do
+            .child(div().relative().flex_1().min_h_0().flex().flex_col().children(pull).child(column))
             // Under the open drawer 新建 would straddle its edge, and under a dialog's scrim it sat by
             // the card's edge as if part of it: it goes until they close.
             .when(!self.sidebar_open && !self.scrim_open(), |d| d.child(fab))

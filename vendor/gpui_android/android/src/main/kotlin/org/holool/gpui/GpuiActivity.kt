@@ -90,7 +90,8 @@ open class GpuiActivity : Activity(), Choreographer.FrameCallback {
         if (!started) return
         val safe = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
         val keyboard = insets.getInsets(WindowInsetsCompat.Type.ime())
-        GpuiNative.insets(safe.left,safe.top,safe.right,safe.bottom,keyboard.left,keyboard.top,keyboard.right,keyboard.bottom)
+        val gestures = insets.getInsets(WindowInsetsCompat.Type.systemGestures())
+        GpuiNative.insets(safe.left,safe.top,safe.right,safe.bottom,keyboard.left,keyboard.top,keyboard.right,keyboard.bottom,gestures.left,gestures.top,gestures.right,gestures.bottom)
     }
     internal fun created(surface: Surface,w: Int,h: Int) {
         val scale = resources.displayMetrics.density
@@ -398,7 +399,7 @@ object GpuiNative {
     @JvmStatic external fun lifecycle(phase:Int)
     @JvmStatic external fun memoryWarning()
     @JvmStatic external fun touch(action:Int,id:Int,x:Float,y:Float,force:Float)
-    @JvmStatic external fun insets(l:Int,t:Int,r:Int,b:Int,il:Int,it:Int,ir:Int,ib:Int)
+    @JvmStatic external fun insets(l:Int,t:Int,r:Int,b:Int,il:Int,it:Int,ir:Int,ib:Int,gl:Int,gt:Int,gr:Int,gb:Int)
     @JvmStatic external fun snapshot():String
     @JvmStatic external fun edit(command:String):Boolean
     @JvmStatic external fun key(down:Boolean,key:String,shift:Boolean,ctrl:Boolean,alt:Boolean,meta:Boolean)

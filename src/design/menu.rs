@@ -39,7 +39,7 @@ pub fn hang(b: Bounds<Pixels>, align: Align, menu_h: Option<f32>) -> (Point<Pixe
     let vh = viewport();
     let x = if align == Align::Start { b.left() } else { b.right() };
     let below = f32::from(vh - b.bottom()) - SIDE_OFFSET - EDGE;
-    let above = f32::from(b.top()) - SIDE_OFFSET - EDGE;
+    let above = f32::from(b.top()) - INSETS.with(|i| i.get()).0 - SIDE_OFFSET - EDGE;
     let up = match menu_h { Some(h) => h > below && (h <= above || above > below), None => below < 160. && above > below };
     let corner = match (up, align) { (false, Align::Start) => Anchor::TopLeft, (false, Align::End) => Anchor::TopRight, (true, Align::Start) => Anchor::BottomLeft, (true, Align::End) => Anchor::BottomRight };
     (point(x, if up { b.top() - px(SIDE_OFFSET) } else { b.bottom() + px(SIDE_OFFSET) }), corner)
@@ -54,7 +54,7 @@ pub fn hang(b: Bounds<Pixels>, align: Align, menu_h: Option<f32>) -> (Point<Pixe
 /// its menu's parent).
 pub fn beside(menu: Bounds<Pixels>, gap: f32, left: bool) -> Anchored {
     let (corner, anchor, dx) = if left { (Anchor::TopLeft, Anchor::TopRight, -gap) } else { (Anchor::TopRight, Anchor::TopLeft, gap) };
-    anchored().attach(menu, corner).anchor(anchor).offset(point(px(dx), px(0.))).snap_to_window_with_margin(px(EDGE))
+    anchored().attach(menu, corner).anchor(anchor).offset(point(px(dx), px(0.))).snap_to_window_with_margin(margin())
 }
 
 /// `beside` for a submenu `el` drawn in its menu's `relative()` parent, the menu `menu_w` wide at the
@@ -69,19 +69,33 @@ pub fn beside_in(menu_w: f32, top: f32, gap: f32, el: impl IntoElement) -> AnyEl
 /// The most a menu `anchored` at `pos` by `corner` may be tall in the window, `EDGE` short of
 /// the window's edge (for `Popover::fit`).
 pub fn room(pos: Point<Pixels>, corner: Anchor) -> f32 {
-    let vh = viewport();
+    let (vh, top) = (viewport(), px(INSETS.with(|i| i.get()).0));
     match corner {
-        Anchor::BottomLeft | Anchor::BottomRight | Anchor::BottomCenter => f32::from(pos.y) - EDGE,
+        Anchor::BottomLeft | Anchor::BottomRight | Anchor::BottomCenter => f32::from(pos.y - top) - EDGE,
         _ => f32::from(vh - pos.y) - EDGE,
     }.max(ROW_H_MIN)
+}
+
+/// The margin a menu keeps inside the window (`snap_to_window_with_margin`): `EDGE`, plus a phone's
+/// status bar above and home indicator below (`set_viewport`), so no row lies under either.
+pub fn margin() -> Edges<Pixels> {
+    let (top, bottom) = INSETS.with(|i| i.get());
+    Edges { top: px(EDGE + top), right: px(EDGE), bottom: px(EDGE + bottom), left: px(EDGE) }
 }
 thread_local! {
     /// The window's height, as last laid out (`set_viewport`): `hang` and `room` are asked where no
     /// window is at hand (a click handler, a state change).
     static VIEWPORT: Cell<f32> = const { Cell::new(f32::MAX) };
+    /// The safe area's top and bottom insets (zero on a desktop).
+    static INSETS: Cell<(f32, f32)> = const { Cell::new((0., 0.)) };
 }
 /// Notes the window's height for `hang` and `room`: the window's root calls it as it renders.
-pub fn set_viewport(window: &Window) { VIEWPORT.with(|v| v.set(f32::from(window.viewport_size().height))); }
+/// `VIEWPORT` stops at the safe area's bottom (a phone's home indicator), so a menu measured against it ends above it.
+pub fn set_viewport(window: &Window) {
+    let safe = window.insets().safe_area;
+    INSETS.with(|i| i.set((f32::from(safe.top), f32::from(safe.bottom))));
+    VIEWPORT.with(|v| v.set(f32::from(window.viewport_size().height - safe.bottom)));
+}
 fn viewport() -> Pixels { px(VIEWPORT.with(|v| v.get())) }
 /// A capped menu still shows a row or two.
 const ROW_H_MIN: f32 = 64.;

@@ -143,5 +143,5 @@ pub(crate) fn render(me: &BoardView, _window: &mut Window, cx: &mut Context<Boar
             }
         }
     }
-    Some(deferred(anchored().position(pos).snap_to_window_with_margin(px(crate::design::menu::EDGE)).child(menu)).with_priority(4).into_any_element())
+    Some(deferred(anchored().position(pos).snap_to_window_with_margin(crate::design::menu::margin()).child(menu)).with_priority(4).into_any_element())
 }

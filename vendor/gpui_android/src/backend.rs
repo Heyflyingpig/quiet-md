@@ -904,7 +904,7 @@ impl State {
         })
         .unwrap_or_default()
     }
-    pub(crate) fn insets_changed(&self, values: [i32; 8]) {
+    pub(crate) fn insets_changed(&self, values: [i32; 12]) {
         let s = self.scale.get();
         let edge = |a: &[i32]| Edges {
             left: px(a[0] as f32 / s),
@@ -914,7 +914,8 @@ impl State {
         };
         let value = WindowInsets {
             safe_area: edge(&values[..4]),
-            ime: edge(&values[4..]),
+            ime: edge(&values[4..8]),
+            gestures: edge(&values[8..]),
             ..Default::default()
         };
         *self.insets.borrow_mut() = value.clone();

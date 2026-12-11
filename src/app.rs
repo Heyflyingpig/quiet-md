@@ -2704,7 +2704,7 @@ impl Render for Workspace {
         let assets_page = self.render_assets_page(window, cx);
         let email_login = self.render_email_login(window, cx);
         let e2ee_recover = self.render_e2ee_recover(window, cx);
-        let history = self.render_history(cx);
+        let history = self.render_history(window, cx);
         // The mouse's back / forward side buttons (and on a Mac the system's swipe between pages,
         // which GPUI reports as the same buttons): the same 后退 / 前进 as the 前往 menu and ⌘[ / ⌘].
         // A window listener rather than a mouse handler on the root, whose `is_hovered` a child over

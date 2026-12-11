@@ -197,7 +197,7 @@ pub(crate) fn small_in(e: &Entity<TextField>, glyph: &str, window: &Window, cx: 
 pub(crate) fn drop<T: StatefulInteractiveElement + IntoElement + 'static>(g: &Gallery, k: K, trigger: T, menu: impl IntoElement, cx: &mut Context<Gallery>) -> Div {
     let open = g.open == Some(k);
     div().relative().child(trigger.on_click(tap(cx, move |g, _, _| g.open = if g.open == Some(k) { None } else { Some(k) })))
-        .when(open, |d| d.child(div().absolute().left_0().top_full().child(deferred(anchored().snap_to_window_with_margin(px(8.)).child(div().pt(px(4.)).child(menu))).with_priority(2))))
+        .when(open, |d| d.child(div().absolute().left_0().top_full().child(deferred(anchored().snap_to_window_with_margin(crate::design::menu::margin()).child(div().pt(px(4.)).child(menu))).with_priority(2))))
 }
 
 /// Lays its child out and paints it in one look (`theme::with_dark`): components build themselves

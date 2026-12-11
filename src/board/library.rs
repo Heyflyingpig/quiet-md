@@ -519,7 +519,7 @@ fn dropdown(me: &BoardView, cx: &mut Context<BoardView>) -> Div {
                 .on_click(cx.listener(|_, _, _, cx| set_pop(Some(Pop::LibraryRemove), cx))));
         }
         d = d.child(div().absolute().top(px(32. + design::menu::SIDE_OFFSET)).right_0()
-            .child(deferred(anchored().anchor(Anchor::TopRight).snap_to_window_with_margin(px(design::menu::EDGE)).child(menu)).with_priority(3)));
+            .child(deferred(anchored().anchor(Anchor::TopRight).snap_to_window_with_margin(crate::design::menu::margin()).child(menu)).with_priority(3)));
     }
     d
 }

@@ -404,17 +404,20 @@ impl Workspace {
                         .child(row("rr-sync-remove", "bin", tr("从云端删除…", "Remove from the cloud…")).destructive(true).on_click(crate::cloud::ui::send(&on, Act::RemoveFromCloud(k, n))))
                 } else {
                     menu.child(row("rr-sync-on", "cloud", tr("同步到云端", "Sync to the cloud")).on_click(crate::cloud::ui::send(&on, Act::Toggle(k, true))))
-                }.child(crate::design::MenuSeparator::new());
+                };
             }
         }
         // A phone's synced folder leaves only by 从云端删除 (above): out of the sidebar alone it would be a copy nothing syncs.
         let held = crate::cloud::sync_first() && cx.try_global::<crate::cloud::Cloud>().is_some_and(|_| crate::cloud::Cloud::folder(key, cx).is_some());
+        // the rule above 从侧栏移除, none under the menu's last row when it isn't there (a phone's synced folder)
+        let synced_rows = !missing && cx.try_global::<crate::cloud::Cloud>().is_some();
+        menu = menu.when(synced_rows && !held, |m| m.child(crate::design::MenuSeparator::new()));
         menu = menu.when(!held, |menu| menu.child(row("rr-remove", "x", tr("从侧栏移除", "Remove from sidebar")).on_click(cx.listener(move |w, _, _, cx| {
             w.row_menu = None;
             w.confirm = Some(crate::app::Confirm::RemoveFolder(k2.clone(), name.clone()));
             cx.notify();
         }))));
-        let mut out = vec![deferred(anchored().anchor(m.corner).position(pos).snap_to_window_with_margin(px(8.)).child(menu.fit(crate::design::room(pos, m.corner)))).with_priority(2).into_any_element()];
+        let mut out = vec![deferred(anchored().anchor(m.corner).position(pos).snap_to_window_with_margin(crate::design::menu::margin()).child(menu.fit(crate::design::room(pos, m.corner)))).with_priority(2).into_any_element()];
         out.extend(self.folder_sort_sub(&m.id, m.sub && !missing, sub, cx));
         out
     }

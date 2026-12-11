@@ -166,7 +166,7 @@ impl Workspace {
                         cx.notify();
                     })));
         }
-        Some(deferred(anchored().anchor(corner).position(pos).snap_to_window_with_margin(px(crate::design::menu::EDGE)).child(menu)).with_priority(2).into_any_element())
+        Some(deferred(anchored().anchor(corner).position(pos).snap_to_window_with_margin(crate::design::menu::margin()).child(menu)).with_priority(2).into_any_element())
     }
 
     /// 显示 (Finder's and Notion's view options): 视图 and 排序 in one menu.

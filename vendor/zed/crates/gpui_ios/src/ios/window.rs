@@ -700,6 +700,7 @@ impl IosWindowState {
                 ..Default::default()
             },
             corner_radii: self.display_corner_radii(),
+            gestures: Edges::default(),
         }
     }
 

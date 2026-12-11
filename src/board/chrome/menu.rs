@@ -110,7 +110,7 @@ pub(crate) fn main_menu(me: &BoardView, window: &mut Window, cx: &mut Context<Bo
         });
         if sub.is_none() { SUB.with(|b| b.set(None)); }
         let menu = div().relative().child(menu).children(sub);
-        col = col.child(div().absolute().top(px(TOOLBAR_H + design::menu::SIDE_OFFSET)).left_0().child(deferred(anchored().snap_to_window_with_margin(px(design::menu::EDGE)).child(menu)).with_priority(3)));
+        col = col.child(div().absolute().top(px(TOOLBAR_H + design::menu::SIDE_OFFSET)).left_0().child(deferred(anchored().snap_to_window_with_margin(crate::design::menu::margin()).child(menu)).with_priority(3)));
     }
     col
 }

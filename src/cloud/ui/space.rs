@@ -242,7 +242,7 @@ fn help(quota: u64) -> AnyElement {
     if !open && !cfg!(mobile) && !crate::cloud::sync_first() { b = b.tip(&lines.join("\n"), None) }
     let pop = open.then(|| {
         let (pos, corner) = crate::design::hang(at, crate::design::Align::Start, None);
-        gpui::deferred(gpui::anchored().anchor(corner).position(pos).snap_to_window_with_margin(px(crate::design::menu::EDGE))
+        gpui::deferred(gpui::anchored().anchor(corner).position(pos).snap_to_window_with_margin(crate::design::menu::margin())
             .child(crate::design::Popover::new("sync-space-help-pop").padded().w(px(300.)).gap(px(6.))
                 .on_mouse_down_out(|_, window, _| { HELP.set((false, HELP.get().1)); window.refresh() })
                 .children(lines.into_iter().map(|l| div().w_full().min_w_0().text_size(px(geo().text)).line_height(px(geo().text * 1.5)).child(l)))))

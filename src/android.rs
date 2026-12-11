@@ -131,6 +131,9 @@ pub(crate) fn install_back() {
         closed || h.update(cx, |w, window, cx| {
             // A phone's drawer closes before the page goes back.
             if w.sidebar_open && w.drawer(window) { w.sidebar_open = false; cx.notify(); return true }
+            // 设置 and 回收站 aren't places on the page stack: 返回 as their own ← does (回收站 to 设置's
+            // list when opened from it, a page of 设置 to the list, the list to where it was opened from).
+            if matches!(w.view, crate::app::View::Settings | crate::app::View::Trash) { w.close_settings(cx); return true }
             if w.back_target().is_none() { return false }
             w.go_back(window, cx);
             true

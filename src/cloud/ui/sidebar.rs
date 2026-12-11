@@ -66,7 +66,7 @@ impl Workspace {
         let quota = s.usage.map(|u| u.quota);
         let on = self.cloud_on(cx);
         let pop = explain(&f, quota, &on).occlude().on_mouse_down_out(cx.listener(|w, _, _, cx| { w.cloud_pop = None; cx.notify(); }));
-        Some(deferred(anchored().position(pos).snap_to_window_with_margin(px(8.)).child(pop)).with_priority(2).into_any_element())
+        Some(deferred(anchored().position(pos).snap_to_window_with_margin(crate::design::menu::margin()).child(pop)).with_priority(2).into_any_element())
     }
 
     /// The mark beside top-level folder `key`'s name in the sidebar.

@@ -38,7 +38,7 @@ const LIFE_ACTION: f32 = 6.;
 /// `lasting`: until a button closes it (Sonner's `duration: Infinity`), an hour in effect.
 const LIFE_LASTING: f32 = 3600.;
 const FADE: f32 = 0.3;
-/// A phone's: below the window's header, clear of the path in it (a toast over the breadcrumbs hid
+/// A phone's: below the window's header (and the status bar above it), clear of the path in it (a toast over the breadcrumbs hid
 /// where a move went), above the keyboard.
 const TOP: f32 = crate::app::HEADER_H + 8.;
 /// Elsewhere at the bottom, Sonner's `bottom-center` and its offset: under the header a toast
@@ -306,7 +306,7 @@ pub fn toaster(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
         .capture_any_mouse_down(|_, window, cx| take_focus(window, cx))
         .on_key_down(|e, window, cx| if e.keystroke.key == "escape" && dismiss_front(window, cx) { cx.stop_propagation() })
         .child(stack_el);
-    let at = match BOTTOM { Some(b) => anchored().anchor(Anchor::BottomLeft).position(point(px(0.), window.viewport_size().height - px(b))), None => anchored().position(point(px(0.), px(TOP))) };
+    let at = match BOTTOM { Some(b) => anchored().anchor(Anchor::BottomLeft).position(point(px(0.), window.viewport_size().height - px(b))), None => anchored().position(point(px(0.), px(TOP) + window.insets().safe_area.top)) };
     Some(deferred(at.position_mode(AnchoredPositionMode::Window)
         .child(div().w(vw).flex().justify_center().child(area))).with_priority(20).into_any_element())
 }
