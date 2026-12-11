@@ -109,14 +109,14 @@ pub fn sync(g: &mut Gallery, _w: &mut Window, cx: &mut Cx) -> Div {
     let heading = |f: &FolderSync| div().w(px(240.)).h(px(32.)).px(px(10.)).rounded(px(8.)).flex().items_center()
         .child(div().pl(px(2.)).text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(crate::theme::Theme::sidebar_section()).child(f.name.clone()))
         .child(div().ml(px(2.)).size(px(18.)).flex().items_center().justify_center().child(icon("chevron-down", 12., crate::theme::Theme::sidebar_chevron())))
-        .children(sidebar::mark(f, |_, _, _| {}));
+        .children(sidebar::mark(f, |_, _, _| {}, |_, _| {}));
     let marks = row()
-        .child(item("已同步（无标记，名字的提示写时间）", heading(&folder("m1", "Quiet Notes", SyncState::Synced { at: now - 60_000 }))))
+        .child(item("已同步（无标记）", heading(&folder("m1", "Quiet Notes", SyncState::Synced { at: now - 60_000 }))))
         .child(item("同步中", heading(&folder("m2", "Archive", SyncState::Syncing { phase: Phase::Uploading, done: 3, total: 9, bytes: None }))))
         .child(item("已暂停", heading(&folder("m5", "Travel", SyncState::Paused { done: 3, total: 9 }))))
         .child(item("离线", heading(&folder("m3", "Recipes", SyncState::Offline))))
         .child(item("需要处理", heading(&folder("m4", "Work", SyncState::Attention(Reason::QuotaFull)))))
-        .child(item("已同步，端到端加密（锁）", heading(&folder("m6", "Diary", SyncState::Synced { at: now - 60_000 })).child(sidebar::lock(&folder("m6", "Diary", SyncState::Synced { at: now - 60_000 })))));
+        .child(item("已同步，悬停（云，提示写端到端加密）", heading(&folder("m6", "Diary", SyncState::Synced { at: now - 60_000 })).child(div().flex_1()).child(sidebar::cloud(&folder("m6", "Diary", SyncState::Synced { at: now - 60_000 }), true, 1.))));
     let pop = sidebar::explain(&folder("p", "Work", SyncState::Attention(Reason::QuotaFull)), Some(quota), &on);
 
     let open = g.is(("sync-fold", 0));

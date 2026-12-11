@@ -1,12 +1,19 @@
-//! The 12pt mark right of a synced top-level folder's name in the sidebar: none when it is up to
-//! date (the name's tooltip says 已同步 · time), a thin ring turning while it syncs (a cloud with an
-//! arrow down on a first download), a cloud with a slash offline, an amber dot when it needs the
-//! person; a click on the dot explains, with the one thing to do.
+//! The 12pt mark right of a synced top-level folder's name in the sidebar, only when it wants a look:
+//! a thin ring turning while it syncs, once that has gone on for `SETTLE` (a cloud with an arrow
+//! down on a first download), a cloud with a slash offline, an amber dot when it needs the person;
+//! a click on the dot explains, with the one thing to do, a click on the others opens 设置 › 同步.
+//! Up to date it shows nothing, encrypted or not (the lock went, 2026-12-12: end-to-end encryption
+//! is the default, not news on every row); hovering the row shows a cloud beside its "…" (`cloud`).
 
 use super::*;
 use crate::design::{Notice, Popover, Spinner, StatusDot, color, icon};
 use crate::ui::TipExt;
 use crate::design::Pointer;
+
+thread_local! {
+    /// Since when each top-level folder (by key) has been syncing, for `SETTLE`.
+    static SYNCING: std::cell::RefCell<std::collections::HashMap<String, web_time::Instant>> = Default::default();
+}
 
 /// The slot's side: the mark is 12, the slot a little larger to hit.
 pub const SLOT: f32 = 18.;
@@ -14,12 +21,19 @@ pub const SLOT: f32 = 18.;
 /// What the name's tooltip says: where the folder's sync stands (None when sync is off).
 pub fn tip(f: &FolderSync) -> Option<String> { f.library.as_ref().map(|_| state_line(f)) }
 
+/// How long a sync goes on before the row shows it: shorter ones would only flicker.
+pub const SETTLE: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// The mark for folder `f`, if it shows one. `open` runs on a click on the amber dot, with where
-/// to hang the explanation.
-pub fn mark(f: &FolderSync, open: impl Fn(Point<Pixels>, &mut Window, &mut App) + 'static) -> Option<AnyElement> {
+/// to hang the explanation; `settings` on a click on the others (设置 › 同步).
+pub fn mark(f: &FolderSync, open: impl Fn(Point<Pixels>, &mut Window, &mut App) + 'static, settings: impl Fn(&mut Window, &mut App) + 'static) -> Option<AnyElement> {
     if f.library.is_none() && !matches!(f.state, SyncState::Attention(Reason::LocalOnly)) { return None }
     let id = SharedString::from(format!("sync-mark-{}", f.key));
-    let slot = || div().id(id.clone()).size(px(SLOT)).flex_none().flex().items_center().justify_center();
+    let settings = std::rc::Rc::new(settings);
+    let slot = || { let go = settings.clone(); div().id(id.clone()).size(px(SLOT)).flex_none().flex().items_center().justify_center()
+        .cursor_control().rounded(px(5.)).hover(|s| s.bg(crate::theme::Theme::sidebar_hover()))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(move |_, window, cx| { cx.stop_propagation(); go(window, cx) }) };
     let line = state_line(f);
     Some(match &f.state {
         // A first download: the folder fills as it comes; the tooltip says how far.
@@ -42,11 +56,20 @@ pub fn mark(f: &FolderSync, open: impl Fn(Point<Pixels>, &mut Window, &mut App) 
     })
 }
 
-/// An encrypted folder that is up to date: a lock, the tooltip saying so after where its sync stands.
-pub fn lock(f: &FolderSync) -> AnyElement {
-    div().id(SharedString::from(format!("sync-mark-{}", f.key))).size(px(SLOT)).flex_none().flex().items_center().justify_center()
-        .child(icon("lock", 11., color::muted_foreground())).tip(&format!("{} · {}", state_line(f), tr("端到端加密", "End-to-end encrypted")), None).into_any_element()
+/// What the hover cloud's tooltip says.
+pub fn cloud_tip(encrypted: bool) -> &'static str {
+    if encrypted { tr("已同步到云端 · 端到端加密", "Synced to the cloud · End-to-end encrypted") } else { tr("已同步到云端", "Synced to the cloud") }
 }
+
+/// A synced folder that is up to date, its row hovered: a small cloud beside the "…", as wide as
+/// the row's buttons, at `alpha` (the row's reveal).
+pub fn cloud(f: &FolderSync, encrypted: bool, alpha: f32) -> Stateful<Div> {
+    div().id(SharedString::from(format!("sync-cloud-{}", f.key))).size(px(CLOUD_W)).flex_none().flex().items_center().justify_center()
+        .opacity(alpha).child(icon("cloud", 14., color::muted_foreground())).tip(cloud_tip(encrypted), None)
+}
+
+/// The hover cloud's width: the row's Xs buttons'.
+pub const CLOUD_W: f32 = 24.;
 
 /// The explanation the dot opens: the folder, the sentence, its buttons.
 pub fn explain(f: &FolderSync, quota: Option<u64>, on: &OnAct) -> Popover {
@@ -73,12 +96,26 @@ impl Workspace {
     pub(crate) fn cloud_mark(&self, key: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
         // a phone's folder only on this device has no library and still shows the dot
         let f = Cloud::status(cx).folders.iter().find(|f| f.key == key && (f.library.is_some() || matches!(f.state, SyncState::Attention(Reason::LocalOnly)))).cloned()?;
+        // a sync shows once it has gone on for SETTLE; a redraw then puts the ring up if it still is
+        if matches!(f.state, SyncState::Syncing { .. }) {
+            let (fresh, young) = SYNCING.with_borrow_mut(|m| { let fresh = !m.contains_key(key); let at = *m.entry(key.to_string()).or_insert_with(web_time::Instant::now); (fresh, at.elapsed() < SETTLE) });
+            if young {
+                if fresh { cx.spawn(async move |w, cx| { cx.background_executor().timer(SETTLE).await; let _ = w.update(cx, |_, cx| cx.notify()); }).detach(); }
+                return None
+            }
+        } else { SYNCING.with_borrow_mut(|m| m.remove(key)); }
         let k = f.key.clone();
         let me = cx.entity().downgrade();
-        // up to date and encrypted end to end: a lock in the slot, quiet (cloud-e2ee.md §15)
-        let e = &Cloud::status(cx).e2ee;
-        if matches!(f.state, SyncState::Synced { .. }) && f.library.as_ref().is_some_and(|l| e.encrypted.contains(l)) { return Some(lock(&f)) }
-        mark(&f, move |pos, _, cx| { let _ = me.update(cx, |w, cx| { w.cloud_pop = if w.cloud_pop.as_ref().is_some_and(|p| p.0 == k) { None } else { Some((k.clone(), pos)) }; cx.notify(); }); })
+        let me2 = me.clone();
+        mark(&f, move |pos, _, cx| { let _ = me.update(cx, |w, cx| { w.cloud_pop = if w.cloud_pop.as_ref().is_some_and(|p| p.0 == k) { None } else { Some((k.clone(), pos)) }; cx.notify(); }); },
+            move |_, cx| { let _ = me2.update(cx, |w, cx| { w.open_settings(crate::settings::Page::Sync, cx); cx.notify(); }); })
+    }
+
+    /// Top-level folder `key` synced and up to date: its hover cloud, at `alpha`.
+    pub(crate) fn cloud_hover(&self, key: &str, alpha: f32, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let s = Cloud::status(cx);
+        let f = s.folders.iter().find(|f| f.key == key && f.library.is_some() && matches!(f.state, SyncState::Synced { .. }))?;
+        Some(cloud(f, f.library.as_ref().is_some_and(|l| s.e2ee.encrypted.contains(l)), alpha))
     }
 }
 

@@ -2578,4 +2578,6 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("输入恢复码…", "Introducir código de recuperación…"),
     ("未完成的上传", "Subidas sin terminar"),
     ("「未完成的上传」已经传到云端，但还没进入任何版本，比如正在加密的文件夹先传上来的加密副本：加密完成后它算作当前文件，原来未加密的那份随即删除。一周内没用上的会自动清理。", "Las subidas sin terminar ya están en la nube pero aún no forman parte de ninguna versión, como la copia cifrada de una carpeta que se está cifrando: al terminar cuentan como archivos actuales y se elimina la copia sin cifrar. Lo que no se use en una semana se borra automáticamente."),
+    ("已同步到云端", "Sincronizado con la nube"),
+    ("已同步到云端 · 端到端加密", "Sincronizado con la nube · Cifrado de extremo a extremo"),
 ];

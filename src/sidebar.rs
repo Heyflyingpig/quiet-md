@@ -748,7 +748,10 @@ impl Workspace {
         // Touch: a long press is the row's menu (`phone.rs`), so "…" goes; a folder keeps its "+".
         let touch = crate::design::touch();
         let pulled = if touch && key == "doc" { self.swiped(&e.id, true) } else { 0. };
-        let give = if float { (if folder && !touch { 52. } else if touch && !folder { 0. } else { 28. }) * if menu_open { 1. } else { self.folder_drag.reveal(&e.id) } } else { 0. };
+        // a synced top-level folder that is up to date: hovered, a cloud beside its "…" (cloud/ui/sidebar.rs)
+        let cloud = (float && heading && !touch).then(|| crate::shared_store::top_of_row(&e.id)).flatten()
+            .and_then(|k| self.cloud_hover(k, if menu_open { 1. } else { self.folder_drag.reveal(&e.id) }, cx));
+        let give = if float { (if folder && !touch { 52. } else if touch && !folder { 0. } else { 28. } + if cloud.is_some() { crate::cloud::ui::sidebar::CLOUD_W } else { 0. }) * if menu_open { 1. } else { self.folder_drag.reveal(&e.id) } } else { 0. };
         let selected = (self.view == View::Doc && (self.current.as_deref() == Some(e.id.as_str()) || (note.is_some() && self.current.as_deref() == note))) || (self.view == View::Folder && self.folder_current.as_deref() == Some(e.id.as_str()))
             // the open page is inside this folded folder (`here_row`, #556)
             || (key == "doc" && self.sidebar_here.as_deref() == Some(e.id.as_str()));
@@ -805,9 +808,10 @@ impl Workspace {
         // A group heading stands out to the left of its rows (Codex's Projects): its name starts
         // where 我的文档's does, left of every row's icon, with a small chevron right after it
         // that only folds (the name opens the folder's page).
+        if heading && crate::cloud::Cloud::is_fake(cx) { crate::cloud::Cloud::lend_fake(&self.store.top_folders(), cx) }
         let title = if heading && self.rename.as_ref().is_none_or(|r| r.id != e.id) {
             let open = self.expanded.contains(&e.id);
-            // cloud sync: the name says where the folder's sync stands; a mark after the chevron when it isn't plainly up to date
+            // cloud sync: the name says where the folder's sync stands; a mark after the chevron only when it wants a look
             let top = crate::shared_store::top_of_row(&e.id).map(str::to_string);
             let sync_tip = top.as_deref().and_then(|k| crate::cloud::Cloud::folder(k, cx)).and_then(crate::cloud::ui::sidebar::tip);
             let mark = top.as_deref().and_then(|k| self.cloud_mark(k, cx));
@@ -928,7 +932,7 @@ impl Workspace {
             // and 新建: "…" manages the folder, "+" makes things in it (文件夹 is the
             // menu's last entry, so a separate new-folder button would be a third entry).
             .when(float, |d| {
-                let end = div().absolute().top_0().bottom_0().right_0().flex().items_center();
+                let end = div().absolute().top_0().bottom_0().right_0().flex().items_center().children(cloud);
                 d.child(if folder && touch { end.child(self.add_button(e, key, cx).mr(px(4.))) }
                     else if folder { end.child(self.more_button(e, key, cx).mr(px(0.))).child(self.add_button(e, key, cx).ml(px(2.)).mr(px(4.))) }
                     else if touch { end }

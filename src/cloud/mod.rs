@@ -170,6 +170,23 @@ impl Cloud {
     /// The folder's sync, if sync is on for it.
     pub fn folder<'a>(key: &str, cx: &'a App) -> Option<&'a FolderSync> { Self::status(cx).folders.iter().find(|f| f.key == key && f.library.is_some()) }
 
+    /// A made-up status (`QUIET_CLOUD_FAKE`) lends its folders' states to the sidebar's top-level
+    /// folders `tops` (key, name), in order, as 设置 › 同步 does, so a harness run shows each mark.
+    pub fn is_fake(cx: &App) -> bool { cx.global::<Cloud>().fake }
+    pub fn lend_fake(tops: &[(String, String, PathBuf, Option<String>)], cx: &mut App) {
+        let c = cx.global::<Cloud>();
+        if !c.fake || c.status.folders.iter().zip(tops).all(|(f, t)| f.key == t.0) { return }
+        let tops: Vec<(String, String)> = tops.iter().map(|t| (t.0.clone(), t.1.clone())).collect();
+        Self::set(cx, |s| for (f, t) in s.folders.iter_mut().zip(&tops) {
+            let old = f.library.take();
+            (f.key, f.name) = t.clone();
+            // keep encryption on the folder that had it: its library id follows the key
+            let enc = old.as_ref().is_some_and(|l| s.e2ee.encrypted.contains(l));
+            f.library = old.map(|_| format!("lib-{}", f.key));
+            if enc { s.e2ee.encrypted.push(format!("lib-{}", f.key)) }
+        });
+    }
+
     fn set(cx: &mut App, f: impl FnOnce(&mut CloudStatus)) { cx.update_global::<Cloud, _>(|c, _| f(&mut c.status)) }
 
     /// Opens Google's page in the browser; the status goes SigningIn, then SignedIn

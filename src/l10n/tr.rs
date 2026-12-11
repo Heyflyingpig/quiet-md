@@ -2581,4 +2581,6 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("输入恢复码…", "Kurtarma kodunu gir…"),
     ("未完成的上传", "Tamamlanmamış yüklemeler"),
     ("「未完成的上传」已经传到云端，但还没进入任何版本，比如正在加密的文件夹先传上来的加密副本：加密完成后它算作当前文件，原来未加密的那份随即删除。一周内没用上的会自动清理。", "Tamamlanmamış yüklemeler bulutta ama henüz hiçbir sürümde değil; örneğin şifrelenen bir klasörün önce yüklenen şifreli kopyası. Şifreleme bitince güncel dosya sayılır ve şifresiz kopya silinir. Bir hafta içinde kullanılmayanlar kendiliğinden temizlenir."),
+    ("已同步到云端", "Buluta eşitlendi"),
+    ("已同步到云端 · 端到端加密", "Buluta eşitlendi · Uçtan uca şifreli"),
 ];
