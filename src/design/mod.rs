@@ -177,8 +177,16 @@ pub mod color {
     pub fn overlay() -> Hsla { crate::theme::rgbaf(0, 0, 0, 0.1) }
 }
 
-/// The option colours of 单选 / 多选 (shadcn has none; ours): Tailwind's 200 fill under its 800
-/// text, its 950 at 60% under the 400 / 500 in the dark.
+/// The option colours of 单选 / 多选 (shadcn has none; ours), the twenty slots files store by number:
+/// - 0–9, the design system's chips: Tailwind's 200 fill under its 800 text; in the dark its 950 at
+///   60% under the 400 / 500.
+/// - 10–19, 飞书多维表格's deeper row (4cf23b9): its own fills and texts in the light; in the dark, as
+///   Notion and 飞书 do, a low, muted fill (Tailwind's 800 at 55%) under the 200 of the same hue. They
+///   went through the page's mirror (`theme::adapt`) before, which keeps a vivid colour's lightness:
+///   a mid purple under a mid purple, unreadable (group report, 2026-12-11).
+///
+/// Every slot reads at least 4.5:1 (WCAG AA) in both looks, on the page and on a menu
+/// (`chips_read_in_both_looks`).
 pub mod chip {
     use super::{alpha, dark, hex};
     use gpui::Hsla;
@@ -196,15 +204,66 @@ pub mod chip {
     pub const CYAN: Chip = Chip(0xa2f4fd, 0x005f78, 0x053345, 0.6, 0x00d3f2);
     pub const SKY: Chip = Chip(0xb8e6fe, 0x00598a, 0x052f4a, 0.6, 0x00bcff);
     pub const ALL: [&Chip; 9] = [&BLUE, &LIME, &YELLOW, &ORANGE, &ROSE, &PINK, &PURPLE, &CYAN, &SKY];
+    /// Slots 10–19: 飞书's fills and texts (light); Tailwind 800 at 55% under its 200 (dark).
+    pub const DEEPER: [Chip; 10] = [
+        Chip(0xbacefd, 0x0c296e, 0x193cb8, 0.55, 0xbedbff), // blue
+        Chip(0xb7edb1, 0x124b0c, 0x016630, 0.55, 0xb9f8cf), // green
+        Chip(0xf8e6ab, 0x5c3a00, 0x894b00, 0.55, 0xfff085), // yellow
+        Chip(0xfed4a4, 0x6f3604, 0x9f2d00, 0.55, 0xffd6a7), // orange
+        Chip(0xfbbfbc, 0x7a1512, 0x9f0712, 0.55, 0xffc9c9), // red
+        Chip(0xf9aed9, 0x6c0d47, 0xa3004c, 0.55, 0xfccee8), // pink
+        Chip(0xcdb2fa, 0x3a1b85, 0x5d0ec0, 0.55, 0xddd6ff), // violet
+        Chip(0xa9efe6, 0x06443c, 0x005f5a, 0.55, 0x96f7e4), // teal
+        Chip(0xb1e8fc, 0x0a4563, 0x00598a, 0.55, 0xb8e6fe), // sky
+        Chip(0xdee0e3, 0x1f2329, 0x404040, 0.8, 0xe5e5e5),  // grey
+    ];
+    /// How many option colours there are.
+    pub const SLOTS: usize = 20;
 
+    fn of(c: &Chip) -> (Hsla, Hsla) { if dark() { (alpha(hex(c.2), c.3), hex(c.4)) } else { (hex(c.0), hex(c.1)) } }
     /// The `i`th colour (0–8), (fill, text).
-    pub fn colors(i: usize) -> (Hsla, Hsla) {
-        let c = ALL[i];
-        if dark() { (alpha(hex(c.2), c.3), hex(c.4)) } else { (hex(c.0), hex(c.1)) }
-    }
+    pub fn colors(i: usize) -> (Hsla, Hsla) { of(ALL[i]) }
     /// The grey option: `secondary` under `muted-foreground`.
     /// In the light its text a step darker than `muted-foreground` (#737373 read 4.35:1 on `secondary`).
     pub fn neutral() -> (Hsla, Hsla) { (super::color::secondary(), if dark() { super::color::muted_foreground() } else { hex(0x6b6b6b) }) }
+    /// An option slot as files store it (any number, taken modulo `SLOTS`), (fill, text), in the look drawn.
+    pub fn slot(slot: usize) -> (Hsla, Hsla) {
+        match slot % SLOTS { s @ 0..9 => colors(s), 9 => neutral(), s => of(&DEEPER[s - 10]) }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use gpui::Rgba;
+        fn lum(c: Rgba) -> f32 {
+            let ch = |v: f32| if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+            0.2126 * ch(c.r) + 0.7152 * ch(c.g) + 0.0722 * ch(c.b)
+        }
+        fn over(c: Hsla, under: Hsla) -> Rgba {
+            let (c, u) = (Rgba::from(c), Rgba::from(under));
+            let m = |v: f32, w: f32| w + (v - w) * c.a;
+            Rgba { r: m(c.r, u.r), g: m(c.g, u.g), b: m(c.b, u.b), a: 1. }
+        }
+
+        #[test]
+        fn chips_read_in_both_looks() {
+            let mut bad = vec![];
+            for dark in [false, true] {
+                crate::theme::with_dark(dark, || {
+                    for (where_, under) in [("page", super::super::color::background()), ("menu", super::super::color::popover())] {
+                        for s in 0..SLOTS {
+                            let (bg, fg) = slot(s);
+                            let fill = over(bg, under);
+                            let (a, b) = (lum(over(fg, fill.into())), lum(fill));
+                            let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+                            if ratio < 4.5 { bad.push(format!("slot {s} {} on the {where_}: {ratio:.2}", if dark { "dark" } else { "light" })) }
+                        }
+                    }
+                });
+            }
+            assert!(bad.is_empty(), "option colours under 4.5:1: {bad:?}");
+        }
+    }
 }
 
 /// How round the window's own corners are, in points: what a highlight drawn up to the window's

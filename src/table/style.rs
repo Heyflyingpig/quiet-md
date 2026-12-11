@@ -103,22 +103,11 @@ pub fn star() -> Hsla { crate::theme::c(crate::theme::craft::O350) }
 pub fn found_bg() -> Hsla { if crate::theme::dark() { crate::theme::dark_mark("yellow", false).unwrap() } else { crate::theme::c(0xfff5c2) } }
 pub fn found_current() -> Hsla { if crate::theme::dark() { crate::theme::dark_mark("yellow", true).unwrap() } else { crate::theme::c(0xffd666) } }
 
-/// Slots 10–19: 飞书's deeper row, (fill, text): 飞书多维表格's option palette as files store its
-/// slots (4cf23b9). The design system's chips cover the first ten only, so these keep their values.
-const DEEPER: [(u32, u32); 10] = [(0xbacefd, 0x0c296e), (0xb7edb1, 0x124b0c), (0xf8e6ab, 0x5c3a00), (0xfed4a4, 0x6f3604), (0xfbbfbc, 0x7a1512),
-    (0xf9aed9, 0x6c0d47), (0xcdb2fa, 0x3a1b85), (0xa9efe6, 0x06443c), (0xb1e8fc, 0x0a4563), (0xdee0e3, 0x1f2329)];
-/// How many option colours there are.
-pub const SLOTS: usize = 20;
+pub use crate::design::chip::SLOTS;
 
-/// An option colour, (fill, text): the design system's chips (blue, lime, yellow, orange, rose, pink,
-/// purple, cyan, sky, neutral) in the order of 飞书's slots that files store.
-pub fn tag_colors(slot: u8) -> (Hsla, Hsla) {
-    match slot as usize % SLOTS {
-        s @ 0..9 => chip::colors(s),
-        9 => chip::neutral(),
-        s => { let (bg, fg) = DEEPER[s - 10]; (crate::theme::c(bg), crate::theme::c(fg)) }
-    }
-}
+/// An option colour, (fill, text), in the look drawn: `design::chip::slot`, light and dark tokens
+/// for each of the twenty slots files store.
+pub fn tag_colors(slot: u8) -> (Hsla, Hsla) { chip::slot(slot as usize) }
 
 /// 填色's row tints: the option fills, lighter.
 pub fn row_tint(slot: u8) -> Hsla {

@@ -198,6 +198,11 @@ pub fn badges(g: &mut Gallery, _w: &mut Window, cx: &mut Cx) -> Div {
     if g.rows["chips"].is_empty() { chips = chips.child(ghost_btn("cx-reset", "undo", "恢复").on_click(tap(cx, |g, _, _| { g.rows.insert("chips", vec![0, 1, 2]); }))); }
     let live = row().child(item("Badge · 选项颜色（点一下换成深一档）", tags)).child(item("Badge · 可删除（点一下去掉）", chips));
     let still = row()
+        .child(item("Badge · 全部 20 种选项颜色（第二行是飞书的深一档；两种主题都 ≥ 4.5:1）", {
+            let mut all = div().flex().flex_wrap().gap(px(6.)).w(px(420.));
+            for (slot, name) in ["蓝", "绿", "黄", "橙", "红", "粉", "紫", "青", "天蓝", "灰", "深蓝", "深绿", "深黄", "深橙", "深红", "深粉", "深紫", "深青", "深天蓝", "深灰"].iter().enumerate() { all = all.child(tag(name, slot as u8)); }
+            all
+        }))
         .child(item("Badge · secondary / default / outline / destructive", div().flex().gap(px(8.)).child(Badge::new("草稿")).child(Badge::primary("新")).child(Badge::outline("只读")).child(Badge::destructive("过期"))))
         .child(item("关联 / 人员", div().flex().gap(px(8.)).child(link_chip("Objectivity")).child(person("Okafor", 0)).child(person("Lin", 4))))
         .child(item("Kbd", div().flex().gap(px(4.)).child(Kbd::new("⌘")).child(Kbd::new("⇧")).child(Kbd::new("F"))))
