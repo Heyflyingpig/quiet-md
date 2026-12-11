@@ -1848,7 +1848,7 @@ impl Editor {
             ("itb-right", "align-right", crate::settings::text("右对齐"), Align::Right),
         ];
         // A phone held upright has no room for all three beside the sizes: one button showing the side
-        // it is on, each press the next (左 → 中 → 右); the sizes leave out 25%.
+        // it is on, each press the next (左 → 中 → 右); the sizes leave out 25%, and 在文件中显示 goes.
         let tight = !row && !cropping && f32::from(viewport.size.width) < 480.;
         if tight {
             let at = sides.iter().position(|s| s.3 == align).unwrap_or(1);
@@ -1946,7 +1946,8 @@ impl Editor {
             // (a phone has no path to show: its pictures are the app's own, and the label is the
             // widest thing on the bar)
             let shows = lw <= room && !crate::design::touch();
-            let target = target.filter(|_| crate::local_folders::can_reveal());
+            // (upright on a phone the bar has no room for it either)
+            let target = target.filter(|_| crate::local_folders::can_reveal() && !tight);
             if shows || target.is_some() {
                 bar = bar.child(sep());
                 widths.push(tw::SEPARATOR);

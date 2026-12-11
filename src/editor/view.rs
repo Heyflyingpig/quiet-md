@@ -3276,7 +3276,10 @@ impl Editor {
                 self.goal_x = None;
                 self.slash = None;
                 self.marked = None;
-                let r = core::word_at(&text, pos.offset);
+                // the finger on a line's last character finds the place after it (the nearest
+                // place): the word is the one just before
+                let mut r = core::word_at(&text, pos.offset);
+                if r.is_empty() && let Some((i, _)) = text[..pos.offset.min(text.len())].char_indices().last() { r = core::word_at(&text, i) }
                 self.set_caret(Pos::new(pos.block, r.start), false);
                 self.core.sel.head = Pos::new(pos.block, r.end);
                 self.toolbar_hidden = false;
