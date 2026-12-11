@@ -163,10 +163,11 @@ impl TestDir {
     pub fn adopt(path: impl Into<PathBuf>) -> TestDir { let root = path.into(); TestDir { path: root.clone(), root, owned: true } }
     /// Another guard's folder (or one inside it), left for that guard to remove.
     pub fn alias(path: impl Into<PathBuf>) -> TestDir { let root = path.into(); TestDir { path: root.clone(), root, owned: false } }
-    /// The same folder by its resolved path (`/private/var` for `/var`), still removed on drop.
+    /// The same folder by its resolved path (`/private/var` for `/var`; on Windows in its ordinary form, not
+    /// `\\?\C:\…`, as the app's own `top_folders::canonical` gives it), still removed on drop.
     #[cfg_attr(target_family = "wasm", allow(unused_mut))]
     pub fn canonical(mut self) -> TestDir {
-        #[cfg(not(target_family = "wasm"))] if let Ok(p) = std::fs::canonicalize(&self.path) { self.path = p; }
+        #[cfg(not(target_family = "wasm"))] if let Ok(p) = std::fs::canonicalize(&self.path) { self.path = crate::top_folders::plain(p); }
         self
     }
     pub fn path(&self) -> &Path { &self.path }
