@@ -385,7 +385,7 @@ impl Workspace {
         cx.notify();
     }
 
-    fn close_move(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn close_move(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.move_dlg = None;
         // The keys back to the window, not the page: ⌘Z right away undoes the move (`capture_file_history`).
         window.focus(&self.focus, cx);

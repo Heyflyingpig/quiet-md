@@ -131,7 +131,8 @@ pub fn tick(cx: &mut App) {
                 w.expanded = saved.expanded.into_iter().collect();
                 w.folded_tops = saved.folded_tops.into_iter().collect();
                 w.folded = saved.folded;
-                w.sidebar_open = saved.sidebar_open;
+                // a phone's browser opens on the page, its drawer shut (as app.rs starts a window)
+                w.sidebar_open = saved.sidebar_open && !crate::theme::compact(f32::from(window.viewport_size().width));
                 // the tabs and panes as they were left (tabs.rs; in the settings kept above): they hold the pages in front
                 if w.restore_tabs(window, cx) { cx.notify(); return }
                 let has = |id: &str| w.entries.iter().any(|e| e.id == id);

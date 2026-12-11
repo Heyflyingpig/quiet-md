@@ -164,15 +164,32 @@ mod web {
         match dir { Dir::Back if AT.get() > 0. => h.back().is_ok(), Dir::Back => true, Dir::Forward => h.forward().is_ok() }
     }
 
+    /// A phone's browser (`theme::compact`): its back is the native app's (`phone_back`).
+    fn phone() -> bool { web_sys::window().and_then(|w| w.inner_width().ok()).and_then(|v| v.as_f64()).is_some_and(|w| crate::theme::compact(w as f32)) }
+
     pub fn listen(cx: &mut gpui::App) {
         if LISTENING.replace(true) { return }
         let (Some(w), Some(h)) = (web_sys::window(), history()) else { return };
         let _ = h.replace_state(&state(0.), "");
+        // On a phone an entry of the app's own is always there to take the first back (Android's
+        // button, Safari's edge swipe), so it shuts the drawer or goes up rather than leaving.
+        if phone() { push() }
         let app = cx.to_async();
         let on = Closure::<dyn FnMut(web_sys::PopStateEvent)>::new(move |e: web_sys::PopStateEvent| {
             let n = js_sys::Reflect::get(&e.state(), &"quiet".into()).ok().and_then(|v| v.as_f64()).unwrap_or(0.);
             let dir = if n < AT.get() { Dir::Back } else if n > AT.get() { Dir::Forward } else { return };
             AT.set(n);
+            if phone() {
+                if dir == Dir::Forward { return }
+                let mut took = false;
+                app.update(|cx| for h in cx.windows().into_iter().filter_map(|w| w.downcast::<crate::app::Workspace>()) {
+                    let _ = h.update(cx, |ws, window, cx| took |= ws.phone_back(window, cx));
+                });
+                // Gone back here: the next back finds the app's entry again. Nothing to go back to
+                // at the first entry: the browser leaves, as Android's back leaves an app at its root.
+                if took { if AT.get() == 0. { push() } } else if AT.get() == 0. && let Some(h) = history() { let _ = h.back(); }
+                return
+            }
             app.update(|cx| for h in cx.windows().into_iter().filter_map(|w| w.downcast::<crate::app::Workspace>()) {
                 let _ = h.update(cx, |ws, window, cx| ws.go_now(dir, window, cx));
             });

@@ -665,9 +665,10 @@ pub fn callout_border_swatch(name: &str) -> Option<Hsla> {
 
 /// The sidebar is 273pt wide plus its 7pt inset; the sunken
 /// sidebar keeps that footprint.
-/// A phone-sized pane on iOS: the page drops its wide margins and the top bar
-/// shows only the title. Desktop windows never count, however narrow.
-pub fn compact(width: f32) -> bool { cfg!(mobile) && width < 600. }
+/// A phone-sized pane (iOS, Android, or a phone's browser at app.quiet.md): the page drops its wide
+/// margins, the sidebar is a drawer, settings go list then page. Desktop windows never count, however
+/// narrow; a browser window does, as a phone's browser is one (the web client follows the native app).
+pub fn compact(width: f32) -> bool { (cfg!(mobile) || cfg!(target_arch = "wasm32")) && width < 600. }
 pub const SIDEBAR_WIDTH: f32 = 280.0;
 pub const SIDEBAR_MIN: f32 = 240.0;
 pub const SIDEBAR_MAX: f32 = 800.0;

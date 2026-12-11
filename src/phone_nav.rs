@@ -121,6 +121,23 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The system's back on a phone's browser (Android's back, Safari's edge swipe: both reach the
+    /// page as the browser's 后退, nav_history.rs), as the native app's goes: the open drawer shuts,
+    /// a 设置 page goes back to the list and the list to the page it was opened over, a pushed page to
+    /// the one under it. False when there is nothing to go back to here (the browser may leave).
+    #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
+    pub(crate) fn phone_back(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        // a layer over the page: the ones a phone's back closes natively; the rest hold the page still
+        if self.search_open { self.close_search(window, cx); return true }
+        if self.move_dlg.is_some() { self.close_move(window, cx); return true }
+        if self.confirm.is_some() { self.dismiss_confirm(cx); return true }
+        if self.layer_open(window) { return true }
+        if self.sidebar_open { self.slide_drawer(false, window, cx); return true }
+        if matches!(self.view, View::Settings | View::Trash) { self.close_settings(cx); return true }
+        if self.back_target().is_some() { self.go_back(window, cx); return true }
+        false
+    }
+
     /// 「‹ 上一级」: the chevron on the drawer's icon column, the page it goes back to beside it.
     pub(crate) fn back_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let target = self.back_target()?;
