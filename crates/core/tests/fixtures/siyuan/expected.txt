@@ -1,7 +1,7 @@
 ==== 收件箱/随手记.xml
 <title>随手记</title>
 <p>收件箱里的一条</p>
-<datatable src="收件箱/项目.sqlite" table="项目" view="全部项目" height="420"/>
+<datatable doc-id="…" src="收件箱/项目.sqlite" table="项目" view="全部项目" height="420"/>
 
 ==== 收件箱/项目.sqlite
 ## 项目
@@ -163,7 +163,7 @@
 <p>思源笔记嵌入块（查询结果没有导入）：</p>
 <pre lang="sql"><code>SELECT * FROM blocks WHERE content LIKE '%读书%'</code></pre>
 <p>#读书 #待整理</p>
-<datatable src="读书笔记/书单.sqlite" table="书单" view="表格" height="420"/>
+<datatable doc-id="…" src="读书笔记/书单.sqlite" table="书单" view="表格" height="420"/>
 
 ==== 报告
 笔记本 2，文档 4，失败 []

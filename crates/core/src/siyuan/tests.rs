@@ -268,8 +268,9 @@ fn colors_map_to_the_palette() {
 
 /// The fixture workspace (tests/fixtures/siyuan, made by hand after Lute's
 /// node types): every page the import writes, by path, with the copies'
-/// random names written alike, then the report.
-fn snapshot(lib: &Path, report: &Report) -> String {
+/// random names and table ids written alike, then the report.
+fn snapshot(store: &Store, report: &Report) -> String {
+    let lib = store.top_dir();
     fn files(dir: &Path, out: &mut Vec<PathBuf>) {
         for e in crate::vfs::read_dir(dir).into_iter().flatten().flatten() {
             let p = e.path();
@@ -298,10 +299,17 @@ fn snapshot(lib: &Path, report: &Report) -> String {
             continue
         }
         let xml = crate::vfs::read_to_string(&p).unwrap();
+        let mut doc = crate::docxml::parse(&xml).unwrap();
         // What the import wrote reads back to the same file.
-        assert_eq!(crate::docxml::serialize(&crate::docxml::parse(&xml).unwrap()), xml, "{}", p.display());
+        assert_eq!(crate::docxml::serialize(&doc), xml, "{}", p.display());
         // The library's own files relative to it, with `/` (docs/FORMAT.md).
         assert!(!xml.contains(&*lib.to_string_lossy()) && !xml.contains('\\'), "{}", p.display());
+        doc.for_each_block_mut(|b| if let BlockKind::DataTable(t) = &mut b.kind {
+            let id = t.doc_id.as_mut().expect("an imported standalone table has a document id");
+            assert_eq!(store.file_path(id), Some(lib.join(&t.src)), "{}", p.display());
+            *id = "…".into();
+        });
+        let xml = crate::docxml::serialize(&doc);
         out.push_str(&format!("==== {}\n{}\n", p.strip_prefix(lib).unwrap().to_string_lossy().replace('\\', "/"), random.replace_all(&xml, ".assets/…/")));
     }
     out.push_str(&format!("==== 报告\n笔记本 {}，文档 {}，失败 {:?}\n降级 {:?}\n块引用 {:?}\n失效引用 {:?}\n嵌入 {}，查询 {}\n数据库 {:?}\n数据表 {:?}\n数据表降级 {:?}\n缺失资源 {:?}\n属性 {}\n闪卡 {}\n",
@@ -382,7 +390,7 @@ fn import_into_new_library(src: &Path) -> (crate::vfs::TestDir, Store, Report) {
 #[test]
 fn the_fixture_workspace_imports_exactly_as_expected() {
     let (lib, mut store, report) = import_into_new_library(&fixtures().join("data"));
-    let got = snapshot(&lib, &report);
+    let got = snapshot(&store, &report);
     let want = fixtures().join("expected.txt");
     if std::env::var_os("FDL_UPDATE_FIXTURES").is_some() { crate::vfs::write(&want, &got).unwrap(); }
     let entries = store.list();
@@ -421,12 +429,12 @@ fn a_sy_zip_export_imports_like_its_notebook() {
     crate::vfs::write(&zip_path, zip::pack(&refs)).unwrap();
     assert!(recognizes(&zip_path) && recognizes(&data) && recognizes(&nb) && !recognizes(&data.join("assets")));
     assert_eq!(count_docs(&data, 100), 4);
-    let (lib, _store, report) = import_into_new_library(&zip_path);
-    let got = snapshot(&lib, &report);
+    let (lib, store, report) = import_into_new_library(&zip_path);
+    let got = snapshot(&store, &report);
     let _ = crate::vfs::remove_dir_all(&lib);
     let _ = crate::vfs::remove_dir_all(&dir);
-    let (workspace_lib, _s, _) = import_into_new_library(&data);
-    let all = snapshot(&workspace_lib, &Report::default());
+    let (workspace_lib, workspace_store, _) = import_into_new_library(&data);
+    let all = snapshot(&workspace_store, &Report::default());
     let _ = crate::vfs::remove_dir_all(&workspace_lib);
     // The same pages as the workspace's 读书笔记, and nothing of 收件箱.
     let pages = |s: &str| s.split("==== ").filter(|p| p.starts_with("读书笔记/")).map(str::to_string).collect::<Vec<_>>();

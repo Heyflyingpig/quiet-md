@@ -421,7 +421,7 @@ fn parse_block_inner(e: &Element, out: &mut Vec<Block>) {
         let height = e.attr("height").and_then(|v| v.parse::<f32>().ok()).filter(|h| h.is_finite() && *h > 0.).unwrap_or(crate::table::DEFAULT_HEIGHT);
         let named = |k: &str| e.attr(k).filter(|v| !v.is_empty()).map(str::to_string);
         let width = e.attr("width").and_then(|v| v.parse::<f32>().ok()).filter(|w| w.is_finite() && *w > 0.);
-        let mut b = Block::new(BlockKind::DataTable(crate::table::TableRef { src: src.to_string(), table: named("table"), view: named("view"), height, width }), RichText::default());
+        let mut b = Block::new(BlockKind::DataTable(crate::table::TableRef { doc_id: named("doc-id"), src: src.to_string(), table: named("table"), view: named("view"), height, width }), RichText::default());
         b.comments = ids_attr(e);
         out.push(b);
         return;
@@ -1279,7 +1279,9 @@ fn write_block(b: &Block, s: &mut String, depth: usize) {
             s.push_str("</whiteboard>\n");
         }
         BlockKind::DataTable(t) => {
-            s.push_str(&format!("<datatable src=\"{}\"", esc_attr(&t.src)));
+            s.push_str("<datatable");
+            if let Some(id) = &t.doc_id { s.push_str(&format!(" doc-id=\"{}\"", esc_attr(id))); }
+            s.push_str(&format!(" src=\"{}\"", esc_attr(&t.src)));
             if let Some(n) = &t.table { s.push_str(&format!(" table=\"{}\"", esc_attr(n))); }
             if let Some(n) = &t.view { s.push_str(&format!(" view=\"{}\"", esc_attr(n))); }
             s.push_str(&format!(" height=\"{}\"", fmt_num(t.height)));

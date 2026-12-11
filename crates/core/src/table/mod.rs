@@ -45,7 +45,9 @@ pub fn sqlite_name_ok(n: &str) -> bool {
 /// The data itself lives in the file (`.sqlite`), not in the page.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TableRef {
-    /// Relative to the library (`.assets/<uuid>.sqlite`, or a table file's own path).
+    /// A standalone table's document id in the library. Page assets have no id.
+    pub doc_id: Option<String>,
+    /// Relative to the library (`.assets/<uuid>.sqlite`, or a standalone table's fallback path).
     pub src: String,
     /// The table and view shown, by name (None: the first).
     pub table: Option<String>,
@@ -56,7 +58,7 @@ pub struct TableRef {
 }
 
 impl TableRef {
-    pub fn new(src: impl Into<String>) -> Self { TableRef { src: src.into(), table: None, view: None, height: DEFAULT_HEIGHT, width: None } }
+    pub fn new(src: impl Into<String>) -> Self { TableRef { doc_id: None, src: src.into(), table: None, view: None, height: DEFAULT_HEIGHT, width: None } }
 }
 
 /// A table file as the page the store hands out: its title and one 数据表 block showing it.
