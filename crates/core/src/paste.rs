@@ -1094,7 +1094,7 @@ fn image(n: &Handle) -> Option<Block> {
     };
     let caption = page.and_then(|_| attr(n, "alt")).map(|a| a.trim().to_string()).filter(|a| !a.is_empty());
     let mut b = Block::new(
-        BlockKind::Image { src_kind: "src".into(), src, width: None, height: None, caption, crop: None },
+        BlockKind::Image { src_kind: "src".into(), src, width: None, height: None, caption, crop: None, share: None },
         RichText::default(),
     );
     b.align = Align::Center;
@@ -2013,10 +2013,10 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
             i += n;
             continue;
         }
-        if off.file && let Some((alt, src, width)) = image_line(body).map(|(a, s)| { let (a, w) = alt_width(a); (md_inline(a).text, s.to_string(), w) }).or_else(|| html_image_line(body)).or_else(|| ref_image_line(body)) {
+        if off.file && let Some((alt, src, width, share)) = image_line(body).map(|(a, s)| { let (a, w) = alt_width(a); (md_inline(a).text, s.to_string(), w, None) }).or_else(|| html_image_line(body)).or_else(|| ref_image_line(body).map(|(a, s, w)| (a, s, w, None))) {
             let caption = (off.alt && !alt.is_empty()).then_some(alt);
             let mut b = Block::new(
-                BlockKind::Image { src_kind: "src".into(), src, width, height: None, caption, crop: None },
+                BlockKind::Image { src_kind: "src".into(), src, width, height: None, caption, crop: None, share },
                 RichText::default(),
             );
             b.align = crate::model::Align::Center;
@@ -2194,7 +2194,7 @@ pub fn alt_width(alt: &str) -> (&str, Option<f32>) {
 /// `<img src="…" alt="…" width="…">` filling the whole line, as GitHub
 /// READMEs and some editors write a picture: its alt, src and width in px
 /// (`auto`, percentages and the height are left to the picture itself).
-fn html_image_line(s: &str) -> Option<(String, String, Option<f32>)> {
+fn html_image_line(s: &str) -> Option<(String, String, Option<f32>, Option<f32>)> {
     if !s.get(..4)?.eq_ignore_ascii_case("<img") || !s.ends_with('>') { return None; }
     let dom = html5ever::parse_document(RcDom::default(), Default::default()).from_utf8().read_from(&mut s.as_bytes()).ok()?;
     let body = find(&dom.document, "body")?;
@@ -2202,7 +2202,13 @@ fn html_image_line(s: &str) -> Option<(String, String, Option<f32>)> {
     let [img] = &kids[..] else { return None };
     if tag(img).as_deref() != Some("img") { return None; }
     let src = attr(img, "src")?.trim().to_string();
-    (!src.is_empty()).then(|| (attr(img, "alt").unwrap_or_default().trim().to_string(), src, width_px(img)))
+    (!src.is_empty()).then(|| (attr(img, "alt").unwrap_or_default().trim().to_string(), src, width_px(img), width_share(img)))
+}
+
+/// `width="50%"` (as our own Markdown writes a picture set to 50%): its share of the column.
+fn width_share(n: &Handle) -> Option<f32> {
+    let v = attr(n, "width")?;
+    v.trim().strip_suffix('%')?.trim().parse::<f32>().ok().map(|p| p / 100.).filter(|r| *r > 0. && *r <= 1.)
 }
 
 /// A quote that is really a callout: GitHub's / Obsidian's `[!NOTE] Title`

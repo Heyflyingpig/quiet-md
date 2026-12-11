@@ -510,6 +510,7 @@ fn parse_block_inner(e: &Element, out: &mut Vec<Block>) {
                     height: e.attr("height").and_then(|v| v.parse::<f32>().ok()).map(|h| scaled(e, h)),
                     caption: caption_of(e).filter(|c| !c.is_empty()),
                     crop: e.attr("crop").and_then(parse_crop),
+                    share: e.attr("width-ratio").and_then(|v| v.parse::<f32>().ok()).filter(|r| *r > 0. && *r <= 1.),
                 },
                 RichText::default(),
             )
@@ -1224,13 +1225,16 @@ fn write_block(b: &Block, s: &mut String, depth: usize) {
             let view = if f.view == FileView::Preview { "Preview" } else { "Card" };
             s.push_str(&format!("<figure view-type=\"{view}\"{al}>{}</figure>\n", source_xml(f)));
         }
-        BlockKind::Image { src_kind, src, width, height, caption, crop } => {
+        BlockKind::Image { src_kind, src, width, height, caption, crop, share } => {
             s.push_str(&format!("<img {}=\"{}\"", src_kind, esc_attr(src)));
             if let Some(w) = width {
                 s.push_str(&format!(" width=\"{}\"", fmt_num(*w)));
             }
             if let Some(h) = height {
                 s.push_str(&format!(" height=\"{}\"", fmt_num(*h)));
+            }
+            if let Some(r) = share {
+                s.push_str(&format!(" width-ratio=\"{}\"", (r * 10000.).round() / 10000.));
             }
             if let Some(c) = caption.as_ref().filter(|c| !c.is_empty()) {
                 s.push_str(&format!(" caption=\"{}\"", esc_attr(c)));

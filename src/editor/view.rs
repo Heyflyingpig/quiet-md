@@ -224,6 +224,10 @@ pub struct Editor {
     pub(super) marquee: Option<Marquee>,
     /// A touch long press selected a word and its drag extends the selection (iOS).
     pub(super) long_press: bool,
+    /// The word a long press picked, kept whole while its finger moves (`long_press_to`).
+    pub(super) long_word: Option<(Pos, Pos)>,
+    /// A long press holds a picture: moving on drags it (`on_long_press`).
+    pub(super) long_image: bool,
     /// Touch mode: selection handles, the edit menu, a tap's block handle (`touch.rs`).
     pub(super) touch: super::touch::Touch,
     /// Text drag: the pointer's last position and when the page last scrolled
@@ -549,7 +553,7 @@ impl Editor {
         let focus = cx.focus_handle().tab_stop(true);
         let mut subs = vec![
             // the caret blinks only while it is focused in the front window (`restart_blink`)
-            cx.on_focus(&focus, window, |e, window, cx| e.restart_blink(window, cx)),
+            cx.on_focus(&focus, window, |e, window, cx| { e.quiet_blur(); e.restart_blink(window, cx) }),
             cx.observe_window_activation(window, |e, window, cx| { e.restart_blink(window, cx); cx.notify(); }),
             cx.subscribe_in(&number_field, window, |this, _, ev: &TextFieldEvent, window, cx| {
                 if !matches!(this.menu, Some(Menu::OrderedNumber { edit: true, .. })) { return }
@@ -645,6 +649,8 @@ impl Editor {
             dragging: false,
             marquee: None,
             long_press: false,
+            long_word: None,
+            long_image: false,
             touch: Default::default(),
             drag_at: None,
             drag_scrolled: None,
@@ -1464,7 +1470,8 @@ impl Editor {
             directories: false,
             multiple: true,
             prompt: Some(crate::settings::text("插入图片").into()),
-            extensions: None,
+            // what a picture block takes (Android's picker then lists pictures only, not every file)
+            extensions: Some(super::image::PICKABLE.iter().map(|e| SharedString::from(*e)).collect()),
         });
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = rx.await {
@@ -3228,12 +3235,16 @@ impl Editor {
                 if self.hold_comment(ev.position, cx) { window.prevent_default(); cx.stop_propagation(); return }
                 let Some((pos, _)) = self.pos_at(ev.position) else { return };
                 let text = self.core.text_of(pos.block).map(|t| t.text.clone()).unwrap_or_default();
-                // An image: selected, for its toolbar (a tap opens it in the viewer).
+                // An image: selected, for its toolbar (a tap opens it in the viewer); moved on from
+                // there, it is dragged as its handle would be: up or down the page, or to the side
+                // of another picture for a row (as Photos lifts a picture under a long press).
                 if crate::design::touch() && !self.read_only && matches!(self.core.kind_of(pos.block), Some(BlockKind::Image { .. })) {
                     crate::phone::haptic(crate::phone::Haptic::Medium);
                     window.focus(&self.focus, cx);
                     self.core.clear_block_sel();
                     self.set_caret(Pos::new(pos.block, 0), false);
+                    self.press_handle(pos.block, ev.position);
+                    self.long_image = self.block_drag.is_some();
                     window.prevent_default();
                     cx.stop_propagation();
                     return cx.notify();
@@ -3270,21 +3281,50 @@ impl Editor {
                 self.core.sel.head = Pos::new(pos.block, r.end);
                 self.toolbar_hidden = false;
                 self.long_press = true;
+                self.long_word = Some((Pos::new(pos.block, r.start), Pos::new(pos.block, r.end)));
                 crate::phone::haptic(crate::phone::Haptic::Medium);
                 window.prevent_default();
                 cx.stop_propagation();
                 self.restart_blink(window, cx);
                 cx.notify();
             }
-            TouchPhase::Moved if self.long_press => self.drag_to(ev.position, cx),
+            // (a finger's tremble is not a drag: it starts once it has gone a little way)
+            TouchPhase::Moved if self.long_image => {
+                let started = self.block_drag.as_ref().is_some_and(|d| d.started);
+                if started || (ev.position - ev.start_position).magnitude() > 10. { self.block_drag_move(ev.position, true, window, cx) }
+            }
+            TouchPhase::Ended | TouchPhase::Cancelled if self.long_image => {
+                self.long_image = false;
+                let started = self.block_drag.as_ref().is_some_and(|d| d.started);
+                if started && ev.phase == TouchPhase::Ended { self.end_block_drag(Some(ev.position), window, cx) } else { self.block_drag = None; self.toolbar_hidden = false; cx.notify() }
+            }
+            TouchPhase::Moved if self.long_press => self.long_press_to(ev.position, cx),
             // Let go of a word or what the drag reached: its menu.
             TouchPhase::Ended | TouchPhase::Cancelled if self.long_press => {
                 self.long_press = false;
+                self.long_word = None;
                 self.touch.menu = true;
                 cx.notify();
             }
             _ => {}
         }
+    }
+
+    /// A long press's finger moving: the word it picked stays whole and the selection runs from its
+    /// far end to the finger, as Android's and iOS's own text does. (A finger never holds still: on
+    /// the word, `drag_to` would shrink the selection to the caret, and the press bring the caret's menu.)
+    fn long_press_to(&mut self, p: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some((ws, we)) = self.long_word else { return self.drag_to(p, cx) };
+        let Some((pos, at_row_end)) = self.pos_at(p) else { return };
+        self.drag_at = Some(p);
+        let on_word = pos.block == ws.block && (ws.offset..=we.offset).contains(&pos.offset);
+        let sel = if on_word { Selection { anchor: ws, head: we } } else {
+            self.core.sel = Selection { anchor: ws, head: pos };
+            if self.core.ordered().0 == pos { Selection { anchor: we, head: pos } } else { Selection { anchor: ws, head: pos } }
+        };
+        self.core.sel = sel;
+        self.caret_row_end = (!on_word && at_row_end).then_some((pos.block, pos.offset));
+        cx.notify();
     }
 
     pub fn drag_to(&mut self, p: Point<Pixels>, cx: &mut Context<Self>) {

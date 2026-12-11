@@ -626,7 +626,7 @@ impl R<'_> {
     pub(super) fn table(&self, b: &Block, t: &Table, root: bool, avail: f32, cx: &mut Context<Editor>) -> AnyElement {
         let ed = self.ed;
         let id = b.id;
-        let env = Env { depth: 0, cell: true, color: None, in_callout: false, root: false, column: false, quote: false, width: 0., nowrap: false };
+        let env = Env { depth: 0, cell: true, color: None, in_callout: false, root: false, column: false, row: false, quote: false, width: 0., nowrap: false };
         let widths = ed.table_widths(id, t, avail);
         let n = widths.len();
         let nrows = t.rows.len();

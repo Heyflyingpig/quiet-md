@@ -981,11 +981,14 @@ impl Workspace {
     /// is `open`. Off under 手动排序, which uses no folder's own sort.
     pub(crate) fn folder_sort_row(&self, id: &'static str, label: &'static str, open: bool, set: SortSubSet, cx: &mut Context<Self>) -> MenuItem {
         let manual = self.folder_page.sort == PageSort::Manual;
-        let (hover, key) = (set.clone(), set);
+        let (hover, key, click) = (set.clone(), set.clone(), set);
         MenuItem::new(id).icon("sort-down").label(label).submenu(true).open(open && !manual).disabled(manual)
             .child(canvas(|b, _, _| SORT_ROW.with(|r| r.set(Some(b))), |_, _, _, _| {}).absolute().inset_0())
             .on_hover(crate::design::sub_hover(cx.listener(move |w, on: &bool, _, cx| { if *on && hover(w, true) { cx.notify(); } })))
             .opens(crate::docmenu::on_ws(cx, move |w, cx| { key(w, true); cx.notify(); }))
+            // A click opens it too (Radix's sub-trigger), which is all a finger has: a tap leaves no
+            // pointer resting on the row for the hover to open it (a phone's 显示 › 仅此文件夹 never did).
+            .on_click(cx.listener(move |w, _, _, cx| { if !manual { click(w, true); cx.notify(); } }))
     }
 
     /// For the menu holding the 排序 row: the pointer on any other row shuts its submenu (Radix),
@@ -1004,9 +1007,15 @@ impl Workspace {
         let row = SORT_ROW.with(|r| r.get()).filter(|_| open && self.folder_page.sort != PageSort::Manual);
         let Some(row) = row else { SORT_SUB.with(|s| s.set(None)); return None };
         let pad = px(crate::design::menu::PAD);
-        // the menu's span across, its top a row's padding above this one: the first row levels with it
-        let span = Bounds::new(point(row.left() - pad, row.top() - pad), size(row.size.width + pad * 2., px(0.)));
         let own = self.folder_page.own_sort(folder);
+        // the menu's span across, its top a row's padding above this one: the first row levels with it;
+        // lifted as far as it would reach under a phone's home indicator (the window only snaps a menu
+        // back that runs off its edge, not one that stops in the safe area)
+        use crate::design::menu::{PAD, ROW_H, SEP_H};
+        let h = 2. * PAD + if own.is_some() { 8. * ROW_H + 2. * SEP_H } else { 6. * ROW_H + SEP_H };
+        let top = row.top() - pad;
+        let top = top - px((h - crate::design::room(point(row.left(), top), Anchor::TopLeft)).max(0.));
+        let span = Bounds::new(point(row.left() - pad, top), size(row.size.width + pad * 2., px(0.)));
         let follow = folder.to_string();
         let mut sub = Popover::new("folder-sort-sub").menu().submenu().w(px(crate::design::menu_w::SM))
             .keyboard(crate::docmenu::on_ws(cx, move |w, cx| { set(w, false); cx.notify(); }))

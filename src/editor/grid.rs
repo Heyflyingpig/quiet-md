@@ -19,6 +19,8 @@ use crate::design::Pointer;
 const GAP: f32 = 20.;
 /// Narrower containers stack their columns.
 const HORIZONTAL_MIN: f32 = 578.;
+/// Between the pictures of a row on a touch screen, where no column handle sits in the gap.
+const TOUCH_PICTURE_GAP: f32 = 8.;
 const ANIMATION: Duration = Duration::from_millis(250);
 
 /// A column resize in progress.
@@ -170,7 +172,11 @@ impl R<'_> {
         let n = b.children.len().max(1);
         let ratios = ed.grid_ratios(b);
         let sum = ratios.iter().sum::<f32>().max(1e-6);
-        let horizontal = env.width >= HORIZONTAL_MIN;
+        // A row of pictures stays a row however narrow the page (a phone's included), its
+        // pictures filling their columns; text columns stack below `HORIZONTAL_MIN`.
+        let pictures = fdl_core::picture::picture_row(b);
+        let horizontal = pictures || env.width >= HORIZONTAL_MIN;
+        let gap = if pictures && crate::design::touch() { TOUCH_PICTURE_GAP } else { GAP };
         { let mut across = ed.grids_across.borrow_mut(); if horizontal { across.insert(b.id); } else { across.remove(&b.id); } }
         let dragging = ed.col_drag.as_ref().is_some_and(|d| d.grid == b.id);
         // Hovering a gap's circle (above the grid) still counts as hovering the grid.
@@ -179,12 +185,12 @@ impl R<'_> {
         let group = SharedString::from(format!("grid-{}", b.id.0));
         // A top-level grid's column boxes overhang the text column by 2px.
         let span = env.width + if env.root { 4. } else { 0. };
-        let free = span - GAP * (n - 1) as f32;
+        let free = span - gap * (n - 1) as f32;
         let mut grid = div().relative().group(group.clone()).flex().when(!horizontal, |d| d.flex_col()).when(env.root, |d| d.mx(px(-2.)));
         for (i, c) in b.children.iter().enumerate() {
             let r = ratios.get(i).copied().unwrap_or(0.) / sum;
             let width = if horizontal { free * r - 4. } else { env.width };
-            let col_env = Env { root: false, column: true, width, ..env };
+            let col_env = Env { root: false, column: true, row: pictures, width, ..env };
             let cid = c.id;
             let first_mt = c.children.first().map(|f| margins(f, col_env).0).unwrap_or(0.);
             // The column's frame while the caret is in the grid (or a column is dragged): crisp, like
@@ -235,7 +241,7 @@ impl R<'_> {
             }
             grid = grid.child(col);
             if horizontal {
-                grid = grid.child(self.gap(b, i, n, cx));
+                grid = grid.child(self.gap(b, i, n, gap, cx));
             }
         }
         grid.into_any_element()
@@ -243,7 +249,7 @@ impl R<'_> {
 
     /// The gap after column `i`: a 12px strip with the resize handle and,
     /// above it, the 新增分栏 circle. The gap after the last column only adds.
-    fn gap(&self, b: &Block, i: usize, n: usize, cx: &mut Context<Editor>) -> Stateful<Div> {
+    fn gap(&self, b: &Block, i: usize, n: usize, width: f32, cx: &mut Context<Editor>) -> Stateful<Div> {
         let ed = self.ed;
         let gid = b.id;
         let last = i + 1 == n;
@@ -358,7 +364,7 @@ impl R<'_> {
                     .child(hot_spot),
             )
             .children(circle);
-        let gap = div().id(("gap", key)).w(px(GAP)).flex_none().relative().child(strip);
+        let gap = div().id(("gap", key)).w(px(width)).flex_none().relative().child(strip);
         if last { gap.absolute().top_0().bottom_0().left(relative(1.)) } else { gap }
     }
 }

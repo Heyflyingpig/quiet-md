@@ -170,6 +170,8 @@ pub(super) struct Env {
     pub root: bool,
     /// Inside a grid column (no bottom margins).
     pub column: bool,
+    /// In a row of pictures (`fdl_core::picture::picture_row`): a picture fills its column.
+    pub row: bool,
     /// Inside a quote (marks dimmed, see `TextSpec::dim_marks`).
     pub quote: bool,
     /// Width of the text column this subtree lays out in (0 in table cells).
@@ -1222,7 +1224,7 @@ impl Editor {
     }
 }
 
-pub(super) const TOP: Env = Env { depth: 0, cell: false, color: None, in_callout: false, root: true, column: false, quote: false, width: 0., nowrap: false };
+pub(super) const TOP: Env = Env { depth: 0, cell: false, color: None, in_callout: false, root: true, column: false, row: false, quote: false, width: 0., nowrap: false };
 
 impl Editor {
     /// Rebuilds the list items from the document and tells the list which of

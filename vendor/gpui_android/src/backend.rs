@@ -107,6 +107,18 @@ impl Host {
             }
         }
     }
+    /// quiet.md: `GpuiActivity.pickFiles`, `types` the extensions to offer, comma-separated (empty: any file).
+    pub fn pick(&self, folder: bool, multiple: bool, types: &str) {
+        if let Ok(mut env) = self.vm.attach_current_thread() {
+            if let Ok(value) = env.new_string(types) {
+                let args = [JValue::Bool(folder as u8), JValue::Bool(multiple as u8), JValue::Object(&value)];
+                if let Err(e) = env.call_method(self.activity.as_obj(), "pickFiles", "(ZZLjava/lang/String;)V", &args) {
+                    log::error!("pickFiles: {e}");
+                    let _ = env.exception_clear();
+                }
+            }
+        }
+    }
     pub fn text(&self, method: &str, text: &str) {
         if let Ok(mut env) = self.vm.attach_current_thread() {
             if let Ok(value) = env.new_string(text) {
@@ -568,7 +580,9 @@ impl Platform for AndroidPlatform {
         let (tx, rx) = oneshot::channel();
         if let Some(old) = self.picking.borrow_mut().replace(tx) { let _ = old.send(Ok(None)); }
         let folder = options.directories && !options.files;
-        self.host.call("pickFiles", "(ZZ)V", &[JValue::Bool(folder as u8), JValue::Bool(options.multiple as u8)]);
+        // quiet.md: the extensions asked for (pictures for 插入图片) narrow the picker to their types
+        let types = options.extensions.map(|e| e.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(",")).unwrap_or_default();
+        self.host.pick(folder, options.multiple, &types);
         rx
     }
     fn prompt_for_new_path(

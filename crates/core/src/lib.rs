@@ -50,6 +50,7 @@ pub mod proofing;
 pub mod props;
 pub mod provenance;
 pub mod paste;
+pub mod picture;
 pub mod remote;
 pub mod shown;
 pub mod siyuan;

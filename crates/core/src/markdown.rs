@@ -450,11 +450,13 @@ impl Writer<'_> {
             BlockKind::Image { src, caption, width: Some(w), .. } if self.opts.in_place && self.opts.original.is_some_and(pipe_widths) => {
                 format!("![{}|{}]({})", escape(caption.as_deref().unwrap_or_default()), w.round(), link_target(&self.keep(src, true)))
             }
-            BlockKind::Image { src, caption, width: Some(w), .. } if self.opts.in_place => {
+            BlockKind::Image { src, caption, width, share, .. } if self.opts.in_place && (width.is_some() || share.is_some()) => {
                 let attr = |s: &str| s.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;");
                 // (`alt`'s spaces at its ends are the attribute's, not words: a reader trims them)
                 let alt = caption.as_deref().map(str::trim).filter(|c| !c.is_empty()).map(|c| format!(" alt=\"{}\"", attr(c))).unwrap_or_default();
-                format!("<img src=\"{}\"{alt} width=\"{}\">", attr(&self.keep(src, true)), w.round())
+                // set to a share of the page (50%): so, as GitHub reads it too
+                let width = match (share, width) { (Some(r), _) => format!("{}%", (r * 100.).round()), (None, w) => format!("{}", w.unwrap_or_default().round()) };
+                format!("<img src=\"{}\"{alt} width=\"{width}\">", attr(&self.keep(src, true)))
             }
             BlockKind::Image { src, caption, .. } if self.opts.in_place => {
                 format!("![{}]({})", escape(caption.as_deref().unwrap_or_default()), link_target(&self.keep(src, true)))
@@ -1131,7 +1133,7 @@ fn wiki_walk(blocks: &mut [Block], find: &mut dyn FnMut(&str) -> Option<PathBuf>
         let Some(path) = find(name) else { continue };
         // `|300` or `|300x200`: the width.
         let width = size.and_then(|s| s.trim().split('x').next()?.trim().parse::<f32>().ok()).filter(|w| *w > 0.);
-        b.kind = BlockKind::Image { src_kind: "src".into(), src: path.to_string_lossy().into_owned(), width, height: None, caption: None, crop: None };
+        b.kind = BlockKind::Image { src_kind: "src".into(), src: path.to_string_lossy().into_owned(), width, height: None, caption: None, crop: None, share: None };
         b.text = RichText::default();
     }
 }
@@ -2544,7 +2546,7 @@ mod tests {
             Block::new(BlockKind::Heading { level: 2, seq_auto: false }, RichText::plain("小节")),
             Block::new(BlockKind::Todo { done: true }, RichText::plain("done")),
             Block::new(BlockKind::Text, eq),
-            Block::new(BlockKind::Image { src_kind: "path".into(), src: ".assets/a b.png".into(), width: None, height: None, caption: None, crop: None }, RichText::default()),
+            Block::new(BlockKind::Image { src_kind: "path".into(), src: ".assets/a b.png".into(), width: None, height: None, caption: None, crop: None, share: None }, RichText::default()),
         ];
         let md = clipboard(Some("T"), &blocks, &root);
         let img = root.join(".assets/a b.png").to_string_lossy().replace(' ', "%20");
@@ -3638,7 +3640,7 @@ mod tests {
         let notes = root.join("notes");
         for d in ["notes/pics", "files", "far/away"] { crate::vfs::create_dir_all(root.join(d)).unwrap(); }
         for f in ["notes/pics/a.png", "files/b.png", "far/away/c.png"] { crate::vfs::write(root.join(f), b"png").unwrap(); }
-        let pic = |p: PathBuf, w: Option<f32>| Block::new(BlockKind::Image { src_kind: "src".into(), src: p.to_string_lossy().into_owned(), width: w, height: None, caption: None, crop: None }, RichText::default());
+        let pic = |p: PathBuf, w: Option<f32>| Block::new(BlockKind::Image { src_kind: "src".into(), src: p.to_string_lossy().into_owned(), width: w, height: None, caption: None, crop: None, share: None }, RichText::default());
         let doc = Document { blocks: vec![pic(notes.join("pics").join("a.png"), None), pic(root.join("files").join("b.png"), Some(50.)), pic(root.join("far").join("away").join("c.png"), None)], ..Default::default() };
         let want = "![](pics/a.png)\n\n<img src=\"../files/b.png\" width=\"50\">\n\n![](../far/away/c.png)\n";
         assert_eq!(write_file_with(&doc, "", &Options { dir: Some(&notes), ..Default::default() }).text, want);

@@ -164,9 +164,12 @@ open class GpuiActivity : Activity(), Choreographer.FrameCallback {
     // a save target is a file in the cache whose every finished write is copied to the chosen document.
     private var saveName="Untitled"
     private val watching=mutableListOf<FileObserver>()
-    fun pickFiles(folder:Boolean,multiple:Boolean){ui.post{
+    // `types`: the extensions asked for, comma-separated (empty: any file); their MIME types narrow the picker
+    fun pickFiles(folder:Boolean,multiple:Boolean,types:String){ui.post{
         File(cacheDir,"picked").listFiles()?.filter{System.currentTimeMillis()-it.lastModified()>86_400_000}?.forEach{it.deleteRecursively()}
-        val intent=if(folder)Intent(Intent.ACTION_OPEN_DOCUMENT_TREE) else Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE,multiple)
+        val mimes=types.split(',').filter{it.isNotBlank()}.mapNotNull{MimeTypeMap.getSingleton().getMimeTypeFromExtension(it.trim().lowercase())}.distinct()
+        val intent=if(folder)Intent(Intent.ACTION_OPEN_DOCUMENT_TREE) else Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_ALLOW_MULTIPLE,multiple)
+            .apply{when{mimes.isEmpty()->setType("*/*");mimes.size==1->setType(mimes[0]);mimes.all{it.startsWith("image/")}->{setType("image/*");putExtra(Intent.EXTRA_MIME_TYPES,mimes.toTypedArray())};else->{setType("*/*");putExtra(Intent.EXTRA_MIME_TYPES,mimes.toTypedArray())}}}
         runCatching{startActivityForResult(intent,if(folder)PICK_TREE else PICK)}.onFailure{GpuiNative.picked(false,null);wake()}
     }}
     fun pickSaveTarget(name:String){ui.post{

@@ -620,6 +620,12 @@ impl Core {
         block_at(&self.doc.blocks, pp)
     }
 
+    /// A picture in a row of pictures (`crate::picture::picture_row`): it fills its column.
+    pub fn in_picture_row(&self, id: BlockId) -> bool {
+        self.parent_of(id).filter(|c| matches!(c.kind, BlockKind::Column { .. }))
+            .and_then(|c| self.parent_of(c.id)).is_some_and(crate::picture::picture_row)
+    }
+
     pub fn is_in_table(&self, id: BlockId) -> bool {
         self.path(id).is_some_and(|p| p.iter().any(|s| matches!(s, Seg::Cell(..))))
     }

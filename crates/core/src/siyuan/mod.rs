@@ -964,7 +964,7 @@ impl Conv<'_> {
             }
         };
         let width = css(prop(n, "style"), "width").and_then(|w| w.strip_suffix("px")).and_then(|w| w.trim().parse::<f32>().ok());
-        let mut b = Block::new(BlockKind::Image { src_kind: "src".into(), src, width, height: None, caption: Some(title).filter(|t| !t.trim().is_empty()), crop: None }, RichText::default());
+        let mut b = Block::new(BlockKind::Image { src_kind: "src".into(), src, width, height: None, caption: Some(title).filter(|t| !t.trim().is_empty()), crop: None, share: None }, RichText::default());
         b.align = Align::Center;
         b
     }

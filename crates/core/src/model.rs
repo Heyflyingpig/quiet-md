@@ -817,6 +817,10 @@ pub enum BlockKind {
         /// Visible part as [left, top, right, bottom] fractions of the full
         /// image (the `image.crop` attribute); None: uncropped.
         crop: Option<[f32; 4]>,
+        /// Its width as a share of the column it is in (0–1, `width-ratio`): set by 25 / 50 / 75 /
+        /// 100%, so it keeps that share on a phone and as the window changes. `width`/`height`
+        /// still say the size it was set at, for what reads only those. See `picture`.
+        share: Option<f32>,
     },
     Table(Table),
     Grid,

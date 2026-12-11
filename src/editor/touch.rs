@@ -564,7 +564,13 @@ impl Editor {
         self.touch.menu = false;
         match it {
             Item::Cut => window.dispatch_action(Box::new(k::Cut), cx),
-            Item::Copy => window.dispatch_action(Box::new(k::Copy), cx),
+            // Copied: the menu goes, the words stay picked out (as the system's own text fields
+            // do); it comes back once the selection changes or the words are tapped.
+            Item::Copy => {
+                window.dispatch_action(Box::new(k::Copy), cx);
+                let blocks = self.core.in_block_mode() && !self.core.selected_blocks().is_empty();
+                self.touch.hushed.set(Some((self.core.sel, blocks)));
+            }
             Item::Paste => window.dispatch_action(Box::new(k::Paste), cx),
             Item::Delete => window.dispatch_action(Box::new(k::Backspace), cx),
             Item::SelectAll => { window.dispatch_action(Box::new(k::SelectAll), cx); self.touch.menu = true }

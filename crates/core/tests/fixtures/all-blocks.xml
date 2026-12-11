@@ -111,6 +111,7 @@
   </tbody>
 </table>
 <img href="https://x/y.png" width="300" caption="图" align="center"/>
+<img href="https://x/z.png" width="360" width-ratio="0.5" align="center"/>
 <img path=".assets/a.png" align="left" comment-ids="cimage0000001 cimage0000002"/>
 <grid>
   <column width-ratio="0.5">

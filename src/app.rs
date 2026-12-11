@@ -741,7 +741,9 @@ impl Workspace {
             // else the nearest thing around it, else the window's own keys (`sidebar_keys`).
             cx.on_focus_lost(window, |this, window, cx| if !crate::design::focus::restore(window, cx) {
                 let f = window.focus_lost_restore_target(cx).unwrap_or_else(|| this.focus.clone());
-                window.focus(&f, cx);
+                // (the image viewer closed over a note read without the keyboard: not the note)
+                let quiet = this.editor.as_ref().is_some_and(|e| e.read(cx).focus == f && e.read(cx).quiet_blur());
+                window.focus(if quiet { &this.focus } else { &f }, cx);
             }),
             // The system switched between light and dark (or the app's own look changed).
             cx.observe_window_appearance(window, |this, _, cx| if crate::settings::sync_dark(cx) { crate::settings::refresh_all(this, cx); }),

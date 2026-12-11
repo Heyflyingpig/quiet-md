@@ -341,7 +341,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("clip-pic-{}", std::process::id()));
         std::fs::create_dir_all(dir.join(".assets")).unwrap();
         std::fs::write(dir.join(".assets/a.png"), b"\x89PNG\r\n\x1a\nrest").unwrap();
-        let img = |src: &str| Block::new(BlockKind::Image { src_kind: "src".into(), src: src.into(), width: None, height: None, caption: None, crop: None }, Default::default());
+        let img = |src: &str| Block::new(BlockKind::Image { src_kind: "src".into(), src: src.into(), width: None, height: None, caption: None, crop: None, share: None }, Default::default());
         let (bytes, mime) = picture_only(&[img(".assets/a.png"), Block::text(""), img(".assets/a.png")], &dir).unwrap();
         assert_eq!((bytes.len(), mime), (12, "image/png"));
         assert!(picture_only(&[img(".assets/a.png"), Block::text("words")], &dir).is_none());

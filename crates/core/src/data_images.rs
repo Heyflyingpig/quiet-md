@@ -124,7 +124,7 @@ mod tests {
 
     fn image_block(src: &str) -> Block {
         Block::new(
-            BlockKind::Image { src_kind: "src".into(), src: src.into(), width: None, height: None, caption: None, crop: None },
+            BlockKind::Image { src_kind: "src".into(), src: src.into(), width: None, height: None, caption: None, crop: None, share: None },
             Default::default(),
         )
     }

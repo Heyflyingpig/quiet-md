@@ -112,7 +112,7 @@ impl Gen<'_> {
             6 => Block::new(BlockKind::Divider, RichText::default()),
             7 => Block::new(BlockKind::Image { src_kind: rng.pick(&["src", "href", "path"]).to_string(), src: rng.pick(&["https://x/y.png?a=1&b=2", "/lib/.assets/a b.png", "pics/中 文.jpg"]).to_string(),
                 width: rng.chance(50).then(|| (10 + rng.below(800)) as f32), height: rng.chance(30).then(|| (10 + rng.below(600)) as f32),
-                caption: rng.chance(30).then(|| words(rng, 3)), crop: rng.chance(20).then_some([0.1, 0.2, 0.9, 0.75]) }, RichText::default()),
+                caption: rng.chance(30).then(|| words(rng, 3)), crop: rng.chance(20).then_some([0.1, 0.2, 0.9, 0.75]), share: rng.chance(20).then(|| [0.25f32, 0.5, 0.75, 1.][rng.below(4)]) }, RichText::default()),
             8 => Block::new(BlockKind::Quote, RichText::default()).with_children({ let n = 1 + self.rng.below(3); self.blocks(n, depth + 1) }),
             9 => {
                 let k = BlockKind::Callout { emoji: rng.pick(&["💡", "⚠️", "📌"]).to_string(), bg: rng.chance(70).then(|| color(rng)), border: rng.chance(50).then(|| color(rng)),
