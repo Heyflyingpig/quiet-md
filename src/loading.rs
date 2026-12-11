@@ -183,6 +183,7 @@ fn start(store: &mut crate::shared_store::SharedStore, keys: Vec<String>, over: 
         Ok(done) => {
             let entries = finish(store, done);
             cx.global_mut::<Load>().done = Some(Instant::now());
+            crate::devtools::mark("listed");
             Some(entries)
         }
         Err(task) => {
@@ -199,6 +200,7 @@ fn start(store: &mut crate::shared_store::SharedStore, keys: Vec<String>, over: 
                         let entries = entries.clone();
                         let _ = handle.update(cx, |ws, window, cx| ws.loaded(entries, window, cx));
                     }
+                    crate::devtools::mark("listed");
                     crate::logging::write(&format!("library: listed {} entries in {:.2} s; taken over in {} ms, windows {} ms",
                         entries.len(), back.duration_since(started).as_secs_f32(), taken.as_millis(), back.elapsed().saturating_sub(taken).as_millis()));
                 });

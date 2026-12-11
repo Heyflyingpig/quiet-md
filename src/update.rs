@@ -302,6 +302,11 @@ fn fetch(m: Manifest, manual: bool, cx: &mut App) {
     }).detach();
 }
 
+/// Quitting to restart into another version: what is left of a sync is not waited for, as the
+/// new version takes it up at once (`cloud::runtime::Runtime::quit`).
+static RESTARTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub fn restarting() -> bool { RESTARTING.load(std::sync::atomic::Ordering::Relaxed) }
+
 /// Hands the downloaded version to a helper that installs it once this
 /// process has exited, then quits (asking first if a document did not save).
 /// A failure says so in a toast with the way round it: the website.
@@ -309,7 +314,7 @@ pub fn install(cx: &mut App) {
     let State::Ready(m, path) = state(cx) else { return };
     match start_installer(&path) {
         // After the click's window update: the quit asks every window to save.
-        Ok(()) => { set(State::Installing(m), cx); cx.defer(crate::app::quit); }
+        Ok(()) => { RESTARTING.store(true, std::sync::atomic::Ordering::Relaxed); set(State::Installing(m), cx); cx.defer(crate::app::quit); }
         // A required update keeps its package and says why in the banner
         // (the dialog would otherwise come straight back, blocking the notes).
         Err(e) if cx.global::<Updater>().forced.is_some() => {
@@ -400,7 +405,7 @@ pub fn rollback(version: String, cx: &mut App) {
             let was = std::mem::replace(&mut p.auto_update, false);
             if let Err(e) = crate::settings::save(&p) { cx.set_global(RollbackState { version: None, error: Some(e.to_string()) }); cx.refresh_windows(); return }
             match start_installer(&path) {
-                Ok(()) => { crate::logging::write(&format!("rolling back to {version}")); cx.defer(crate::app::quit); }
+                Ok(()) => { RESTARTING.store(true, std::sync::atomic::Ordering::Relaxed); crate::logging::write(&format!("rolling back to {version}")); cx.defer(crate::app::quit); }
                 Err(e) => {
                     p.auto_update = was;
                     let _ = crate::settings::save(&p);
@@ -789,6 +794,7 @@ fn stage(m: &Manifest, download: bool) -> Result<PathBuf, String> {
             // Signed by the same team as this copy (unsigned only against unsigned, when testing).
             let mine = app_bundle().and_then(|a| team(&a));
             if team(&app) != mine || mine.is_none() && override_url().is_none() { return Err(failed("team")) }
+            warm(&app);
             Ok(app)
         })();
         if app.is_err() { let _ = std::fs::remove_dir_all(&unpacked); discard(); }
@@ -796,6 +802,18 @@ fn stage(m: &Manifest, download: bool) -> Result<PathBuf, String> {
     }
     #[cfg(not(target_os = "macos"))]
     { let _ = discard; Ok(file) }
+}
+
+/// Runs the unpacked app's program once (`quiet --version`), now, in the background: the first
+/// run of a program new to this Mac waits for the system to look it over (XProtect, the
+/// notarization ticket; 0.4–0.65 s on an M5 Pro, longer on a slow connection), and what it found
+/// stays with the file through the move into place, so 重启 does not wait for it.
+#[cfg(target_os = "macos")]
+fn warm(app: &Path) {
+    let t = std::time::Instant::now();
+    let ran = Command::new(app.join("Contents/MacOS/quiet_md")).args(["--cli", "--version"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    if !ran.as_ref().is_ok_and(|s| s.success()) { crate::logging::write(&format!("update: the new version's first run ended in {ran:?}")) }
+    else if t.elapsed() > Duration::from_secs(2) { crate::logging::write(&format!("update: the new version's first run took {:.1} s", t.elapsed().as_secs_f32())) }
 }
 
 /// `m`'s package in `dir` under `name`, verified: the one there already, else
@@ -1079,11 +1097,13 @@ fn developer_id(app: &Path) -> bool {
 /// in at `dest`: the running one's path, or Quiet.app beside an old quiet.md.app
 /// (the app's name before 0.2.1). `open` starts apps without the caller's
 /// environment, so a copy run with its own library (`QUIET_MD_HOME`) or update
-/// folder gets them back through `--env`.
+/// folder gets them back through `--env` ([`relaunch_args`]). The wait is a read of
+/// [`exit_pipe`]: it ends the moment this process does.
 #[cfg(target_os = "macos")]
 const SWAP: &str = r#"pid=$1 app=$2 new=$3 old=$4 dest=$5
 shift 5
-while kill -0 "$pid" 2>/dev/null; do sleep 0.2; done
+read -r _
+while kill -0 "$pid" 2>/dev/null; do sleep 0.01; done
 if mv "$app" "$old"; then
   if mv "$new" "$dest"; then rm -rf "$old"; else mv "$old" "$app"; dest=$app; fi
 else dest=$app; fi
@@ -1133,6 +1153,32 @@ fn renamed(app: &Path) -> PathBuf {
     if old && std::fs::symlink_metadata(&dest).is_err() { dest } else { app.to_path_buf() }
 }
 
+/// A pipe's reading end that sees the end of the file when this process exits: the writing end
+/// is held here until then (no child inherits it: Rust opens pipes close-on-exec). The helper
+/// reads it instead of looking every 0.2 s whether this process is still there.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn exit_pipe() -> Result<Stdio, String> {
+    static HELD: std::sync::Mutex<Vec<std::io::PipeWriter>> = std::sync::Mutex::new(Vec::new());
+    let (read, write) = std::io::pipe().map_err(|e| e.to_string())?;
+    HELD.lock().map_err(|e| e.to_string())?.push(write);
+    Ok(read.into())
+}
+
+/// `open`'s arguments for the new version: this copy's own settings (`QUIET_*`: its library,
+/// update folder, cloud home…) through `--env`. A scripted devtools copy also passes its `FDL_*` and `HOME`
+/// and opens it in the background (`-g`, no focus taken), its output to `FDL_RELAUNCH_LOG`.
+#[cfg(target_os = "macos")]
+fn relaunch_args() -> Vec<String> {
+    let scripted = cfg!(feature = "devtools") && crate::devtools::scripted();
+    let mut args: Vec<String> = std::env::vars().filter(|(k, _)| k.starts_with("QUIET_") || scripted && (k.starts_with("FDL_") || k == "HOME"))
+        .flat_map(|(k, v)| ["--env".to_string(), format!("{k}={v}")]).collect();
+    if scripted {
+        args.push("-g".into());
+        if let Ok(log) = std::env::var("FDL_RELAUNCH_LOG") { args.extend(["--stdout".into(), log.clone(), "--stderr".into(), log]); }
+    }
+    args
+}
+
 #[cfg(target_os = "macos")]
 fn start_installer(new: &Path) -> Result<(), String> {
     use std::os::unix::process::CommandExt;
@@ -1152,11 +1198,10 @@ fn start_installer(new: &Path) -> Result<(), String> {
     }
     let _ = std::fs::remove_dir(&probe);
     let old = parent.join(format!(".quiet.md-old-{}.app", fdl_core::vfs::process_id()));
-    let env = ["QUIET_MD_HOME", "QUIET_MD_UPDATE_URL"].into_iter()
-        .filter_map(|k| std::env::var(k).ok().map(|v| ["--env".to_string(), format!("{k}={v}")])).flatten();
+    let env = relaunch_args();
     Command::new("/bin/sh").arg("-c").arg(SWAP).arg("sh")
         .arg(fdl_core::vfs::process_id().to_string()).arg(&app).arg(new).arg(&old).arg(renamed(&app)).args(env)
-        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+        .stdin(exit_pipe()?).stdout(Stdio::null()).stderr(Stdio::null())
         .process_group(0).spawn().map(drop).map_err(|e| e.to_string())
 }
 
@@ -1188,7 +1233,8 @@ fn appimage() -> Option<PathBuf> {
 const SWAP_APPIMAGE: &str = r#"pid=$1 app=$2 stage=$3 identity=$4
 shift 4
 trap '' HUP
-while kill -0 "$pid" 2>/dev/null; do sleep 0.2; done
+read -r _
+while kill -0 "$pid" 2>/dev/null; do sleep 0.01; done
 # Another running copy may have updated the same file while we waited.
 if [ "$(stat -Lc '%d:%i' -- "$app")" != "$identity" ]; then rm -rf -- "$stage"; exit 0; fi
 if ! mv -f -- "$stage/new.AppImage" "$app"; then
@@ -1230,7 +1276,7 @@ fn start_installer(new: &Path) -> Result<(), String> {
         Command::new("/bin/sh").arg("-c").arg(SWAP_APPIMAGE).arg("sh")
             .arg(fdl_core::vfs::process_id().to_string()).arg(&app).arg(&stage).arg(identity).args(std::env::args_os().skip(1))
             .env_remove("APPIMAGE").env_remove("APPDIR").env_remove("ARGV0").env_remove("OWD").env_remove("XLOCALEDIR")
-            .current_dir(parent).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+            .current_dir(parent).stdin(exit_pipe()?).stdout(Stdio::null()).stderr(Stdio::null())
             .process_group(0).spawn().map(drop).map_err(|e| e.to_string())
     })();
     // The staged package stays: the new version's first launch removes it (`tidy`).

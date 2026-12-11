@@ -587,7 +587,10 @@ struct Parsed { title: String, icon: Option<String>, body: std::sync::Arc<str>, 
 /// file path, so a cache never lends one file's text to another; the stamps
 /// are this machine's mtimes, so it lives in the cache folder, not in the
 /// (possibly synced) library. Bump `PARSED_CACHE` when what `list` takes from
-/// a file changes; a release discards it anyway.
+/// a file changes (`parsed_cache_digest_follows_parsed_cache` fails until then). It
+/// outlives updates: a new version reading every document again made its first
+/// launch after 重启以更新 the slow one (2 s for 15,000 notes on a Mac, far longer on
+/// Windows).
 const PARSED_CACHE: u32 = 10;
 
 #[derive(Serialize, Deserialize)]
@@ -628,7 +631,7 @@ fn file_links(doc: &Document) -> Vec<String> {
 /// A path from a file's folder as a link is written (`layout::link_path` reads it back).
 fn as_href(path: &str) -> String { path.replace('%', "%25").replace('#', "%23").replace('?', "%3F") }
 
-fn parsed_cache_version() -> String { format!("{}-{PARSED_CACHE}", env!("CARGO_PKG_VERSION")) }
+fn parsed_cache_version() -> String { format!("list-{PARSED_CACHE}") }
 
 /// Beside the other things this computer keeps about `root` (named by `key`), in the cache folder.
 fn parsed_cache_path(root: &Path, key: &str) -> PathBuf {
@@ -6864,12 +6867,43 @@ mod tests {
         s.parsed.get_mut(&a).unwrap().2.title = "缓存".into();
         assert!(s.list().iter().any(|e| e.title == "缓存"));
         drop(s);
-        // … and drops a cache written by another version.
+        // … and drops a cache written for another `PARSED_CACHE`.
         let path = parsed_cache_path(&lib.0, &library_key(&lib.0));
         let mut c: ParsedCache = serde_json::from_slice(&crate::vfs::read(&path).unwrap()).unwrap();
-        c.version = "0.0.0-0".into();
+        c.version = "0.2.9-10".into();
         crate::vfs::write(&path, serde_json::to_vec(&c).unwrap()).unwrap();
         assert!(lib.open().parsed.is_empty());
+    }
+
+    /// What `list` takes from a few fixed documents (every block kind, an Obsidian vault, a
+    /// Markdown page with properties), hashed. The parse cache outlives updates, so when this
+    /// changes, documents parsed by an older version would show what it read: bump
+    /// `PARSED_CACHE`, then set `DIGEST` to what this test prints.
+    #[test]
+    fn parsed_cache_digest_follows_parsed_cache() {
+        const DIGEST: (u32, &str) = (10, "217317cc53ddf3b9fa500b0e");
+        let lib = Lib::new("listcache-digest");
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        crate::vfs::create_dir_all(lib.0.join("vault/Folder")).unwrap();
+        crate::vfs::copy(fixtures.join("all-blocks.xml"), lib.0.join("all-blocks.xml")).unwrap();
+        let vault = fixtures.join("compat/obsidian/vault");
+        for name in ["Tables.md", "HTML and links.md", "Callouts.md", "Welcome.md", "Tasks.md", "Code and math.md", "Setext.md", "Folder/Bom note.md", "Folder/Nested note.md"] {
+            // As committed, whatever line ends a Windows checkout gave them.
+            crate::vfs::write(lib.0.join("vault").join(name), crate::vfs::read_to_string(vault.join(name)).unwrap().replace("\r\n", "\n")).unwrap();
+        }
+        crate::vfs::write(lib.0.join("Properties.md"), "---\ntags: [plan, 计划]\naliases: [Roadmap]\nstatus: draft\n---\n# 路线 #idea\n\nSee [[Welcome]], ![[Tables]] and [a file](vault/Tables.md).\n\n- [ ] Ship it\n").unwrap();
+        let mut s = lib.open();
+        assert!(s.list().len() >= 11);
+        let mut rows: Vec<(String, String)> = s.parsed.iter().map(|(id, (_, _, p))| {
+            let path = s.path(id).strip_prefix(&lib.0).unwrap().to_string_lossy().replace('\\', "/");
+            let reminders: Vec<_> = p.reminders.iter().map(|r| (r.expire, r.notify, r.should_notify, r.whole_day)).collect();
+            let links: Vec<_> = p.links.iter().map(|l| (l.target.clone(), l.block, l.line.clone())).collect();
+            (path, serde_json::json!([p.title, p.icon, p.body.to_string(), p.props.as_deref(), reminders, links, p.files, p.comments, p.tags, p.aliases]).to_string())
+        }).collect();
+        rows.sort();
+        use sha2::Digest;
+        let digest = sha2::Sha256::digest(serde_json::to_vec(&rows).unwrap()).iter().take(12).map(|b| format!("{b:02x}")).collect::<String>();
+        assert_eq!((PARSED_CACHE, digest.as_str()), DIGEST, "what list() takes from a document changed: bump PARSED_CACHE and set DIGEST to ({}, {digest:?})", PARSED_CACHE + u32::from(PARSED_CACHE == DIGEST.0));
     }
 
     #[test]

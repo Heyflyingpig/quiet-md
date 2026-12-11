@@ -437,6 +437,19 @@ pub fn start(window: &mut Window, cx: &mut App) {
                     }
                     continue
                 }
+                // `update`: 检查更新 at once, waits up to a minute for the package to be staged, logs
+                // `update-restart epoch-ms <ms>` and restarts into it as the 重启 button does
+                // (tools/perf/update_restart.py times what follows from outside).
+                "update" => {
+                    cx.update(|cx| if matches!(crate::update::state(cx), crate::update::State::Idle | crate::update::State::Failed(_)) { crate::update::check(true, cx) });
+                    let end = Instant::now() + Duration::from_secs(60);
+                    while Instant::now() < end && !cx.update(|cx| matches!(crate::update::state(cx), crate::update::State::Ready(..))) {
+                        cx.background_executor().timer(Duration::from_millis(20)).await;
+                    }
+                    eprintln!("devtools: update-restart epoch-ms {:.1}", epoch_ms());
+                    cx.update(crate::update::install);
+                    continue
+                }
                 // `trace <ms> <label> [<lines> <count> <gap ms>]`: draws a frame every 8 ms for that
                 // long, as a 120 Hz display asks while something moves, running what waits for the
                 // next frame first (a mouse wheel's glide), and logs where the page in front is
@@ -866,6 +879,27 @@ fn flush_frames() {
 /// A click or key just sent (`FDL_FRAMES`): the next frame logs how long after it it was
 /// painted (`devtools: step <step> to frame <ms>`), the handler's work included.
 static STEP: Mutex<Option<(String, Instant)>> = Mutex::new(None);
+/// The wall clock in ms since 1970, for lining up what several processes log.
+pub fn epoch_ms() -> f64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0., |d| d.as_secs_f64() * 1e3) }
+
+/// With `FDL_FRAMES`: `<what> epoch-ms <ms>`, for timing what happens across processes.
+pub fn mark(what: &str) { if frames_on() { eprintln!("devtools: {what} epoch-ms {:.1}", epoch_ms()) } }
+
+/// When the kernel started this process (macOS; 0 elsewhere), on [`epoch_ms`]'s clock.
+fn exec_epoch_ms() -> f64 {
+    #[cfg(target_os = "macos")]
+    {
+        // proc_bsdinfo (sys/proc_info.h, 136 bytes): pbi_start_tvsec and _tvusec end it.
+        unsafe extern "C" { fn proc_pidinfo(pid: i32, flavor: i32, arg: u64, buffer: *mut u8, size: i32) -> i32; }
+        let mut info = [0u8; 136];
+        if unsafe { proc_pidinfo(std::process::id() as i32, 3, 0, info.as_mut_ptr(), 136) } == 136 {
+            let at = |o: usize| u64::from_ne_bytes(info[o..o + 8].try_into().unwrap_or_default()) as f64;
+            return at(120) * 1e3 + at(128) / 1e3;
+        }
+    }
+    0.
+}
+
 static FIRST_FRAME: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 /// Called first thing in the root's render.
@@ -882,8 +916,7 @@ pub fn frame_probe() -> Option<AnyElement> {
         let instr = instructions().saturating_sub(FRAME_INSTR.with(|i| i.get())) as f64 / 1e6;
         // The first frame at once, with the wall clock, for timing a launch from outside.
         if FIRST_FRAME.swap(false, std::sync::atomic::Ordering::Relaxed) {
-            let epoch = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0., |d| d.as_secs_f64() * 1e3);
-            eprintln!("devtools: first-frame epoch-ms {epoch:.1} draw {:.2}", t0.elapsed().as_secs_f64() * 1e3);
+            eprintln!("devtools: first-frame epoch-ms {:.1} draw {:.2} exec epoch-ms {:.1}", epoch_ms(), t0.elapsed().as_secs_f64() * 1e3, exec_epoch_ms());
         }
         if let Some((step, at)) = STEP.lock().unwrap().take() { frame_log(format!("devtools: step {step} to frame {:.2}", at.elapsed().as_secs_f64() * 1e3)); }
         frame_log(format!("devtools: frame-time {:.4} draw {:.2} gap {gap:.2} minstr {instr:.2}", since_launch(t0), t0.elapsed().as_secs_f64() * 1e3));
