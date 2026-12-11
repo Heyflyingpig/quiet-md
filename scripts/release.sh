@@ -27,26 +27,24 @@ esac
 # The dist profile (Cargo.toml): LTO, no symbols, line tables in a dSYM.
 binary="${CARGO_TARGET_DIR:-target}/dist/quiet_md"
 if [ -n "${MACOS_TARGET:-}" ]; then
-  cargo build --profile dist --locked --target "$target" -p quiet_md
+  cargo build --profile dist --locked --target "$target"
   binary="${CARGO_TARGET_DIR:-target}/$target/dist/quiet_md"
 else
-  cargo build --profile dist --locked -p quiet_md
+  cargo build --profile dist --locked
 fi
+# The `quiet` command line tool (crates/cli), shipped inside the app.
+cli="$(dirname "$binary")/quiet"
 lipo "$binary" -verify_arch "$arch"
 if [ -n "${QUIET_GOOGLE_DESKTOP_SECRET:-}" ]; then
   # Every 8-byte piece, not the whole string: x86_64 may build it from 8-byte immediates (0.2.3's Intel build did).
-  s=$QUIET_GOOGLE_DESKTOP_SECRET; while [ -n "$s" ]; do /usr/bin/grep -qaF -- "${s:0:8}" "$binary" || { echo "$binary was built without the Google sign-in secret (stale build cache?)" >&2; exit 1; }; s=${s:8}; done
+  for b in "$binary" "$cli"; do s=$QUIET_GOOGLE_DESKTOP_SECRET; while [ -n "$s" ]; do /usr/bin/grep -qaF -- "${s:0:8}" "$b" || { echo "$b was built without the Google sign-in secret (stale build cache?)" >&2; exit 1; }; s=${s:8}; done; done
 fi
+lipo "$cli" -verify_arch "$arch"
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 out=$(mktemp -d "$PWD/dist-release.XXXXXX")
 app="$out/Quiet.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp "$binary" "$app/Contents/MacOS/"
-# The `quiet` command line is the app's own binary started by that name (src/main.rs `cli_args`):
-# a relative link, so it survives the bundle being moved, and links made to it (设置 › Agent's
-# ~/.local/bin/quiet, Homebrew's) keep working.
-ln -s quiet_md "$app/Contents/MacOS/quiet"
-"$app/Contents/MacOS/quiet" --version | grep -q '^quiet ' || { echo "Contents/MacOS/quiet does not run as the command line" >&2; exit 1; }
+cp "$binary" "$cli" "$app/Contents/MacOS/"
 # Kept beside the package, not in it: resolves the addresses a panic logs
 # (`atos -o <dSYM> -l <base> <addresses>`) and crash reports, matched by UUID.
 ditto -c -k --norsrc --noextattr --noqtn --keepParent "$binary.dSYM/" "$out/dSYM-quiet-md-$version-macos-$arch.zip"
@@ -101,9 +99,12 @@ cat > "$app/Contents/Info.plist" <<PLIST
 </dict></plist>
 PLIST
 plutil -lint "$app/Contents/Info.plist"
+# The nested tool first: notarization wants every executable signed.
 if [ "$SIGNING_IDENTITY" = - ]; then
+  codesign --force --sign - "$app/Contents/MacOS/quiet"
   codesign --force --sign - "$app"
 else
+  codesign --force --options runtime --timestamp --sign "$SIGNING_IDENTITY" "$app/Contents/MacOS/quiet"
   codesign --force --options runtime --timestamp --sign "$SIGNING_IDENTITY" "$app"
 fi
 codesign --verify --deep --strict --verbose=2 "$app"

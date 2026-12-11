@@ -106,18 +106,11 @@ impl Editor {
 
     /// Select the first body hit of `q` and bring it into view (centred like
     /// a find hit), instead of the remembered reading position; false when
-    /// the page shows none. 搜索 opens a body hit this way (#64). A hit in a
-    /// 画板's text before any in the text opens the board at it (`show_board_hit`).
+    /// the page shows none. 搜索 opens a body hit this way (#64).
     /// With `on`, the hit [`body_hit_on`] that line finds (#467).
     pub fn reveal_body_hit(&mut self, q: &str, on: Option<(&str, usize)>, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.table_file { return false; }
-        if let Some((line, nth)) = on.filter(|_| !self.board_file) { return self.reveal_hit(body_hit_on(&self.core, q, line, nth), window, cx) }
-        let hit = if self.board_file { None } else { first_body_hit(&self.core, q) };
-        if self.show_board_hit(q, hit.as_ref().map(|h| h.0), window, cx) { return true; }
-        self.reveal_hit(hit, window, cx)
-    }
-
-    fn reveal_hit(&mut self, hit: Option<(BlockId, Range<usize>)>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.board_file || self.table_file { return false; }
+        let hit = match on { Some((line, nth)) => body_hit_on(&self.core, q, line, nth), None => first_body_hit(&self.core, q) };
         let Some((id, r)) = hit else { return false };
         self.core.block_sel = None;
         self.core.cell_sel = None;

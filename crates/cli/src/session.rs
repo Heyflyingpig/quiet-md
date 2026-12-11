@@ -1243,9 +1243,7 @@ impl Session {
                 Pending::Import { top, path, folder } => {
                     let parent = self.folder_in(&top, folder.as_deref().unwrap_or(""))?;
                     let dir = self.top_dir(&top);
-                    // One write for the whole import, as the app's: the index once at the end, each file ordered
-                    // before its rename and the drive flushed once (`Store::batch`).
-                    let (id, more) = self.lib(&top)?.batch(|s| crate::library::import_any(s, &dir, &path, parent.as_deref())).map_err(|e| fail("io", format!("{}: {e:#}", path.display())))??;
+                    let (id, more) = crate::library::import_any(self.lib(&top)?, &dir, &path, parent.as_deref())?;
                     self.refresh();
                     let mut r = json!({ "path": self.entry_by_id(&id).map(|e| self.label(e)).unwrap_or_default(), "action": "imported", "source": path.display().to_string() });
                     if let (Some(r), Some(m)) = (r.as_object_mut(), more.as_object()) { r.extend(m.clone()); }

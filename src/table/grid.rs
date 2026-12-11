@@ -75,16 +75,6 @@ impl TableView {
         (r0..=r1).map(|r| { let rid = t.records[self.result.records[r]].id; (c0..=c1).map(|c| (rid, cols.ids[c])).collect() }).collect()
     }
 
-    /// Select the first cell of the table's `index`th record (反向引用 opening the table at it) and bring it in sight.
-    pub(crate) fn reveal_record(&mut self, index: usize, cx: &mut Context<Self>) {
-        let st = self.state.read(cx);
-        let Some(t) = st.doc.base.table(self.table) else { return };
-        let Some(v) = t.view(self.view) else { return };
-        let (Some(r), Some(&f)) = (t.records.get(index).map(|r| r.id), self.cols(t, v).ids.first()) else { return };
-        self.sel = Some(Sel { anchor: (r, f), head: (r, f) });
-        self.reveal((r, f), cx);
-    }
-
     /// Scroll so that `cell` is in sight.
     pub(crate) fn reveal(&mut self, cell: CellId, cx: &mut Context<Self>) {
         let state = self.state.clone();

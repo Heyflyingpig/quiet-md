@@ -124,8 +124,6 @@ pub(super) struct TextInputIvars {
     selection_changed: Cell<bool>,
     content_changed: Cell<bool>,
     native_edit: Cell<bool>,
-    // quiet.md: the system edit menu (`show_edit_menu`), made on first use.
-    edit_menu: RefCell<Option<(Retained<UIEditMenuInteraction>, Retained<EditMenuDelegate>)>>,
 }
 
 define_class!(
@@ -145,27 +143,6 @@ define_class!(
         fn presses_began(&self, presses: &objc2_foundation::NSSet<UIPress>, event: Option<&UIPressesEvent>) {
             let handled = presses.len() == 1 && presses.iter().next().is_some_and(|press| self.hardware_key(&press));
             if !handled { let _: () = unsafe { msg_send![super(self), pressesBegan: presses, withEvent: event] }; }
-        }
-
-        // quiet.md: 粘贴 in the system edit menu (`show_edit_menu`) and anything else UIKit sends
-        // paste: for. A read from here doesn't ask "允许粘贴": what it read is kept for GPUI's
-        // read_from_clipboard, and GPUI gets ⌘V, so the field or editor pastes as it always does.
-        #[unsafe(method(paste:))]
-        fn paste(&self, _sender: Option<&AnyObject>) {
-            let pasteboard = UIPasteboard::generalPasteboard();
-            if let Some(text) = unsafe { pasteboard.string() } { super::platform::allow_paste(unsafe { pasteboard.changeCount() }, text.to_string()); }
-            // from our edit menu: its 粘贴 item picked, as the app's own items are (the app pastes,
-            // and puts its menu away); otherwise (UIKit's own paste:) a ⌘V
-            let menu = self.ivars().edit_menu.borrow().as_ref().map(|(_, d)| d.clone());
-            if let Some(d) = menu && let Some(pick) = d.paste_pick() { pick() }
-            else { self.key("v", gpui::Modifiers { platform: true, ..Default::default() }); }
-        }
-
-        #[unsafe(method(canPerformAction:withSender:))]
-        fn can_perform_action(&self, action: objc2::runtime::Sel, sender: Option<&AnyObject>) -> bool {
-            // hasStrings doesn't read, so it doesn't ask
-            if action == sel!(paste:) { unsafe { UIPasteboard::generalPasteboard().hasStrings() } }
-            else { unsafe { msg_send![super(self), canPerformAction: action, withSender: sender] } }
         }
 
         #[unsafe(method(canBecomeFirstResponder))]
@@ -517,40 +494,6 @@ define_class!(
 );
 
 impl TextInputView {
-    /// quiet.md: the system edit menu over `point` (the window's view's coordinates), or the one
-    /// showing moved there when it has the same items (`PlatformWindow::show_edit_menu`).
-    pub(super) fn show_edit_menu(&self, point: CGPoint, items: Vec<gpui::EditMenuItem>, pick: Box<dyn Fn(Option<usize>)>) {
-        let mtm = self.mtm();
-        let mut slot = self.ivars().edit_menu.borrow_mut();
-        if slot.is_none() {
-            let delegate = EditMenuDelegate::new(mtm);
-            let interaction = UIEditMenuInteraction::initWithDelegate(mtm.alloc(), Some(ProtocolObject::from_ref(&*delegate)));
-            self.addInteraction(ProtocolObject::from_ref(&*interaction));
-            *slot = Some((interaction, delegate));
-        }
-        let Some((interaction, delegate)) = slot.as_ref() else { return };
-        let point = match self.superview() { Some(view) => self.convertPoint_fromView(point, Some(&view)), None => point };
-        let d = delegate.ivars();
-        d.point.set(point);
-        *d.pick.borrow_mut() = Some(Rc::from(pick));
-        if d.visible.get() && *d.items.borrow() == items { interaction.updateVisibleMenuPositionAnimated(false); return }
-        *d.items.borrow_mut() = items;
-        d.picked.set(false);
-        // a menu showing is put away by the new one: no "closed" for it
-        d.quiet.set(d.visible.get());
-        let configuration = unsafe { UIEditMenuConfiguration::configurationWithIdentifier_sourcePoint(None, point, mtm) };
-        // over the point (the top of what it is about), below only where there's no room
-        configuration.setPreferredArrowDirection(UIEditMenuArrowDirection::Down);
-        interaction.presentEditMenuWithConfiguration(&configuration);
-    }
-
-    pub(super) fn hide_edit_menu(&self) {
-        if let Some((interaction, delegate)) = self.ivars().edit_menu.borrow().as_ref() && delegate.ivars().visible.get() {
-            delegate.ivars().quiet.set(true);
-            interaction.dismissMenu();
-        }
-    }
-
     pub(super) fn new(frame: CGRect, main_thread: MainThreadMarker) -> Retained<Self> {
         let this = Self::alloc(main_thread).set_ivars(TextInputIvars {
             window: WindowReference::default(),
@@ -567,7 +510,6 @@ impl TextInputView {
             selection_changed: Cell::new(false),
             content_changed: Cell::new(false),
             native_edit: Cell::new(false),
-            edit_menu: RefCell::new(None),
         });
         unsafe { msg_send![super(this), initWithFrame: frame] }
     }
@@ -1211,103 +1153,4 @@ pub(super) mod tests {
         assert_eq!(checked_offset(length, 1, length), None);
         assert_eq!(checked_offset(0, isize::MIN, length), None);
     }
-}
-
-// quiet.md: the edit menu's delegate (`TextInputView::show_edit_menu`): GPUI's items, with the
-// system's own paste command for the one marked `paste`, so choosing it reads the clipboard
-// without the "允许粘贴" prompt (`TextInputView::paste`).
-pub(super) struct EditMenuIvars {
-    items: RefCell<Vec<gpui::EditMenuItem>>,
-    pick: RefCell<Option<Rc<dyn Fn(Option<usize>)>>>,
-    point: Cell<CGPoint>,
-    visible: Cell<bool>,
-    // an item was chosen (its own pick), or the app put the menu away (none): no "closed"
-    picked: Cell<bool>,
-    quiet: Cell<bool>,
-    // when it last closed: the system's 粘贴 arrives (paste:) just after
-    closed: Cell<Option<std::time::Instant>>,
-}
-
-define_class!(
-    #[unsafe(super = objc2_foundation::NSObject)]
-    #[thread_kind = MainThreadOnly]
-    #[name = "GPUIEditMenuDelegate"]
-    #[ivars = EditMenuIvars]
-    pub(super) struct EditMenuDelegate;
-
-    unsafe impl NSObjectProtocol for EditMenuDelegate {}
-
-    unsafe impl UIEditMenuInteractionDelegate for EditMenuDelegate {
-        #[unsafe(method_id(editMenuInteraction:menuForConfiguration:suggestedActions:))]
-        fn menu(&self, _interaction: &UIEditMenuInteraction, _configuration: &UIEditMenuConfiguration, suggested: &NSArray<UIMenuElement>) -> Option<Retained<UIMenu>> {
-            let mtm = self.mtm();
-            let paste = find_paste(suggested);
-            let mut children: Vec<Retained<UIMenuElement>> = vec![];
-            for (i, item) in self.ivars().items.borrow().iter().enumerate() {
-                if item.paste && let Some(paste) = &paste { children.push(paste.clone()); continue; }
-                let this = Weak::from_retained(&self.retain());
-                let handler: block2::RcBlock<dyn Fn(std::ptr::NonNull<UIAction>)> = block2::RcBlock::new(move |_| {
-                    let Some(this) = this.load() else { return };
-                    this.ivars().picked.set(true);
-                    let pick = this.ivars().pick.borrow().clone();
-                    if let Some(pick) = pick { pick(Some(i)) }
-                });
-                let action = unsafe { UIAction::actionWithTitle_image_identifier_handler(&NSString::from_str(&item.label), None, None, block2::RcBlock::as_ptr(&handler), mtm) };
-                children.push(Retained::into_super(action));
-            }
-            Some(UIMenu::menuWithChildren(&NSArray::from_retained_slice(&children), mtm))
-        }
-
-        #[unsafe(method(editMenuInteraction:targetRectForConfiguration:))]
-        fn target_rect(&self, _interaction: &UIEditMenuInteraction, _configuration: &UIEditMenuConfiguration) -> CGRect {
-            CGRect::new(self.ivars().point.get(), CGSize::new(0., 0.))
-        }
-
-        #[unsafe(method(editMenuInteraction:willPresentMenuForConfiguration:animator:))]
-        fn will_present(&self, _interaction: &UIEditMenuInteraction, _configuration: &UIEditMenuConfiguration, _animator: &ProtocolObject<dyn UIEditMenuInteractionAnimating>) {
-            self.ivars().visible.set(true);
-        }
-
-        #[unsafe(method(editMenuInteraction:willDismissMenuForConfiguration:animator:))]
-        fn will_dismiss(&self, _interaction: &UIEditMenuInteraction, _configuration: &UIEditMenuConfiguration, _animator: &ProtocolObject<dyn UIEditMenuInteractionAnimating>) {
-            let d = self.ivars();
-            d.visible.set(false);
-            d.closed.set(Some(std::time::Instant::now()));
-            // the system's 粘贴 closes it before its paste: comes: reported as closed, then picked
-            let chose = d.picked.replace(false);
-            if !d.quiet.replace(false) && !chose {
-                let pick = d.pick.borrow().clone();
-                if let Some(pick) = pick { pick(None) }
-            }
-        }
-    }
-);
-
-impl EditMenuDelegate {
-    /// The pick of the 粘贴 item, when a paste: comes from this menu (showing, or just closed).
-    fn paste_pick(&self) -> Option<impl Fn()> {
-        let d = self.ivars();
-        let recent = d.visible.get() || d.closed.get().is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(1));
-        let i = d.items.borrow().iter().position(|it| it.paste)?;
-        let pick = d.pick.borrow().clone().filter(|_| recent)?;
-        d.picked.set(true);
-        d.closed.set(None);
-        Some(move || pick(Some(i)))
-    }
-    fn new(mtm: MainThreadMarker) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(EditMenuIvars {
-            items: RefCell::new(vec![]), pick: RefCell::new(None), point: Cell::new(CGPoint::ZERO),
-            visible: Cell::new(false), picked: Cell::new(false), quiet: Cell::new(false), closed: Cell::new(None),
-        });
-        unsafe { msg_send![super(this), init] }
-    }
-}
-
-/// The system's paste command among the edit menu's suggested actions (nested in its groups).
-fn find_paste(elements: &NSArray<UIMenuElement>) -> Option<Retained<UIMenuElement>> {
-    for element in elements.iter() {
-        if let Some(command) = element.downcast_ref::<UICommand>() && unsafe { command.action() } == sel!(paste:) { return Some(element.clone()); }
-        if let Some(menu) = element.downcast_ref::<UIMenu>() && let Some(paste) = find_paste(&menu.children()) { return Some(paste); }
-    }
-    None
 }

@@ -263,21 +263,6 @@ fn step(c: &mut Core, rng: &mut Rng, vim: &mut super::vim::VimState, base: &mut 
             }
             format!("toggle_fold({id:?})")
         }
-        19 if rng.chance(15) => {
-            // A heading's section dragged in the outline.
-            let (a, b) = (any(rng), any(rng));
-            let place = *rng.pick(&[SectionPlace::Before, SectionPlace::After, SectionPlace::Inside]);
-            c.move_section(a, b, place);
-            format!("move_section({a:?}, {b:?}, {place:?})")
-        }
-        19 if rng.chance(25) => {
-            // Blocks dragged beside one (a new row, or another column in one).
-            let (a, b, target) = (any(rng), any(rng), any(rng));
-            let ids: Vec<BlockId> = if rng.chance(50) || a == b { vec![a] } else { vec![a, b] };
-            let before = rng.chance(30);
-            c.move_beside(&ids, target, before);
-            format!("move_beside({ids:?}, {target:?}, {before})")
-        }
         19 => {
             let (a, b) = (any(rng), any(rng));
             let place = *rng.pick(&[DropPlace::Before, DropPlace::After, DropPlace::FirstChild]);
@@ -408,7 +393,7 @@ const MARKDOWN: &[&str] = &["# 标题\n\n- 一\n  - 二\n1. 三\n\n> [!tip] 提�
     "$$\nx^2\n$$", "**粗** *斜* ~~删~~ `码` [链](https://a.b) $y$", "---", "![图](https://x/y.png)", "a[^1]\n\n[^1]: 注", "<b>html</b>", "> 引\n>\n> 二段"];
 
 fn random_color(rng: &mut Rng) -> Option<ColorName> {
-    rng.pick(&[None, Some("red"), Some("light-blue"), Some("medium-gray"), Some("deep-red"), Some("#3370ff")]).map(|s| ColorName(s.into()))
+    rng.pick(&[None, Some("red"), Some("light-blue"), Some("medium-gray"), Some("deep-red")]).map(|s| ColorName(s.into()))
 }
 
 /// A toolbar's mark change (colors, links, underline, strike), named.
@@ -981,30 +966,7 @@ fn board_step(c: &mut Core, rng: &mut Rng) -> String {
         return "set_board(none)".into();
     }
     let (id, mut bd) = boards.swap_remove(rng.below(boards.len()));
-    match rng.below(6) {
-        // W (`actionToggleWrap`) or Tab (`convertElementTypes`) on a random selection, as the open board does them
-        k @ (4 | 5) if !bd.elements.is_empty() => {
-            use crate::board::actions::*;
-            let mut a = crate::board::app_state::AppState::default();
-            a.selected_element_ids = bd.elements.iter().filter(|e| !e.is_bound_to_container() && rng.chance(50)).map(|e| e.id.clone()).collect();
-            let (m, hooks) = (&crate::whiteboard::ApproxMeasure, &crate::board::binding::NO_BINDING_HOOKS);
-            let r = if k == 4 {
-                let mut mem = WrapMemory::default();
-                let r = action_toggle_wrap(&bd.elements, &a, &mut mem, m, hooks);
-                // again, with the selection it left: an unwrap comes back
-                match (&r.elements, &r.app_state) {
-                    (Some(els), Some(a2)) if rng.chance(50) => action_toggle_wrap(els, a2, &mut mem, m, hooks),
-                    _ => r,
-                }
-            } else {
-                let sel: Vec<&crate::board::types::Element> = bd.elements.iter().filter(|e| a.selected_element_ids.contains(&e.id)).collect();
-                let t = get_conversion_type_from_elements(&sel);
-                convert_element_types(&bd.elements, &a, t, None, rng.chance(50), &ConversionCache::default(), m, hooks)
-            };
-            if let Some(next) = r.elements { bd.elements = next.into_iter().filter(|e| !e.is_deleted).collect(); }
-            // as saving then loading would leave it (a label's `boundElements: null` reads back as [], as upstream's restore has it)
-            bd = crate::whiteboard::Board::from_scene(&bd.scene_json(), bd.height).unwrap();
-        }
+    match rng.below(4) {
         0 if !bd.elements.is_empty() => {
             let i = rng.below(bd.elements.len());
             let e = &mut bd.elements[i];

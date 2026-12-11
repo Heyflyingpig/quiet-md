@@ -515,29 +515,6 @@ fn opt_in_with_no_keys_anywhere_says_nothing() {
 /// unknown, until a device with the keys lets the browser in (允许, the four digits compared
 /// there); then named and synced like any other. Signing out takes the browser's keys too.
 #[test]
-fn a_browser_lets_itself_in_with_the_recovery_code() {
-    let cloud = Arc::new(FakeCloud::new());
-    cloud.set_e2ee("default");
-    let desk = Home::at(&temp("rk-desk-home"), BASE);
-    sign_in(&desk, cloud.clone(), "fake:r@example.com", "macos").unwrap();
-    let dapi = desk.api(cloud.clone(), "macos");
-    assert_eq!(desk.ensure_keys(&dapi, &Device { id: "mac".into(), name: "Mac".into() }).unwrap(), Keys::Ready);
-    let words = desk.new_recovery_words(&dapi, false).unwrap();
-    let token = cloud.sign_in("r@example.com");
-    let mut web = Worker::new(&temp("rk-web-data"), &temp("rk-web-root"), BASE, Arc::new(Cookie { cloud: cloud.clone(), token }), "Chrome on macOS").unwrap();
-    web.boot().unwrap();
-    assert!(matches!(web.keys().unwrap(), Unlock::Asking { .. }));
-    // Words of another key: said as the apps say it, still asking.
-    let other = fdl_core::remote::cloud::e2ee::recovery::RecoveryKey::from_bytes([9; 32]).words(false).join(" ");
-    let Err(Error::Locked(m)) = web.recover(&other, false) else { panic!("refused") };
-    assert!(m.starts_with("recovery: "), "{m}");
-    assert!(web.home.device_keys().is_none());
-    assert_eq!(web.recover(&words, false).unwrap(), Unlock::Ready);
-    assert!(web.home.device_keys().is_some());
-    assert_eq!(web.keys().unwrap(), Unlock::Ready, "kept, and the request it had open went");
-}
-
-#[test]
 fn a_browser_let_in_opens_the_encrypted_folders() {
     use fdl_core::remote::cloud::e2ee::account::{self as acc, PairUi};
     let cloud = Arc::new(FakeCloud::new());
@@ -592,30 +569,6 @@ fn a_browser_let_in_opens_the_encrypted_folders() {
     let s = web.sync(&lib.id, false, None, &|_| {});
     assert!(matches!(s.state, SyncState::Synced { .. }), "{s:?}");
     assert!(vfs::read_to_string(o.path.join("note.xml")).unwrap().contains("只在这里-77d1"));
-
-    // Removed on the Mac: what is written after can't be read here, the keys go, and it asks again.
-    desk.refresh_keys(&dapi).unwrap();
-    { let u = desk.unlocked(&dapi).unwrap().unwrap(); let mut u = u.lock().unwrap(); let id = u.members.devices.keys().find(|d| *d != "mac").unwrap().clone(); u.revoke(&dapi, &id).unwrap(); desk.note_trusted(&u); }
-    Dir(desk_root.clone()).write("after.xml", doc(&["移除之后-5c2e"]).as_bytes()).unwrap();
-    desk_sync(&cloud, &desk, &link);
-    let s = web.sync(&lib.id, false, None, &|_| {});
-    assert!(!matches!(s.state, SyncState::Synced { .. }), "{s:?}");
-    assert!(!o.path.join("after.xml").exists(), "nothing written after the removal opens here");
-    assert!(cloud.requests().iter().any(|(m, p)| m == "DELETE" && p.starts_with("/v1/sessions?device=")), "removing it signs it out too (§6.6 step 1)");
-    assert!(web.home.device_keys().is_none(), "a removed browser lets its keys go: {s:?}");
-    let Unlock::Asking { pairing, .. } = web.keys().unwrap() else { panic!("and asks to be let in again") };
-    // Let in again: under a new id (the old one stays on the log, revoked), and what was written meanwhile opens.
-    let (dh, dapi2) = (Home::at(&desk.data, BASE), desk.api(cloud.clone(), "macos"));
-    let holder = std::thread::spawn(move || {
-        while !dh.join_requests(&dapi2).contains(&pairing) { std::thread::sleep(std::time::Duration::from_millis(20)) }
-        let u = dh.unlocked(&dapi2).unwrap().unwrap();
-        acc::allow(&dapi2, &mut u.lock().unwrap(), &pairing, &Yes(Default::default())).unwrap();
-    });
-    while web.ask_step().unwrap() != Unlock::Ready { std::thread::sleep(std::time::Duration::from_millis(20)) }
-    holder.join().unwrap();
-    let s = web.sync(&lib.id, false, None, &|_| {});
-    assert!(matches!(s.state, SyncState::Synced { .. }), "{s:?}");
-    assert!(vfs::read_to_string(o.path.join("after.xml")).unwrap().contains("移除之后-5c2e"));
 
     web.forget_all().unwrap();
     assert!(web.home.device_keys().is_none(), "signing out takes this browser's keys");

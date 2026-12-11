@@ -110,11 +110,8 @@ impl BaseState {
     }
 
     /// The 文件夹表 of folder `dir` (named `name`, its views as `views` kept them), read now if no view has it open.
-    /// `key`: what views share it by, the folder unless said (an Obsidian `.base` on the folder is a
-    /// table of its own, its views not the folder table's).
-    pub fn open_folder(dir: &Path, name: &str, views: Option<String>, key: Option<&Path>, cx: &mut App) -> Entity<BaseState> {
-        let key = key.unwrap_or(dir).to_path_buf();
-        if let Some(s) = cx.default_global::<Hub>().0.get(&key).and_then(|w| w.upgrade()) { return s; }
+    pub fn open_folder(dir: &Path, name: &str, views: Option<String>, cx: &mut App) -> Entity<BaseState> {
+        if let Some(s) = cx.default_global::<Hub>().0.get(dir).and_then(|w| w.upgrade()) { return s; }
         let dir = dir.to_path_buf();
         let store = cx.try_global::<crate::shared_store::SharedStore>().cloned();
         let s = cx.new(|cx| {
@@ -126,7 +123,7 @@ impl BaseState {
         });
         let hub = cx.default_global::<Hub>();
         hub.0.retain(|_, w| w.upgrade().is_some());
-        hub.0.insert(key, s.downgrade());
+        hub.0.insert(dir, s.downgrade());
         s
     }
 
@@ -297,12 +294,7 @@ impl BaseState {
         if !self.doc.dirty.is_clean() && self.save.is_none() {
             self.save = Some(cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(Duration::from_millis(400)).await;
-                let _ = this.update(cx, |s, cx| {
-                    let wrote = s.folder.is_some() && !s.read_only && !s.doc.dirty.is_clean();
-                    s.write();
-                    // another table on the folder (its folder table, an Obsidian `.base` on it) takes it in now, not at the watch's next look
-                    if wrote { let (me, dir) = (cx.entity_id(), s.path.clone()); cx.defer(move |cx| others_follow(me, &dir, cx)); }
-                });
+                let _ = this.update(cx, |s, _| s.write());
             }));
         }
         cx.notify();
@@ -358,15 +350,6 @@ pub fn follow_folders(cx: &mut App, paths: &mut Option<Vec<PathBuf>>) {
         let hit = match paths.as_mut() { None => true, Some(v) => { let n = v.len(); v.retain(|p| !ours(p)); v.len() != n } };
         if hit { s.update(cx, |s, cx| s.follow_folder(cx)); }
     }
-}
-
-/// The tables open on folder `dir` but `me` read the pages again: `me` wrote to them.
-fn others_follow(me: EntityId, dir: &Path, cx: &mut App) {
-    // compared as the system resolves them: one table's folder may come through a link the other's doesn't (/var, /private/var)
-    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-    let dir = real(dir);
-    let open: Vec<Entity<BaseState>> = cx.default_global::<Hub>().0.values().filter_map(|w| w.upgrade()).filter(|s| s.entity_id() != me).collect();
-    for s in open { if s.read(cx).folder.is_some() && real(&s.read(cx).path) == dir { s.update(cx, |s, cx| s.follow_folder(cx)); } }
 }
 
 /// The file at `path` was replaced (a version restored): an open view reads it again.

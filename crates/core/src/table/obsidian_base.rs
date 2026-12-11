@@ -13,8 +13,6 @@
 
 use super::*;
 use super::folder::Folder;
-use crate::vfs::PathExt as _;
-use std::path::{Path, PathBuf};
 
 /// A YAML value as `.base` files use it: block maps and lists, flow lists, quoted or plain scalars.
 #[derive(Clone, Debug, PartialEq)]
@@ -191,30 +189,6 @@ pub fn apply(b: &BaseFile, base: &mut Base, f: &Folder, skipped: &mut Vec<String
 
 /// The folder a base picks, as a path from the vault's top (`/`-separated, no leading `/`).
 pub fn folder_of(b: &BaseFile) -> Option<&str> { b.folder.as_deref().map(|f| f.trim_matches('/')) }
-
-/// `.base`, in any case: an Obsidian Base.
-pub fn is_base_name(name: &str) -> bool { name.rsplit_once('.').is_some_and(|(stem, e)| !stem.is_empty() && e.eq_ignore_ascii_case("base")) }
-
-/// The vault a base at `path` is in: the nearest folder above it holding `.obsidian`, else its own folder.
-pub fn vault_of(path: &Path) -> PathBuf {
-    let own = path.parent().unwrap_or(Path::new("")).to_path_buf();
-    own.ancestors().find(|d| d.join(".obsidian").fs_is_dir()).map(Path::to_path_buf).unwrap_or(own)
-}
-
-/// What opening the base at `path` shows: the folder whose pages are its rows (`folder_of` from its
-/// vault's top, else its own folder), its views as `folder::views_json` keeps a folder table's (the
-/// columns by property, so the table reading the folder finds them), and what of it has no place
-/// in them (`BaseFile::skipped` and what `apply` couldn't say), for the table to say so.
-pub fn views_for(path: &Path) -> std::io::Result<(PathBuf, String, Vec<String>)> {
-    let b = read(&crate::vfs::read_to_string(path)?);
-    let own = path.parent().unwrap_or(Path::new("")).to_path_buf();
-    let dir = match folder_of(&b) { Some(f) if !f.is_empty() => vault_of(path).join(f), Some(_) => vault_of(path), None => own };
-    let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let (mut base, f) = folder::load(&dir, &name, None)?;
-    let mut skipped = b.skipped.clone();
-    apply(&b, &mut base, &f, &mut skipped);
-    Ok((dir, folder::views_json(&base, f.table), skipped))
-}
 
 // ---------------------------------------------------------------- YAML, the part bases use
 
@@ -428,33 +402,6 @@ views:
         assert_eq!(skipped, ["Reading now: formula.ppu"]);
         // the view shows what Obsidian's does: the one book being read, rated 4 or more
         let shown: Vec<&Record> = t.records.iter().filter(|r| query::passes(&base, t, r, &v.filter, 0)).collect();
-        assert_eq!(shown.iter().map(|r| r.get(f.title).clone()).collect::<Vec<_>>(), [Value::Text("三体".into())]);
-        let _ = std::fs::remove_dir_all(&d);
-    }
-
-    /// Opening a base: its folder found from the vault's top, its views handed over the way a folder
-    /// table keeps them, and read back on the folder they show what Obsidian does.
-    #[test]
-    fn a_base_opens_on_its_vault_s_folder() {
-        let d = std::env::temp_dir().join(format!("quiet-base-open-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(d.join(".obsidian")).unwrap();
-        std::fs::create_dir_all(d.join("Books")).unwrap();
-        std::fs::create_dir_all(d.join("Bases")).unwrap();
-        std::fs::write(d.join("Books/三体.md"), "---\nauthor: 刘慈欣\nrating: 5\nstatus: reading\ntags:\n  - book\n---\n").unwrap();
-        std::fs::write(d.join("Books/球状闪电.md"), "---\nauthor: 刘慈欣\nrating: 3\nstatus: done\ntags:\n  - book\n---\n").unwrap();
-        let base = d.join("Bases/书.base");
-        std::fs::write(&base, BOOKS.replace("Reading/Books", "Books")).unwrap();
-        assert!(is_base_name("书.base") && is_base_name("x.BASE") && !is_base_name(".base") && !is_base_name("base"));
-        assert_eq!(vault_of(&base), d);
-        let (dir, views, skipped) = views_for(&base).unwrap();
-        assert_eq!(dir, d.join("Books"));
-        // the formula, the limit, and the condition on a property no page has: listed, never guessed
-        assert!(skipped.iter().any(|s| s.contains("formula.ppu")) && skipped.iter().any(|s| s.contains("summary")), "{skipped:?}");
-        let (b, f) = folder::load(&d.join("Books"), "Books", Some(&views)).unwrap();
-        let t = &b.tables[0];
-        assert_eq!(t.views[0].name, "Reading now");
-        let shown: Vec<&Record> = t.records.iter().filter(|r| query::passes(&b, t, r, &t.views[0].opts.filter, 0)).collect();
         assert_eq!(shown.iter().map(|r| r.get(f.title).clone()).collect::<Vec<_>>(), [Value::Text("三体".into())]);
         let _ = std::fs::remove_dir_all(&d);
     }

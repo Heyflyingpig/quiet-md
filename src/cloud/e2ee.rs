@@ -64,7 +64,7 @@ pub fn joins(home: &Home, api: &Api) -> Vec<E2eeJoin> { home.join_requests_at(ap
 
 fn devices(u: &Unlocked) -> Vec<E2eeDevice> {
     let mut out: Vec<E2eeDevice> = u.members.devices.iter().filter(|(_, d)| d.revoked.is_none())
-        .map(|(id, d)| E2eeDevice { id: id.clone(), name: u.device_name(id).unwrap_or_default(), here: *id == u.device.id, via: if d.via == "device" { String::new() } else { d.via.to_string() }, since: d.time }).collect();
+        .map(|(id, d)| E2eeDevice { id: id.clone(), name: u.device_name(id).unwrap_or_default(), here: *id == u.device.id, via: if d.via == "device" { String::new() } else { d.via.to_string() } }).collect();
     out.sort_by_key(|d| !d.here);
     out
 }
@@ -79,7 +79,19 @@ fn fresh(home: &Home, api: &Api) -> Result<Unlocked, String> {
 
 /// What a pairing that stopped says to the person (the core's reasons are for logs).
 /// Two or more devices asking at once: none is let in (one may be forged), the new device asks again.
-use super::ui::e2ee::stopped_text;
+pub fn several_text() -> String { crate::settings::tr("有多个设备同时请求加入，为了安全没有允许。请在新设备上取消，再重新发起。", "Several devices are asking to join at once, so none was let in, to be safe. Cancel on the new device and ask again.").into() }
+
+fn stopped_text(e: &str) -> String {
+    use crate::settings::tr;
+    if e.starts_with("password: ") { tr("恢复密码不对，请再输一次。", "That recovery password isn’t right. Try again.").into() }
+    else if e == "several asking" { several_text() }
+    else if e.starts_with("recovery: ") { tr("恢复码不对，请对照着再输一次。", "That recovery code isn’t right. Check it and try again.").into() }
+    else if e.contains("didn't match") && e.contains("digits") { tr("数字不一样，已经取消，没有共享任何内容。", "The digits didn’t match, so it stopped. Nothing was shared.").into() }
+    else if e.contains("stopped the pairing") { tr("另一台设备没有允许。", "The other device didn’t allow it.").into() }
+    else if e.contains("not asking") { tr("这个二维码已经失效，请在另一台设备上重新打开。", "This code is no longer valid. Open it again on the other device.").into() }
+    else if e.contains("ran out of time") { tr("等了太久，已经取消。", "It waited too long and stopped.").into() }
+    else { crate::localized_format!("没有完成：{}", "It didn’t finish: {}", e) }
+}
 
 /// What the screens do during a pairing: show its code and digits through the status; 允许's digits wait for
 /// the person's answer (the new device's side just shows them: the device letting it in decides).
@@ -144,9 +156,6 @@ pub struct State {
     /// Requests put aside with 忽略 (not this person's): not offered again (they run out in ten minutes).
     ignored: HashSet<String>,
     pub last_joins: Option<Instant>,
-    /// The turn of a 用恢复码找回 (or password) under way, and why the last one didn't work: its dialog waits for it.
-    recover: Option<u64>,
-    recover_error: Option<String>,
 }
 
 /// What the runtime gives a pairing or an action to run with.
@@ -176,8 +185,6 @@ impl State {
             recovery: l.recovery,
             remind: l.recovery && !l.escrowed && !l.reminded && l.devices.len() == 1,
             password: l.password,
-            recovering: self.recover.is_some_and(|t| t == self.turn && self.running.as_ref().is_some_and(|(_, stop)| !stop.load(Ordering::SeqCst))),
-            recover_error: self.recover_error.clone(),
             ..Default::default()
         }
     }
@@ -214,7 +221,6 @@ impl State {
             News::Pairing(g, p) => if g == self.turn && self.running() { self.pairing = Some(p) },
             News::Ended(g, r) => {
                 if g != self.turn { return after }
-                if self.recover.take() == Some(g) { self.recover_error = r.as_ref().err().map(|e| stopped_text(e)) }
                 let kind = self.running.take().map(|(k, stop)| (k, stop.load(Ordering::SeqCst)));
                 self.answer = None;
                 match (kind, r) {
@@ -255,8 +261,6 @@ impl State {
         let kind = match what { Start::Allow(_) => Kind::Allow, Start::Ask | Start::Join(_) | Start::Recover(_) | Start::Password(_) => Kind::Ask, Start::Show => Kind::Show };
         self.turn += 1;
         let turn = self.turn;
-        self.recover = matches!(what, Start::Recover(_) | Start::Password(_)).then_some(turn);
-        if self.recover.is_some() { self.recover_error = None }
         let stop = Arc::new(AtomicBool::new(false));
         let (atx, arx) = channel();
         self.answer = (kind != Kind::Ask).then_some(atx);

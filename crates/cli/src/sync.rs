@@ -251,7 +251,7 @@ fn e2ee(home: &Home, a: &Args, out: &mut String) -> R<()> {
             let c = home.load();
             let mut devices = vec![];
             let mut epoch = 0;
-            if has { let u = unlocked()?; let u = u.lock().unwrap(); epoch = u.epoch(); devices = u.members.devices.values().filter(|d| d.revoked.is_none()).map(|d| json!({ "id": d.id, "name": u.device_name(&d.id).unwrap_or_default(), "this": d.id == u.device.id })).collect(); }
+            if has { let u = unlocked()?; let u = u.lock().unwrap(); epoch = u.epoch(); devices = u.members.devices.values().filter(|d| d.revoked.is_none()).map(|d| json!({ "id": d.id, "name": u.device_name(&d.id).unwrap_or_default(), "this": d.id == me.id })).collect(); }
             let folders: Vec<Value> = c.folders.iter().map(|l| json!({ "folder": name_of(&l.path), "encrypted": c.encrypted.contains(&l.library) })).collect();
             if json_out { *out += &format!("{}
 ", json!({ "keys": has, "epoch": epoch, "devices": devices, "folders": folders })); return Ok(()) }
@@ -329,7 +329,7 @@ fn e2ee(home: &Home, a: &Args, out: &mut String) -> R<()> {
             let mut u = u.lock().unwrap();
             let hits: Vec<String> = u.members.devices.values().filter(|d| d.revoked.is_none() && (d.id.starts_with(spec.as_str()) || d.name == *spec)).map(|d| d.id.clone()).collect();
             let [id] = hits.as_slice() else { return Err(fail("not_found", format!("no single device {spec:?}")).hint("`quiet sync e2ee status` lists them")) };
-            if *id == u.device.id { return Err(fail("usage", "that is this device")) }
+            if *id == me.id { return Err(fail("usage", "that is this device")) }
             u.revoke(&api, id).map_err(e2)?;
             home.note_trusted(&u);
             *out += if json_out { "{\"removed\":true}\n" } else { "removed; it can't read anything written from now on\n" };

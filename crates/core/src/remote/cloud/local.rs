@@ -595,45 +595,21 @@ impl Home {
     /// Reads the device list again (a device paired or removed elsewhere, the keys rotated).
     pub fn refresh_keys(&self, api: &Api) -> Result<()> {
         let Some(u) = self.unlocked(api)? else { return Ok(()) };
-        let r = { let mut u = u.lock().unwrap(); u.refresh(api).map(|_| u.trusted()).map_err(|e| Error::Locked(e.0)) };
-        self.set_trusted(&self.removed(r)?);
+        let mut u = u.lock().unwrap();
+        u.refresh(api).map_err(|e| Error::Locked(e.0))?;
+        self.set_trusted(&u.trusted());
         Ok(())
     }
 
     /// After a change to the device list (paired, removed, rotated): what to remember.
     pub fn note_trusted(&self, u: &Unlocked) { self.set_trusted(&u.trusted()) }
 
-    /// The encrypted libraries' names opened (the service keeps them sealed, `meta`), each found in
-    /// `known` first (library id → the sealed name and what it opened to) and put there; one this
-    /// device has no keys for keeps an empty name: shown locked, never downloaded under a made-up one.
-    pub fn open_names(&self, api: &Api, libs: &mut [Library], known: &mut std::collections::HashMap<String, (String, String)>) {
-        let mut u = None;
-        for l in libs.iter_mut().filter(|l| l.encrypted() && l.name.is_empty()) {
-            let Some(meta) = l.meta.clone() else { continue };
-            if let Some((m, n)) = known.get(&l.id) && *m == meta { l.name = n.clone(); continue }
-            if u.is_none() { match self.unlocked(api) { Ok(Some(x)) => u = Some(x), _ => return } }
-            let Ok(v) = self.vault(api, &l.id) else { continue };
-            let Some(u) = &u else { return };
-            let Ok(n) = u.lock().unwrap().open_name(&v, &meta) else { continue };
-            known.insert(l.id.clone(), (meta, n.clone()));
-            l.name = n;
-        }
-    }
-
     /// What a sync of encrypted `library` needs: its keys, read again once if this device's are behind (rotated since).
     pub fn vault(&self, api: &Api, library: &str) -> Result<Arc<super::e2ee::vault::Vault>> {
         let u = self.unlocked(api)?.ok_or_else(|| Error::Locked(LOCKED.into()))?;
         let mut u = u.lock().unwrap();
-        let v = u.vault(api, library).or_else(|_| { u.refresh(api)?; self.set_trusted(&u.trusted()); u.vault(api, library) }).map_err(|e| Error::Locked(e.0));
-        drop(u);
-        Ok(Arc::new(self.removed(v)?))
-    }
-
-    /// Removed from the list on another device (the log says so): this device's keys open nothing
-    /// new, so they go, and it asks to be let in again like a new one (`ensure_keys`: NeedsDevice).
-    fn removed<T>(&self, r: Result<T>) -> Result<T> {
-        if let Err(Error::Locked(m)) = &r && m.starts_with(super::e2ee::account::REMOVED) { self.forget_device_keys() }
-        r
+        let v = u.vault(api, library).or_else(|_| { u.refresh(api)?; self.set_trusted(&u.trusted()); u.vault(api, library) }).map_err(|e| Error::Locked(e.0))?;
+        Ok(Arc::new(v))
     }
 
     pub fn floor(&self, library: &str) -> Option<(u64, String)> { crate::vfs::read(self.floor_file(library)).ok().and_then(|b| serde_json::from_slice(&b).ok()) }
@@ -670,8 +646,6 @@ impl Home {
                 // Keys without the log entry they were checked against (a reinstall that kept the
                 // Keychain): not trusted to unlock; restored or let in again like a new device.
                 Err(Error::Locked(m)) if m == LOST => self.forget_device_keys(),
-                // Removed from the list on another device: its keys open nothing new; let in again like a new device.
-                Err(Error::Locked(m)) if m.starts_with(super::e2ee::account::REMOVED) => self.forget_device_keys(),
                 Err(e) => return Err(e),
             }
         }
@@ -812,7 +786,6 @@ impl super::e2ee::account::KeyService for Api {
     fn encrypted_libraries(&self) -> super::e2ee::Result<Vec<String>> {
         self.libraries().map(|l| l.into_iter().filter(|l| l.encrypted()).map(|l| l.id).collect()).map_err(e2)
     }
-    fn sign_out_device(&self, device: &str) -> super::e2ee::Result<()> { self.revoke_device(device).map(|_| ()).map_err(e2) }
 }
 
 fn e2(e: Error) -> super::e2ee::Error { super::e2ee::Error(e.to_string()) }
@@ -895,8 +868,6 @@ impl Api {
     pub fn revoke(&self, id: Option<&str>) -> Result<api::Revoked> {
         self.call("DELETE", &id.map_or_else(|| "/v1/sessions".into(), |i| format!("/v1/sessions/{i}")), None)
     }
-    /// Ends the sessions of the device with this id on the end-to-end device log (removed there).
-    pub fn revoke_device(&self, device: &str) -> Result<api::Revoked> { self.call("DELETE", &format!("/v1/sessions?device={device}"), None) }
     pub fn libraries(&self) -> Result<Vec<Library>> { self.call::<Libraries>("GET", "/v1/libraries", None).map(|l| l.libraries) }
     pub fn create(&self, name: &str) -> Result<Library> { self.call("POST", "/v1/libraries", Some(serde_json::to_value(NewLibrary { name: name.into(), format: api::FORMAT, ..Default::default() }).expect("encodes"))) }
     pub fn remove(&self, id: &str) -> Result<()> { self.call::<serde_json::Value>("DELETE", &format!("/v1/libraries/{id}"), None).map(|_| ()) }

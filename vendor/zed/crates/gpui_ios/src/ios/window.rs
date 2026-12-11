@@ -1071,17 +1071,6 @@ impl PlatformWindow for IosWindow {
     fn set_text_input_configuration(&mut self, configuration: TextInputConfiguration) {
         self.text_input_view.set_configuration(&configuration);
     }
-
-    // quiet.md: the system edit menu, hung on the hidden text input view so its 粘贴 reaches
-    // the view's paste: (text_input.rs).
-    fn show_edit_menu(&self, position: Point<Pixels>, items: Vec<gpui::EditMenuItem>, pick: Box<dyn Fn(Option<usize>)>) -> bool {
-        self.text_input_view.show_edit_menu(CGPoint::new(f32::from(position.x) as f64, f32::from(position.y) as f64), items, pick);
-        true
-    }
-
-    fn hide_edit_menu(&self) {
-        self.text_input_view.hide_edit_menu();
-    }
 }
 
 #[cfg(test)]

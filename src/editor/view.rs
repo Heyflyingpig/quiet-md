@@ -24,11 +24,6 @@ const BLINK_FOR: Duration = Duration::from_secs(10);
 
 pub enum EditorEvent {
     Changed,
-    /// An Obsidian `.base`'s table (#498): rows made, renamed or deleted, for the library to do as a
-    /// folder table's are (`folder_table.rs`), in folder `.0`.
-    FolderOps(std::path::PathBuf, Entity<crate::table::BaseState>, Vec<fdl_core::table::folder::Change>),
-    /// An Obsidian `.base`'s row opened: the page at that path.
-    OpenPath(std::path::PathBuf),
     /// ⌘S: write to disk now instead of waiting for the autosave debounce.
     Save,
     /// Toolbar 更多 → 文档库内搜索: the search dialog with this query.
@@ -282,11 +277,6 @@ pub struct Editor {
     pub(super) tw_snap: bool,
     /// Last applied (text color, background) from the color panel.
     pub last_color: (Option<ColorName>, Option<ColorName>),
-    /// The colour panel's 自定义 picker open under its text row (false) or its background
-    /// row (true), for the handle menu's block if any (#606).
-    pub(super) custom_pick: Option<(bool, Option<BlockId>)>,
-    /// Its hex field.
-    pub(super) color_field: Entity<TextField>,
     pub last_lang: String,
     pub link_field: Entity<TextField>,
     pub link_text_field: Entity<TextField>,
@@ -325,10 +315,6 @@ pub struct Editor {
     pub(super) cat_width: (Option<(u64, &'static str)>, f32),
     /// The outline row with a formula under the pointer: its rich label takes the hover colour.
     pub(super) cat_hover: Option<BlockId>,
-    /// A heading being dragged in the outline (#582), and the rows as last drawn.
-    pub(super) cat_drag: Option<super::catalogue::CatDrag>,
-    pub(super) cat_rows: Vec<(BlockId, usize)>,
-    pub(super) cat_list_top: Rc<Cell<Pixels>>,
     /// Where the outline floating over the text was drawn last frame (window coords): no block
     /// handle shows under it, and the pointer over it hovers no block.
     pub(super) cat_rect: Rc<Cell<Option<Bounds<Pixels>>>>,
@@ -397,8 +383,6 @@ pub struct Editor {
     /// A standalone 画板 (`.excalidraw`): its one board is open over the
     /// window, and leaving it leaves the file.
     pub board_file: bool,
-    /// The library id of the document shown (set by `Workspace::try_open`; empty for a scratch editor).
-    pub doc_id: String,
     pub(super) ro_doc: Option<crate::model::Document>,
     /// 版本历史 preview: this snapshot is not the live document. Only the
     /// hint text differs from 阅读模式.
@@ -516,7 +500,6 @@ fn looks_like_url(q: &str) -> bool {
 
 impl Editor {
     pub fn new(doc: Document, modified: u64, page_width: Option<PageWidth>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let color_field = cx.new(|cx| TextField::new("#3370FF", cx));
         let link_field = cx.new(|cx| {
             let mut f = TextField::new("粘贴或输入链接", cx);
             f.tab_events = true;
@@ -562,14 +545,6 @@ impl Editor {
             cx.subscribe_in(&find_field, window, |this, _, ev: &TextFieldEvent, window, cx| this.on_find_event(ev, window, cx)),
             cx.subscribe_in(&replace_field, window, |this, _, ev: &TextFieldEvent, window, cx| match ev {
                 TextFieldEvent::Cancel => this.close_find(window, cx),
-                _ => cx.notify(),
-            }),
-            cx.subscribe_in(&color_field, window, |this, field, ev: &TextFieldEvent, window, cx| match ev {
-                TextFieldEvent::Submit => {
-                    let text = field.read(cx).text.clone();
-                    this.submit_custom_color(&text, window, cx);
-                }
-                TextFieldEvent::Cancel => { this.custom_pick = None; cx.notify() }
                 _ => cx.notify(),
             }),
             cx.subscribe_in(&link_field, window, |this, _, ev: &TextFieldEvent, window, cx| this.on_link_field(ev, false, window, cx)),
@@ -676,8 +651,6 @@ impl Editor {
             tw_size: None,
             tw_snap: false,
             last_color: (None, Some(ColorName("light-yellow".into()))),
-            custom_pick: None,
-            color_field,
             last_lang: "Plain Text".into(),
             link_field,
             link_text_field,
@@ -703,9 +676,6 @@ impl Editor {
             cat_generation: None,
             cat_width: (None, 0.),
             cat_hover: None,
-            cat_drag: None,
-            cat_rows: vec![],
-            cat_list_top: Rc::default(),
             cat_rect: Rc::default(),
             cat_collapsed: Default::default(),
             cat_active: None,
@@ -739,7 +709,6 @@ impl Editor {
             read_only: false,
             markdown: false,
             board_file: false,
-            doc_id: String::new(),
             ro_doc: None,
             preview: false,
             history_drawer: false,
@@ -2612,15 +2581,6 @@ impl Editor {
         let md = self.markdown;
         let keep = |b: Vec<Block>| if md { crate::markdown::keepable(b) } else { b };
         let internal = meta.and_then(|xml| docxml::parse(&xml).ok()).map(|d| keep(d.blocks)).filter(|b| !b.is_empty());
-        // Board JSON (elements copied from a board, ours or excalidraw.com's, or a whole
-        // `.excalidraw`): a 画板 block holding them, its pictures put into `.assets`.
-        // A Markdown file can't keep a board: it takes the text.
-        if !plain && !md && rich_target && internal.is_none() && let Some(mut bd) = text.as_deref().and_then(crate::whiteboard::Board::from_clipboard) {
-            crate::board::tools::image::store_inline_files(&mut bd.files, None);
-            self.core.paste_blocks(vec![Block::new(BlockKind::Board(std::sync::Arc::new(bd)), RichText::default()), Block::text("")]);
-            self.slash = None;
-            return self.changed(window, cx);
-        }
         let html = match &fake {
             Some(f) => f.html.clone(),
             // Math in the text keeps the HTML out (chat apps' HTML drops it), not in a spreadsheet's cells.

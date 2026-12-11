@@ -320,7 +320,7 @@ pub fn link_for(ws: &Workspace, target: &str) -> Option<String> {
         .map(|k| { let n = ws.store.top_path(&k).and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_default(); (k, n) }).collect();
     let id = find_doc(ws.entries.iter().filter(|e| e.meta.folder.is_none()).map(|e| (e.id.as_str(), e.top.as_str(), e.meta.rel.as_str(), e.title.as_str())), &tops, path)?;
     let top = ws.entries.iter().find(|e| e.id == id).map(|e| e.top.clone());
-    Some(Target::Doc { top, doc: id, block: block.filter(|b| fdl_core::block_ref::parse(b).is_some()), comment: None, element: None }.to_url())
+    Some(Target::Doc { top, doc: id, block: block.filter(|b| fdl_core::block_ref::parse(b).is_some()), comment: None }.to_url())
 }
 
 /// The one document (id, top key, path in its top, title) at `spec`: its top-level folder first

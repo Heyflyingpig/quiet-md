@@ -78,9 +78,6 @@ fn apply(e: Event, cx: &mut App) {
             let first = matches!(rt.states.get(&key), Some(SyncState::Syncing { phase: Phase::FirstUpload | Phase::FirstDownload, .. }));
             rt.states.insert(key.clone(), s);
             if settled && first { rt.refresh_account(true) }
-            // locked while this device thought it had the keys (removed on another device, which lets them go):
-            // the account is looked at now, and this device asks to be let in again, not at the next look (10 min)
-            if matches!(rt.states.get(&key), Some(SyncState::Attention(Reason::Locked))) && rt.e2ee.on() { rt.refresh_account(true) }
             let synced = matches!(rt.states.get(&key), Some(SyncState::Synced { .. }));
             if settled { recount(&key, cx) }
             #[cfg(not(any(target_os = "ios", target_os = "android")))]
@@ -219,11 +216,10 @@ fn adopt_downloads(cx: &mut App) {
 }
 
 /// iOS keeps every folder of the account on the device: one in the cloud and not here yet (just
-/// signed in, or made on a computer since) starts coming down at once, nothing to tap; an encrypted
-/// one once this device has the keys (its name opens then).
+/// signed in, or made on a computer since) starts coming down at once, nothing to tap.
 fn join_all(cx: &mut App) {
     if !matches!(cx.global::<Cloud>().status.account, AccountState::SignedIn { .. }) { return }
-    let libs: Vec<(String, String)> = cx.global::<Cloud>().status.elsewhere.iter().filter(|l| !super::locked(l)).map(|l| (l.id.clone(), l.name.clone())).collect();
+    let libs: Vec<(String, String)> = cx.global::<Cloud>().status.elsewhere.iter().map(|l| (l.id.clone(), l.name.clone())).collect();
     for (id, name) in libs { download(&id, super::default_place(&name, cx), cx) }
 }
 

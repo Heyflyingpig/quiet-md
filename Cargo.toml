@@ -1,6 +1,6 @@
 [package]
 name = "quiet_md"
-version = "0.2.7"
+version = "0.2.6"
 edition = "2024"
 description = "A fast, local-first rich text notes app for macOS and Windows, drawn with GPUI and compatible with Feishu DocxXML"
 license = "MIT"
@@ -20,7 +20,7 @@ embed-xiaolai = []
 
 # `fdl_core` is the GPUI-free document engine; plain `cargo test` covers both.
 [workspace]
-members = ["crates/core", "crates/cli", "crates/cli-shim", "crates/web-sync", "vendor/xim-ctext"]
+members = ["crates/core", "crates/cli", "crates/web-sync", "vendor/xim-ctext"]
 # vendor/zed holds path dependencies with self-contained manifests, not members.
 # vendor/xim-ctext is a member so its tests run (vendor/xim-ctext/README.md).
 exclude = ["vendor", "tools/vendor-sync"]
@@ -85,11 +85,6 @@ gpui_platform = { path = "vendor/zed/crates/gpui_platform", features = ["font-ki
 libloading = "0.8"
 # The tray icon (tray.rs): StatusNotifierItem over D-Bus, on the zbus GPUI already uses.
 ksni = { version = "0.3", default-features = false, features = ["async-io", "blocking"] }
-
-# The `quiet` command line, run from the app's own binary (src/main.rs `cli_args`): one binary in
-# the package instead of two. Linux packages still ship crates/cli's own.
-[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
-quiet_cli = { path = "crates/cli" }
 
 [target.'cfg(target_os = "android")'.dependencies]
 gpui_android = { path = "vendor/gpui_android" }
@@ -168,58 +163,6 @@ codegen-units = 1
 strip = "symbols"
 debug = "line-tables-only"
 split-debuginfo = "packed"
-# Small over fast, except where the time goes (layout, text, the document engine, decoding and
-# drawing pictures, SQLite, hashing, regex): 2.4 MB less in the DMG than opt-level 3, typing in a
-# million-character note ~3% slower per frame where all-"s" was ~12% (docs/performance/size-2026-12-10.md).
-opt-level = "s"
-[profile.dist.package.gpui]
-opt-level = 3
-[profile.dist.package.gpui_macos]
-opt-level = 3
-[profile.dist.package.gpui_apple]
-opt-level = 3
-[profile.dist.package.gpui_windows]
-opt-level = 3
-[profile.dist.package.taffy]
-opt-level = 3
-[profile.dist.package.fdl_core]
-opt-level = 3
-[profile.dist.package.zune-jpeg]
-opt-level = 3
-[profile.dist.package.jpeg-decoder]
-opt-level = 3
-[profile.dist.package.image-webp]
-opt-level = 3
-[profile.dist.package.png]
-opt-level = 3
-[profile.dist.package.rustybuzz]
-opt-level = 3
-[profile.dist.package.ttf-parser]
-opt-level = 3
-[profile.dist.package.vello_cpu]
-opt-level = 3
-[profile.dist.package.vello_common]
-opt-level = 3
-[profile.dist.package.tiny-skia]
-opt-level = 3
-[profile.dist.package.tiny-skia-path]
-opt-level = 3
-[profile.dist.package.resvg]
-opt-level = 3
-[profile.dist.package.usvg]
-opt-level = 3
-[profile.dist.package.libsqlite3-sys]
-opt-level = 3
-[profile.dist.package.miniz_oxide]
-opt-level = 3
-[profile.dist.package.zlib-rs]
-opt-level = 3
-[profile.dist.package.sha2]
-opt-level = 3
-[profile.dist.package.regex-automata]
-opt-level = 3
-[profile.dist.package.sum_tree]
-opt-level = 3
 
 # scripts/check.py's quick tiers (--dev and the push check): the workspace at opt-level 1 and incremental, so a
 # change rebuilds in seconds; dependencies at full speed, so the CPU-heavy sync and fuzz tests stay quick.

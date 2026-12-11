@@ -18,8 +18,6 @@ use std::sync::Arc;
 const RECENT: usize = 20;
 /// Tags the search shows at most (the most used; while typing, the best matches).
 const TAGS_SHOWN: usize = 12;
-/// Tags a result's extra line shows; the rest are counted after them.
-const ROW_TAGS: usize = 3;
 /// Body text kept for a hit's two-line summary.
 const SUMMARY_CHARS: usize = 160;
 /// The summary joins its blocks with three no-break spaces.
@@ -156,58 +154,6 @@ fn tag_matches(counts: &[(String, usize)], p: &str) -> Vec<(String, usize)> {
 fn complete_tag(raw: &str, t: &str) -> String {
     let cut = raw.rfind(char::is_whitespace).map_or(0, |i| i + raw[i..].chars().next().map_or(1, char::len_utf8));
     format!("{}tag:{t} ", &raw[..cut])
-}
-
-/// One chip of the 标签 line (#592): the tag it searches for, what it reads (the last part of a
-/// nested tag under the one being looked through), how many pages carry it or a tag under it, and
-/// whether tags are nested under it (it then leads on to them).
-#[derive(Clone, Debug, PartialEq)]
-struct TagChip { tag: String, label: String, n: usize, nested: bool }
-
-/// The tags one level under `parent` (`None`: the top level), as chips: `读书/科幻` and `读书/历史/宋`
-/// are `科幻` and `历史` under `读书`, each page counted once however many tags it has there; most
-/// pages first. A tag differing only in case is one, written as first seen.
-fn tag_level<'a>(tags: impl Iterator<Item = &'a [String]>, parent: Option<&str>) -> Vec<TagChip> {
-    let parent = parent.map(str::to_lowercase);
-    let mut by: std::collections::HashMap<String, TagChip> = std::collections::HashMap::new();
-    for ts in tags {
-        let mut seen: Vec<String> = vec![];
-        for t in ts {
-            let rest = match &parent {
-                None => t.as_str(),
-                Some(p) => match t.get(p.len()..).filter(|_| t.get(..p.len()).is_some_and(|h| h.to_lowercase() == *p)).and_then(|r| r.strip_prefix('/')) { Some(r) => r, None => continue },
-            };
-            let (label, deeper) = match rest.split_once('/') { Some((a, _)) => (a, true), None => (rest, false) };
-            if label.is_empty() { continue }
-            let tag = format!("{}{label}", t.get(..t.len() - rest.len()).unwrap_or(""));
-            let key = tag.to_lowercase();
-            let c = by.entry(key.clone()).or_insert_with(|| TagChip { tag, label: label.to_string(), n: 0, nested: false });
-            c.nested |= deeper;
-            if !seen.contains(&key) { c.n += 1; seen.push(key) }
-        }
-    }
-    let mut v: Vec<TagChip> = by.into_values().collect();
-    v.sort_by(|a, b| b.n.cmp(&a.n).then_with(|| a.label.to_lowercase().cmp(&b.label.to_lowercase())));
-    v
-}
-
-/// The tag the search was narrowed to last (`… tag:读书 `, a space after it): the 标签 line shows
-/// what is nested under it.
-fn last_tag(raw: &str) -> Option<&str> {
-    if !raw.ends_with(char::is_whitespace) { return None }
-    tag_term(raw.split_whitespace().next_back()?)
-}
-
-/// `raw` with its last term (a tag, `last_tag`) made `tag:<t>`; with `t` empty, the term dropped.
-fn swap_last_tag(raw: &str, t: &str) -> String {
-    let head = raw.trim_end();
-    let head = head.rfind(char::is_whitespace).map_or("", |i| &head[..i]).trim_end();
-    match (head.is_empty(), t.is_empty()) {
-        (true, true) => String::new(),
-        (true, false) => format!("tag:{t} "),
-        (false, true) => format!("{head} "),
-        (false, false) => format!("{head} tag:{t} "),
-    }
 }
 
 fn has_tag(tags: &[String], t: &str) -> bool {
@@ -639,16 +585,7 @@ fn extra_segment(glyph: Option<&'static str>, text: String) -> Div {
         .child(ui_text(text))
 }
 
-/// The document's tags a result row shows: the first `ROW_TAGS` of them (a tag differing only in
-/// case is one), and how many it leaves out.
-fn row_tags(tags: &[String]) -> (Vec<&str>, usize) {
-    let mut all: Vec<&String> = vec![];
-    for t in tags { if !all.iter().any(|s| s.to_lowercase() == t.to_lowercase()) { all.push(t) } }
-    let rest = all.len().saturating_sub(ROW_TAGS);
-    (all.into_iter().take(ROW_TAGS).map(String::as_str).collect(), rest)
-}
-
-/// A result's extra line: the document's tags, 所有者 and the opened / modified times.
+/// A result's extra line: 所有者 and the opened / modified times.
 pub(crate) fn extra_line(e: &Entry) -> Div {
     let mut extra = vec![extra_segment(None, crate::settings::tr("所有者：我", "Owner: me").into())];
     if e.meta.opened > 0 {
@@ -674,14 +611,6 @@ pub(crate) fn extra_line(e: &Entry) -> Div {
         .text_size(px(12.))
         .line_height(px(20.))
         .text_color(Theme::text_caption())
-        // Ahead of the text, which is what gives way when the line runs out of room.
-        .children((!e.tags.is_empty()).then(|| {
-            let (shown, rest) = row_tags(&e.tags);
-            div().flex_none().flex().items_center().gap(px(4.)).mr(px(6.))
-                // A long tag is cut rather than pushing the times off the line.
-                .children(shown.into_iter().map(|t| crate::design::Badge::chip(format!("#{t}"), crate::editor::props::slot(t)).max_w(px(120.))))
-                .children((rest > 0).then(|| div().flex_none().child(format!("+{rest}"))))
-        }))
         .children(extra)
 }
 
@@ -931,48 +860,14 @@ impl Workspace {
             )
     }
 
-    /// The tags the search offers now, and the tag they are nested under (#592): with nothing
-    /// typed the top level (`读书`, not `读书/科幻`); with the search narrowed to a tag that has
-    /// tags nested under it, those; while a `#…` or `tag:…` is typed, those it completes to.
-    fn search_tags(&self, cx: &App) -> Option<(Option<String>, Vec<TagChip>)> {
+    /// The tags the search offers now: with nothing typed the most used ones, while a `#…` or
+    /// `tag:…` is typed those it completes to.
+    fn search_tags(&self, cx: &App) -> Option<Vec<(String, usize)>> {
         let raw = self.search.read(cx).text.clone();
         let twins = self.store.twins(&self.entries, &self.store.active_top().unwrap_or_default());
-        let pages = || self.entries.iter().zip(&twins).filter(|(e, t)| !**t && e.note.is_none()).map(|(e, _)| e.tags.as_slice());
-        let (under, list): (Option<String>, Vec<TagChip>) = if raw.trim().is_empty() {
-            (None, tag_level(pages(), None))
-        } else if let Some(t) = last_tag(&raw) {
-            let list = tag_level(pages(), Some(t));
-            if list.is_empty() { return None }
-            // as the tag is written in the pages, not as typed
-            let shown = list[0].tag.get(..t.len()).unwrap_or(t).to_string();
-            (Some(shown), list)
-        } else {
-            let list = tag_matches(&tag_counts(pages()), tag_prefix(&raw)?).into_iter().map(|(t, n)| TagChip { label: t.clone(), tag: t, n, nested: false }).collect();
-            (None, list)
-        };
-        let list: Vec<TagChip> = list.into_iter().take(TAGS_SHOWN).collect();
-        (!list.is_empty()).then_some((under, list))
-    }
-
-    /// A chip of the 标签 line: a tag nested under the one searched for takes its place, any
-    /// other is taken as `search_take_tag` takes it.
-    fn search_pick_chip(&mut self, t: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let raw = self.search.read(cx).text.clone();
-        if last_tag(&raw).is_some() && tag_prefix(&raw).is_none() { self.search_set(&swap_last_tag(&raw, t), window, cx) } else { self.search_take_tag(t, window, cx) }
-    }
-
-    /// The path over the chips (`标签 › 读书 › 科幻`): a part goes back up to that tag, 标签 to none.
-    fn search_tag_up(&mut self, t: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let raw = self.search.read(cx).text.clone();
-        self.search_set(&swap_last_tag(&raw, t), window, cx);
-    }
-
-    fn search_set(&mut self, next: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.search.update(cx, |s, cx| s.set_text(next, cx));
-        window.focus(&self.search.focus_handle(cx), cx);
-        self.search_sel = self.default_search_sel(cx);
-        self.search_scroll.set_offset(point(px(0.), px(0.)));
-        cx.notify();
+        let counts = || tag_counts(self.entries.iter().zip(&twins).filter(|(e, t)| !**t && e.note.is_none()).map(|(e, _)| e.tags.as_slice()));
+        let list: Vec<_> = if raw.trim().is_empty() { counts().into_iter().take(TAGS_SHOWN).collect() } else { tag_matches(&counts(), tag_prefix(&raw)?).into_iter().take(TAGS_SHOWN).collect() };
+        (!list.is_empty()).then_some(list)
     }
 
     /// Take tag `t`: the search becomes for it (the word being typed, or added at the end).
@@ -989,44 +884,24 @@ impl Workspace {
     /// Tab in the field: a tag being typed completes to the first it can be.
     pub(crate) fn search_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if tag_prefix(&self.search.read(cx).text).is_none() { return }
-        if let Some((_, list)) = self.search_tags(cx) && let Some(c) = list.first() { let t = c.tag.clone(); self.search_take_tag(&t, window, cx) }
+        if let Some(list) = self.search_tags(cx) && let Some((t, _)) = list.first() { let t = t.clone(); self.search_take_tag(&t, window, cx) }
     }
 
-    /// The 标签 line over the results: a chip per tag, how many pages beside it; a click
-    /// searches for it. One line, cut at the dialog's edge: the rows carry each page's own tags.
-    /// Nested tags (#592, `读书/科幻`) show a level at a time: a chip with tags under it leads on
-    /// (›), and the path over the chips (`标签 › 读书`) goes back up.
+    /// The 标签 section over the results: a chip per tag, how many pages beside it; a click
+    /// searches for it.
     fn search_tag_section(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let (under, list) = self.search_tags(cx)?;
-        let mut chips = div().flex_1().min_w_0().flex().items_center().gap(px(6.)).overflow_hidden();
-        for (i, c) in list.into_iter().enumerate() {
-            let tag = c.tag.clone();
-            let shown = if under.is_some() { c.label.clone() } else { format!("#{}", c.tag) };
-            chips = chips.child(div().id(("search-tag", i)).flex_none().flex().items_center().gap(px(4.)).cursor_pointer()
-                .on_mouse_down(MouseButton::Left, cx.listener(move |w, _, window, cx| { cx.stop_propagation(); w.search_pick_chip(&tag, window, cx) }))
-                .child(crate::design::Badge::chip(shown, crate::editor::props::slot(&c.tag)))
-                .child(div().text_size(px(11.)).text_color(Theme::text_caption()).child(c.n.to_string()))
-                .when(c.nested, |d| d.child(icon("chevron-right", 10., Theme::text_caption()).ml(px(-2.)))));
+        let list = self.search_tags(cx)?;
+        let mut chips = div().flex().flex_wrap().gap(px(6.)).px(px(12.)).pb(px(8.));
+        for (i, (t, n)) in list.into_iter().enumerate() {
+            let tag = t.clone();
+            chips = chips.child(div().id(("search-tag", i)).flex().items_center().gap(px(4.)).cursor_pointer()
+                .on_mouse_down(MouseButton::Left, cx.listener(move |w, _, window, cx| { cx.stop_propagation(); w.search_take_tag(&tag, window, cx) }))
+                .child(crate::design::Badge::chip(format!("#{t}"), crate::editor::props::slot(&t)))
+                .child(div().text_size(px(11.)).text_color(Theme::text_caption()).child(n.to_string())));
         }
-        let caption = |id: ElementId, text: String, live: bool, to: String| div().id(id).flex_none().text_size(px(12.)).line_height(px(18.))
-            .text_color(if live { Theme::text_caption() } else { crate::design::color::foreground() })
-            .when(live, |d| d.cursor_pointer().hover(|d| d.text_color(crate::design::color::foreground()))
-                .on_mouse_down(MouseButton::Left, cx.listener(move |w, _, window, cx| { cx.stop_propagation(); w.search_tag_up(&to, window, cx) })))
-            .child(text);
-        let mut path = div().flex_none().flex().items_center().gap(px(4.));
-        match &under {
-            None => path = path.child(div().flex_none().text_size(px(12.)).line_height(px(18.)).text_color(Theme::text_caption()).child(crate::settings::tr("标签", "Tags"))),
-            Some(u) => {
-                path = path.child(caption("search-tag-root".into(), crate::settings::tr("标签", "Tags").into(), true, String::new()));
-                let parts: Vec<&str> = u.split('/').collect();
-                for (k, part) in parts.iter().enumerate() {
-                    let to = parts[..=k].join("/");
-                    path = path.child(icon("chevron-right", 10., Theme::text_caption()))
-                        .child(caption(("search-tag-up", k).into(), part.to_string(), k + 1 < parts.len(), to));
-                }
-            }
-        }
-        Some(div().flex_none().h(px(36.)).px(px(12.)).flex().items_center().gap(px(10.)).child(path).child(chips))
+        Some(div().flex_none().flex().flex_col()
+            .child(div().flex_none().h(px(36.)).pt(px(2.)).px(px(12.)).flex().items_center().text_size(px(12.)).line_height(px(18.)).text_color(Theme::text_caption()).child(crate::settings::tr("标签", "Tags")))
+            .child(chips))
     }
 
     pub(crate) fn render_search(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -1263,7 +1138,7 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{SearchCache, SearchOptions, TagChip, body_hit, find_all, hit_anchor, hit_line, last_tag, more_hits, snippet, complete_tag, row_tags, swap_last_tag, tag_counts, tag_level, tag_matches, tag_prefix, terms};
+    use super::{SearchCache, SearchOptions, body_hit, find_all, hit_anchor, hit_line, more_hits, snippet, complete_tag, tag_counts, tag_matches, tag_prefix, terms};
     use crate::store::Entry;
 
     fn entry(id: &str, title: &str, body: &str) -> Entry {
@@ -1337,41 +1212,6 @@ mod tests {
         assert_eq!(tag_matches(&counts, "笔记")[0].0, "读书/笔记");
         assert_eq!(complete_tag("小说 #读", "读书"), "小说 tag:读书 ");
         assert_eq!(complete_tag("tag:科", "科幻"), "tag:科幻 ");
-    }
-
-    /// A result row lists the document's tags: the first few, and how many it leaves out; a tag
-    /// differing only in case is one.
-    #[test]
-    fn rows_list_their_tags() {
-        let all = |ts: &[&str]| ts.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(row_tags(&all(&[])), (vec![], 0));
-        assert_eq!(row_tags(&all(&["life/work", "life"])), (vec!["life/work", "life"], 0));
-        assert_eq!(row_tags(&all(&["Life", "life", "LIFE"])), (vec!["Life"], 0));
-        assert_eq!(row_tags(&all(&["a", "b", "c", "d", "e"])), (vec!["a", "b", "c"], 2));
-    }
-
-    /// Nested tags show a level at a time (#592): the top level counts a page under each of its
-    /// tags' first parts once, a level under one names its own parts, and the path goes back up.
-    #[test]
-    fn nested_tags_show_by_level() {
-        let pages = [vec!["读书/科幻".to_string(), "读书/历史/宋".into()], vec!["读书".into(), "工作".into()], vec!["读书/科幻/三体".into()], vec!["工作/周报".into()]];
-        let top = tag_level(pages.iter().map(|v| v.as_slice()), None);
-        let row = |c: &TagChip| (c.tag.clone(), c.label.clone(), c.n, c.nested);
-        assert_eq!(top.iter().map(row).collect::<Vec<_>>(), [("读书".into(), "读书".into(), 3, true), ("工作".into(), "工作".into(), 2, true)]);
-        let under = tag_level(pages.iter().map(|v| v.as_slice()), Some("读书"));
-        assert_eq!(under.iter().map(row).collect::<Vec<_>>(), [("读书/科幻".into(), "科幻".into(), 2, true), ("读书/历史".into(), "历史".into(), 1, true)]);
-        assert_eq!(tag_level(pages.iter().map(|v| v.as_slice()), Some("读书/科幻"))[0].tag, "读书/科幻/三体");
-        assert!(tag_level(pages.iter().map(|v| v.as_slice()), Some("读")).is_empty());
-        // a tag differing only in case is one
-        let cased = [vec!["Read/SF".to_string()], vec!["read/sf".into()]];
-        assert_eq!(tag_level(cased.iter().map(|v| v.as_slice()), Some("READ")).iter().map(row).collect::<Vec<_>>(), [("Read/SF".into(), "SF".into(), 2, false)]);
-        assert_eq!(last_tag("小说 tag:读书 "), Some("读书"));
-        assert_eq!(last_tag("tag:读书"), None);
-        assert_eq!(last_tag("读书 "), None);
-        assert_eq!(swap_last_tag("小说 tag:读书 ", "读书/科幻"), "小说 tag:读书/科幻 ");
-        assert_eq!(swap_last_tag("#读书/科幻 ", "读书"), "tag:读书 ");
-        assert_eq!(swap_last_tag("小说 tag:读书 ", ""), "小说 ");
-        assert_eq!(swap_last_tag("tag:读书 ", ""), "");
     }
 
     #[test]

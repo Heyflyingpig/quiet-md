@@ -174,16 +174,16 @@ impl QuietCloud {
     /// The highest commit seen now, to keep for next time.
     pub fn floor(&self) -> Option<(u64, Sha)> { self.floor.lock().unwrap().clone() }
 
-    /// A new head of an encrypted library: not lower than the highest commit seen (a service
-    /// serving an old head is refused, §5.2), and not written by a device after it was removed
-    /// (set aside, [`Self::past_removed`]): the head to take, which is `head` or the one set over it.
-    fn check_head(&self, head: Option<&str>) -> Result<Option<Sha>> {
-        let Codec::Sealed(v) = &self.codec else { return Ok(head.map(Into::into)) };
+    /// A new head of an encrypted library: signed by a device still on the list, and not lower
+    /// than the highest commit seen (a service serving an old head is refused, §5.2).
+    fn check_head(&self, head: Option<&str>) -> Result<()> {
+        let Codec::Sealed(v) = &self.codec else { return Ok(()) };
         let mut floor = self.floor.lock().unwrap();
         let Some(h) = head else {
-            return if floor.is_some() { Err(Error::Other("the cloud says this folder is empty, though it wasn't: refused".into())) } else { Ok(None) }
+            return if floor.is_some() { Err(Error::Other("the cloud says this folder is empty, though it wasn't: refused".into())) } else { Ok(()) }
         };
         let c = self.sealed_commit(h)?;
+        v.verify(&c, true).map_err(|e| Error::Other(format!("the newest version in the cloud: {e}")))?;
         match &*floor {
             Some((n, id)) if c.n < *n || (c.n == *n && id != h) => return Err(Error::Other("the cloud gave an older version of this folder than this device has seen: refused".into())),
             // Higher, and from the one seen: each parent one lower, down to it (an orphan or a
@@ -200,49 +200,8 @@ impl QuietCloud {
             }
             _ => {}
         }
-        let seen = floor.as_ref().map(|(_, id)| id.clone());
-        let (n, head) = if v.removed(&c.signer) { self.past_removed(v, h, &c, seen.as_deref())?.unwrap_or((c.n, h.into())) } else { (c.n, h.into()) };
-        *floor = Some((n, head.clone()));
-        Ok(Some(head))
-    }
-
-    /// A head from a device since removed (§6.6 6). Commits don't say where on the device list they
-    /// were made, but a removed device is given no key after its removal: one of its commits whose
-    /// tree is in an older epoch than a commit under it was made after a key change it wasn't let in
-    /// on, so after it was removed. Such commits are set aside: a commit of this device's over them
-    /// (the head still only moves forward) with the tree of the last one under them it trusts (from a
-    /// device on the list, or one this device had taken already); the removed device's last changes
-    /// are dropped. Its commits in no older epoch could be from before its removal and stay (None).
-    fn past_removed(&self, v: &super::e2ee::vault::Vault, h: &str, c: &super::e2ee::vault::SealedCommit, seen: Option<&str>) -> Result<Option<(u64, Sha)>> {
-        // The removed device's commits on top, newest first, down to one trusted (None: to the first).
-        let mut top = vec![c.e];
-        let mut base = None;
-        let mut at = c.parent.clone();
-        while let Some(p) = at {
-            let pc = self.sealed_commit(&p)?;
-            if Some(p.as_str()) == seen || !v.removed(&pc.signer) { base = Some(pc); break }
-            if top.len() as u64 > ANCESTRY_WALK { return Err(Error::Other("the newest versions in the cloud: too many from a removed device".into())) }
-            top.push(pc.e);
-            at = pc.parent;
-        }
-        let mut high = base.as_ref().map_or(0, |b| b.e);
-        let late = top.iter().rev().any(|&e| { let l = e < high; high = high.max(e); l });
-        if !late { return Ok(None) }
-        let Some(base) = base else { return Err(Error::Other("the newest version in the cloud: a new commit from a removed device".into())) };
-        let n = c.n + 1;
-        let mut s = super::e2ee::vault::SealedCommit {
-            v: super::e2ee::vault::COMMIT_VERSION, tree: base.tree.clone(), e: base.e, parent: Some(h.into()), n,
-            device: self.session.device_id.clone(), device_name: self.session.device_name.clone(), time: now(),
-            message: "set aside a removed device's changes".into(), format: api::FORMAT, app: self.session.app.clone(),
-            migrated_from: None, signer: String::new(), sig: String::new(),
-        };
-        v.sign(&mut s);
-        let (id, env) = self.codec.seal(Kind::Commit, serde_json::to_vec(&s).expect("a commit encodes").into(), std::slice::from_ref(&base.tree));
-        self.heights.lock().unwrap().insert(id.clone(), n);
-        match self.push(Some(h), &id, &[(id.as_str(), Kind::Commit, &env)], None)? {
-            Pushed::Moved => Ok(Some((n, id))),
-            _ => Err(Error::Other("the newest version in the cloud is from a removed device: try again".into())),
-        }
+        *floor = Some((c.n, h.to_string()));
+        Ok(())
     }
 
     /// An encrypted copy of plaintext commit `plain` (its time, device and message as they were,
@@ -388,9 +347,10 @@ impl QuietCloud {
     /// last synced), so a sync that finds the head moved has the changes and
     /// their small contents already: one request instead of several.
     pub fn head_since(&self, from: Option<&str>) -> Result<Option<Sha>> {
-        if let Some(f) = from && let Some(c) = self.changes_from(Some(f), None)? { return self.check_head(c.head.commit.as_deref()) }
+        if let Some(f) = from && let Some(c) = self.changes_from(Some(f), None)? { self.check_head(c.head.commit.as_deref())?; return Ok(c.head.commit) }
         let h = self.head_seq()?.commit;
-        self.check_head(h.as_deref())
+        self.check_head(h.as_deref())?;
+        Ok(h)
     }
 
     /// `/changes` from `from` to `to` (None: the head); None when the service predates it.
@@ -700,9 +660,10 @@ const ANCESTRY_WALK: u64 = 256;
 
 impl SyncRemote for QuietCloud {
     fn head(&self, _branch: &str) -> Result<Option<Sha>> {
-        if let Some(h) = self.primed.lock().unwrap().take() { return self.check_head(h.as_deref()) }
+        if let Some(h) = self.primed.lock().unwrap().take() { self.check_head(h.as_deref())?; return Ok(h) }
         let h = self.head_seq()?.commit;
-        self.check_head(h.as_deref())
+        self.check_head(h.as_deref())?;
+        Ok(h)
     }
 
     fn changed(&self, from: &str, to: &str) -> Result<Vec<Change>> {

@@ -4,10 +4,8 @@
 //! keyboard (格式 Aa, 插入, the block's menu, 图片, 待办, indents, undo / redo,
 //! the keyboard away), its Aa opening the formats over it; and a tap that
 //! shows a block's handle where a mouse would hover, only where the margin
-//! has room for it (never over the text: a phone's page has none). Drawn by
-//! GPUI, except the edit menu on iOS: the system's (UIEditMenuInteraction,
-//! `Window::show_edit_menu`), whose 粘贴 reads the clipboard without iOS
-//! asking 允许粘贴 every time; elsewhere it is drawn too.
+//! has room for it (never over the text: a phone's page has none). All drawn
+//! by GPUI: the system edit menu (UIEditMenuInteraction) was out of reach (#377).
 //!
 //! A finger on a block's handle drags the block as the mouse does (the same
 //! drop line and edge scrolling); let go without moving, it opens the menu.
@@ -69,17 +67,12 @@ pub struct Touch {
     /// of the keyboard whatever its height (facekee, 九宫格: the + and ⠿ menus opened
     /// at the caret, under the keyboard).
     pub from_bar: bool,
-    /// The edit menu showing is the system's (iOS: its 粘贴 reads the clipboard without the
-    /// 允许粘贴 prompt), and the selection it was closed over without a choice (it stays closed
-    /// until the selection changes).
-    system: std::rc::Rc<std::cell::Cell<bool>>,
-    hushed: std::rc::Rc<std::cell::Cell<Option<(fdl_core::editor::core::Selection, bool)>>>,
 }
 
 impl Default for Touch {
     fn default() -> Self {
         let pinned = cfg!(feature = "devtools") && std::env::var_os("FDL_TOUCH").is_some();
-        Touch { on: cfg!(mobile) || pinned, grab: None, block: None, menu: false, handle: None, pinned, seen: None, format: false, aa: Default::default(), tapped: false, plus: Default::default(), grip: Default::default(), from_bar: false, system: Default::default(), hushed: Default::default() }
+        Touch { on: cfg!(mobile) || pinned, grab: None, block: None, menu: false, handle: None, pinned, seen: None, format: false, aa: Default::default(), tapped: false, plus: Default::default(), grip: Default::default(), from_bar: false }
     }
 }
 
@@ -90,8 +83,7 @@ impl Touch {
     /// True when there was something to take.
     pub fn moused(&mut self) -> bool {
         if !self.on || self.pinned { return false }
-        // (a system menu showing is still put away at the next frame)
-        *self = Touch { on: false, grab: None, block: None, menu: false, handle: None, pinned: false, seen: None, format: false, aa: Default::default(), tapped: false, plus: Default::default(), grip: Default::default(), from_bar: false, system: self.system.clone(), hushed: Default::default() };
+        *self = Touch { on: false, grab: None, block: None, menu: false, handle: None, pinned: false, seen: None, format: false, aa: Default::default(), tapped: false, plus: Default::default(), grip: Default::default(), from_bar: false };
         true
     }
 }
@@ -141,7 +133,7 @@ pub fn items(read_only: bool, caret: bool) -> &'static [Item] {
 }
 
 impl Item {
-    pub(crate) fn label(self) -> &'static str {
+    fn label(self) -> &'static str {
         match self {
             Item::Cut => crate::settings::text("剪切"),
             Item::Copy => crate::settings::text("复制"),
@@ -303,7 +295,7 @@ impl Editor {
     /// The handles and the edit menu, over the page (empty out of touch mode).
     pub(super) fn touch_layers(&self, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut out = vec![];
-        if !self.touch.on || !self.focus.is_focused(window) { self.hide_system_menu(window); return out }
+        if !self.touch.on || !self.focus.is_focused(window) { return out }
         // Under a menu (拼写's, held on a flagged word) the handles would draw over it.
         if let Some(bars) = self.sel_bars().filter(|_| self.menu.is_none()) {
             for (end, b) in bars {
@@ -498,26 +490,12 @@ impl Editor {
     /// whole text blocks picked out, over the caret when it is tapped again. Centred
     /// on what it points at, above it, below when there is no room above.
     fn touch_menu(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let system = std::cell::Cell::new(false);
-        let drawn = self.touch_menu_at(window, &system, cx);
-        if !system.get() { self.hide_system_menu(window) }
-        drawn
-    }
-
-    fn hide_system_menu(&self, window: &Window) {
-        if self.touch.system.replace(false) { window.hide_edit_menu() }
-    }
-
-    fn touch_menu_at(&self, window: &Window, system: &std::cell::Cell<bool>, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.touch.grab.is_some() || self.long_press || self.dragging || self.menu.is_some() || self.slash.is_some() || self.touch.format { return None }
         let blocks = self.core.in_block_mode().then(|| self.core.selected_blocks()).filter(|b| !b.is_empty());
         // pictures, files and tables picked out have bars of their own
         if blocks.as_ref().is_some_and(|b| b.iter().any(|id| !self.core.kind_of(*id).is_some_and(|k| k.has_text()))) { return None }
         let caret = self.core.sel.is_collapsed() && blocks.is_none();
         if self.core.cell_sel.is_some() || (caret && !self.touch.menu) { return None }
-        // closed over this selection without a choice: closed until it changes
-        let here = (self.core.sel, blocks.is_some());
-        match self.touch.hushed.get() { Some(h) if h == here => return None, Some(_) => self.touch.hushed.set(None), None => {} }
         let (top, bottom, cx_x) = match &blocks {
             Some(ids) => {
                 let (first, last) = (self.block_rect(ids[0])?, self.block_rect(*ids.last()?)?);
@@ -538,40 +516,29 @@ impl Editor {
         let above = top - px(MENU_GAP + TOOLBAR_H) >= view_top;
         let (y, corner) = if above || bottom + px(MENU_GAP + TOOLBAR_H) > view_bottom { (top - px(MENU_GAP), Anchor::BottomCenter) } else { (bottom + px(MENU_GAP), Anchor::TopCenter) };
         let list = match &blocks { Some(_) => block_items(self.read_only), None => items(self.read_only, caret) };
-        // the system's edit menu where there is one, over the top of what it points at (it goes
-        // under by itself when there is no room); moved along each frame
-        let entries = list.iter().map(|&it| gpui::EditMenuItem { label: it.label().into(), paste: it == Item::Paste }).collect();
-        let this = cx.entity().downgrade();
-        if window.show_edit_menu(point(cx_x, top), entries, move |i, window, cx| {
-            this.update(cx, |e, cx| match i {
-                Some(i) => e.touch_act(list[i], window, cx),
-                None => { e.touch.menu = false; e.touch.hushed.set(Some(here)); cx.notify() }
-            }).ok();
-        }, cx) { self.touch.system.set(true); system.set(true); return None }
         let mut tb = Toolbar::new("touch-menu").on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
         for &it in list {
             tb = tb.child(Button::ghost(("touch-menu", it as usize)).sized(ButtonSize::Sm).label(it.label()).on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |e: &mut Editor, _: &MouseDownEvent, window, cx| { cx.stop_propagation(); e.touch_act(it, window, cx) }),
+                cx.listener(move |e: &mut Editor, _: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    e.touch.menu = false;
+                    // the shortcuts' actions: they act on blocks picked out as on text
+                    match it {
+                        Item::Cut => window.dispatch_action(Box::new(k::Cut), cx),
+                        Item::Copy => window.dispatch_action(Box::new(k::Copy), cx),
+                        Item::Paste => window.dispatch_action(Box::new(k::Paste), cx),
+                        Item::Delete => window.dispatch_action(Box::new(k::Backspace), cx),
+                        Item::SelectAll => { window.dispatch_action(Box::new(k::SelectAll), cx); e.touch.menu = true }
+                        Item::Select => e.select_word(window, cx),
+                        Item::Comment => e.start_comment(window, cx),
+                    }
+                    cx.notify();
+                }),
             ));
         }
         // `at` keeps it in the window.
         Some(at(self.rel(point(cx_x, y)), corner, tb))
-    }
-
-    /// An edit menu item chosen: the shortcuts' actions, which act on blocks picked out as on text.
-    fn touch_act(&mut self, it: Item, window: &mut Window, cx: &mut Context<Self>) {
-        self.touch.menu = false;
-        match it {
-            Item::Cut => window.dispatch_action(Box::new(k::Cut), cx),
-            Item::Copy => window.dispatch_action(Box::new(k::Copy), cx),
-            Item::Paste => window.dispatch_action(Box::new(k::Paste), cx),
-            Item::Delete => window.dispatch_action(Box::new(k::Backspace), cx),
-            Item::SelectAll => { window.dispatch_action(Box::new(k::SelectAll), cx); self.touch.menu = true }
-            Item::Select => self.select_word(window, cx),
-            Item::Comment => self.start_comment(window, cx),
-        }
-        cx.notify();
     }
 }
 

@@ -1964,7 +1964,7 @@ dependencies = [
 
 [[package]]
 name = "fdl_core"
-version = "0.2.7"
+version = "0.2.6"
 dependencies = [
  "anyhow",
  "apple-native-keyring-store",
@@ -1986,7 +1986,6 @@ dependencies = [
  "markup5ever_rcdom",
  "miniz_oxide 0.9.1",
  "ml-kem",
- "pele-rs",
  "pinyin",
  "qrcode",
  "quick-xml 0.37.5",
@@ -5939,7 +5938,7 @@ dependencies = [
 
 [[package]]
 name = "quiet_cli"
-version = "0.2.7"
+version = "0.2.6"
 dependencies = [
  "anyhow",
  "dirs 7.0.0",
@@ -5954,15 +5953,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "quiet_cli_shim"
-version = "0.0.0"
-dependencies = [
- "windows-sys 0.61.2",
-]
-
-[[package]]
 name = "quiet_md"
-version = "0.2.7"
+version = "0.2.6"
 dependencies = [
  "android-native-keyring-store",
  "anyhow",
@@ -6006,7 +5998,6 @@ dependencies = [
  "png 0.18.1",
  "qrcode",
  "quick-xml 0.37.5",
- "quiet_cli",
  "raw-window-handle",
  "regex",
  "resvg",
