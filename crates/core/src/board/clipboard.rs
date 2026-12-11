@@ -19,7 +19,7 @@ use super::bounds::get_common_bounds;
 use super::consts::*;
 use super::duplicate::{DuplicateMode, duplicate_elements};
 use super::fractional_index::sync_moved_indices;
-use super::frame::{add_elements_to_frame, filter_elements_eligible_as_frame_children};
+use super::frame::{add_elements_to_frame, elements_are_in_frame_bounds, filter_elements_eligible_as_frame_children};
 use super::image::{is_supported_image_file_type, mime};
 use super::json::{element_to_json, file_to_json};
 use super::math::Point;
@@ -231,6 +231,9 @@ pub struct PasteOpts<'a> {
     pub preserve_frame_children_order: bool,
     /// The top-layer frame under the point (`getTopLayerFrameAtSceneCoords`).
     pub top_layer_frame: Option<&'a str>,
+    /// Into the frame whole or not at all (a chart, a Mermaid diagram): only
+    /// when all of it fits inside, not each element that overlaps (upstream).
+    pub whole: bool,
     pub measure: &'a dyn Measure,
     pub hooks: &'a dyn BindingHooks,
 }
@@ -260,8 +263,15 @@ pub fn add_elements_from_paste_or_library(scene: &mut Scene, files_store: &mut B
     next.extend(duplicated.iter().cloned());
     sync_moved_indices(&mut next, &set);
     if let Some(frame_id) = o.top_layer_frame && let Some(frame) = scene.get_element(frame_id).cloned() {
-        let eligible: Vec<String> = { let m = array_to_map(&next); filter_elements_eligible_as_frame_children(&duplicated, &frame, &m).iter().map(|e| e.id.clone()).collect() };
-        add_elements_to_frame(&mut next, &eligible, frame_id);
+        // `whole`: a chart pasted across the frame's edge stayed half outside,
+        // its tallest bar, title and axis clipped away by the frame
+        let eligible: Vec<String> = {
+            let m = array_to_map(&next);
+            let pasted: Vec<&Element> = duplicated.iter().filter(|e| !e.is_frame_like() && !e.frame_id.as_deref().is_some_and(|f| set.contains(f))).collect();
+            if o.whole && (pasted.is_empty() || !elements_are_in_frame_bounds(&pasted, &frame, &m)) { vec![] }
+            else { filter_elements_eligible_as_frame_children(&duplicated, &frame, &m).iter().map(|e| e.id.clone()).collect() }
+        };
+        if !eligible.is_empty() { add_elements_to_frame(&mut next, &eligible, frame_id); }
     }
     scene.replace_all_elements(next);
     for id in &ids {

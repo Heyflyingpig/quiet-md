@@ -533,10 +533,21 @@ pub(crate) fn emoji_first() -> resvg::usvg::FallbackSelectionFn<'static> {
 
 /// A scene from a file or a picture put in at `at` (`addElementsFromPasteOrLibrary`).
 pub fn insert_scene(me: &mut BoardView, els: &[super::types::Element], files: Option<&std::collections::BTreeMap<String, super::types::FileData>>, at: [f64; 2], retain_seed: bool, cx: &mut Context<BoardView>) {
+    insert_scene_as(me, els, files, at, retain_seed, false, cx)
+}
+
+/// `insert_scene` of something made in one piece (a chart, a Mermaid
+/// diagram): into the frame there only if all of it fits inside.
+pub fn insert_whole(me: &mut BoardView, els: &[super::types::Element], files: Option<&std::collections::BTreeMap<String, super::types::FileData>>, at: [f64; 2], cx: &mut Context<BoardView>) {
+    insert_scene_as(me, els, files, at, false, true, cx)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn insert_scene_as(me: &mut BoardView, els: &[super::types::Element], files: Option<&std::collections::BTreeMap<String, super::types::FileData>>, at: [f64; 2], retain_seed: bool, whole: bool, cx: &mut Context<BoardView>) {
     let m = me.m.clone();
     let hooks = Hooks(&*m);
     let frame = me.top_frame_at(at, &Default::default());
-    let o = PasteOpts { scene_point: at, grid_size: me.grid(Default::default()), retain_seed, preserve_frame_children_order: false, top_layer_frame: frame.as_deref(), measure: &*m, hooks: &hooks };
+    let o = PasteOpts { scene_point: at, grid_size: me.grid(Default::default()), retain_seed, preserve_frame_children_order: false, top_layer_frame: frame.as_deref(), whole, measure: &*m, hooks: &hooks };
     let app = me.app.clone();
     // pictures that came inline (excalidraw.com's, another library's) go into `.assets`
     let mut files = files.cloned();
@@ -560,7 +571,7 @@ pub(crate) fn view_center(me: &BoardView) -> [f64; 2] {
 pub(crate) fn insert_scene_fitted(me: &mut BoardView, els: &[super::types::Element], files: &std::collections::BTreeMap<String, super::types::FileData>, cx: &mut Context<BoardView>) {
     use super::viewport::{Fit, FitOpts, zoom_to_fit_bounds};
     let at = view_center(me);
-    insert_scene(me, els, Some(files), at, false, cx);
+    insert_whole(me, els, Some(files), at, cx);
     let b = { let sel = me.selected_elements(); if sel.is_empty() { return; } super::bounds::get_common_bounds(sel.iter().copied(), &me.scene) };
     let v = zoom_to_fit_bounds(b, me.viewport(), me.canvas(), FitOpts { fit: Fit::ScaleDown, offsets: Some(FIT_OFFSETS), ..Default::default() });
     me.set_viewport(v, cx);
@@ -659,7 +670,7 @@ pub fn paste(me: &mut BoardView, plain: bool, window: &mut Window, cx: &mut Cont
         PasteContent::Spreadsheet { data, raw } => super::chrome::charts::open(me, data, raw, cx),
         // "Successful Mermaid": its elements at the pointer, else the text as text
         PasteContent::Mermaid(t) => match mermaid_scene(me, &t, false) {
-            Ok((els, mut files)) => { store_files(&mut files); insert_scene(me, &els, Some(&files), at, false, cx) }
+            Ok((els, mut files)) => { store_files(&mut files); insert_whole(me, &els, Some(&files), at, cx) }
             Err(_) => if !paste_embeds(me, &t, plain, at, cx) { paste_text(me, &t, plain, at, cx) },
         },
         PasteContent::Text(t) => if !paste_embeds(me, &t, plain, at, cx) { paste_text(me, &t, plain, at, cx) },

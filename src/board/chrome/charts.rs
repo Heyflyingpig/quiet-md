@@ -57,7 +57,7 @@ fn pick(me: &mut BoardView, i: usize, cx: &mut Context<BoardView>) {
     cx.notify();
     let Some((_, b)) = c.previews.get(i) else { return };
     let at = crate::board::run::view_center(me);
-    crate::board::run::insert_scene(me, &b.elements, None, at, false, cx);
+    crate::board::run::insert_whole(me, &b.elements, None, at, cx);
 }
 
 /// The dialog over the board, when open.

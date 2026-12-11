@@ -8,6 +8,9 @@ in a disposable library, read back from `board-state` log lines and screenshots:
   B-->C{ok?}` typed in previews, ⌘↩ inserts two rectangles and a diamond with two arrows bound
   to them, one undo step.
 - A Mermaid flowchart pasted with ⌘V is converted at once (as upstream).
+- A chart put in across a frame's edge stays out of the frame whole (0.2.8 put the part that
+  overlapped in, and the frame clipped its tallest bar, title and axis away); one put in inside
+  a frame goes in whole.
 - The more-tools menu's Generate › Mermaid to Excalidraw opens the dialog too.
 
 (A field takes `type` only once a `shot` has drawn it: each `type` follows one.)
@@ -112,6 +115,37 @@ wait 500
 shot inserted
 """
 
+FRAMED = f"""
+click 600 500
+wait 200
+key f
+drag 400 140 1200 420
+key escape
+move 500 400
+clip text {TSV}
+key cmd-v
+wait 600
+anchor board-chart-bar
+wait 400
+board-state across
+key escape
+wait 300
+shot across
+key cmd-z
+key cmd-z
+key f
+drag 60 20 1240 960
+key escape
+wait 300
+move 500 400
+clip text {TSV}
+key cmd-v
+wait 600
+anchor board-chart-bar
+wait 400
+board-state inside
+"""
+
 
 def script(steps):
     s = "resize 1300 1000\nwait 500\nmove 700 700\nwait 1500\nrow lib\nwait 800\nanchor create-folder\nwait 300\nrow Board\nwait 1200\nkey cmd-\\\nwait 600\norigin board\n"
@@ -140,6 +174,7 @@ def run(name, look, steps):
 def main():
     out, s = run("light", "light", FULL)
     dark, _ = run("dark", "dark", DARK)
+    framed, f = run("framed", "light", FRAMED)
     bad = []
 
     def check(what, ok):
@@ -161,6 +196,11 @@ def main():
     check("one ⌘Z takes the diagram away", n("flow-undone") == 0)
     check(f"a flowchart pasted with ⌘V is converted ({s['pasted-flow']['bound']})", shapes("pasted-flow").count("Rectangle") == 2 and s["pasted-flow"]["bound"] == "[Rectangle>Rectangle]")
     check("Generate › Mermaid to Excalidraw opens the dialog", s["from-menu"]["mermaid"].startswith("elements:") and s["closed"]["mermaid"] == "-")
+    nf = lambda k: (int(f[k]["elements"]), int(f[k]["framed"]))
+    chart = n("bar")
+    check(f"a chart across a frame's edge stays out of it whole (elements, framed: {nf('across')})", nf("across") == (chart + 1, 0))
+    check(f"a chart inside a frame goes in whole (framed {nf('inside')[1]} of {chart})", nf("inside")[1] == chart)
+    print(framed, "— across: the whole chart drawn over the frame's edge")
     print(out, "— look at charts, bar, mermaid, inserted, extra-tools")
     print(dark, "— the dark look: charts, line, mermaid-example, mermaid, inserted")
     sys.exit(1 if bad else 0)

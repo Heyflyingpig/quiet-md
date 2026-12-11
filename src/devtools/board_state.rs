@@ -62,7 +62,9 @@ pub(super) fn step(label: &str, ws: &mut Workspace, cx: &mut Context<Workspace>)
         format!("{}>{}", ty_of(l.start_binding.as_ref().map(|b| b.element_id.as_str())), ty_of(l.end_binding.as_ref().map(|b| b.element_id.as_str())))
     }).collect();
     let groups: std::collections::BTreeSet<&str> = me.scene.non_deleted_elements().flat_map(|e| e.group_ids.iter().map(String::as_str)).collect();
-    eprintln!("devtools: board-state {label}+p12 {} {} bound=[{}] groups={}", crate::board::chrome::charts::state(me), crate::board::chrome::mermaid::state(me), bound.join(" "), groups.len());
+    // how many elements are in a frame (a chart pasted across a frame's edge stays out)
+    let framed = me.scene.non_deleted_elements().filter(|e| e.frame_id.is_some()).count();
+    eprintln!("devtools: board-state {label}+p12 {} {} bound=[{}] groups={} framed={framed}", crate::board::chrome::charts::state(me), crate::board::chrome::mermaid::state(me), bound.join(" "), groups.len());
     // interop, export and files (board-parity P4 / P5): the canvas state a save writes, the dialogs, the history
     let a = &me.app;
     let images: Vec<String> = me.files.values().map(|f| format!("{}:{}", f.mime_type, if f.data_url.is_some() { "inline" } else if f.path.is_some() { "asset" } else { "none" })).collect();
