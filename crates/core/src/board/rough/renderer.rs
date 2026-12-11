@@ -45,7 +45,8 @@ pub struct EllipseParams { pub increment: f64, pub rx: f64, pub ry: f64 }
 
 pub fn generate_ellipse_params(w: f64, h: f64, o: &Options, r: &mut Random) -> EllipseParams {
     let psq = (PI * 2. * (((w / 2.).powi(2) + (h / 2.).powi(2)) / 2.).sqrt()).sqrt();
-    let step_count = o.curve_step_count.max((o.curve_step_count / 200f64.sqrt()) * psq).ceil();
+    // capped (a huge or inf ellipse: endless steps, 0 apart)
+    let step_count = o.curve_step_count.max((o.curve_step_count / 200f64.sqrt()) * psq).ceil().min(MAX_STEPS);
     let increment = (PI * 2.) / step_count;
     let mut rx = (w / 2.).abs();
     let mut ry = (h / 2.).abs();
@@ -92,9 +93,16 @@ pub fn arc(x: f64, y: f64, w: f64, h: f64, start: f64, stop: f64, closed: bool, 
     OpSet::path(ops)
 }
 
+/// The most points a loop below lays (an ellipse at 1e7 needs ~4000).
+const MAX_STEPS: f64 = 1e4;
+
+/// Whether stepping from `a` to `b` by `inc` ends within `MAX_STEPS`.
+fn steps_ok(a: f64, b: f64, inc: f64) -> bool { a.is_finite() && b.is_finite() && inc.is_finite() && inc > 0. && (b - a) / inc <= MAX_STEPS }
+
 fn arc_range(start: f64, stop: f64) -> (f64, f64) {
+    if !start.is_finite() || !stop.is_finite() { return (0., 0.) }
     let (mut strt, mut stp) = (start, stop);
-    while strt < 0. { strt += PI * 2.; stp += PI * 2.; }
+    if strt < 0. { let k = (-strt / (PI * 2.)).ceil(); strt += k * PI * 2.; stp += k * PI * 2.; }
     if stp - strt > PI * 2. { strt = 0.; stp = PI * 2.; }
     (strt, stp)
 }
@@ -148,6 +156,7 @@ pub fn pattern_fill_arc(x: f64, y: f64, w: f64, h: f64, start: f64, stop: f64, o
     let increment = (stp - strt) / o.curve_step_count;
     let mut points = vec![];
     let mut a = strt;
+    if !steps_ok(strt, stp, increment) { a = f64::INFINITY; }
     while a <= stp { points.push([cx + rx * a.cos(), cy + ry * a.sin()]); a += increment; }
     points.push([cx + rx * stp.cos(), cy + ry * stp.sin()]);
     points.push([cx, cy]);
@@ -249,6 +258,7 @@ fn compute_ellipse_points(increment: f64, cx: f64, cy: f64, rx: f64, ry: f64, of
     let (mut core, mut all) = (vec![], vec![]);
     if o.roughness == 0. {
         let increment = increment / 4.;
+        if !steps_ok(0., PI * 2., increment) { return (all, core) }
         all.push([cx + rx * (-increment).cos(), cy + ry * (-increment).sin()]);
         let mut a = 0.;
         while a <= PI * 2. {
@@ -260,6 +270,7 @@ fn compute_ellipse_points(increment: f64, cx: f64, cy: f64, rx: f64, ry: f64, of
         all.push([cx + rx * 0f64.cos(), cy + ry * 0f64.sin()]);
         all.push([cx + rx * increment.cos(), cy + ry * increment.sin()]);
     } else {
+        if !steps_ok(0., PI * 2., increment) { return (all, core) }
         let rad = offset_opt(0.5, o, r, 1.) - (PI / 2.);
         let pt = |k: f64, a: f64, r: &mut Random| { let x = offset_opt(off, o, r, 1.) + cx + k * rx * a.cos(); [x, offset_opt(off, o, r, 1.) + cy + k * ry * a.sin()] };
         all.push(pt(0.9, rad - increment, r));
@@ -283,6 +294,7 @@ fn arc_ops(increment: f64, cx: f64, cy: f64, rx: f64, ry: f64, strt: f64, stp: f
     let rad = strt + offset_opt(0.1, o, r, 1.);
     let mut points = vec![];
     let pt = |k: f64, a: f64, r: &mut Random| { let x = offset_opt(off, o, r, 1.) + cx + k * rx * a.cos(); [x, offset_opt(off, o, r, 1.) + cy + k * ry * a.sin()] };
+    if !steps_ok(rad, stp, increment) { return vec![] }
     points.push(pt(0.9, rad - increment, r));
     let mut a = rad;
     while a <= stp { points.push(pt(1., a, r)); a += increment; }

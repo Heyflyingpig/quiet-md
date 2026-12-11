@@ -222,6 +222,7 @@ pub fn linear_shape_ops(e: &Element) -> Vec<Op> { linear_ops_for_points(e, &line
 
 /// `_generateElementShape` (light theme, iframe-likes as exported).
 pub fn generate_element_shape(e: &Element) -> ElementShape {
+    if !e.drawable() { return ElementShape::None }
     match e.ty() {
         ElementType::Rectangle | ElementType::Iframe | ElementType::Embeddable => {
             let m = iframe_like_for_rough_options(e);
@@ -358,6 +359,7 @@ fn heading_for_point_is_horizontal(p: Point, o: Point) -> bool { let (x, y) = (p
 
 /// `generateLinearCollisionShape`: rotated ops, relative to `x`, `y`.
 pub fn generate_linear_collision_shape(e: &Element, map: &dyn ElementsMap) -> Vec<Op> {
+    if !e.drawable() { return vec![] }
     let center = element_center_point(e, map, 0., 0.);
     let rot = |p: Point| { let q = point_rotate_rads([e.x + p[0], e.y + p[1]], center, e.angle); [q[0] - e.x, q[1] - e.y] };
     let options = rough::Options { seed: e.seed, disable_multi_stroke: true, disable_multi_stroke_fill: true, roughness: 0., preserve_vertices: true, ..Default::default() };
@@ -403,7 +405,7 @@ fn ease_out_sine(t: f64) -> f64 { (t * PI / 2.).sin() }
 /// approximate them with perfect-freehand without thinning at the same
 /// radius.
 pub fn get_freedraw_outline_points(e: &Element) -> Vec<Point> {
-    let Some(f) = e.freedraw() else { return vec![] };
+    let Some(f) = e.freedraw().filter(|_| e.drawable()) else { return vec![] };
     if f.stroke_options.variability == StrokeVariability::Constant {
         let input: Vec<InputPoint> = f.points.iter().map(|&point| InputPoint { point, pressure: Some(1.) }).collect();
         let o = StrokeOptions { size: e.stroke_width * CONSTANT_SIZE_FACTOR * 2., thinning: 0., smoothing: VARIABLE_SMOOTHING, streamline: freedraw_streamline(e), simulate_pressure: false, last: true, ..Default::default() };

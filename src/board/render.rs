@@ -295,7 +295,9 @@ impl Painter {
             true
         }));
         if !fresh {
-            let display = element_display(e, scene, m, opts).map(Rc::new);
+            // an element at NaN, inf or past `MAX_EXTENT` (a bad file, a bad reading) isn't
+            // drawn: its outline's loops never ended, filling memory (0.2.9 crash candidate)
+            let display = e.drawable().then(|| element_display(e, scene, m, opts)).flatten().map(Rc::new);
             let mut b = get_element_bounds(e, scene, false);
             let pad = e.stroke_width * 2. + 4.;
             b = [b[0] - pad, b[1] - pad, b[2] + pad, b[3] + pad];

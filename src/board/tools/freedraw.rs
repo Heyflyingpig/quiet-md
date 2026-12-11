@@ -76,7 +76,8 @@ fn push(e: &mut super::super::types::Element, d: [f64; 2], p: Option<f32>) {
 /// pressure. Stage 2 (a force click) is full pressure; stage 0 none.
 pub fn pressure(me: &mut BoardView, ev: &gpui::MousePressureEvent) {
     use gpui::PressureStage;
-    let p = match ev.stage { PressureStage::Zero => None, PressureStage::Normal => Some(ev.pressure.clamp(0., 1.)), PressureStage::Force => Some(1.) };
+    // `clamp` keeps a NaN: a trackpad's odd reading is no reading
+    let p = match ev.stage { PressureStage::Zero => None, PressureStage::Normal => ev.pressure.is_finite().then(|| ev.pressure.clamp(0., 1.)), PressureStage::Force => Some(1.) };
     me.pressure = p;
     let (Some(p), Some(Gesture::FreeDraw(g))) = (p, &me.gesture) else { return };
     let id = g.id.clone();

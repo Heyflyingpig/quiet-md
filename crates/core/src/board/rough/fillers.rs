@@ -77,6 +77,10 @@ pub fn hachure_lines(polygons: &mut [Vec<Point>], gap: f64, angle: f64, step: f6
 
 struct Edge { ymin: f64, ymax: f64, x: f64, islope: f64 }
 
+/// The most scan steps, and fill lines or marks, one fill lays: a huge shape
+/// (or one at inf) stops there instead of filling memory.
+const MAX_FILL: f64 = 2e4;
+
 fn straight_hachure_lines(polygons: &[Vec<Point>], gap: f64, step: f64) -> Vec<Segment> {
     let mut edges: Vec<Edge> = vec![];
     for poly in polygons {
@@ -107,7 +111,10 @@ fn straight_hachure_lines(polygons: &[Vec<Point>], gap: f64, step: f64) -> Vec<S
     let mut active: Vec<Edge> = vec![];
     let mut y = edges[0].ymin;
     let mut iteration = 0f64;
+    if !(step > 0. && step.is_finite() && y.is_finite()) { return lines; }
     while !active.is_empty() || !edges.is_empty() {
+        // `y += step` stops moving at 1e16 and beyond; 10× the lines MAX_FILL keeps
+        if iteration > MAX_FILL * 10. || lines.len() as f64 >= MAX_FILL || y + step == y { break; }
         while edges.front().is_some_and(|e| e.ymin <= y) { active.push(edges.pop_front().unwrap()); }
         active.retain(|e| e.ymax > y);
         active.sort_by(|a, b| if a.x == b.x { Equal } else if a.x < b.x { Less } else { Greater });
@@ -153,9 +160,11 @@ fn zigzag_line(polygons: &mut [Vec<Point>], o: &Options, r: &mut Random) -> Vec<
     let o = Options { hachure_gap: gap + zo, ..o.clone() };
     let lines = polygon_hachure_lines(polygons, &o, r);
     let mut ops = vec![];
+    // marks laid so far in this fill, all lines together (MAX_FILL)
+    let mut laid = 0f64;
     for l in &lines {
         let length = line_length(l);
-        let count = js_round(length / (2. * zo));
+        let count = js_round(length / (2. * zo)).min(MAX_FILL - laid);
         let (p1, _, alpha) = ordered(l);
         let mut i = 0.;
         while i < count {
@@ -169,6 +178,7 @@ fn zigzag_line(polygons: &mut [Vec<Point>], o: &Options, r: &mut Random) -> Vec<
             ops.extend(double_line_fill_ops(mid[0], mid[1], end[0], end[1], &o, r));
             i += 1.;
         }
+        laid += count.max(0.);
     }
     ops
 }
@@ -180,9 +190,11 @@ fn dots(polygons: &mut [Vec<Point>], o: &Options, r: &mut Random) -> Vec<Op> {
     let fweight = o.fill_weight_or_default();
     let ro = gap / 4.;
     let mut ops = vec![];
+    // marks laid so far in this fill, all lines together (MAX_FILL)
+    let mut laid = 0f64;
     for l in &lines {
         let length = line_length(l);
-        let count = (length / gap).ceil() - 1.;
+        let count = ((length / gap).ceil() - 1.).min(MAX_FILL - laid);
         let off = length - (count * gap);
         let x = ((l[0][0] + l[1][0]) / 2.) - (gap / 4.);
         let min_y = l[0][1].min(l[1][1]);
@@ -194,6 +206,7 @@ fn dots(polygons: &mut [Vec<Point>], o: &Options, r: &mut Random) -> Vec<Op> {
             ops.extend(ellipse(cx, cy, fweight, fweight, &o, r).ops);
             i += 1.;
         }
+        laid += count.max(0.);
     }
     ops
 }
@@ -204,9 +217,11 @@ fn dashed(polygons: &mut [Vec<Point>], o: &Options, r: &mut Random) -> Vec<Op> {
     let offset = if o.dash_offset < 0. { dflt } else { o.dash_offset };
     let gap = if o.dash_gap < 0. { dflt } else { o.dash_gap };
     let mut ops = vec![];
+    // marks laid so far in this fill, all lines together (MAX_FILL)
+    let mut laid = 0f64;
     for l in &lines {
         let length = line_length(l);
-        let count = (length / (offset + gap)).floor();
+        let count = (length / (offset + gap)).floor().min(MAX_FILL - laid);
         let start_offset = (length + gap - (count * (offset + gap))) / 2.;
         let (p1, _, alpha) = ordered(l);
         let mut i = 0.;
@@ -218,6 +233,7 @@ fn dashed(polygons: &mut [Vec<Point>], o: &Options, r: &mut Random) -> Vec<Op> {
             ops.extend(double_line_fill_ops(start[0], start[1], end[0], end[1], o, r));
             i += 1.;
         }
+        laid += count.max(0.);
     }
     ops
 }

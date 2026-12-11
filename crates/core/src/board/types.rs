@@ -199,8 +199,22 @@ impl ElementType {
     }
 }
 
+/// How far from the origin, or how big, an element can be and still be drawn
+/// (and hit, measured into outlines): past it, or at NaN / inf, its outline's
+/// loops (an ellipse's steps, a fill's lines) never end.
+pub const MAX_EXTENT: f64 = 1e7;
+
 impl Element {
     pub fn ty(&self) -> ElementType { self.kind.element_type() }
+
+    /// Position, size, angle, stroke width, points and font size all numbers
+    /// within `MAX_EXTENT` (an element from a bad file or a bad reading is not).
+    pub fn drawable(&self) -> bool {
+        let ok = |v: f64| v.is_finite() && v.abs() <= MAX_EXTENT;
+        [self.x, self.y, self.width, self.height, self.stroke_width].into_iter().all(ok) && self.angle.is_finite()
+            && self.points().is_none_or(|p| p.iter().flatten().all(|v| ok(*v)))
+            && self.text().is_none_or(|t| ok(t.font_size) && t.font_size > 0.)
+    }
 
     pub fn text(&self) -> Option<&TextData> { if let Kind::Text(t) = &self.kind { Some(t) } else { None } }
     pub fn text_mut(&mut self) -> Option<&mut TextData> { if let Kind::Text(t) = &mut self.kind { Some(t) } else { None } }
