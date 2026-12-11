@@ -8,7 +8,7 @@
 //! stands open (its notes are long: the two rollback rows stay in sight below it), the rest fold
 //! to one line each and open on a click.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use gpui::prelude::FluentBuilder;
 use gpui::*;
@@ -50,20 +50,24 @@ fn parse(text: &'static str, zh: bool) -> Option<Release> {
     Some(Release { version, date: field("date"), format: field("format").parse().unwrap_or(0), intro, items })
 }
 
-/// Every release up to this one, newest first.
-pub fn all() -> Vec<Release> {
+/// Every release up to this one, newest first: read once per language (the page drew every frame
+/// it scrolled, and read all the notes again each time).
+pub fn all() -> &'static [Release] {
+    static READ: [std::sync::OnceLock<Vec<Release>>; 2] = [std::sync::OnceLock::new(), std::sync::OnceLock::new()];
     let zh = matches!(crate::settings::lang(), crate::settings::Lang::Zh | crate::settings::Lang::ZhTw);
-    let mut out: Vec<Release> = crate::assets::all()
-        .filter(|(p, _)| p.starts_with("releases/") && p.ends_with(".md"))
-        .filter_map(|(_, b)| std::str::from_utf8(b).ok().and_then(|t| parse(t, zh)))
-        .filter(|r| !crate::update::newer(r.version, VERSION))
-        .collect();
-    out.sort_by(|a, b| if crate::update::newer(a.version, b.version) { std::cmp::Ordering::Less } else if crate::update::newer(b.version, a.version) { std::cmp::Ordering::Greater } else { std::cmp::Ordering::Equal });
-    out
+    READ[zh as usize].get_or_init(|| {
+        let mut out: Vec<Release> = crate::assets::all()
+            .filter(|(p, _)| p.starts_with("releases/") && p.ends_with(".md"))
+            .filter_map(|(_, b)| std::str::from_utf8(b).ok().and_then(|t| parse(t, zh)))
+            .filter(|r| !crate::update::newer(r.version, VERSION))
+            .collect();
+        out.sort_by(|a, b| if crate::update::newer(a.version, b.version) { std::cmp::Ordering::Less } else if crate::update::newer(b.version, a.version) { std::cmp::Ordering::Greater } else { std::cmp::Ordering::Equal });
+        out
+    })
 }
 
 /// This version's notes, if they are there.
-pub fn current() -> Option<Release> { all().into_iter().find(|r| r.version == VERSION) }
+pub fn current() -> Option<&'static Release> { all().iter().find(|r| r.version == VERSION) }
 
 /// Why `version` can't be gone back to, if it can't. A release opens a library only of its own
 /// layout (`format` in its notes, `store::FORMAT` at its tag) or an older one: one in a newer
@@ -78,6 +82,43 @@ pub fn blocked(format: u32, library: u32) -> Option<&'static str> {
 thread_local! {
     /// Releases opened by a click past the newest, and the newest if folded.
     static TOGGLED: std::cell::RefCell<HashSet<String>> = std::cell::RefCell::new(HashSet::new());
+    /// Where each release's block was last laid out, by version: its top in the page's content and
+    /// its height, with what the height depends on (open, language, text size, width).
+    static PLACED: std::cell::RefCell<HashMap<&'static str, Placed>> = std::cell::RefCell::new(HashMap::new());
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Shape { open: bool, zh: bool, size: f32, width: f32 }
+
+#[derive(Clone, Copy)]
+struct Placed { shape: Shape, top: f32, height: f32 }
+
+/// Space kept built above and below the page's view, so a fast flick doesn't show a gap.
+const OVERDRAW: f32 = 800.;
+
+/// Records where a release's block is laid out, in the page's content (`handle`, settings' scroll).
+/// A stand-in (the block not built, its last height kept) checks it still may be: at another width
+/// its height is stale, and moved into the view (what's above it changed) it would show as a gap.
+/// Either way it's forgotten and the page drawn again, building the block.
+fn place(version: &'static str, open: bool, zh: bool, size: f32, stand_in: bool, handle: &ScrollHandle) -> impl IntoElement {
+    let handle = handle.clone();
+    canvas(move |b, window, _| {
+        let (area, offset) = (handle.bounds(), f32::from(handle.offset().y));
+        let top = f32::from(b.top() - area.top()) - offset;
+        let (width, height) = (f32::from(b.size.width), f32::from(b.size.height));
+        if stand_in {
+            let view = (-offset - OVERDRAW / 2., -offset + f32::from(area.size.height) + OVERDRAW / 2.);
+            let stale = PLACED.with(|p| p.borrow().get(version).is_none_or(|p| p.shape.width != width));
+            if stale || (top + height >= view.0 && top <= view.1) {
+                PLACED.with(|p| p.borrow_mut().remove(version));
+                window.refresh();
+                return;
+            }
+            PLACED.with(|p| if let Some(p) = p.borrow_mut().get_mut(version) { p.top = top });
+            return;
+        }
+        PLACED.with(|p| p.borrow_mut().insert(version, Placed { shape: Shape { open, zh, size, width }, top, height }));
+    }, |_, _, _, _| {}).absolute().inset_0()
 }
 
 /// Words with `**bold**` and `` `code` `` marks, as one styled run.
@@ -122,9 +163,21 @@ impl Workspace {
         };
         let mut card = Card::new("changelog").w_full().overflow_hidden();
         let n = releases.len();
-        for (i, r) in releases.into_iter().enumerate() {
+        // Only the releases in and near the view are built; the rest stand as their last measured
+        // height (the page redraws every frame it scrolls, and laying out every version's notes made
+        // it stutter). One not measured yet, or whose shape changed, is built and measured.
+        let zh = matches!(crate::settings::lang(), crate::settings::Lang::Zh | crate::settings::Lang::ZhTw);
+        let scroll = &self.settings_scroll;
+        let (from, to) = { let top = -f32::from(scroll.offset().y); (top - OVERDRAW, top + f32::from(scroll.bounds().size.height) + OVERDRAW) };
+        for (i, r) in releases.iter().enumerate() {
             let v = r.version.to_string();
             let open = (i == 0) != TOGGLED.with(|t| t.borrow().contains(&v));
+            let away = PLACED.with(|p| p.borrow().get(r.version).copied()).filter(|p| p.shape.open == open && p.shape.zh == zh && p.shape.size == size && (p.top + p.height < from || p.top > to));
+            if let Some(p) = away {
+                card = card.child(div().w_full().h(px(p.height)).relative().child(place(r.version, open, zh, size, true, scroll)));
+                if i + 1 < n { card = card.child(Separator::new()); }
+                continue;
+            }
             let toggle = { let v = v.clone(); cx.listener(move |_, _: &ClickEvent, _, cx| { TOGGLED.with(|t| { let mut t = t.borrow_mut(); if !t.remove(&v) { t.insert(v.clone()); } }); cx.notify() }) };
             let head = div().id(SharedString::from(format!("release-{v}"))).w_full().flex().items_center().gap(px(8.)).cursor_control().on_click(toggle)
                 .child(crate::ui::icon(if open { "chevron-down" } else { "chevron-right" }, 14., color::muted_foreground()))
@@ -138,7 +191,7 @@ impl Workspace {
                         .child(div().flex().gap(px(8.)).child(div().flex_none().text_color(color::muted_foreground()).child("•")).child(div().flex_1().min_w_0().child(rich(it.text))))
                         .children(it.sub.iter().map(|s| div().pl(px(16.)).flex().gap(px(8.)).child(div().flex_none().text_color(color::muted_foreground()).child("–")).child(div().flex_1().min_w_0().text_color(color::muted_foreground()).child(rich(s)))))))
             });
-            card = card.child(div().w_full().px(px(16.)).py(px(12.)).flex().flex_col().child(head).children(body));
+            card = card.child(div().w_full().px(px(16.)).py(px(12.)).flex().flex_col().relative().child(head).children(body).child(place(r.version, open, zh, size, false, scroll)));
             if i + 1 < n { card = card.child(Separator::new()); }
         }
         let g = crate::design::geo();

@@ -23,7 +23,7 @@ pub fn migrated(r: &crate::store::MigrationReport) { *MIGRATED.lock().unwrap() =
 /// This version's points, in the reader's language: each by its bold lead (`**…**`), else whole.
 fn notes() -> Option<Vec<&'static str>> {
     // a catch-all heading (其他 / Also) says nothing on its own: the page has its points
-    crate::releases::current().map(|r| r.items.into_iter().map(|i| lead(i.text)).filter(|l| !matches!(*l, "其他" | "其它" | "Also" | "Other" | "Others")).collect()).filter(|v: &Vec<_>| !v.is_empty())
+    crate::releases::current().map(|r| r.items.iter().map(|i| lead(i.text)).filter(|l| !matches!(*l, "其他" | "其它" | "Also" | "Other" | "Others")).collect()).filter(|v: &Vec<_>| !v.is_empty())
 }
 
 fn lead(text: &'static str) -> &'static str {
