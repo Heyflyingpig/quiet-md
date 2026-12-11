@@ -476,6 +476,8 @@ impl SortDir {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PageSort { Manual, Visited, Modified, Created, Title, Kind }
+/// The orders as every 排序 menu lists them (显示, the sidebar's, 仅此文件夹 without 手动排序).
+pub(crate) const SORTS: [PageSort; 6] = [PageSort::Manual, PageSort::Title, PageSort::Created, PageSort::Modified, PageSort::Visited, PageSort::Kind];
 impl PageSort {
     fn key(self) -> &'static str { match self { Self::Manual => "manual", Self::Visited => "visited", Self::Modified => "modified", Self::Created => "created", Self::Title => "title", Self::Kind => "kind" } }
     fn of(key: &str) -> Self { match key { "manual" => Self::Manual, "modified" => Self::Modified, "created" => Self::Created, "title" => Self::Title, "kind" => Self::Kind, "visited" => Self::Visited, _ => Self::Manual } }
@@ -1008,7 +1010,7 @@ impl Workspace {
             .child(MenuItem::new("folder-sort-follow").label(crate::settings::tr("跟随全局", "Follow global")).checked(own.is_none())
                 .on_click(cx.listener(move |w, _, _, cx| w.set_folder_sort(&follow, None, cx))))
             .child(MenuSeparator::new());
-        for (index, field) in [PageSort::Visited, PageSort::Modified, PageSort::Created, PageSort::Title, PageSort::Kind].into_iter().enumerate() {
+        for (index, field) in SORTS[1..].iter().copied().enumerate() {
             let f = folder.to_string();
             sub = sub.child(MenuItem::new(SharedString::from(format!("folder-sort-{index}"))).label(crate::settings::label(field.label()))
                 .checked(own.is_some_and(|s| s.field == field))
