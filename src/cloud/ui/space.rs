@@ -36,8 +36,8 @@ pub enum Ask {
     NewRecovery,
     /// 恢复密码 off: asked first.
     PasswordOff,
-    /// 导出恢复码: the words shown, 拷贝 puts them on the clipboard (and the reminder goes).
-    Recovery { words: String },
+    /// 导出恢复码: the code shown, 复制 puts it on the clipboard (and the reminder goes).
+    Recovery { code: String },
 }
 
 impl Ask {
@@ -57,10 +57,10 @@ impl Ask {
                 tr("关闭恢复密码？", "Turn off the recovery password?").to_string(),
                 tr("关闭后，这个密码就不能再用来找回文件了。恢复码和你的设备不受影响。", "Once it’s off, the password can no longer get your files back. Your recovery code and devices aren’t affected.").to_string(),
                 tr("关闭密码", "Turn Off"), false),
-            Ask::Recovery { words } => (
+            Ask::Recovery { code } => (
                 tr("恢复码", "Recovery code").to_string(),
-                format!("{words}\n\n{}", tr("所有设备都丢了时，在新设备上用它找回云端的文件。抄下来放在安全的地方，不要给别人看。", "If you ever lose every device, use it on a new one to get your files back from the cloud. Write it down, keep it somewhere safe, and don’t show it to anyone.")),
-                tr("拷贝", "Copy"), false),
+                format!("{code}\n\n{}", tr("所有设备都丢了时，在新设备上用它找回云端的文件。抄下来放在安全的地方，不要给别人看。", "If you ever lose every device, use it on a new one to get your files back from the cloud. Write it down, keep it somewhere safe, and don’t show it to anyone.")),
+                tr("复制", "Copy"), false),
             Ask::Clear { name, what, bytes, .. } if what.all() => (
                 crate::localized_format!("清除「{}」的历史版本？", "Clear the version history of “{}”?", name),
                 crate::localized_format!("云端会只保留这个文件夹现在的文件，旧版本和删掉的文件（{}）会立即删除，无法找回；各设备上的文件不受影响。", "The cloud keeps only the folder’s files as they are now; older versions and deleted files ({}) are removed at once and can’t be restored. Files on your devices are not affected.", size_exact(*bytes)),
@@ -123,7 +123,7 @@ impl Ask {
                 let t = Cloud::set_recovery_password(None, cx);
                 cx.spawn(async move |cx| if let Err(e) = t.await { cx.update(|cx| crate::cloud::failed(crate::localized_format!("没能关闭恢复密码：{}", "Couldn’t turn off the recovery password: {}", e), cx)); }).detach();
             }
-            Ask::Recovery { words } => { cx.write_to_clipboard(ClipboardItem::new_string(words)); Cloud::e2ee(crate::cloud::E2eeAct::Dismiss, cx) }
+            Ask::Recovery { code } => { cx.write_to_clipboard(ClipboardItem::new_string(code)); Cloud::e2ee(crate::cloud::E2eeAct::Dismiss, cx) }
         }
     }
 }

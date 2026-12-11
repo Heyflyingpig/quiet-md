@@ -244,7 +244,6 @@ fn e2ee(home: &Home, a: &Args, out: &mut String) -> R<()> {
         fn confirm(&self, digits: &str) -> bool { ask(&format!("Both screens show {digits}? [y/N] ")).is_some_and(|s| s.eq_ignore_ascii_case("y")) }
     }
     let unlocked = || home.unlocked(&api).map_err(err)?.ok_or_else(|| fail("locked", "this device has no keys for end-to-end encryption").hint("`quiet sync e2ee setup` (the first device), `join` (pair with one that has them) or `recover`"));
-    let words_of = |rk: &RecoveryKey| rk.words(a.has("chinese")).join(" ");
     match a.pos.get(1).map(String::as_str).unwrap_or("status") {
         "status" => {
             let has = home.device_keys().is_some();
@@ -264,12 +263,13 @@ fn e2ee(home: &Home, a: &Args, out: &mut String) -> R<()> {
             if home.device_keys().is_some() { return Err(fail("exists", "this device has its keys already")) }
             let (u, rk) = acc::setup(&api, DeviceKeys::generate(&me.id), &me.name).map_err(|e| fail("e2ee", e.0).hint("another device set the keys up already? `quiet sync e2ee join` pairs with it"))?;
             home.keep_unlocked(u);
-            let w = words_of(&rk);
-            *out += &if json_out { format!("{}\n", json!({ "recovery_key": w })) } else { format!("End-to-end encryption is set up. Your recovery key (write it down; it is shown once, and without it and your devices nothing can be read again):\n\n{w}\n") };
+            let w = rk.code().expect("a new key is made from a code");
+            *out += &if json_out { format!("{}\n", json!({ "recovery_key": w })) } else { format!("End-to-end encryption is set up. Your recovery code (write it down; it is shown once, and without it and your devices nothing can be read again):\n\n{w}\n") };
             Ok(())
         }
         "recover" => {
-            let text = match a.get("words") { Some(w) => w.to_string(), None => ask("Recovery key: ").unwrap_or_default() };
+            // --words: the flag before codes, for a script still passing an old code's 24 words.
+            let text = match a.get("code").or(a.get("words")) { Some(w) => w.to_string(), None => ask("Recovery code: ").unwrap_or_default() };
             let rk = RecoveryKey::parse(&text).map_err(e2)?;
             let u = acc::recover(&api, &rk, DeviceKeys::generate(&me.id), &me.name).map_err(e2)?;
             home.keep_unlocked(u);
@@ -337,8 +337,8 @@ fn e2ee(home: &Home, a: &Args, out: &mut String) -> R<()> {
         }
         // A new recovery code (导出恢复码): the one before stops working.
         "recovery-code" => {
-            let w = home.new_recovery_words(&api, a.has("chinese")).map_err(err)?;
-            *out += &if json_out { format!("{}\n", json!({ "recovery_key": w })) } else { format!("Your new recovery key (write it down; it is shown once, and the one before no longer works):\n\n{w}\n") };
+            let w = home.new_recovery_code(&api).map_err(err)?;
+            *out += &if json_out { format!("{}\n", json!({ "recovery_key": w })) } else { format!("Your new recovery code (write it down; it is shown once, and the one before no longer works):\n\n{w}\n") };
             Ok(())
         }
         // A synced folder's cloud copy encrypted, its history with it; the service lets go of the plaintext.

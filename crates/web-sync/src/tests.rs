@@ -522,7 +522,7 @@ fn a_browser_lets_itself_in_with_the_recovery_code() {
     sign_in(&desk, cloud.clone(), "fake:r@example.com", "macos").unwrap();
     let dapi = desk.api(cloud.clone(), "macos");
     assert_eq!(desk.ensure_keys(&dapi, &Device { id: "mac".into(), name: "Mac".into() }).unwrap(), Keys::Ready);
-    let words = desk.new_recovery_words(&dapi, false).unwrap();
+    let words = desk.new_recovery_code(&dapi).unwrap();
     let token = cloud.sign_in("r@example.com");
     let mut web = Worker::new(&temp("rk-web-data"), &temp("rk-web-root"), BASE, Arc::new(Cookie { cloud: cloud.clone(), token }), "Chrome on macOS").unwrap();
     web.boot().unwrap();

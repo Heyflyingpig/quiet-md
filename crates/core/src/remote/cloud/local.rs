@@ -520,13 +520,13 @@ impl Home {
     /// Whether a copy of the escrow key is in the system's end-to-end encrypted sync (no reminder needed then).
     pub fn escrowed(&self) -> bool { escrow().is_some_and(|e| e.get(&self.base, &self.account_id()).is_some()) }
 
-    /// A new recovery code for 导出恢复码: the 24 words, shown once (the one before stops working).
-    pub fn new_recovery_words(&self, api: &Api, chinese: bool) -> Result<String> {
+    /// A new recovery code for 导出恢复码 (`XXXX-XXXX-…`), shown once (the one before stops working).
+    pub fn new_recovery_code(&self, api: &Api) -> Result<String> {
         let u = self.unlocked(api)?.ok_or_else(|| Error::Locked(LOCKED.into()))?;
         let mut u = u.lock().unwrap();
         let rk = u.new_recovery_key(api).map_err(|e| Error::Locked(e.0))?;
         self.set_trusted(&u.trusted());
-        Ok(rk.words(chinese).join(" "))
+        Ok(rk.code().expect("a new key is made from a code"))
     }
 
     /// Turns the recovery password (§6.4) on or changes it (`Some`), or off (`None`), from this device.

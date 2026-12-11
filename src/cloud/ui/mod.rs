@@ -74,11 +74,11 @@ pub enum Act {
     Mirror(String),
     /// End-to-end encryption: 允许, the digits, a QR code, the reminder (设置 › 同步 › 端到端加密).
     E2ee(super::E2eeAct),
-    /// 导出恢复码: the recovery words in a dialog, to copy.
+    /// 导出恢复码: the recovery code in a dialog, to copy.
     Recovery,
     /// 扫码加入 (phones): the camera, then the code joins (`crate::cloud::scan_pair`).
     ScanPair,
-    /// 用恢复码找回…: its dialog, the words to type.
+    /// 用恢复码找回…: its dialog, the code to type.
     RecoverWords,
     /// 恢复密码: its dialog, to turn it on or change it.
     SetPassword,

@@ -2431,7 +2431,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("导出新的恢复码？", "Xuất mã khôi phục mới?"),
     ("每次导出都会生成一份新的恢复码，之前导出的那份会失效。", "Mỗi lần xuất sẽ tạo một mã khôi phục mới, và mã bạn xuất trước đó sẽ không còn dùng được."),
     ("没能导出恢复码：{}", "Không thể xuất mã khôi phục: {}"),
-    ("24 个词，用空格隔开", "24 từ, cách nhau bằng dấu cách"),
+    ("如 ABCD-EFGH-…，以前的 24 个词也可以", "Ví dụ ABCD-EFGH-…, hoặc 24 từ của mã cũ"),
     ("用恢复码找回…", "Dùng mã khôi phục…"),
     ("用恢复码找回", "Dùng mã khôi phục"),
     ("输入导出过的恢复码，这台电脑就能打开同步的文件夹。", "Nhập mã khôi phục bạn đã xuất, máy tính này sẽ mở được các thư mục đồng bộ."),

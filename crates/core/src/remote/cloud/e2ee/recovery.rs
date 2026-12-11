@@ -1,40 +1,90 @@
 //! The recovery key and the optional recovery password (cloud-e2ee.md §6.2, §6.4).
 //!
-//! The recovery key is 256 random bits shown as 24 BIP39 words. Both it and a password
-//! stand for an X-Wing key pair (a recipient of the root key's boxes, so a device can
-//! box a new root key to them without knowing either) and an Ed25519 key (the recovery
-//! key's signs the device log's genesis and the devices it adds).
+//! The recovery key is shown as a code of 28 Crockford Base32 characters in 7 groups of four
+//! (`ABCD-EFGH-…`), the same in every interface language: 128 random bits and a 12-bit check.
+//! Its 32 bytes are HKDF of those 128 bits. Codes made before 0.2.10 were 256 random bits shown
+//! as 24 BIP39 words (English or Chinese); they are still read, and stand for their bytes as they
+//! are. Both a key and a password stand for an X-Wing key pair (a recipient of the root key's
+//! boxes, so a device can box a new root key to them without knowing either) and an Ed25519 key
+//! (the recovery key's signs the device log's genesis and the devices it adds).
 
 use super::{Error, Result, Secret, fail, hkdf, xwing};
 use bip39::{Language, Mnemonic};
+use sha2::Digest;
 use zeroize::Zeroizing;
 
-/// The recovery key: 32 bytes.
+/// The recovery key: 32 bytes, and the code they came from when made from one.
 #[derive(Clone)]
-pub struct RecoveryKey(Secret);
+pub struct RecoveryKey(Secret, Option<Zeroizing<[u8; 16]>>);
+
+/// Crockford's Base32: digits and capitals without I, L, O, U.
+const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+/// Characters in a code: 128 bits and a 12-bit check, five bits each.
+pub const CODE_LEN: usize = 28;
 
 impl RecoveryKey {
-    pub fn generate() -> RecoveryKey { RecoveryKey(super::secret()) }
-    pub fn from_bytes(b: [u8; 32]) -> RecoveryKey { RecoveryKey(Zeroizing::new(b)) }
+    /// A new recovery key, for showing as a code.
+    pub fn generate() -> RecoveryKey { Self::from_code_bytes(super::random::<16>()) }
+    /// 32 random bytes, never shown (the escrow key).
+    pub fn random() -> RecoveryKey { RecoveryKey(super::secret(), None) }
+    pub fn from_bytes(b: [u8; 32]) -> RecoveryKey { RecoveryKey(Zeroizing::new(b), None) }
+    #[cfg(test)]
+    pub fn from_code_bytes_for_test(c: [u8; 16]) -> RecoveryKey { Self::from_code_bytes(c) }
+    fn from_code_bytes(c: [u8; 16]) -> RecoveryKey { RecoveryKey(hkdf::<32>(&c, b"", b"quiet/e2ee/1/recovery/code"), Some(Zeroizing::new(c))) }
     pub fn bytes(&self) -> &[u8; 32] { &self.0 }
 
-    /// The 24 words, English by default (§15 1: Chinese on request).
+    /// The code, `XXXX-XXXX-…` (7 groups); `None` for a key that wasn't made from one (an old
+    /// one read from its words, the escrow key).
+    pub fn code(&self) -> Option<String> {
+        let c = self.1.as_ref()?;
+        let check = sha2::Sha256::digest(&c[..]);
+        // 128 bits, then the check's first 12: 140 bits, 28 characters.
+        let mut bits: Vec<bool> = c.iter().chain(&check[..2]).flat_map(|b| (0..8).rev().map(move |i| b >> i & 1 == 1)).collect();
+        bits.truncate(CODE_LEN * 5);
+        let chars: Vec<char> = bits.chunks(5).map(|g| ALPHABET[g.iter().fold(0usize, |a, &b| a << 1 | b as usize)] as char).collect();
+        Some(chars.chunks(4).map(|g| g.iter().collect::<String>()).collect::<Vec<_>>().join("-"))
+    }
+
+    /// The 24 words of a key made before codes (tests; nothing shows them any more).
     pub fn words(&self, chinese: bool) -> Vec<String> {
         let lang = if chinese { Language::SimplifiedChinese } else { Language::English };
         Mnemonic::from_entropy_in(lang, &*self.0).expect("32 bytes make 24 words").words().map(String::from).collect()
     }
 
-    /// Reads the words back in either list: case, extra spaces, commas and a run of
-    /// Chinese characters without spaces are all taken. A word not on the list, or a
-    /// wrong checksum, says which.
+    /// Reads a code back: any case, spaces and dashes anywhere, O read as 0 and I, L as 1. A
+    /// wrong length, a character not in the code, or a wrong check says which. The 24 words of an
+    /// older code are read too, in either list: case, extra spaces, commas and a run of Chinese
+    /// characters without spaces are all taken.
     pub fn parse(text: &str) -> Result<RecoveryKey> {
+        let compact: String = text.chars().filter(|c| !(c.is_whitespace() || matches!(c, '-' | '–' | '—' | '_' | '.' | ',' | '，'))).collect();
+        if compact.chars().all(|c| c.is_ascii_alphanumeric()) && (CODE_LEN - 6..=CODE_LEN + 6).contains(&compact.len()) { return Self::parse_code(&compact) }
+        Self::parse_words(text)
+    }
+
+    fn parse_code(compact: &str) -> Result<RecoveryKey> {
+        if compact.len() != CODE_LEN { return fail(&format!("{} characters, not {CODE_LEN}", compact.len())) }
+        let mut bits = Vec::with_capacity(CODE_LEN * 5);
+        for (i, c) in compact.chars().enumerate() {
+            let c = match c.to_ascii_uppercase() { 'O' => '0', 'I' | 'L' => '1', c => c };
+            let Some(v) = ALPHABET.iter().position(|&a| a as char == c) else { return fail(&format!("character {} isn't in the code", i + 1)) };
+            bits.extend((0..5).rev().map(|k| v >> k & 1 == 1));
+        }
+        let byte = |i: usize| bits[i * 8..i * 8 + 8].iter().fold(0u8, |a, &b| a << 1 | b as u8);
+        let c: [u8; 16] = std::array::from_fn(byte);
+        let check = sha2::Sha256::digest(c);
+        let got = bits[128..140].iter().fold(0u16, |a, &b| a << 1 | b as u16);
+        if got != (u16::from(check[0]) << 4 | u16::from(check[1]) >> 4) { return fail("a character is wrong: the check doesn't add up") }
+        Ok(Self::from_code_bytes(c))
+    }
+
+    fn parse_words(text: &str) -> Result<RecoveryKey> {
         let words = split(text);
         if words.len() != 24 { return fail(&format!("{} words, not 24", words.len())) }
         let joined = words.join(" ");
         for lang in [Language::English, Language::SimplifiedChinese] {
             if let Ok(m) = Mnemonic::parse_in_normalized(lang, &joined) {
                 let e = m.to_entropy();
-                return Ok(RecoveryKey(Zeroizing::new(e.as_slice().try_into().map_err(|_| Error("not 24 words".into()))?)));
+                return Ok(Self::from_bytes(e.as_slice().try_into().map_err(|_| Error("not 24 words".into()))?));
             }
         }
         for lang in [Language::English, Language::SimplifiedChinese] {
@@ -46,7 +96,7 @@ impl RecoveryKey {
                 };
             }
         }
-        fail("not recovery words")
+        fail("not a recovery code")
     }
 
     pub fn recipient(&self) -> xwing::PrivateKey { xwing::PrivateKey::from_seed(&hkdf::<32>(&*self.0, b"", b"quiet/e2ee/1/recovery/recipient")) }

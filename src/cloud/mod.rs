@@ -69,7 +69,7 @@ pub enum E2eeAct {
     Remove(String),
     /// 导出恢复码's reminder waved away.
     Dismiss,
-    /// 用恢复码找回: this device gets the keys with the account's recovery words.
+    /// 用恢复码找回: this device gets the keys with the account's recovery code.
     Recover(String),
     /// 忽略 a request to join that isn't the person's.
     Ignore(String),
@@ -280,20 +280,19 @@ impl Cloud {
         if cx.global::<Cloud>().off { return Task::ready(Err(String::new())) }
         backend::set_recovery_password(password, cx)
     }
-    /// 导出恢复码, once asked (each export makes a new code; the one before stops working): the words in a dialog to
-    /// copy, in the first window, when the service has made them.
+    /// 导出恢复码, once asked (each export makes a new code; the one before stops working): the code in a dialog to
+    /// copy, in the first window, when the service has made it.
     pub fn export_recovery(cx: &mut App) {
-        let chinese = matches!(crate::settings::lang(), crate::settings::Lang::Zh | crate::settings::Lang::ZhTw);
-        let show = |words: String, cx: &mut App| if let Some(h) = cx.windows().into_iter().find_map(|w| w.downcast::<crate::app::Workspace>()) {
-            let _ = h.update(cx, |w, _, cx| { w.confirm = Some(crate::app::Confirm::Space(ui::space::Ask::Recovery { words })); cx.notify() });
+        let show = |code: String, cx: &mut App| if let Some(h) = cx.windows().into_iter().find_map(|w| w.downcast::<crate::app::Workspace>()) {
+            let _ = h.update(cx, |w, _, cx| { w.confirm = Some(crate::app::Confirm::Space(ui::space::Ask::Recovery { code })); cx.notify() });
         };
-        if cx.global::<Cloud>().fake { return show(if chinese { "安 静 笔 记 云 端 加 密 恢 复 码 示 例 文 字 二 十 四 个 字 词 用 来 演 示" } else { "quiet notes cloud end to end recovery words sample shown here only for the panel twenty four words in all" }.into(), cx) }
+        if cx.global::<Cloud>().fake { return show("Q7T2-9KXM-4HDR-PZ8C-W3NB-6FJV-E5AG".into(), cx) }
         if cx.global::<Cloud>().off { return }
-        let task = backend::new_recovery_words(chinese, cx);
+        let task = backend::new_recovery_code(cx);
         cx.spawn(async move |cx| {
             let r = task.await;
             cx.update(|cx| match r {
-                Ok(words) => show(words, cx),
+                Ok(code) => show(code, cx),
                 Err(e) => backend::failed(crate::localized_format!("没能导出恢复码：{}", "Couldn’t export a recovery code: {}", e), cx),
             })
         }).detach();

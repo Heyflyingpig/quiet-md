@@ -108,8 +108,51 @@ fn x_wing_boxes() {
 }
 
 #[test]
-fn recovery_words_round_trip_in_either_list() {
+fn recovery_code_round_trips_typed_loosely() {
     let r = RecoveryKey::generate();
+    let code = r.code().unwrap();
+    // 7 groups of four, Crockford's alphabet: no I, L, O, U.
+    assert_eq!(code.len(), 34);
+    assert!(code.split('-').all(|g| g.len() == 4) && code.split('-').count() == 7, "{code}");
+    assert!(code.chars().all(|c| c == '-' || c.is_ascii_digit() || (c.is_ascii_uppercase() && !"ILOU".contains(c))), "{code}");
+    let same = |t: &str| RecoveryKey::parse(t).map(|k| k.bytes() == r.bytes()).unwrap_or(false);
+    assert!(same(&code));
+    assert!(same(&code.to_lowercase()), "any case");
+    assert!(same(&code.replace('-', "")), "no dashes");
+    assert!(same(&format!("  {}  ", code.replace('-', " "))), "spaces");
+    assert!(same(&code.replace('0', "O").replace('1', "l")), "O for 0, l for 1");
+    assert!(same(&code.replace('1', "I")), "I for 1");
+    assert_eq!(RecoveryKey::parse(&code).unwrap().code().unwrap(), code, "read back, shown the same");
+    // A key made from a code stands for its HKDF, not the 16 bytes themselves; the escrow key has no code.
+    assert!(RecoveryKey::random().code().is_none());
+    assert!(RecoveryKey::from_bytes(*r.bytes()).code().is_none());
+    // Mistakes say what: a character dropped, one not in the code, one changed or two swapped (the
+    // 12-bit check: one in 4096 slips past, and makes another key the account's log doesn't name).
+    let flat = code.replace('-', "");
+    assert_eq!(RecoveryKey::parse(&flat[1..]).err().unwrap().0, "27 characters, not 28");
+    assert_eq!(RecoveryKey::parse(&format!("U{}", &flat[1..])).err().unwrap().0, "character 1 isn't in the code");
+    let mut misses = 0;
+    for i in 0..40u8 {
+        let k = RecoveryKey::from_code_bytes_for_test([i; 16]);
+        let f = k.code().unwrap().replace('-', "");
+        let mut changed: Vec<char> = f.chars().collect();
+        changed[3] = if changed[3] == 'A' { 'B' } else { 'A' };
+        let changed: String = changed.into_iter().collect();
+        let mut swapped: Vec<char> = f.chars().collect();
+        swapped.swap(5, 6);
+        let swapped: String = swapped.into_iter().collect();
+        for t in [changed, swapped] {
+            if t == f { continue }
+            match RecoveryKey::parse(&t) { Err(e) => assert_eq!(e.0, "a character is wrong: the check doesn't add up"), Ok(o) => { misses += 1; assert!(o.bytes() != k.bytes()) } }
+        }
+    }
+    assert!(misses <= 1, "{misses}");
+}
+
+#[test]
+fn recovery_words_round_trip_in_either_list() {
+    // An older code: 24 words of 256 random bits, still read.
+    let r = RecoveryKey::random();
     let en = r.words(false);
     assert_eq!(en.len(), 24);
     let back = RecoveryKey::parse(&en.join(" ").to_uppercase()).unwrap();

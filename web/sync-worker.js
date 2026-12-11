@@ -220,7 +220,7 @@ async function handle(m) {
     case "account": return refreshAccount();
     case "keys": clearTimeout(askTimer); return checkKeys();
     case "recover": {
-      // 用恢复码找回: let in by the words (or the recovery password), no other device needed.
+      // 用恢复码找回: let in by the recovery code (or the recovery password), no other device needed.
       if (signedOut || !account) return post({ t: "recovered", error: "sign in" });
       clearTimeout(askTimer);
       const k = JSON.parse(w.recover(m.text, !!m.password));

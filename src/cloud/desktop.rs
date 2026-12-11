@@ -467,15 +467,15 @@ pub fn e2ee(act: super::E2eeAct, cx: &mut App) {
     changed(cx)
 }
 
-/// A new recovery code (导出恢复码), Chinese words when the interface is: made now, off the main thread (a few
+/// A new recovery code (导出恢复码, `XXXX-XXXX-…`): made now, off the main thread (a few
 /// requests to the service), the one before stops working (no device keeps one, cloud-e2ee.md §6.2).
-pub fn new_recovery_words(chinese: bool, cx: &mut App) -> Task<Result<String, String>> {
+pub fn new_recovery_code(cx: &mut App) -> Task<Result<String, String>> {
     let Some(rt) = the(cx) else { return Task::ready(Err(String::new())) };
     let (home, http, token) = (rt.home.clone(), rt.http.clone(), rt.token.clone());
     cx.background_spawn(async move {
         let mut api = home.api(http, local::platform());
         api.token = token;
-        home.new_recovery_words(&api, chinese).map_err(|e| { runtime::log(&format!("cloud: a new recovery code: {e}")); e.to_string() })
+        home.new_recovery_code(&api).map_err(|e| { runtime::log(&format!("cloud: a new recovery code: {e}")); e.to_string() })
     })
 }
 

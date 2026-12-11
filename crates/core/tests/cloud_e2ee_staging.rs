@@ -130,7 +130,7 @@ fn encrypted_sync_end_to_end() {
     b.on("k", &lib.id);
     assert!(matches!(b.sync("k"), Err(Error::Locked(_))), "locked until it has the keys");
     // 导出恢复码 on A: a new code, shown once.
-    let rk = RecoveryKey::parse(&a.home.new_recovery_words(&a.api(), false).unwrap()).unwrap();
+    let rk = RecoveryKey::parse(&a.home.new_recovery_code(&a.api()).unwrap()).unwrap();
     let ub = acc::recover(&b.api(), &rk, DeviceKeys::generate(&dev(&b).id), "PC").unwrap();
     b.home.keep_unlocked(ub);
     b.sync("k").unwrap();

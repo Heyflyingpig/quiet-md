@@ -232,7 +232,7 @@ impl Worker {
         }
     }
 
-    /// 用恢复码找回 (cloud-e2ee.md §9.3, the fallback): the 24 words, or the recovery password
+    /// 用恢复码找回 (cloud-e2ee.md §9.3, the fallback): the recovery code (or an older one's 24 words), or the recovery password
     /// (`password`), let this browser in without another device; the request it had open goes.
     /// The errors start `recovery: ` / `password: `, as the apps' do (what the page says of them).
     pub fn recover(&mut self, text: &str, password: bool) -> Result<Unlock> {

@@ -2437,7 +2437,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("导出新的恢复码？", "Yeni bir kurtarma kodu dışa aktarılsın mı?"),
     ("每次导出都会生成一份新的恢复码，之前导出的那份会失效。", "Her dışa aktarma yeni bir kurtarma kodu oluşturur; daha önce dışa aktardığınız artık çalışmaz."),
     ("没能导出恢复码：{}", "Kurtarma kodu dışa aktarılamadı: {}"),
-    ("24 个词，用空格隔开", "Boşlukla ayrılmış 24 kelime"),
+    ("如 ABCD-EFGH-…，以前的 24 个词也可以", "Örn. ABCD-EFGH-… ya da eski kodun 24 kelimesi"),
     ("用恢复码找回…", "Kurtarma kodu kullan…"),
     ("用恢复码找回", "Kurtarma kodu kullan"),
     ("输入导出过的恢复码，这台电脑就能打开同步的文件夹。", "Dışa aktardığınız bir kurtarma kodunu girin; bu bilgisayar eşitlenen klasörlerinizi açabilsin."),

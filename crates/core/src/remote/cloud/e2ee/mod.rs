@@ -5,7 +5,7 @@
 //!
 //! - [`keys`]: the library key, its HKDF subkeys, keyed object ids, Padmé, the envelope (§3).
 //! - [`xwing`]: X25519 + ML-KEM-768 (X-Wing) and boxes sealed to a recipient (§2, §3.1).
-//! - [`recovery`]: the 24 words, the optional password, the keys both stand for (§6.2, §6.4).
+//! - [`recovery`]: the recovery code, the optional password, the keys both stand for (§6.2, §6.4).
 //! - [`log`]: the signed, hash-chained device log (§5.3).
 //! - [`pair`]: pairing a new device by QR code or by a typed code (§6.3).
 //! - [`vault`]: what a device holds to sync one library, and the sealed commit (§3.3, §5.2).

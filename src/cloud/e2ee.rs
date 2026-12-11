@@ -3,7 +3,7 @@
 //! brought back and migrated to by the runtime with nothing asked (`local::Home::ensure_keys`); what is left for
 //! the person: a new device asking to be let in (允许, after both screens show the same four digits), this one
 //! asking (it does so by itself, and waits), a QR code for a phone, the devices that can open the files (移除),
-//! and the recovery words, optional.
+//! and the recovery code, optional.
 
 use super::runtime::{Event, background, log};
 use fdl_core::remote::cloud::api::Library;
@@ -291,7 +291,7 @@ impl State {
                 // a look taken before this device was let in can still say it waits: no new request then (it
                 // would sit among the account's open ones, and 允许 on it would wait on nobody)
                 Start::Ask if w.home.device_keys().is_some() => Err(HAVE_KEYS.to_string()),
-                // 用恢复码找回: the words typed, the device added under the recovery key
+                // 用恢复码找回: the code typed, the device added under the recovery key
                 Start::Recover(text) => {
                     let rk = fdl_core::remote::cloud::e2ee::recovery::RecoveryKey::parse(&text).map_err(|e| format!("recovery: {}", e.0))?;
                     let u = acc::recover(&api, &rk, DeviceKeys::generate(&w.device.id), &w.device.name).map_err(|e| format!("recovery: {}", e.0))?;

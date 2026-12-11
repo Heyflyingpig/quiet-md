@@ -2434,7 +2434,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("导出新的恢复码？", "¿Exportar un código de recuperación nuevo?"),
     ("每次导出都会生成一份新的恢复码，之前导出的那份会失效。", "Cada exportación crea un código de recuperación nuevo, y el que exportaste antes deja de funcionar."),
     ("没能导出恢复码：{}", "No se pudo exportar el código de recuperación: {}"),
-    ("24 个词，用空格隔开", "24 palabras separadas por espacios"),
+    ("如 ABCD-EFGH-…，以前的 24 个词也可以", "Como ABCD-EFGH-…, o las 24 palabras de un código anterior"),
     ("用恢复码找回…", "Usar un código de recuperación…"),
     ("用恢复码找回", "Usar un código de recuperación"),
     ("输入导出过的恢复码，这台电脑就能打开同步的文件夹。", "Introduce un código de recuperación que hayas exportado y este ordenador podrá abrir tus carpetas sincronizadas."),

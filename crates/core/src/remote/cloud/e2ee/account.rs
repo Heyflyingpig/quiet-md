@@ -1,5 +1,5 @@
 //! The account's keys on one device (cloud-e2ee.md §6): setting them up once with a recovery
-//! key, unlocking them on a device that is on the device log, recovering with the 24 words,
+//! key, unlocking them on a device that is on the device log, recovering with the recovery code,
 //! pairing a new device, removing one (and rotating the keys past it), and each library's
 //! key. The service is reached through [`KeyService`]; what it keeps is signed or sealed, and
 //! everything it hands back is checked here: the log by its signatures and against the last
@@ -199,7 +199,7 @@ pub fn unlock(svc: &dyn KeyService, device: DeviceKeys, trusted: &(u64, String))
     Ok(Unlocked { device, members, records, arks })
 }
 
-/// The 24 words, or the escrow key from the system's sync, on a new (or reinstalled) device: the
+/// The recovery code, or the escrow key from the system's sync, on a new (or reinstalled) device: the
 /// root keys from that key's boxes, and this device added to the log, signed by it. The log needs
 /// no anchor here: a key comes onto it only with its own signature on the entry, so a log that
 /// names it as the account's current key is the account's (finding 2).
@@ -279,7 +279,7 @@ impl Unlocked {
     /// Store): boxed every root key, on the log with its own signature, the one before turned off.
     /// Put it in the escrow only after this returns.
     pub fn new_escrow_key(&mut self, svc: &dyn KeyService) -> Result<RecoveryKey> {
-        let k = RecoveryKey::generate();
+        let k = RecoveryKey::random();
         self.bring_in("escrow", &k, svc)?;
         Ok(k)
     }

@@ -1160,8 +1160,8 @@ fn keys_set_up_pair_recover_and_remove() {
     dev_c.sync().unwrap();
     assert_eq!(dev_c.files()["x.md"], "from A");
 
-    // The 24 words on a fresh device.
-    let words = rk.words(false).join(" ");
+    // The recovery code on a fresh device, typed loosely (lower case, no dashes, O for 0, l for 1).
+    let words = rk.code().unwrap().to_lowercase().replace('-', " ").replace('0', "o").replace('1', "l");
     let d = recover(&api, &e2ee::recovery::RecoveryKey::parse(&words).unwrap(), DeviceKeys::generate("dev-Restored"), "Restored").unwrap();
     let dev_d = Dev::sealed(&cloud, &token, &lib.id, "Restored", &Arc::new(d.vault(&api, &lib.id).unwrap()));
     dev_d.sync().unwrap();

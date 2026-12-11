@@ -1,6 +1,6 @@
 //! End-to-end encryption in 设置 › 同步 (docs/design/cloud-e2ee.md §15; the user, 2026-12-10: 足够安全，又不给用户增加
 //! 心智负担): one quiet 端到端加密 row with a lock on the home and its page (what it means in a sentence, the devices
-//! that can open the files with 移除, a QR code for a phone, the recovery words, optional), a lock beside each
+//! that can open the files with 移除, a QR code for a phone, the recovery code, optional), a lock beside each
 //! encrypted folder, and on top of the home only what needs the person: a new device asking (允许, after the four
 //! digits match), this device waiting to be let in, how a pairing ended, and once, 导出恢复码 while only this
 //! device can open the files. No warnings, nothing to fill in, never the word 密钥.
@@ -201,7 +201,7 @@ pub fn alerts(e: &E2ee, on: &OnAct) -> Vec<AnyElement> {
     out
 }
 
-/// The page: what it means, a QR code being shown, the devices, adding one, the recovery words.
+/// The page: what it means, a QR code being shown, the devices, adding one, the recovery code.
 pub fn page(e: &E2ee, on: &OnAct) -> Vec<AnyElement> {
     let g = geo();
     let mut out: Vec<AnyElement> = vec![];
@@ -306,7 +306,7 @@ impl Workspace {
     pub(crate) fn open_e2ee_form(&mut self, kind: FormKind, window: &mut Window, cx: &mut Context<Self>) {
         let field = |hint: &str, masked: bool, cx: &mut Context<Self>| cx.new(|cx| { let mut f = crate::input::TextField::new(hint.to_string(), cx); f.max_len = Some(400); f.size = 14.; f.masked = masked; f });
         let (a, b) = match kind {
-            FormKind::Words => (field(tr("24 个词，用空格隔开", "24 words, separated by spaces"), false, cx), field("", true, cx)),
+            FormKind::Words => (field(tr("如 ABCD-EFGH-…，以前的 24 个词也可以", "Like ABCD-EFGH-…, or the 24 words of an older code"), false, cx), field("", true, cx)),
             FormKind::Password => (field(tr("恢复密码", "Recovery password"), true, cx), field("", true, cx)),
             FormKind::SetPassword => (field(tr("至少 12 位", "At least 12 characters"), true, cx), field(tr("再输一次", "Type it again"), true, cx)),
         };

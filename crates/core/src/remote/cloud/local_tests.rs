@@ -1497,8 +1497,8 @@ fn keys_come_with_nothing_asked() {
     assert_eq!(*aui.0.lock().unwrap(), *cui.0.lock().unwrap(), "both screens showed the same digits");
     c.home.keep_unlocked(uc);
     // 导出恢复码: a new code each time, the one before refused.
-    let first = a.home.new_recovery_words(&a.api(), false).unwrap();
-    let second = c.home.new_recovery_words(&c.api(), true).unwrap();
+    let first = a.home.new_recovery_code(&a.api()).unwrap();
+    let second = c.home.new_recovery_code(&c.api()).unwrap();
     assert_ne!(first, second);
     let d = at("Spare", "https://escrow-d.fake.test");
     assert!(acc::recover(&d.api(), &crate::remote::cloud::e2ee::recovery::RecoveryKey::parse(&first).unwrap(), acc::DeviceKeys::generate("id-Spare"), "Spare").is_err(), "the code before stops working");
