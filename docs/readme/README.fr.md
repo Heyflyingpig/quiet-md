@@ -174,6 +174,7 @@ Merci à toutes les personnes qui ont contribué à construire Quiet. Les issues
 
 ## Dernières mises à jour
 
+- **0.2.9** (11 déc) : correctif de la 0.2.8 : les dossiers dont le passage au chiffrement a été interrompu se synchronisent de nouveau, et ceux qui étaient bloqués repartent seuls ; les graphiques et diagrammes Mermaid au bord d'un cadre ne sont plus coupés ; la ligne de commande affiche le nom des dossiers chiffrés.
 - **0.2.8** (11 déc) : synchronisation gratuite via votre propre compte Cloudflare ; plugins Codex et Claude ; tableaux blancs alignés sur Excalidraw ; synchronisation chiffrée de bout en bout par défaut ; images SVG et largeur d'image en un clic ; modèles ; un .deb pour Linux et une version portable pour Windows.
   - **Votre propre serveur** : synchronisez ordinateurs, téléphones et web sans compte Quiet, via un serveur dans votre propre compte Cloudflare : gratuit, et prêt en une minute environ avec Déployer sur Cloudflare (ou `quiet sync deploy`) ; les appareils s'ajoutent par code QR ou par lien et se retirent un par un.
   - **Plugins Codex et Claude** : Quiet s'ouvre dans le panneau latéral de Codex et modifie les mêmes documents, tables de données et tableaux blancs, et « Demander à Codex » cite la sélection avec son emplacement ; le plugin Claude Code apporte les outils quiet et quiet_run (macOS et Linux pour l'instant).

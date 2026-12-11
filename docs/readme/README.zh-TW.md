@@ -174,6 +174,7 @@
 
 ## 近期更新
 
+- **0.2.9**（12 月 11 日）：0.2.8 的緊急修正：轉換為加密時被中斷的資料夾恢復同步，已經卡住的會自行恢復；畫框邊緣的圖表和 Mermaid 圖不再被裁掉；命令列能顯示加密資料夾的名稱。
 - **0.2.8**（12 月 11 日）：用自己的 Cloudflare 帳號免費同步；Codex 和 Claude 外掛；對齊 Excalidraw 的畫板；雲端同步預設端對端加密；SVG 圖片和一鍵設定圖片寬度；範本；Linux 的 .deb 套件和 Windows 免安裝版。
   - **自架**：不必註冊 Quiet 帳號，也能在電腦、手機和網頁之間同步：伺服器部署在你自己的 Cloudflare 帳號裡，免費，點「部署到 Cloudflare」（或 `quiet sync deploy`）大約一分鐘就好；新增裝置可掃 QR 碼或貼上連結，每台裝置都能單獨移除。
   - **Codex 和 Claude 外掛**：Quiet 開在 Codex 對話旁的側欄裡，編輯的是同一批文件、資料表和畫板，「問 Codex」把選取的內容連同位置放進輸入框；Claude Code 外掛提供 quiet 和 quiet_run 兩個工具（目前支援 macOS 和 Linux）。

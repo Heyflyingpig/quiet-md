@@ -207,6 +207,7 @@ Thanks to everyone who has helped build Quiet. Issues are welcome; for now we pr
 
 ## Recent updates
 
+- **0.2.9** (Dec 11): a hotfix for 0.2.8: folders whose move to encryption was interrupted sync again, and stuck ones recover on their own; charts and Mermaid diagrams at a frame's edge are no longer cut off; the command line shows encrypted folders' names.
 - **0.2.8** (Dec 11): free sync through your own Cloudflare account; Codex and Claude plugins; whiteboards that match Excalidraw; cloud sync end-to-end encrypted by default; SVG pictures and one-click picture widths; templates; a .deb for Linux and a portable Windows build.
   - **Self-hosting**: sync computers, phones and the web without a Quiet account, through a server in your own Cloudflare account: free, and ready in about a minute with Deploy to Cloudflare (or `quiet sync deploy`); add devices by QR code or link, and remove each on its own.
   - **Codex and Claude plugins**: Quiet opens in Codex's side panel, editing the same documents, data tables and boards, and Ask Codex quotes a selection with its location; the Claude Code plugin brings the quiet and quiet_run tools (macOS and Linux for now).
