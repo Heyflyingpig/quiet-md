@@ -7,8 +7,18 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 : "${SIGNING_IDENTITY:?Set SIGNING_IDENTITY to your Developer ID Application identity}"
 if [ "$SIGNING_IDENTITY" != - ]; then
-  : "${NOTARY_PROFILE:?Set NOTARY_PROFILE to a notarytool keychain profile}"
+  [ -n "${NOTARY_PROFILE:-}" ] || [ -n "${NOTARY_KEY_ID:-}" ] || { echo "Set NOTARY_PROFILE to a notarytool keychain profile, or NOTARY_KEY_ID and NOTARY_ISSUER to notarize with an App Store Connect API key" >&2; exit 1; }
 fi
+# Notarize with a keychain profile, or with an App Store Connect API key (NOTARY_KEY_ID, NOTARY_ISSUER; the .p8 is
+# base64 in the keychain item NOTARY_KEYCHAIN_ITEM, default quiet-asc-api-key), written to a private temporary
+# folder for the one submit and removed straight after (12-11: a notarytool profile stopped staying in the keychain).
+notarize() {
+  if [ -n "${NOTARY_PROFILE:-}" ]; then xcrun notarytool submit "$1" --keychain-profile "$NOTARY_PROFILE" --wait --output-format json; return; fi
+  local d rc=0; d=$(mktemp -d); chmod 700 "$d"
+  (umask 077; security find-generic-password -s "${NOTARY_KEYCHAIN_ITEM:-quiet-asc-api-key}" -w | base64 -d > "$d/AuthKey_$NOTARY_KEY_ID.p8")
+  xcrun notarytool submit "$1" --key "$d/AuthKey_$NOTARY_KEY_ID.p8" --key-id "$NOTARY_KEY_ID" --issuer "${NOTARY_ISSUER:?Set NOTARY_ISSUER}" --wait --output-format json || rc=$?
+  rm -rf "$d"; return $rc
+}
 export MACOSX_DEPLOYMENT_TARGET=13.0
 # Google sign-in's desktop client secret is built in (crates/core/src/remote/cloud/signin.rs); a release without it
 # can't sign in (0.2.2). Taken from the maintainer's keychain when not given; CI's ad-hoc packages may go without.
@@ -113,7 +123,7 @@ if [ "$SIGNING_IDENTITY" = - ]; then
   echo "CI package only: ad-hoc signed, without notarization; do not publish."
 else
   ditto -c -k --norsrc --noextattr --noqtn --keepParent "$app" "$out/notarization.zip"
-  xcrun notarytool submit "$out/notarization.zip" --keychain-profile "$NOTARY_PROFILE" --wait --output-format json > "$out/notarization.json"
+  notarize "$out/notarization.zip" > "$out/notarization.json"
   python3 - "$out/notarization.json" <<'PYTHON'
 import json, sys
 result = json.load(open(sys.argv[1]))
@@ -147,7 +157,7 @@ if [ "$SIGNING_IDENTITY" = - ]; then
   codesign --force --sign - "$dmg"
 else
   codesign --force --timestamp --sign "$SIGNING_IDENTITY" "$dmg"
-  xcrun notarytool submit "$dmg" --keychain-profile "$NOTARY_PROFILE" --wait --output-format json > "$out/notarization-dmg.json"
+  notarize "$dmg" > "$out/notarization-dmg.json"
   python3 - "$out/notarization-dmg.json" <<'PYTHON'
 import json, sys
 result = json.load(open(sys.argv[1]))
