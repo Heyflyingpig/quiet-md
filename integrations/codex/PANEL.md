@@ -70,7 +70,12 @@ What the snapshot and the rescans list (writes go anywhere in a rw mount):
 
 `quiet mcp --app` serves the first of: `--web <dir>`, `QUIET_WEB_DIR`, a build beside the executable
 (`../Resources/web` in the macOS app, `web`, `../share/quiet/web`), the one fetched earlier for this version
-(`<local data>/web/<version>`). Without any, it fetches one in the background as the server starts:
+(`<local data>/web/<version>`). From 0.2.11 the packages carry it, so an installed Quiet needs no download:
+`scripts/release.sh` builds it into the macOS app's `Contents/Resources/web` (`WEB_PANEL=0` leaves it out),
+`scripts/package-windows.ps1 -Web <dir>` installs it in `web` beside `quiet_md.exe` (required outside CI; the
+build comes from a Mac, e.g. the release app's `Resources/web`), and the AppImage and the .deb have it in
+`usr/share/quiet/web` (`QUIET_WEB_BUILD`, which CI builds, else `web/build.sh`); it adds about 9 MB to the DMG
+and the installer, 10 to the AppImage, 14 to the update zip. Without any (older versions, own builds), it fetches one in the background as the server starts:
 `quiet-web-<version>.json` and its `.minisig` from `https://download.quiet.md/web/v<version>/`
 (`QUIET_WEB_URL` for another base; plain http only on 127.0.0.1 / localhost), the signature checked with the
 update key (`packaging/update-key.pub`) and its trusted comment equal to the file name, then each file it

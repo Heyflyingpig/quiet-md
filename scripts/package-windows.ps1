@@ -2,7 +2,10 @@ param(
     [string]$Iscc = 'ISCC.exe',
     [string]$CertificateThumbprint,
     [string]$TimestampUrl = 'http://time.certum.pl',
-    [string]$SignTool = 'signtool.exe'
+    [string]$SignTool = 'signtool.exe',
+    # The web build for Quiet in an agent's side panel (web/build.sh on a Mac, or the one release.sh puts in the
+    # app's Resources/web), installed in web beside quiet_md.exe. Required outside CI.
+    [string]$Web
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
@@ -54,6 +57,11 @@ try {
     $runtime = Get-ChildItem (Join-Path $env:VCToolsRedistDir 'x64/Microsoft.VC*.CRT/vcruntime140.dll') | Select-Object -First 1
     if (!$runtime) { throw 'The redistributable x64 vcruntime140.dll was not found' }
     Copy-Item $runtime.FullName $stage -Force
+    if ($Web) {
+        if (!(Test-Path (Join-Path $Web 'quiet_md_bg.wasm'))) { throw "$Web holds no web build (quiet_md_bg.wasm)" }
+        Copy-Item $Web (Join-Path $stage 'web') -Recurse -Force
+        Remove-Item -Recurse -Force -ErrorAction SilentlyContinue (Join-Path $stage 'web/libraries'), (Join-Path $stage 'web/index.html')
+    } elseif (!$env:CI) { throw 'Pass -Web <web build> (web/build.sh on a Mac): the panel in Codex and Claude opens with it' }
     $compilerArgs = @("/DAppVersion=$version", "/DAppSource=$stage", "/O$stage")
     if ($signed) {
         $signScript = Join-Path $PSScriptRoot 'sign-windows-file.ps1'

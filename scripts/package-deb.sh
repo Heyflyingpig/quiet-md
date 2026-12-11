@@ -23,6 +23,11 @@ for s in 48 64 128 256 512; do
   "$resize" assets/branding/app-icon.png -resize "${s}x$s" "$root/usr/share/icons/hicolor/${s}x$s/apps/com.s1dashu.quietmd.png"
 done
 install -Dm644 LICENSE "$root/usr/share/doc/quiet-md/copyright"
+# The web build for Quiet in an agent's side panel (QUIET_WEB_BUILD, as CI makes it), where `quiet mcp --app` looks.
+if [ -n "${QUIET_WEB_BUILD:-}" ]; then
+  mkdir -p "$root/usr/share/quiet" && cp -R "$QUIET_WEB_BUILD" "$root/usr/share/quiet/web"
+  rm -rf "$root/usr/share/quiet/web/libraries" "$root/usr/share/quiet/web/index.html"
+fi
 install -Dm644 THIRD_PARTY.md "$root/usr/share/doc/quiet-md/THIRD_PARTY.md"
 # The libraries the programs link, as packages (dpkg-shlibdeps wants a debian/control beside them),
 # and those GPUI opens itself: Vulkan, xkbcommon for X11, Wayland's client and cursor.

@@ -323,7 +323,7 @@ jobs:
     needs: gate
     if: needs.gate.outputs.full == 'true'
     runs-on: ubuntu-22.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     # The AppImage shipped with a release comes from this job: build Google sign-in's desktop secret in (signin.rs).
     env:
       QUIET_GOOGLE_DESKTOP_SECRET: ${{ secrets.QUIET_GOOGLE_DESKTOP_SECRET }}
@@ -378,6 +378,20 @@ jobs:
       - name: Verify Linux package
         if: steps.filter.outputs.skip != 'true'
         run: scripts/package-linux.sh
+
+      # The web build for Quiet in an agent's side panel, packaged in the AppImage and the .deb (usr/share/quiet/web):
+      # wasm-bindgen-cli of Cargo.lock's version and binaryen's wasm-opt, as web/build.sh wants them.
+      - name: Web build for the agent panel
+        if: steps.filter.outputs.skip != 'true'
+        run: |
+          sudo apt-get install -y zsh
+          v=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/version = "\(.*\)"/\1/p')
+          cargo install --locked wasm-bindgen-cli --version "$v" --root "$HOME/.local/wasm-bindgen-$v"
+          curl --fail --location --retry 3 --proto '=https' -o "$RUNNER_TEMP/binaryen.tgz" https://github.com/WebAssembly/binaryen/releases/download/version_133/binaryen-version_133-x86_64-linux.tar.gz
+          echo "2dc9c7813f5375db93d96ead4b78222fcc3e2677bbb832297af4797782a37489  $RUNNER_TEMP/binaryen.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/binaryen.tgz" -C "$RUNNER_TEMP"
+          PATH="$RUNNER_TEMP/binaryen-version_133/bin:$PATH" zsh web/build.sh "$RUNNER_TEMP/web-panel"
+          echo "QUIET_WEB_BUILD=$RUNNER_TEMP/web-panel" >> "$GITHUB_ENV"
 
       - name: Build and inspect AppImage
         if: steps.filter.outputs.skip != 'true'

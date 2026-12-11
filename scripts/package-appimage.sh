@@ -21,6 +21,14 @@ echo "c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d  $tool" |
 chmod +x "$tool"
 appdir="$stage/Quiet.AppDir"
 mkdir -p "$appdir/usr/share/doc/quiet-md"
+# The web build for Quiet in an agent's side panel, where `quiet mcp --app` looks (../share/quiet/web beside usr/bin/quiet):
+# QUIET_WEB_BUILD, else web/build.sh (wasm-bindgen-cli, wasm-opt, zsh); WEB_PANEL=0 leaves it out (fetched on first use).
+if [ "${WEB_PANEL:-1}" != 0 ]; then
+  web="${QUIET_WEB_BUILD:-$stage/web}"
+  [ -n "${QUIET_WEB_BUILD:-}" ] || zsh web/build.sh "$web" >/dev/null
+  mkdir -p "$appdir/usr/share/quiet" && cp -R "$web" "$appdir/usr/share/quiet/web"
+  rm -rf "$appdir/usr/share/quiet/web/libraries" "$appdir/usr/share/quiet/web/index.html"
+fi
 cp LICENSE THIRD_PARTY.md "$appdir/usr/share/doc/quiet-md/"
 mkdir -p "$appdir/usr/share/X11"
 cp -a /usr/share/X11/locale "$appdir/usr/share/X11/"
@@ -41,6 +49,7 @@ chmod +x "$OUTPUT"
 test -x "$stage/squashfs-root/AppRun"
 # The CLI inside, reached through a link named quiet and through --cli.
 test -x "$stage/squashfs-root/usr/bin/quiet"
+[ "${WEB_PANEL:-1}" = 0 ] || test -f "$stage/squashfs-root/usr/share/quiet/web/quiet_md_bg.wasm"
 ln -s "$OUTPUT" "$stage/quiet"
 QUIET_NO_TELEMETRY=1 "$stage/quiet" version | grep -q '^quiet '
 QUIET_NO_TELEMETRY=1 "$OUTPUT" --cli version | grep -q '^quiet '

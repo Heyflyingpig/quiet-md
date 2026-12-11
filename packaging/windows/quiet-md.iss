@@ -60,6 +60,8 @@ Name: "addtopath"; Description: "Add the quiet command to PATH (for the terminal
 Source: "{#AppSource}\quiet_md.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#AppSource}\quiet.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#AppSource}\vcruntime140.dll"; DestDir: "{app}"; Flags: ignoreversion
+; The web build for Quiet in an agent's side panel (`quiet mcp --app` looks in web beside quiet_md.exe), when packaged with it.
+Source: "{#AppSource}\web\*"; DestDir: "{app}\web"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
 Source: "..\..\LICENSE"; DestDir: "{app}"
 Source: "..\..\THIRD_PARTY.md"; DestDir: "{app}"
 

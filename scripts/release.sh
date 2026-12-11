@@ -61,10 +61,10 @@ ln -s quiet_md "$app/Contents/MacOS/quiet"
 # (`atos -o <dSYM> -l <base> <addresses>`) and crash reports, matched by UUID.
 ditto -c -k --norsrc --noextattr --noqtn --keepParent "$binary.dSYM/" "$out/dSYM-quiet-md-$version-macos-$arch.zip"
 cp LICENSE THIRD_PARTY.md "$app/Contents/Resources/"
-# WEB_PANEL=1: the web build in Resources/web too, for Quiet in an agent's side panel
-# (`quiet mcp --app`, integrations/codex/PANEL.md). Off: about 30 MB, and `quiet` fetches the
-# signed build that `scripts/publish-downloads.sh` puts on download.quiet.md the first time a panel opens.
-if [ -n "${WEB_PANEL:-}" ]; then
+# The web build in Resources/web, for Quiet in an agent's side panel (`quiet mcp --app`, integrations/codex/PANEL.md):
+# installed, it opens at once (31 MB, ~9 MB more in the DMG, ~14 in the update zip; 0.2.11 on). WEB_PANEL=0 leaves it
+# out: `quiet` then fetches the signed build `scripts/publish-downloads.sh --web` puts on download.quiet.md.
+if [ "${WEB_PANEL:-1}" != 0 ]; then
   web/build.sh "$out/web"
   rm -rf "$out/web/libraries" "$out/web/index.html"
   mv "$out/web" "$app/Contents/Resources/web"
