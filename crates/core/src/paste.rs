@@ -334,6 +334,8 @@ fn inline_ctx(n: &Handle, t: &str, st: &[(String, String)], ctx: &Ctx) -> Ctx {
         "u" | "ins" => m.underline = true,
         "s" | "strike" | "del" => m.strike = true,
         "code" | "kbd" | "samp" | "tt" => m.code = true,
+        // words set in a monospace face are inline code (Notion's, Google Docs')
+        "span" if mono(st) => m.code = true,
         "a" => {
             if let Some(h) = attr(n, "href").map(|h| h.trim().to_string()).filter(|h| link_ok(h)) {
                 m.link = Some(h);
@@ -654,7 +656,8 @@ fn node(n: &Handle, ctx: &Ctx, out: &mut Vec<Block>, para: &mut RichText) {
                     flush(para, ctx, out);
                     out.push(callout(n, &bctx));
                 }
-                _ if BLOCK.contains(&t.as_str()) => {
+                // a box set inline (Notion's inline code in a `<div style="display: inline">`) is inline
+                _ if BLOCK.contains(&t.as_str()) && !st.iter().any(|(k, v)| k == "display" && v.starts_with("inline")) => {
                     flush(para, ctx, out);
                     let before = out.len();
                     container(n, &bctx, out);
@@ -829,7 +832,8 @@ fn find_class(n: &Handle, class: &str) -> bool {
 fn push_text(para: &mut RichText, s: &str, marks: &Marks) {
     let mut t = String::with_capacity(s.len());
     let mut space = para.text.is_empty() || para.text.ends_with([' ', '\n']);
-    for c in s.chars() {
+    // zero-width spaces and BOMs hold empty lines open in editors (Notion's); they carry nothing
+    for c in s.chars().filter(|c| !matches!(c, '\u{200b}' | '\u{feff}' | '\u{2060}')) {
         if c.is_ascii_whitespace() {
             if !space {
                 t.push(' ');
@@ -3200,6 +3204,14 @@ mod tests {
         // MathJax 2's script, and MathML alone with its annotation.
         let x = xml("<p>设 <script type=\"math/tex\">x_1</script>，则</p><script type=\"math/tex; mode=display\">y=2</script><p><math display=\"block\"><semantics><mi>z</mi><annotation encoding=\"TeX\">z</annotation></semantics></math></p>");
         assert_eq!(x, "<title></title>\n<p>设 <latex>x_1</latex>，则</p>\n<p align=\"center\"><latex>y=2</latex></p>\n<p align=\"center\"><latex>z</latex></p>\n");
+    }
+
+    #[test]
+    fn inline_boxes_and_monospace_words_stay_in_their_line() {
+        // Notion's page: inline code in a `<div style="display: inline">`, a span in a monospace
+        // face; an empty line held open by a zero-width space.
+        let x = xml("<div>모든 클래스는 <div style=\"display: inline\"><span style=\"font-family: SFMono-Regular, Menlo, monospace\">Throwable</span></div>을 상속한다.</div><div>\u{200b}</div><div>끝</div>");
+        assert_eq!(x, "<title></title>\n<p>모든 클래스는 <code>Throwable</code>을 상속한다.</p>\n<p>끝</p>\n");
     }
 
     #[test]
