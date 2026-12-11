@@ -110,7 +110,7 @@ impl Editor {
                 TableEvent::Shown => {
                     let Some(BlockKind::DataTable(old)) = e.core.block(id).map(|b| b.kind.clone()) else { return };
                     let (table, shown) = view.read(cx).shown(cx);
-                    let new = TableRef { src: old.src.clone(), table, view: shown, height: view.read(cx).height, width: old.width };
+                    let new = TableRef { table, view: shown, height: view.read(cx).height, ..old };
                     if !e.table_file && e.core.set_table_ref(id, new) { e.changed_preserving_viewport(window, cx); }
                 }
                 // 笔记 cells: the workspace opens, lists and keeps the notes
