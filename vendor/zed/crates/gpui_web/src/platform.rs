@@ -260,6 +260,19 @@ async fn initialize_graphics(
                 Ok(PreparedWebGraphics { context, surface }) => {
                     return Ok((webgpu_canvas, context, surface));
                 }
+                #[cfg(not(feature = "webgl"))]
+                Err(webgpu_error) => {
+                    // Built without WebGL2: the page may load a build that has it.
+                    let canvas: &web_sys::Element = webgpu_canvas.as_ref();
+                    canvas.remove();
+                    if let Ok(f) = js_sys::Reflect::get(browser_window, &"quietWebGpuFailed".into())
+                        && let Some(f) = wasm_bindgen::JsCast::dyn_ref::<js_sys::Function>(&f)
+                    {
+                        let _ = f.call0(browser_window);
+                    }
+                    Err(anyhow::anyhow!("WebGPU initialization failed (this build has no WebGL2): {webgpu_error:#}"))
+                }
+                #[cfg(feature = "webgl")]
                 Err(webgpu_error) => {
                     let canvas: &web_sys::Element = webgpu_canvas.as_ref();
                     canvas.remove();

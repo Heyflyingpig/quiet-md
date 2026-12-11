@@ -13,13 +13,17 @@
 // - Nothing else is touched: the service (/v1), signing in, the account page, other sites.
 const BUILD = "__BUILD__";
 const FILES = __FILES__;
+// The editor's two builds (with WebGL2, or WebGPU only): web/boot.js registers this as
+// sw.js?editor=webgpu|gl, and the one it takes is kept with FILES.
+const EDITORS = __EDITORS__;
+const EDITOR = EDITORS[new URL(location.href).searchParams.get("editor")] || EDITORS.gl;
 const SHELL = "quiet-shell", KEEP = `quiet-a-${BUILD}`;
 
 self.addEventListener("install", (e) => {
   // From the browser's cache when the page has just downloaded them (this runs after it has),
   // and the page itself, so the next visit opens from here too.
   e.waitUntil(Promise.all([
-    caches.open(KEEP).then((c) => Promise.all(FILES.map(async (f) => {
+    caches.open(KEEP).then((c) => Promise.all([...FILES, ...EDITOR].map(async (f) => {
       if (await c.match(f)) return;
       const r = await fetch(f);
       if (r.ok) await c.put(f, r);

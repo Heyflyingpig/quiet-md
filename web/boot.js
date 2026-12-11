@@ -18,6 +18,20 @@ const simd = () => { try { return WebAssembly.validate(new Uint8Array([0, 97, 11
 if (!("Worker" in window) || !navigator.storage?.getDirectory || !simd()) status("This browser can't run Quiet. Please use a recent Chrome, Edge, Firefox or Safari.");
 else start();
 
+// The editor's two builds (web/build-cloud.sh): WebGPU only, 0.45 MB smaller, where the browser gives an
+// adapter (as gpui's own probe asks), else the one that can draw with WebGL2. A browser whose WebGPU
+// then won't start (gpui_web calls quietWebGpuFailed) takes the WebGL2 one from then on, loading again.
+const GL = "quiet-webgl";
+function editor() {
+  const gl = { js: A["quiet_md.js"], wasm: A["quiet_md_bg.wasm"], size: A.wasmSize, name: "gl" };
+  const webgpu = { js: A["quiet_md_webgpu.js"], wasm: A["quiet_md_webgpu_bg.wasm"], size: A.webgpuSize, name: "webgpu" };
+  let failed = false;
+  try { failed = !!localStorage.getItem(GL); } catch { /* storage refused: WebGPU's failure loads again each time */ }
+  window.quietWebGpuFailed = () => { try { localStorage.setItem(GL, "1"); location.reload(); } catch { /* left as it is */ } };
+  if (failed || !navigator.gpu) return Promise.resolve(gl);
+  return navigator.gpu.requestAdapter().then((a) => (a ? webgpu : gl), () => gl);
+}
+
 function start() {
   // The editor downloads; meanwhile the sync worker reads this browser's copies and asks who is
   // signed in. src/cloud/web.rs takes the worker over and hears what it said in the meantime.
@@ -28,10 +42,13 @@ function start() {
   window.quietSync = { worker, early };
   keepPictures();
   const bar = skeleton();
-  const wasm = download(bar, loading());
-  import(A["quiet_md.js"])
+  const words = loading();
+  const which = editor();
+  const wasm = which.then((e) => download(bar, words, e));
+  which.then((e) => import(e.js))
     .then(({ default: init }) => init({ module_or_path: wasm }))
-    .then(() => navigator.serviceWorker?.register("/sw.js").catch((e) => console.warn("service worker", e)))
+    .then(() => which)
+    .then((e) => navigator.serviceWorker?.register(`/sw.js?editor=${e.name}`).catch((err) => console.warn("service worker", err)))
     .catch((e) => { document.getElementById("skeleton")?.remove(); status(`This browser could not start Quiet (${e}).`); console.error(e); });
 }
 
@@ -49,12 +66,12 @@ function loading() {
 }
 
 /** The wasm, compiled as it comes (application/wasm), with how much has come on the bar and in words. */
-async function download(bar, words) {
-  const r = await fetch(A["quiet_md_bg.wasm"]);
+async function download(bar, words, editor) {
+  const r = await fetch(editor.wasm, { priority: "high" });
   if (!r.ok || !r.body) throw new Error(`the editor didn't download (HTTP ${r.status})`);
   let got = 0;
   const counted = r.body.pipeThrough(new TransformStream({
-    transform(chunk, c) { got += chunk.byteLength; const f = Math.min(1, got / A.wasmSize); bar.style.transform = `scaleX(${f})`; words.at(Math.floor(f * 100)); c.enqueue(chunk); },
+    transform(chunk, c) { got += chunk.byteLength; const f = Math.min(1, got / editor.size); bar.style.transform = `scaleX(${f})`; words.at(Math.floor(f * 100)); c.enqueue(chunk); },
     // Downloaded: the bar turns to a light running along it while the editor compiles and starts.
     flush() { bar.parentElement.classList.add("starting"); words.starting(); performance.mark("quiet-wasm"); },
   }));

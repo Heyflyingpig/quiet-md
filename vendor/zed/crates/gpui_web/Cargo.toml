@@ -13,6 +13,9 @@ autobenches = false
 [features]
 default = ["multithreaded"]
 multithreaded = ["dep:wasm_thread", "scheduler/wasm-threads"]
+# The WebGL2 fallback when WebGPU won't start (gpui_wgpu's `webgl`). Off, a failure calls the page's
+# `quietWebGpuFailed()`, which can load a build that has it.
+webgl = ["gpui_wgpu/webgl"]
 
 [lib]
 path = "src/gpui_web.rs"

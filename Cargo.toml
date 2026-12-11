@@ -12,7 +12,11 @@ categories = ["text-editors"]
 # `devtools`: the FDL_SCRIPT driver for tools/harness (`cargo build --release
 # --features devtools`). Off in release builds: shipped apps cannot be scripted.
 [features]
+default = ["webgl"]
 devtools = ["embed-xiaolai"]
+# `webgl`: in the browser, drawing with WebGL2 where WebGPU won't start. The web client is also built
+# without it (web/build-cloud.sh, `--no-default-features`), 0.45 MB smaller, for browsers with WebGPU.
+webgl = ["gpui_web/webgl"]
 # `embed-xiaolai`: the board's CJK font (14 MB) compiled in instead of fetched
 # when first needed (src/font_downloads.rs). On with `devtools`, so harness
 # screenshots never depend on the network; off in shipped builds.

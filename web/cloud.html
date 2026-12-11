@@ -9,10 +9,8 @@
      ./name to the file's name by content (/a/name.<hash>.ext). -->
 <link rel="icon" href="https://quiet.md/icon.png">
 <link rel="stylesheet" href="./cloud.css">
-<!-- The editor first: it is most of the download, and boot.js would ask for it only once it runs. -->
-<link rel="preload" as="fetch" crossorigin fetchpriority="high" href="./quiet_md_bg.wasm">
+<!-- Not the editor: of its two builds boot.js asks for the one this browser takes (WebGPU or not). -->
 <link rel="modulepreload" href="./boot.js">
-<link rel="modulepreload" href="./quiet_md.js">
 <link rel="preload" as="fetch" crossorigin href="./fonts/Inter-Regular.ttf">
 <link rel="preload" as="fetch" crossorigin href="./fonts/Inter-Medium.ttf">
 <link rel="preload" as="fetch" crossorigin href="./fonts/Inter-SemiBold.ttf">

@@ -33,10 +33,15 @@ for n in ("quiet_sync.js", "quiet_sync_bg.wasm", "ahead.js"):
     assert f'"./{n}"' in w, n
     w = w.replace(f'"./{n}"', f'"{urls[n]}"')
 put("sync-worker.js", w.encode())
-# The editor.
+# The editor, twice: with the WebGL2 fallback, and with WebGPU only (smaller); boot.js takes one.
 wasm = (raw / "quiet_md_bg.wasm").read_bytes()
 put("quiet_md_bg.wasm", wasm, packed=True)
 put("quiet_md.js", (raw / "quiet_md.js").read_bytes())
+webgpu = (raw / "quiet_md_webgpu_bg.wasm").read_bytes()
+put("quiet_md_webgpu_bg.wasm", webgpu, packed=True)
+put("quiet_md_webgpu.js", (raw / "quiet_md_webgpu.js").read_bytes())
+# The service worker keeps the one this browser takes (sw.js?editor=…), not both.
+editors = {"gl": [urls["quiet_md.js"], urls["quiet_md_bg.wasm"]], "webgpu": [urls["quiet_md_webgpu.js"], urls["quiet_md_webgpu_bg.wasm"]]}
 put("assets-late.bin", (raw / "assets-late.bin").read_bytes(), packed=True)
 put("guides.bin", (raw / "guides.bin").read_bytes(), packed=True)
 # The parts fetched when first needed (src/web_parts.rs), not by the service worker either.
@@ -50,8 +55,9 @@ assert langs, "no l10n-*.bin"
 for f in sorted((raw / "fonts").iterdir()): put(f"fonts/{f.name}", f.read_bytes(), packed=f.suffix == ".ttf")
 put("cloud.css", (web / "cloud.css").read_bytes())
 # The boot script, told where everything is.
-manifest = {k: v for k, v in urls.items() if k in ("sync-worker.js", "quiet_md.js", "quiet_md_bg.wasm", "assets-late.bin", "guides.bin") or k.startswith("fonts/") or k.startswith("l10n-")}
+manifest = {k: v for k, v in urls.items() if k in ("sync-worker.js", "quiet_md.js", "quiet_md_bg.wasm", "quiet_md_webgpu.js", "quiet_md_webgpu_bg.wasm", "assets-late.bin", "guides.bin") or k.startswith("fonts/") or k.startswith("l10n-")}
 manifest["wasmSize"] = len(wasm)
+manifest["webgpuSize"] = len(webgpu)
 manifest["parts"] = parts
 b = text(web / "boot.js")
 assert "{/*ASSETS*/}" in b
@@ -73,10 +79,11 @@ with ThreadPoolExecutor() as ex: list(ex.map(pack, compress))
 # The service worker: this build, and everything to keep for the next visit.
 build = hashlib.sha256(json.dumps(sorted(urls.values())).encode()).hexdigest()[:12]
 sw = text(web / "sw.js")
-assert "__BUILD__" in sw and "__FILES__" in sw
-# A part, or a language, is kept once a page has fetched it (sw.js `file`), not downloaded beside the client.
-later = {u for p in parts.values() for u in p.values()} | set(langs)
-(out / "sw.js").write_text(sw.replace("__BUILD__", build).replace("__FILES__", json.dumps(sorted(set(urls.values()) - later))))
+assert "__BUILD__" in sw and "__FILES__" in sw and "__EDITORS__" in sw
+# A part, or a language, is kept once a page has fetched it (sw.js `file`), not downloaded beside the client;
+# of the two editors, the one the page takes (EDITORS).
+later = {u for p in parts.values() for u in p.values()} | set(langs) | {u for e in editors.values() for u in e}
+(out / "sw.js").write_text(sw.replace("__BUILD__", build).replace("__FILES__", json.dumps(sorted(set(urls.values()) - later))).replace("__EDITORS__", json.dumps(editors)))
 # Workers static assets' headers for what it serves straight (the Worker sets its own).
 (out / "_headers").write_text("""/a/*
   Cache-Control: public, max-age=31536000, immutable
