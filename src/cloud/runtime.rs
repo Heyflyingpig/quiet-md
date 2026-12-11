@@ -72,6 +72,10 @@ pub enum Event {
     SignedIn(Result<(User, String), String>),
     /// A folder linked (turning sync on), or why not.
     Linked(String, Result<Link, Error>),
+    /// 合并 done (`local::merge_into`): the link, and where the snapshot taken first went (for 撤销).
+    Merged(String, Result<(Link, PathBuf), Error>),
+    /// 撤销合并 done: the folder is as it was, not syncing.
+    Unmerged(String, Result<(), Error>),
     /// A library downloaded into a new folder under a stand-in key: (stand-in key, folder, library).
     /// Save what the windows hold, then answer.
     Flush(Sender<()>),

@@ -138,7 +138,7 @@ mod tests {
     fn a_cloud_folder_beside_its_namesake_is_looked_at_once() {
         let docs = temp("docs");
         for d in ["Quiet Notes", "Quiet Notes (2)", "Work", "Work (2)", "Mine (2)", "Mine", "Gone (2)"] { vfs::create_dir_all(docs.join(d)).unwrap() }
-        let link = |k: &str, d: &str, lib: &str| Link { key: k.into(), path: docs.join(d), library: lib.into(), merge: false, paused: false };
+        let link = |k: &str, d: &str, lib: &str| Link { key: k.into(), path: docs.join(d), library: lib.into(), merge: false, paused: false, apart: false };
         let links = vec![link("a", "Quiet Notes (2)", "L1"), link("b", "Work (2)", "L2"), link("c", "Work", "L3"), link("d", "Mine (2)", "L4"), link("e", "Gone (2)", "L5")];
         let names: HashMap<String, String> = [("L1", "Quiet Notes"), ("L2", "Work"), ("L3", "Work"), ("L4", "Mine (2)"), ("L5", "Gone")].into_iter().map(|(a, b)| (a.into(), b.into())).collect();
         let mut seen = HashSet::new();

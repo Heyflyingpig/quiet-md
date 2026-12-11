@@ -159,6 +159,28 @@ fn apply(e: Event, cx: &mut App) {
                 Err(e) => { let s = local::folder_state(&SyncState::Off, &Err(e)); rt.states.insert(key, s); }
             }
         }
+        Event::Merged(key, r) => {
+            rt.linking.remove(&key);
+            match r {
+                Ok((link, shot)) => {
+                    rt.reconcile(); rt.refresh_account(true);
+                    let name = rt.libraries.iter().find(|l| l.id == link.library).map(|l| l.name.clone()).unwrap_or_default();
+                    let path = link.path.clone();
+                    if let Some(w) = cx.windows().into_iter().find(|w| w.downcast::<crate::app::Workspace>().is_some()) {
+                        let t = crate::design::Toast::new(crate::design::ToastTone::Success, crate::localized_format!("已和云端的「{}」合并", "Merged with “{}” in the cloud", name))
+                            .description(crate::settings::tr("两边的文件放在了一起，内容不同的文件两份都留着。合并前这台电脑上的文件夹另存了一份，可以撤销。", "The files on both sides are together now; where a file differed, both copies are kept. The folder on this computer was saved first, so you can undo this."))
+                            .action(crate::settings::tr("撤销", "Undo"), move |_, cx| undo_merge(&key, &path, &shot, cx))
+                            .lasting();
+                        crate::design::toast::show(w, t, cx);
+                    }
+                }
+                Err(e) => { let s = local::folder_state(&SyncState::Off, &Err(e)); rt.states.insert(key, s); }
+            }
+        }
+        Event::Unmerged(key, r) => match r {
+            Ok(()) => { rt.states.remove(&key); rt.reconcile(); rt.refresh_account(true); toast(cx, crate::design::ToastTone::Success, crate::settings::tr("已撤销合并：这台电脑上的文件夹回到了合并前，不再同步。", "Merge undone: the folder on this computer is back as it was, and no longer syncs.").into()) }
+            Err(e) => toast(cx, crate::design::ToastTone::Error, crate::localized_format!("没能撤销合并：{}", "Couldn’t undo the merge: {}", e)),
+        },
         Event::Flush(ack) => { flush_windows(cx); let _ = ack.send(()); }
         Event::Server(info) => rt.server = Some(info),
         // The country found once the token page was left (or the deploy begun) changes nothing.
@@ -208,7 +230,7 @@ fn adopt_downloads(cx: &mut App) {
     rt.joining.retain(|(path, lib)| {
         let Some(key) = store.folder_of_path(path) else { return true };
         // Its first sync brings the library down (put together with the `.quiet/` Quiet just made there).
-        let link = Link { key: key.clone(), path: path.clone(), library: lib.clone(), merge: true, paused: false };
+        let link = Link { key: key.clone(), path: path.clone(), library: lib.clone(), merge: true, paused: false, apart: false };
         if let Err(e) = home.update(|c| { c.folders.retain(|x| x.key != key); c.former.remove(&key); c.folders.push(link) }) { runtime::log(&format!("cloud: {e}")); return true }
         linked.push(key);
         adopted = true;
@@ -551,6 +573,49 @@ pub fn separate(key: &str, cx: &mut App) {
         let _ = tx.send(Event::Linked(key, r));
     });
     changed(cx)
+}
+
+/// 合并: folder `key` and cloud folder `library` put together (`local::merge_into`: a snapshot of the folder first,
+/// for 撤销), from not syncing or from syncing with another cloud folder, off the main thread in one go.
+pub fn merge(key: &str, library: &str, cx: &mut App) {
+    let path = top_path(key, cx);
+    let Some(rt) = the(cx) else { return };
+    let (Some(path), Some(token)) = (path, rt.token.clone()) else { return };
+    if rt.linking.contains(key) || rt.home.load().link(key).is_some_and(|l| l.library == library) { return }
+    rt.stop(key);
+    rt.states.insert(key.into(), SyncState::Syncing { phase: Phase::Checking, done: 0, total: 0, bytes: None });
+    rt.linking.insert(key.into());
+    let (home, http, tx, key, library) = (rt.home.clone(), rt.http.clone(), rt.events.clone(), key.to_string(), library.to_string());
+    runtime::background("cloud-merge", move || {
+        let mut api = home.api(http, local::platform());
+        api.token = Some(token);
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "Quiet".into());
+        let r = local::merge_into(&home, &api, &key, &path, &name, &library);
+        let _ = tx.send(Event::Merged(key, r));
+    });
+    changed(cx)
+}
+
+/// 撤销合并: the folder back as the snapshot has it, not syncing; what it holds now goes where it can be had back.
+pub fn undo_merge(key: &str, path: &Path, shot: &Path, cx: &mut App) {
+    let Some(rt) = the(cx) else { return };
+    rt.stop(key);
+    let (home, tx, key, path, shot) = (rt.home.clone(), rt.events.clone(), key.to_string(), path.to_path_buf(), shot.to_path_buf());
+    runtime::background("cloud-unmerge", move || {
+        let r = local::undo_merge(&home, &key, &path, &shot, crate::guides::put_away);
+        if r.is_ok() { home.set_last_state(&key, &SyncState::Off) }
+        let _ = tx.send(Event::Unmerged(key, r));
+    });
+    changed(cx)
+}
+
+/// 用云端的: the folder here put away where it can be had back, the cloud's `library` downloaded in its place.
+pub fn take_cloud(key: &str, library: &str, cx: &mut App) {
+    let Some(path) = top_path(key, cx) else { return };
+    if let Err(e) = crate::guides::put_away(&path) { return toast(cx, crate::design::ToastTone::Error, crate::localized_format!("没能把「{}」移走：{}", "Couldn’t move “{}” away: {}", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), e)) }
+    let _ = cx.global::<crate::shared_store::SharedStore>().clone().remove_folder(key);
+    if let Some(h) = cx.windows().into_iter().find_map(|w| w.downcast::<crate::app::Workspace>()) { let _ = h.update(cx, |w, _, cx| w.tops_changed(cx)); }
+    download(library, path, cx)
 }
 
 pub fn sync_now(key: Option<&str>, cx: &mut App) { if let Some(rt) = the(cx) { rt.sync_now(key) } }

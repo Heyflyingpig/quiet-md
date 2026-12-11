@@ -591,7 +591,7 @@ Quiet shows the change within a few seconds. --dry-run checks, writes nothing.
   quiet folders remove Notes"),
     (&["sync"], "quiet sync login [--device | --email [ADDRESS] [--code CODE]] | logout [--everywhere] | status [--json] | check [--json]
 quiet sync devices [--json] | devices sign-out ID
-quiet sync on FOLDER [--join LIBRARY] | off FOLDER | now [FOLDER] [--merge]
+quiet sync on FOLDER [--join LIBRARY [--merge]] | off FOLDER | now [FOLDER] [--merge]
 quiet sync conflicts [FOLDER] [--json] | resolve DOC --keep mine|theirs|both
 quiet sync list-remote | clone LIBRARY DEST | history DOC | restore DOC VERSION | export DEST
 quiet sync deploy [--wrangler | --token-stdin] [--name N] [--domain HOST] [--storage auto|do|r2] [--region R] [--quota-gb N]
@@ -610,7 +610,10 @@ now and given with --code afterwards);
 lists where the account is signed in; `devices sign-out ID` signs one out
 (its folders stay on it).
 `on` uploads a top-level folder (resumable) and keeps it synced; --join links
-it to a library already in the cloud instead of making one. `off` stops; the
+it to a library already in the cloud instead of making one; with --merge the
+two are put together at once (a file both have, differently, keeps this one
+and gets the cloud's as a conflict copy), a copy of the folder kept first,
+and a folder syncing with another library moves over to this one. `off` stops; the
 files stay. `now` syncs one folder, or every synced one (one that can't says
 why on its line, the rest still sync); when both the folder and the
 cloud already had files, --merge puts them together. `conflicts` lists the

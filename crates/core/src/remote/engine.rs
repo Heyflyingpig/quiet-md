@@ -601,6 +601,10 @@ pub struct Options<'a> {
     /// other version kept in the folder's history ([`crate::objects`]). Only one made apart, offline,
     /// both sides changing much ([`OFFLINE_MS`], [`MANY_BLOCKS`]), is recorded for the person.
     pub other: Option<&'a dyn Fn(Option<&str>) -> Option<Other>>,
+    /// Set: on the first sync of a folder put together with a library ([`First::Merge`]), a file both had apart (no
+    /// common version), differently, isn't merged or settled by the later write: the library's stays where it is and
+    /// this one goes beside it, under the name this gives (`周报 (Windows).md`), so the two are there to compare.
+    pub both_kept: Option<&'a dyn Fn(&str) -> String>,
 }
 
 /// The remote head's maker, for [`Options::other`].
@@ -644,7 +648,7 @@ impl<'a> Options<'a> {
     /// Documents merged by block, asking on a first sync with files on both
     /// sides, three tries, GitHub's limits.
     pub fn new(conflict_copy: &'a dyn Fn(&str) -> String, message: &'a dyn Fn(&[String]) -> String) -> Self {
-        Options { merger: &DocMerger, conflict_copy, message, first: First::Ask, retries: 3, too_large: TOO_LARGE, large: LARGE, record_conflict: None, on_file: None, stop: None, on_sent: None, own: None, other: None }
+        Options { merger: &DocMerger, conflict_copy, message, first: First::Ask, retries: 3, too_large: TOO_LARGE, large: LARGE, record_conflict: None, on_file: None, stop: None, on_sent: None, own: None, other: None, both_kept: None }
     }
 }
 
@@ -792,6 +796,7 @@ fn round(folder: &dyn Folder, remote: &dyn SyncRemote, dir: &Path, state: &mut S
     let remote_files = theirs.clone();
     let remote_moves = follow_moves(folder, &mut base, &mut ours, &mut theirs, out)?;
 
+    let first = state.commit.is_none();
     let paths: BTreeSet<&String> = base.keys().chain(ours.keys()).chain(theirs.keys()).collect();
     let own = |p: &str| o.own.is_some_and(|id| !id.is_empty() && (p.strip_prefix(".quiet/meta/").and_then(|r| r.strip_prefix(id)).is_some_and(|r| r.starts_with('/') || r == ".json")
         || p.strip_prefix(".quiet/comments/").and_then(|r| r.strip_prefix(id)).is_some_and(|r| r.starts_with('/'))));
@@ -919,6 +924,16 @@ fn round(folder: &dyn Folder, remote: &dyn SyncRemote, dir: &Path, state: &mut S
                 let mine = folder.read(&p)?;
                 let other = fetch(&sha, &mut known)?;
                 keep_base(dir, o, &p, &sha, &other);
+                // Two folders put together: one file each, made apart. Both kept, the library's in its place.
+                if let Some(name) = o.both_kept && first && !base.contains_key(&p) && !p.starts_with(".quiet/") && !merges_itself(&p) {
+                    let copy = free_name(folder, &name(&p), &taken_copies);
+                    folder.write(&copy, &mine)?;
+                    folder.write(&p, &other)?;
+                    taken_copies.insert(copy.clone());
+                    push.insert(copy.clone(), Some(mine));
+                    out.merged.push(p);
+                    continue;
+                }
                 if merges_itself(&p) {
                     let m = merge_format(&mine, &other);
                     if m != mine { folder.write(&p, &m)? }

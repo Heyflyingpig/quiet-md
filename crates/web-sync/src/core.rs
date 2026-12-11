@@ -292,7 +292,7 @@ impl Worker {
         let path = (1..).map(|n| self.root.join(if n == 1 { base.clone() } else { format!("{base} ({n})") }))
             .find(|p| !p.fs_exists() && !self.opened.iter().any(|o| &o.path == p)).expect("a free name");
         vfs::create_dir_all(&path).map_err(other)?;
-        let link = Link { key: lib.id.clone(), path: path.clone(), library: lib.id.clone(), merge: true, paused: false };
+        let link = Link { key: lib.id.clone(), path: path.clone(), library: lib.id.clone(), merge: true, paused: false, apart: false };
         self.home.update(|c| { c.folders.retain(|l| l.key != lib.id); c.folders.push(link) })?;
         let o = Opened { id: lib.id.clone(), name, path };
         self.opened.push(o.clone());

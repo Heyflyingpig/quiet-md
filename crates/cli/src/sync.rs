@@ -514,8 +514,32 @@ pub fn sync(a: &Args, out: &mut String) -> R<()> {
             let t = top(arg(1, "a folder")?)?;
             let run = run(&home)?;
             let api = api(&home);
-            let link = local::turn_on(&home, &api, &t.key, &t.path, &name_of(&t.path), a.get("join")).map_err(|e| noting(&home, e))?;
-            if !json_out { *out += &format!("{} syncs with the cloud now\n", name_of(&t.path)); }
+            // --merge: put together with the --join library, a copy of the folder kept first; from another library too
+            let link = match (a.get("join"), a.has("merge")) {
+                (Some(lib), true) => {
+                    let mut libs = api.libraries().map_err(|e| noting(&home, e))?;
+                    home.open_names(&api, &mut libs, &mut Default::default());
+                    let id = libs.iter().find(|l| l.id == lib || l.name == lib).map(|l| l.id.clone()).ok_or_else(|| fail("not_found", format!("no cloud folder {lib}")).hint("`quiet sync list-remote` lists them"))?;
+                    let (link, shot) = local::merge_into(&home, &api, &t.key, &t.path, &name_of(&t.path), &id).map_err(|e| noting(&home, e))?;
+                    if !json_out { *out += &format!("{} put together with the cloud folder {id}; a copy of it as it was is at {}\n", name_of(&t.path), shot.display()); }
+                    link
+                }
+                (_, true) => return Err(fail("usage", "--merge needs --join LIBRARY")),
+                (join, false) => {
+                    let had = home.load().link(&t.key).is_some();
+                    let link = local::turn_on(&home, &api, &t.key, &t.path, &name_of(&t.path), join).map_err(|e| noting(&home, e))?;
+                    if !json_out { *out += &format!("{} syncs with the cloud now\n", name_of(&t.path)); }
+                    // a namesake left apart: how to put the two together
+                    if !had && join.is_none() && !link.merge && !json_out && let Ok(mut libs) = api.libraries() {
+                        home.open_names(&api, &mut libs, &mut Default::default());
+                        let name = name_of(&t.path);
+                        if let Some(o) = libs.iter().find(|l| l.id != link.library && l.name == name && !home.load().folders.iter().any(|f| f.library == l.id)) {
+                            *out += &format!("the cloud has another {name} ({}); this one went up apart. To put the two together: quiet sync on {name} --join {} --merge\n", o.id, o.id);
+                        }
+                    }
+                    link
+                }
+            };
             let state = sync_one(&run, &link, out)?;
             if json_out { *out += &format!("{}\n", json!({ "folder": t.key, "library": link.library, "state": state })); }
             Ok(())
@@ -852,7 +876,7 @@ fn doc(home: &Home, spec: &str) -> R<(Link, String)> {
 fn clone(run: &Run, lib: &Library, dest: &Path, entries: Vec<TopFolderEntry>) -> Result<String, Error> {
     local::empty_dest(dest)?;
     let temp = format!("clone-{}", uuid::Uuid::new_v4().simple());
-    let link = Link { key: temp.clone(), path: dest.to_path_buf(), library: lib.id.clone(), merge: false, paused: false };
+    let link = Link { key: temp.clone(), path: dest.to_path_buf(), library: lib.id.clone(), merge: false, paused: false, apart: false };
     let first = local::sync_folder(run, &link, &|| false, &|_, d, t, _| if t > 0 { eprintln!("downloading {d}/{t}") });
     if let Err(e) = first { let _ = std::fs::remove_dir_all(run.home.state_dir(&temp)); return Err(e) }
     let mut tops = TopFolders::open_with(entries, false, crate::session::open_top);

@@ -309,6 +309,40 @@ fn a_first_sync_with_files_on_both_sides_asks() {
 }
 
 #[test]
+fn two_folders_of_one_name_merged_keep_everything_and_can_be_undone() {
+    // Each computer's own 「Notes」, made apart, went up as two cloud folders; the PC's is merged into the Mac's.
+    let cloud = Arc::new(FakeCloud::new());
+    let (a, b) = (Pc::new(&cloud, "Mac"), Pc::new(&cloud, "PC"));
+    a.write("a.md", "from a");
+    a.write("same.md", "alike");
+    a.write("both.md", "the Mac's");
+    let lib = a.on(None).library;
+    a.sync().unwrap();
+    b.write("b.md", "from b");
+    b.write("same.md", "alike");
+    b.write("both.md", "the PC's");
+    let apart = b.on(None).library;
+    assert_ne!(apart, lib, "a folder with files of its own isn't taken for the cloud's");
+    b.sync().unwrap();
+    let before = b.files();
+    let (link, shot) = merge_into(&b.home, &b.api(), "k", &b.root, "Notes", &lib).unwrap();
+    assert_eq!((link.library.as_str(), link.merge), (lib.as_str(), true));
+    assert!(synced(&b.state()));
+    a.sync().unwrap();
+    // Nothing lost: a file both had differently is there twice, the cloud's in its place, the PC's beside it.
+    let want: BTreeMap<String, String> = [("a.md", "from a"), ("b.md", "from b"), ("same.md", "alike"), ("both.md", "the Mac's"), ("both (PC).md", "the PC's")]
+        .into_iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+    assert_eq!(b.files(), want);
+    assert_eq!(a.files(), want);
+    // 撤销: the PC's folder as it was, not syncing; what it held after the merge put aside.
+    let aside = temp("aside");
+    undo_merge(&b.home, "k", &b.root, &shot, |p| std::fs::rename(p, aside.join("Notes"))).unwrap();
+    assert!(b.home.load().link("k").is_none());
+    assert_eq!(b.files(), before);
+    assert!(aside.join("Notes/both (PC).md").exists());
+}
+
+#[test]
 fn a_full_account_and_a_lapsed_sign_in_say_so() {
     let cloud = Arc::new(FakeCloud::new());
     let a = Pc::new(&cloud, "Mac");
@@ -452,7 +486,7 @@ fn a_slow_link_gets_smaller_requests_and_finishes() {
     let lib = a.on(None).library;
     assert!(synced(&a.state()), "{:?}", a.state());
     b.write(".quiet/format.json", "{}");
-    b.home.update(|c| c.folders.push(Link { key: "k".into(), path: b.root.clone(), library: lib.clone(), merge: true, paused: false })).unwrap();
+    b.home.update(|c| c.folders.push(Link { key: "k".into(), path: b.root.clone(), library: lib.clone(), merge: true, paused: false, apart: false })).unwrap();
     let slow = Arc::new(Flaky { cloud: cloud.clone(), cut: HashSet::new(), asked: Default::default(), slow: 3 });
     let r = sync_folder(&Run { http: slow.clone(), ..b.run() }, &b.link(), &|| false, &|_, _, _, _| {});
     assert!(synced(&folder_state(&SyncState::Off, &r)), "{r:?}");
@@ -478,7 +512,7 @@ fn a_first_download_comes_a_batch_at_a_time_and_goes_on_after_a_cut() {
 
     // The phone joins as the app does (into a folder Quiet made, put together on the first sync).
     b.write(".quiet/format.json", "{}");
-    b.home.update(|c| c.folders.push(Link { key: "k".into(), path: b.root.clone(), library: lib.clone(), merge: true, paused: false })).unwrap();
+    b.home.update(|c| c.folders.push(Link { key: "k".into(), path: b.root.clone(), library: lib.clone(), merge: true, paused: false, apart: false })).unwrap();
     // The network goes when the second batch of pictures is asked for.
     let cut = (n - 50..n).map(|i| crate::remote::blob_sha(&pic(i))).collect();
     let flaky = Arc::new(Flaky { cloud: cloud.clone(), cut, asked: Default::default(), slow: usize::MAX });
@@ -558,7 +592,7 @@ fn a_batch_cut_off_before_it_settled_comes_again_and_only_it() {
     let lib = a.on(None).library;
     assert!(synced(&a.state()), "{:?}", a.state());
     b.write(".quiet/format.json", "{}");
-    b.home.update(|c| c.folders.push(Link { key: "k".into(), path: b.root.clone(), library: lib.clone(), merge: true, paused: false })).unwrap();
+    b.home.update(|c| c.folders.push(Link { key: "k".into(), path: b.root.clone(), library: lib.clone(), merge: true, paused: false, apart: false })).unwrap();
     let flaky = Arc::new(Flaky { cloud: cloud.clone(), cut: HashSet::new(), asked: Default::default(), slow: usize::MAX });
     let run = Run { http: flaky.clone(), ..b.run() };
     // The first batch settles; the second is written, and the power goes before it settles.
@@ -868,7 +902,7 @@ fn pause_takes_hold_in_the_middle_of_a_download_and_nothing_made_meanwhile_is_lo
     let lib = a.on(None).library;
     assert!(synced(&a.state()));
     b.write(".quiet/format.json", "{}");
-    b.home.update(|c| c.folders.push(Link { key: "k".into(), path: b.root.clone(), library: lib.clone(), merge: true, paused: false })).unwrap();
+    b.home.update(|c| c.folders.push(Link { key: "k".into(), path: b.root.clone(), library: lib.clone(), merge: true, paused: false, apart: false })).unwrap();
     let http = Pausing::new(&cloud, "/v1/objects/batch", 1);
     let stop = http.stop.clone();
     let r = sync_folder(&Run { http: http.clone(), stop: Some(stop.clone()), ..b.run() }, &b.link(), &|| stop.load(SeqCst), &|_, _, _, _| {});
@@ -1160,7 +1194,7 @@ fn a_first_download_asks_several_requests_at_a_time() {
     let lib = a.on(None).library;
     assert!(synced(&a.state()));
     b.write(".quiet/format.json", "{}");
-    b.home.update(|c| c.folders.push(Link { key: "k".into(), path: b.root.clone(), library: lib.clone(), merge: true, paused: false })).unwrap();
+    b.home.update(|c| c.folders.push(Link { key: "k".into(), path: b.root.clone(), library: lib.clone(), merge: true, paused: false, apart: false })).unwrap();
     let crowd = Crowd::new(&cloud, "/v1/objects/batch", 0);
     let r = sync_folder(&Run { http: crowd.clone(), ..b.run() }, &b.link(), &|| false, &|_, _, _, _| {});
     assert!(synced(&folder_state(&SyncState::Off, &r)), "{r:?}");
@@ -1195,7 +1229,7 @@ fn a_first_download_fetches_the_next_batch_meanwhile_and_asks_for_nothing_twice(
         let lib = a.on(None).library;
         assert!(synced(&a.state()));
         b.write(".quiet/format.json", "{}");
-        b.home.update(|c| c.folders.push(Link { key: "k".into(), path: b.root.clone(), library: lib.clone(), merge: true, paused: false })).unwrap();
+        b.home.update(|c| c.folders.push(Link { key: "k".into(), path: b.root.clone(), library: lib.clone(), merge: true, paused: false, apart: false })).unwrap();
         let asked = Arc::new(Asked { cloud: cloud.clone(), shas: Default::default(), drop, n: Default::default() });
         let r = sync_folder(&Run { http: asked.clone(), ..b.run() }, &b.link(), &|| false, &|_, _, _, _| {});
         assert!(synced(&folder_state(&SyncState::Off, &r)), "drop {drop}: {r:?}");

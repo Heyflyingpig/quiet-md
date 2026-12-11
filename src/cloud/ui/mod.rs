@@ -439,6 +439,10 @@ impl Workspace {
                 if on && !matches!(s.account, AccountState::SignedIn { .. }) { self.open_settings(crate::settings::Page::Sync, cx) }
                 // one the cloud has already (local::pair): joined and put together, nothing asked
                 else if let Some(lib) = s.paired.get(&key).filter(|_| on).cloned() { Cloud::join(&key, &format!("+{lib}"), cx) }
+                // the cloud has one of its name it isn't (another device's 「Quiet.md」): asked, never two of a name unasked
+                else if let Some((name, l)) = self.store.top_folders().into_iter().find(|t| t.0 == key).map(|t| t.1).and_then(|name| s.elsewhere.iter().find(|l| on && l.name == name && !crate::cloud::locked(l)).map(|l| (name.clone(), l.clone()))) {
+                    self.confirm = Some(crate::app::Confirm::Space(space::Ask::Namesake { key, name, lib: l.id, files: l.files, updated: l.updated }))
+                }
                 else { Cloud::set_folder(&key, on, cx) }
             }
             Act::SyncHere(lib, name) => {

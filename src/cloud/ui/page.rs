@@ -313,8 +313,9 @@ pub fn link_error_text(code: &str) -> String {
 /// dot and a word (同步中 with its progress, 已同步, 已暂停, 离线, 有冲突, 出错 — what to do on top of the page —
 /// or, not syncing, nothing; 云端有，未同步 for one the cloud has, `paired`), and a word to act on: 同步, or
 /// 取消同步 (asked first). ⋯ on a synced one: 暂停 or 继续 a first upload, 检查未使用资源, 和云端那个分开.
-/// `locked`: encrypted end to end (a lock beside the name).
-pub fn folder_row(f: &FolderSync, signed_in: bool, on: &OnAct, place: Option<String>, drive: Option<&str>, paired: bool, locked: bool) -> Div {
+/// `locked`: encrypted end to end (a lock beside the name). `others`: the cloud's folders on no device here, for
+/// 合并到… on a synced one and 云端有同名文件夹 on one not syncing named as one of them.
+pub fn folder_row(f: &FolderSync, signed_in: bool, on: &OnAct, place: Option<String>, drive: Option<&str>, paired: bool, locked: bool, others: &[fdl_core::remote::cloud::api::Library]) -> Div {
     let g = geo();
     let synced = f.library.is_some();
     let id = SharedString::from(format!("sync-folder-{}", f.key));
@@ -332,6 +333,7 @@ pub fn folder_row(f: &FolderSync, signed_in: bool, on: &OnAct, place: Option<Str
         _ if synced && f.conflicts > 0 => (Some(dot(color::warning())), Some(format!("{} · {}", tr("有冲突", "Conflicts"), crate::localized_count!(f.conflicts, "{} 处改动待确认", "{} edit to review", "{} edits to review", f.conflicts)))),
         _ if synced => (Some(dot(color::success())), Some(tr("已同步", "Synced").into())),
         _ if paired => (None, Some(tr("云端有，未同步", "In the cloud, not syncing here").into())),
+        _ if signed_in && others.iter().any(|l| l.name == f.name) => (None, Some(tr("云端有同名文件夹，同步时可以合并", "The cloud has a folder of this name; you can merge them when you sync").into())),
         _ => (None, None),
     };
     let progress = progress(&f.state);
@@ -348,6 +350,12 @@ pub fn folder_row(f: &FolderSync, signed_in: bool, on: &OnAct, place: Option<Str
         if place.is_some() && MIRRORS { items.push((tr("镜像到 Git 仓库…", "Mirror to Git…").into(), Act::Mirror(f.key.clone()))) }
         // a cloud folder put together with this one when sync was turned on, and not the same after all
         if signed_in && place.is_some() && !crate::cloud::sync_first() { items.push((tr("和云端那个分开…", "Separate from the Cloud One…").into(), Act::Ask(super::space::Ask::Separate { key: f.key.clone(), name: f.name.clone() }))) }
+        // two of a name made apart before (each device its own 「Quiet.md」): this one into the cloud's other
+        if signed_in && place.is_some() && !crate::cloud::sync_first() {
+            let mut into: Vec<&fdl_core::remote::cloud::api::Library> = others.iter().filter(|l| !crate::cloud::locked(l) && !l.name.is_empty()).collect();
+            into.sort_by_key(|l| (l.name != f.name && fresh_of(&l.name) != f.name && fresh_of(&f.name) != l.name, std::cmp::Reverse(l.updated)));
+            for l in into.into_iter().take(4) { items.push((crate::localized_format!("合并到云端的「{}」…", "Merge into “{}” in the Cloud…", l.name), Act::Ask(super::space::Ask::MergeInto { key: f.key.clone(), name: f.name.clone(), lib: l.id.clone(), lib_name: l.name.clone() }))) }
+        }
     }
     // 同步 (signed out: to signing in) or 取消同步; iOS keeps every folder of the account synced, so neither
     let button = (!crate::cloud::sync_first()).then(|| if synced {
@@ -386,6 +394,11 @@ pub fn folder_row(f: &FolderSync, signed_in: bool, on: &OnAct, place: Option<Str
             .child(Progress::new(p).id(SharedString::from(format!("{id}-progress"))).w_full())))
 }
 
+/// `Quiet.md (2)` → `Quiet.md`: a name the cloud gave a second folder of one name.
+fn fresh_of(name: &str) -> &str {
+    name.strip_suffix(')').and_then(|s| s.rsplit_once(" (")).filter(|(b, n)| !b.trim().is_empty() && !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit())).map_or(name, |(b, _)| b)
+}
+
 /// The web client (app.quiet.md): the folders are copies kept in this browser, not this computer's.
 fn web() -> bool { crate::cloud::web_client() }
 
@@ -400,7 +413,7 @@ pub fn folders(s: &CloudStatus, view: View, on: &OnAct, local: Option<Local>) ->
     let (mut places, add, drives, mut under) = local.map_or((Default::default(), None, Default::default(), Default::default()), |l| (l.rows, Some(l.add), l.drives, l.under));
     let mut rows: Vec<AnyElement> = if s.folders.is_empty() {
         vec![div().px(px(g.item_px)).py(px(g.item_py)).text_size(px(g.text)).text_color(color::muted_foreground()).child(if web() { tr("这个浏览器里还没有打开文件夹。", "No folders are open in this browser yet.") } else if phone_like() { tr("这台设备上还没有文件夹。", "There are no folders on this device yet.") } else { tr("这台电脑上还没有文件夹。", "There are no folders on this computer yet.") }).into_any_element()]
-    } else { s.folders.iter().map(|f| folder_row(f, signed_in, on, places.remove(&f.key), drives.get(&f.key).map(String::as_str), s.paired.contains_key(&f.key), f.library.as_ref().is_some_and(|l| s.e2ee.encrypted.contains(l))).children(under.remove(&f.key)).into_any_element()).collect() };
+    } else { s.folders.iter().map(|f| folder_row(f, signed_in, on, places.remove(&f.key), drives.get(&f.key).map(String::as_str), s.paired.contains_key(&f.key), f.library.as_ref().is_some_and(|l| s.e2ee.encrypted.contains(l)), &s.elsewhere).children(under.remove(&f.key)).into_any_element()).collect() };
     rows.extend(add);
     // a fold row closed at the end of the card is its last row
     let fold = |which: Fold, open: bool, label: String, last: bool| crate::settings::card_edges(div(), false, last && !open).id(SharedString::from(format!("sync-fold-{which:?}"))).w_full().px(px(g.item_px)).py(px(g.item_py)).flex().items_center().gap(px(8.)).cursor_pointer()
