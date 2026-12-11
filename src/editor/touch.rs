@@ -76,12 +76,16 @@ pub struct Touch {
     /// until the selection changes).
     system: std::rc::Rc<std::cell::Cell<bool>>,
     hushed: std::rc::Rc<std::cell::Cell<Option<(fdl_core::editor::core::Selection, bool)>>>,
+    /// The system put its menu away (no choice): where the page was then, and where it was last
+    /// frame. UIKit closes it on any touch, a finger scrolling the page too: once the page has moved
+    /// and rests again, the menu comes back (it stayed away after a scroll).
+    moved: std::rc::Rc<std::cell::Cell<Option<(gpui::ListOffset, gpui::ListOffset)>>>,
 }
 
 impl Default for Touch {
     fn default() -> Self {
         let pinned = cfg!(feature = "devtools") && std::env::var_os("FDL_TOUCH").is_some();
-        Touch { on: cfg!(mobile) || pinned, grab: None, block: None, menu: false, handle: None, pinned, seen: None, format: false, aa: Default::default(), tapped: false, plus: Default::default(), grip: Default::default(), from_bar: false, system: Default::default(), hushed: Default::default() }
+        Touch { on: cfg!(mobile) || pinned, grab: None, block: None, menu: false, handle: None, pinned, seen: None, format: false, aa: Default::default(), tapped: false, plus: Default::default(), grip: Default::default(), from_bar: false, system: Default::default(), hushed: Default::default(), moved: Default::default() }
     }
 }
 
@@ -91,12 +95,12 @@ impl Touch {
     /// The mouse moved: touch mode ends and takes its handles and menu with it.
     /// True when there was something to take.
     /// A gesture asked for the menu: one closed over the same selection before comes back.
-    pub(super) fn hushed_clear(&self) { self.hushed.set(None) }
+    pub(super) fn hushed_clear(&self) { self.hushed.set(None); self.moved.set(None) }
 
     pub fn moused(&mut self) -> bool {
         if !self.on || self.pinned { return false }
         // (a system menu showing is still put away at the next frame)
-        *self = Touch { on: false, grab: None, block: None, menu: false, handle: None, pinned: false, seen: None, format: false, aa: Default::default(), tapped: false, plus: Default::default(), grip: Default::default(), from_bar: false, system: self.system.clone(), hushed: Default::default() };
+        *self = Touch { on: false, grab: None, block: None, menu: false, handle: None, pinned: false, seen: None, format: false, aa: Default::default(), tapped: false, plus: Default::default(), grip: Default::default(), from_bar: false, system: self.system.clone(), hushed: Default::default(), moved: Default::default() };
         true
     }
 }
@@ -529,7 +533,7 @@ impl Editor {
         // past a tap elsewhere, and a long press on the same word again brought no menu: facekee's
         // 「少部分情况会触发弹出菜单」)
         let here = (self.core.sel, self.core.in_block_mode() && !self.core.selected_blocks().is_empty());
-        if self.touch.hushed.get().is_some_and(|h| h != here) { self.touch.hushed.set(None) }
+        if self.touch.hushed.get().is_some_and(|h| h != here) { self.touch.hushed_clear() }
         if self.touch.grab.is_some() || self.long_press || self.dragging || self.menu.is_some() || self.slash.is_some() || self.touch.format { return None }
         let blocks = self.core.in_block_mode().then(|| self.core.selected_blocks()).filter(|b| !b.is_empty());
         // pictures, files and tables picked out have bars of their own
@@ -537,7 +541,15 @@ impl Editor {
         let caret = self.core.sel.is_collapsed() && blocks.is_none();
         if self.core.cell_sel.is_some() || (caret && !self.touch.menu) { return None }
         // closed over this selection without a choice: closed until it changes
-        if self.touch.hushed.get() == Some(here) { return None }
+        if self.touch.hushed.get() == Some(here) {
+            let (at, last) = self.touch.moved.get()?;
+            let top = self.list.logical_scroll_top();
+            if top != at && top == last { self.touch.hushed_clear() } else {
+                self.touch.moved.set(Some((at, top)));
+                if top != at { window.request_animation_frame() }
+                return None
+            }
+        }
         let (top, bottom, cx_x) = match &blocks {
             Some(ids) => {
                 let (first, last) = (self.block_rect(ids[0])?, self.block_rect(*ids.last()?)?);
@@ -565,7 +577,10 @@ impl Editor {
         if window.show_edit_menu(point(cx_x, top), entries, move |i, window, cx| {
             this.update(cx, |e, cx| match i {
                 Some(i) => e.touch_act(list[i], window, cx),
-                None => { e.touch.menu = false; e.touch.hushed.set(Some(here)); cx.notify() }
+                None => {
+                    let top = e.list.logical_scroll_top();
+                    e.touch.menu = false; e.touch.hushed.set(Some(here)); e.touch.moved.set(Some((top, top))); cx.notify()
+                }
             }).ok();
         }, cx) { self.touch.system.set(true); system.set(true); return None }
         let mut tb = Toolbar::new("touch-menu").on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
