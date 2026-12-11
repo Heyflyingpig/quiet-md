@@ -123,52 +123,6 @@ impl Workspace {
         menu
     }
 
-    /// The sidebar header's 排序 menu, hung off the button's measured bounds (`hang`), when open:
-    /// the order of 我的文档 — the top-level folders' rows and the loose documents at the root.
-    /// The same order the folder pages' 显示 menu sets (`sort_rows`), so both lists always agree.
-    pub(crate) fn root_sort_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let b = self.sort_menu?;
-        // What is in the menu below: the label, the six orders, and behind a separator the two
-        // directions and 文件夹优先 when the order has any (手动排序 has none).
-        let directional = self.folder_page.sort.directional();
-        let menu_h = 2. * crate::design::menu::PAD + crate::design::menu::LABEL_H + 6. * crate::design::menu::ROW_H
-            + if directional { 2. * crate::design::menu::SEP_H + 3. * crate::design::menu::ROW_H } else { 0. };
-        let (pos, corner) = hang(b, Align::End, Some(menu_h));
-        let mut menu = Popover::new("sidebar-sort-menu").menu().w(px(crate::design::menu_w::SM))
-            .on_mouse_down_out(cx.listener(|w, _, _, cx| { w.sort_menu = None; cx.notify(); }))
-            .keyboard(crate::docmenu::on_ws(cx, |w, cx| { w.sort_menu = None; cx.notify(); }))
-            .child(MenuLabel::new(tr("排序", "Sort by")));
-        for (index, order) in crate::folder_page::SORTS.into_iter().enumerate() {
-            menu = menu.child(MenuItem::new(SharedString::from(format!("root-order-{index}"))).label(crate::settings::label(order.label()))
-                .checked(self.folder_page.sort == order)
-                .on_click(cx.listener(move |w, _, _, cx| { w.sort_menu = None; w.sort_by(order, cx) })));
-        }
-        if directional {
-            menu = menu.child(MenuSeparator::new());
-            for (index, dir) in [SortDir::Asc, SortDir::Desc].into_iter().enumerate() {
-                menu = menu.child(MenuItem::new(SharedString::from(format!("root-dir-{index}"))).label(dir.label()).checked(self.folder_page.sort_dir == dir)
-                    .on_click(cx.listener(move |w, _, _, cx| {
-                        w.sort_menu = None;
-                        w.folder_page.sort_dir = dir;
-                        w.save_page_view();
-                        w.folder_page.folder_grid_scroll.scroll_to_item(0, ScrollStrategy::Top);
-                        w.folder_page.folder_list_scroll.scroll_to_item(0, ScrollStrategy::Top);
-                        cx.notify();
-                    })));
-            }
-            // 文件夹优先: folders above files, each group in the order chosen (Windows' way).
-            menu = menu.child(MenuSeparator::new())
-                .child(MenuItem::new("root-folders-first").label(tr("文件夹优先", "Folders first")).checked(self.folder_page.folders_first)
-                    .on_click(cx.listener(|w, _, _, cx| {
-                        w.sort_menu = None;
-                        w.folder_page.folders_first = !w.folder_page.folders_first;
-                        w.save_page_view();
-                        cx.notify();
-                    })));
-        }
-        Some(deferred(anchored().anchor(corner).position(pos).snap_to_window_with_margin(crate::design::menu::margin()).child(menu)).with_priority(2).into_any_element())
-    }
-
     /// 显示 (Finder's and Notion's view options): 视图 and 排序 in one menu.
     /// `phone`: a phone's page, which shows the folder's view as 宫格 or 列表 (`phone_list`).
     pub(crate) fn view_menu(&self, phone: bool, cx: &mut Context<Self>) -> Popover {
