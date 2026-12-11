@@ -2,7 +2,8 @@
 //! and the element part of `actionLink.tsx` / `components/hyperlink/Hyperlink.tsx`
 //! @ 3a317b5. Opening the link editor (`showHyperlinkPopup`), embeds and
 //! element links (`actionElementLink.ts`: copying a link to an element, the
-//! link selector dialog) are the app's.
+//! link selector dialog) are the app's (`src/board/links.rs`), with
+//! `hyperlink` and `element_link` here.
 
 use super::ActionResult;
 use crate::board::app_state::AppState;

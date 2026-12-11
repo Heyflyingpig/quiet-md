@@ -5,7 +5,7 @@ Implemented on 2026-11-14, with styling aligned to Excalidraw on November 15. Th
 ## Design decisions
 
 - Port interactions, data structures and algorithms module by module from Excalidraw.
-- Match Excalidraw's styling throughout. The November 15 decision superseded the earlier plan to use application Theme tokens and omit sketch rendering. The canvas uses the rough.js port with each element's `roughness` and `seed`, bundled Excalidraw fonts and the upstream dark-mode filter. Toolbars, panels, menus and selection handles use upstream CSS values and icons.
+- Match Excalidraw's styling throughout. The November 15 decision superseded the earlier plan to use application Theme tokens and omit sketch rendering. The canvas uses the rough.js port with each element's `roughness` and `seed`, bundled Excalidraw fonts and the upstream dark-mode filter. Selection handles use upstream values. The chrome around the canvas (toolbars, panels, menus, pickers, dialogs) keeps upstream's elements, order and pictures but is built from the app's design system (`src/design/`), so it looks and takes the keyboard like the rest of the app.
 - Exclude tldraw as a reference because its license is proprietary.
 - Store Excalidraw element JSON. The November 14 decision excludes migration of prototype board data.
 - Models, geometry, algorithms and undo live in GPUI-independent `crates/core/src/board/`. Tool state machines, rendering and chrome live in `src/board/`, which re-exports core modules so paths such as `crate::board::scene` refer to core.
@@ -29,9 +29,9 @@ The line-by-line rough.js 4.6.4 port in `crates/core/src/board/rough/` includes 
 
 ## Storage
 
-- **Embedded boards.** The body of `<whiteboard type="excalidraw" height="…">` holds scene JSON: `{"elements":[…],"files":{…}}`. Images live in `.assets`. The files map stores IDs, paths and MIME types without inline data URLs. The writer sorts elements by fractional `index`, emits one per line, orders keys as declared in upstream `types.ts` and preserves unknown keys at the end. The canonical example in `all-blocks.xml` round-trips exactly. See [Storage format](../FORMAT.md).
+- **Embedded boards.** The body of `<whiteboard type="excalidraw" height="…">` holds scene JSON: `{"elements":[…],"files":{…}}`, followed by `"appState":{…}` (canvas color, grid, locked groups) only when it differs from a new board's. Images live in `.assets`. The files map stores IDs, paths and MIME types without inline data URLs: pictures that arrive as data URLs (pasted from excalidraw.com, an opened file, a document paste) are written to `.assets` and replaced by their path (`tools/image.rs` `store_inline_files`). Copying, Save to disk, Markdown export and embedded-scene image exports inline them again as data URLs (`whiteboard.rs` `with_inline_files`), so they open on excalidraw.com. The writer sorts elements by fractional `index`, emits one per line, orders keys as declared in upstream `types.ts` and preserves unknown keys at the end. The canonical example in `all-blocks.xml` round-trips exactly. See [Storage format](../FORMAT.md).
 - **Standalone boards.** `.excalidraw` uses official JSON fields `type`, `version`, `source`, `elements`, `appState` and `files` and opens on excalidraw.com. `DocKind::Board` uses the `excalidraw` extension. Older versions skip unknown extensions so `store::FORMAT` needs no increment.
-- Persist only file-level `appState`: `viewBackgroundColor`, `gridSize`, `gridStep` and `gridModeEnabled`. Viewport, selection and tools remain transient, following `cleanAppStateForExport`.
+- Persist only file-level `appState`: `viewBackgroundColor`, `gridSize`, `gridStep`, `gridModeEnabled` and `lockedMultiSelections`. A change to any of them saves at once, like an element change. Viewport, selection and tools remain transient, following `cleanAppStateForExport`.
 - Read through `restore.rs` (from `data/restore.ts`) to supply defaults and repair old fields, bindings and fractional indices. `encode.rs` also reads scenes embedded in PNG and SVG.
 
 ## Document integration
@@ -104,7 +104,7 @@ Destinations are relative to `crates/core/src/board/` (core) or `src/board/` (ap
 | `data/restore.ts` `data/blob.ts` (file reading) | `restore.rs` |
 | `data/json.ts` | `json.rs` |
 | `data/encode.ts` `data/image.ts` (PNG `tEXt`, SVG payload) | `encode.rs` |
-| `excalidraw/actions/*` (one function per action) | `actions.rs` + `actions/` (align, canvas, delete, duplicate, flip, frame, group, lock, properties, select, styles, text, zindex) |
+| `excalidraw/actions/*` (one function per action) | `actions.rs` + `actions/` (align, canvas, convert, delete, duplicate, flip, frame, group, lock, properties, select, styles, text, wrap, zindex); `convert` is the element logic of `ConvertElementTypePopup.tsx`, `wrap` is `App.wrap.ts` |
 
 Document integration: `crates/core/src/whiteboard.rs` (`Board`: block and file I/O, SVG).
 
@@ -125,7 +125,7 @@ Document integration: `crates/core/src/whiteboard.rs` (`Board`: block and file I
 | `wysiwyg/textWysiwyg.tsx` | `text_editor.rs` |
 | `renderFrameNames` (rename frame) | `frame_name.rs` |
 | `renderer/staticScene.ts` (GPUI backend)/ vello backend | `render.rs` `render_geom.rs` / `render_vello.rs` |
-| `Toolbar` `Actions` (properties panel)`ColorPicker` `MainMenu` `ContextMenu` zoom controls `HelpDialog`, `theme.scss` values | `chrome/*.rs`, values in `chrome/style.rs` |
+| `Toolbar` `Actions` (properties panel)`ColorPicker` `MainMenu` `ContextMenu` zoom controls `HelpDialog` | `chrome/*.rs`, built from `src/design/` components; `chrome/style.rs` keeps only the canvas's own marks and where the chrome sits |
 
 Document integration: `src/editor/board.rs` (block thumbnails, opening/closing the board and breadcrumb navigation).
 
@@ -140,8 +140,10 @@ Document integration: `src/editor/board.rs` (block thumbnails, opening/closing t
 ## Interface
 
 - The centered top toolbar follows Excalidraw: lock, pan H, selection V/1, rectangle R/2, diamond D/3, ellipse O/4, arrow A/5, line L/6, freehand P/7, text T/8, sticky note N, eraser E/0, image 9, frame F and lasso. The left property panel appears for a selection or active tool. Zoom and undo sit at bottom left and help at bottom right. Context menus and shortcuts follow upstream `shortcuts.ts`. Board shortcuts take priority while open, leaving window shortcuts such as ⌘W and ⌘Q available.
-- `chrome/style.rs` records light/dark colors, shadows, radii, button sizes, spacing and type sizes from upstream `theme.scss`, `variables.module.scss` and `styles.scss`. The UI uses Assistant with browser-equivalent normal line height (`style::lh`). The main menu includes canvas background. The picker includes common and frequently used scene colors, palette shortcuts, shades and hex input. The font list supports search, hover preview and arrows. The context menu includes text binding, copy as text, arrow binding and midpoint snapping. Hints, more tools and clear-canvas confirmation follow upstream. Properties include stroke roughness.
-- The board uses 96 icons in `assets/icons/excalidraw/` from upstream `icons.tsx` (MIT, mostly from tabler-icons). Each SVG credits its source. Nucleo icons are separate.
+- The chrome is made of design components (`Toolbar`, `Toggle`, `ToggleGroup`, `Button`, `ButtonGroup`, `Popover`, `MenuItem`, `Dialog`, `Item`, `Kbd`, `Field`, `Swatch`, `Slider`, `Progress`) in the app's UI face and colors. `chrome/style.rs` keeps the canvas's own marks (the selection color, a frame name's face) and the chrome's distance from the board's edges. The main menu includes canvas background. The picker includes common and frequently used scene colors, palette shortcuts, shades and hex input. The font list supports search, hover preview and arrows. The context menu includes text binding, copy as text, arrow binding and midpoint snapping. Hints, more tools and clear-canvas confirmation follow upstream. Properties include stroke roughness. Color pickers' top picks can be pinned by dragging a color onto them (per device, in the preferences).
+- The keyboard reaches all of the chrome (docs/design/FOCUS.md): Tab goes from the canvas through the main menu, the lock, the tools (one stop; the arrows pick the tool, as upstream's radio buttons), more tools, then the properties panel, whose option rows are one stop each with arrows that pick. The menus are keyboard menus (arrows, ↩, Esc; the keys go back to the canvas when they shut). The help and the clear-canvas confirmation hold Tab inside and close on Esc (the confirmation's focus starts on Cancel). The color picker takes the keys while open (`keyboardNavHandlers.ts`: Tab through its sections, arrows, letter and digit hotkeys). Esc on a control closes the open popup, else gives the keys back to the canvas; the canvas's own shortcuts give way while a control, menu or dialog has the keys. With shapes, lines or unbound arrows selected, Tab on the canvas opens the shape-switch popup under them instead (`chrome/convert.rs`, a `Toolbar` with one `ToggleGroup`), and Tab / ⇧Tab then switch the type; with nothing to switch, Tab walks on.
+- W wraps the selection or unwraps it (`AppWrap.toggle`: a text into the selected container, texts into new rectangles, labeled containers' texts freed, a frame removed or added); the containers an unwrap removed come back on the next W while the selection it left stands (`actions::WrapMemory`, forgotten when the selection changes).
+- The board uses 100 icons in `assets/icons/excalidraw/` from upstream `icons.tsx` (MIT, mostly from tabler-icons). Each SVG credits its source. Nucleo icons are separate.
 - UI strings use Chinese translation keys and English fallback.
 
 ## Differences from upstream
@@ -150,9 +152,9 @@ File headers explain the individual decisions.
 
 - **Randomness.** rough.js uses `Math.random()` for a zero seed and dotted fills. Use a deterministic stream for stable rendering.
 - **Sticky notes.** Draw a 0.5 px inside outline in place of upstream's clipped 1 px stroke.
-- **Dark mode.** SVG images keep their colors because the image path cannot apply per-pixel filters. SVG exports use light colors.
+- **Dark mode.** SVG images keep their colors because the image path cannot apply per-pixel filters. Exports use light colors unless the export dialog's Dark mode is on (the same filter as the canvas).
 - **Fonts.** Substitute Arial for Liberation Sans. Export SVG with embedded TTF subsets (upstream uses WOFF2). Copy as PNG may use PingFang for Chinese.
-- **Interface.** Omit collaboration, libraries, AI, social links, statistics, zen/read-only modes, minimap, pen mode, laser pointer, embeds, bucket fill, command palette and canvas search. The lower left shows the upstream minus/zoom/plus controls with minimap disabled. The main menu omits open/save/export/find/theme. Color pickers omit the eyedropper, arrow/Tab navigation and drag-to-favorites. Fonts cannot be dragged to favorite slots. Pen pressure toggles, link buttons, link dialogs and element link icons are absent. Toolbar tooltips are drawn with a black background in place of browser-native titles. The board sits under the app bar, so the upper-left menu has no filename. Return through the breadcrumb or press Esc with nothing selected. Chinese labels distinguish Copy from Duplicate and Line from Hachure.
+- **Interface.** Omit collaboration, libraries, AI, social links, statistics, zen/read-only modes, minimap, pen mode, laser pointer, embeds and bucket fill. The lower left shows the upstream minus/zoom/plus controls with minimap disabled. The main menu omits open/save/export/theme. Color pickers omit the eyedropper; a dragged top pick lands on the slot under the pointer, not the nearest. Fonts cannot be dragged to favorite slots. Pen pressure toggles, link buttons, link dialogs and element link icons are absent. Toolbar tooltips are drawn with a black background in place of browser-native titles. The board sits under the app bar, so the upper-left menu has no filename. Return through the breadcrumb or press Esc with nothing selected. Chinese labels distinguish Copy from Duplicate and Line from Hachure.
 - **Frames.** Border width and radius use scene units (upstream divides by zoom on the interactive canvas). Frame text clips to frame bounds. Frame names draw above the canvas at a fixed 14 screen pixels as upstream (`frame_name.rs`), and in scene units for thumbnails and exports.
 - **Undo.** Apply deltas in element-ID order (upstream uses insertion order). Compare values deeply (upstream compares one level of references). Treat JSON null and absent values alike (`history.rs`).
 - **Clipboard.** Copy as PNG/SVG embeds the scene. Paste unrecognized SVG source as text because the image renderer cannot display SVG. Upstream inserts it as an image. Table-to-chart and Mermaid paste are unsupported (`clipboard.rs`).
@@ -162,7 +164,10 @@ File headers explain the individual decisions.
 
 ## Work outstanding in the original design
 
-- Upstream library panel, collaboration, element links and dialogs, web embeds (`embeddable`), bucket fill, freehand-to-shape (`convertToShape`), laser pointer, Mermaid/text-to-chart, command palette, search, minimap, statistics and export dialog.
+The full feature-by-feature comparison with upstream, and the plan to close it, is [board-parity.md](board-parity.md) (2026-12-03).
+
+
+- Upstream library panel, collaboration, element links and dialogs, web embeds (`embeddable`), bucket fill, freehand-to-shape (`convertToShape`), laser pointer, Mermaid/text-to-chart, minimap, statistics and export dialog.
 - Paste board clipboard JSON into document text as a Board block.
 - The original list included Windows/Linux vello texture paths and clipping rotated text in GPUI. The [renderer report](../../tools/perf/board-results.md) records subsequent cross-platform backend work.
 

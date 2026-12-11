@@ -148,6 +148,7 @@ async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Res
 
   if (is("POST", "v1", "auth", "logout")) { await ops.revokeSessions(env, who.user, ops.sessionId(who.session)); return json({}); }
   if (is("GET", "v1", "sessions")) return json({ sessions: await ops.sessionsOf(env, who.user, who.session) });
+  if (is("DELETE", "v1", "sessions") && url.searchParams.has("device")) return json(await ops.revokeDevice(env, who.user, url.searchParams.get("device")!, who.session));
   if (is("DELETE", "v1", "sessions")) return json(await ops.revokeSessions(env, who.user, null, who.session));
   if (is("DELETE", "v1", "sessions", "*")) return json(await ops.revokeSessions(env, who.user, parts[2], who.session));
   if (is("GET", "v1", "me")) return json(await ops.me(env, who.user));

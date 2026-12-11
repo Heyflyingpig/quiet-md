@@ -3,8 +3,9 @@
 //! (`getNormalizedZoom`, grid normalizing lives in `restore.rs`),
 //! `common/src/utils.ts` (`viewportCoordsToSceneCoords`,
 //! `sceneCoordsToViewportCoords`), the zoom steps of
-//! `actions/actionCanvas.tsx` and `element/src/sizeHelpers.ts`
-//! (`isElementInViewport`, over bounds).
+//! `actions/actionCanvas.tsx`, `element/src/sizeHelpers.ts`
+//! (`isElementInViewport`, over bounds), the wheel's `components/App.wheel.ts`
+//! and `App.tsx` `maybeHandlePageScrollKeyDown` (page keys).
 //!
 //! Pure functions: the viewport size and the canvas offset in the window are
 //! passed in (`Canvas`). Element bounds come from the caller (the bounds
@@ -121,6 +122,61 @@ pub fn get_viewport_for_zoom_with_scroll_constraints(viewport_x: f64, viewport_y
 pub fn zoom_by_pinch(x: f64, y: f64, magnification: f64, v: Viewport, c: Canvas) -> Viewport {
     if !magnification.is_finite() { return v; }
     get_viewport_for_zoom(x, y, get_normalized_zoom(v.zoom * (1. + magnification).max(0.01)), v, c)
+}
+
+/// A wheel tick as `AppWheel.handle` reads it (DOM deltas: positive
+/// `dy` scrolls down / zooms out).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Wheel {
+    pub dx: f64,
+    pub dy: f64,
+    pub shift: bool,
+    /// ⌘ or Ctrl (a pinch arrives as Ctrl-wheel in browsers).
+    pub zoom_modifier: bool,
+    /// The wheel (middle) button is down (`WHEEL_BUTTON_MASK`).
+    pub wheel_button: bool,
+    /// A drag-pan is in progress (`pan.isActive()`).
+    pub panning: bool,
+    /// `resolveInputDevice(inputDevice) === "mouse"` (auto reads as trackpad).
+    pub mouse: bool,
+}
+
+/// `AppWheel.handle`: what the tick does with the viewport, about the
+/// window point `at` for a zoom. None: nothing (a drag-pan owns the
+/// viewport unless the wheel button is held; no delta; a zoom at its limit).
+/// Shift pans sideways (`deltaY || deltaX`), ⌘ / Ctrl + Shift down; a
+/// horizontal-only tick never zooms.
+pub fn wheel_viewport(w: Wheel, at: [f64; 2], v: Viewport, c: Canvas) -> Option<Viewport> {
+    if w.panning && !w.wheel_button { return None; }
+    if w.dx == 0. && w.dy == 0. { return None; }
+    let zoom = w.dy != 0. && (w.wheel_button || (!w.shift && (w.zoom_modifier || w.mouse)));
+    if zoom { return zoom_by_wheel(w.dy, at, v, c); }
+    if w.shift {
+        let d = if w.dy != 0. { w.dy } else { w.dx };
+        return Some(if w.zoom_modifier { Viewport { scroll_y: v.scroll_y - d / v.zoom, ..v } } else { Viewport { scroll_x: v.scroll_x - d / v.zoom, ..v } });
+    }
+    Some(Viewport { scroll_x: v.scroll_x - w.dx / v.zoom, scroll_y: v.scroll_y - w.dy / v.zoom, ..v })
+}
+
+/// `AppWheel.zoomBy`: a wheel delta (positive zooms out) about the window
+/// point `at`, steps growing above 100%; None at the zoom limit.
+pub fn zoom_by_wheel(dy: f64, at: [f64; 2], v: Viewport, c: Canvas) -> Option<Viewport> {
+    let sign = dy.signum();
+    let max_step = ZOOM_STEP * 100.;
+    let delta = if dy.abs() > max_step { max_step * sign } else { dy };
+    let mut z = v.zoom - delta / 100.;
+    z += v.zoom.max(1.).log10() * -sign * (dy.abs() / 20.).min(1.);
+    let next = get_normalized_zoom(z.max(MIN_ZOOM));
+    if next == v.zoom { return None; }
+    Some(get_viewport_for_zoom(at[0], at[1], next, v, c))
+}
+
+/// `maybeHandlePageScrollKeyDown`: PageUp / PageDown move the view a page
+/// up / down, with Shift left / right.
+pub fn page_scroll(v: Viewport, c: Canvas, down: bool, shift: bool) -> Viewport {
+    let mut offset = if shift { c.width } else { c.height } / v.zoom;
+    if down { offset = -offset; }
+    if shift { Viewport { scroll_x: v.scroll_x + offset, ..v } } else { Viewport { scroll_y: v.scroll_y + offset, ..v } }
 }
 
 /// The window point a zoom keeps in place by default (`getZoomAnchor`): the

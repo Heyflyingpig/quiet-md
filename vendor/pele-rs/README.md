@@ -12,4 +12,4 @@ To update: copy `crates/pele-rs/src`, `upstream.json`, the license files and `NO
 
 ## Local changes
 
-None.
+- The flowchart's model can be read (`ParsedDiagram::flowchart`, `FlowchartModel` in `lib.rs`; `Parsed::flowchart` in `diagram.rs`; the flowchart's parsed model a struct instead of a closure in `diagrams/flowchart/mod.rs`): the board's Mermaid conversion (`crates/core/src/board/mermaid.rs`) reads it with the SVG, as mermaid-to-excalidraw reads Pele's JavaScript model. Nothing else changes; reapply after an update.

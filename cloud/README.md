@@ -34,6 +34,7 @@ Deploying staging (approved; never prod without the maintainer):
 ```sh
 npx wrangler d1 migrations apply quiet-accounts-staging -c api/wrangler.jsonc --env staging --remote
 npx wrangler deploy -c api/wrangler.jsonc --env staging
+../web/build-cloud.sh   # the web client into cloud/web/public: wrangler serves whatever is there, an old build included
 npx wrangler deploy -c web/wrangler.jsonc --env staging
 ```
 

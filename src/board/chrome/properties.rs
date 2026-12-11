@@ -6,28 +6,34 @@
 //! follows upstream's predicates, each control shows `getFormValue` and
 //! dispatches the matching `BoardAction`. Looks: a `design::Popover` 200 wide
 //! (padded 16, scrolling under the shared scrollbar when short of room), each
-//! section a `text-xs` legend over its controls, 12 apart: a choice is a row
-//! of outline `Toggle`s in a `ButtonGroup` (the current one pressed) showing
-//! upstream's pictures of what it draws, an action a `ButtonGroup` of outline
-//! icon `Button`s, the opacity a `design::Slider`, the pickers `Popover`s
-//! beside or under their trigger. Differs: no freedraw pressure, link or
-//! bucket-fill controls; the font list has no top-picks drag & drop; the
-//! arrowhead picker has no letter keys.
+//! section a `text-xs` legend over its controls, a popover's gap apart: a
+//! choice is a joined `ToggleGroup` of outline `Toggle`s (the current one
+//! pressed) showing upstream's pictures of what it draws, an action a
+//! `ButtonGroup` of outline icon `Button`s, the opacity a `design::Slider`,
+//! the pickers `Popover`s beside or under their trigger. The keyboard: each
+//! choice is one tab stop whose arrows pick (upstream's radio inputs), each
+//! action button a stop, the slider takes Radix's keys in steps of 10, the
+//! arrowhead picker takes the keys while open (`IconPicker`'s letters,
+//! arrows, Tab, ↩ / Esc). The bucket fill tool shows its own three: the
+//! fill's color (upstream's picks, transparent left in the palette: a
+//! transparent pick fills green, as upstream's fallback), fill style and
+//! opacity. Differs: the font list has no top-picks drag & drop; in the arrowhead
+//! picker the option picked shows pressed, without a focus ring.
 
 use super::*;
 use super::color_picker::color_picker;
 use super::tip::ExTip;
 use crate::board::action::{BoardAction, End, Layer, Tool};
-use crate::board::actions::{action_change_font_family, align_actions_predicate, can_group, can_ungroup, get_form_value, get_stroke_width_key_for_element, resolve_color_target, ColorTargetKind};
+use crate::board::actions::{action_change_font_family, align_actions_predicate, can_group, can_ungroup, get_form_value, get_stroke_width_key_for_element, has_legacy_roundness, resolve_color_target, show_polygon_toggle, ColorTargetKind};
 use crate::board::align::{Axis, Position};
 use crate::board::app_state::{AppState, ArrowType, StrokeRoundness, StrokeWidthKey};
 use crate::board::consts::{font_family, FONT_SIZES, STROKE_WIDTH};
 use crate::board::selection::{get_selected_elements, get_target_elements, SelectedOpts};
-use crate::board::sticky::{get_color_target_element, ColorProperty};
+use crate::board::sticky::{get_base_font_size, get_color_target_element, ColorProperty};
 use crate::board::text::{should_allow_vertical_align, supports_horizontal_align};
-use crate::board::types::{Arrowhead, Element, ElementType, FillStyle, StrokeStyle, TextAlign, VerticalAlign};
+use crate::board::types::{Arrowhead, Element, ElementType, FillStyle, StrokeStyle, StrokeVariability, TextAlign, VerticalAlign};
 use crate::board::utils::*;
-use crate::design::{self, Badge, Button, ButtonGroup, ButtonGroupSeparator, ButtonSize, MenuItem, MenuLabel, Toggle};
+use crate::design::{self, Badge, Button, ButtonGroup, ButtonSize, MenuItem, MenuLabel, Toggle, ToggleGroup};
 use crate::input::{TextField, TextFieldEvent};
 use crate::settings::tr;
 use std::rc::Rc;
@@ -36,10 +42,10 @@ use std::rc::Rc;
 pub(crate) const PAD: f32 = 16.;
 pub(crate) const PANEL_W: f32 = 200.;
 const W: f32 = PANEL_W - 2. * PAD;
-/// Between its sections.
-const GAP: f32 = 12.;
-/// Below the main menu's bar, 16 apart.
-const TOP: f32 = style::TOP_PADDING + design::toolbar::TOOLBAR_H + 16.;
+/// Between its sections: a form in a popover's (upstream: `row-gap: 0.5rem`).
+fn gap() -> f32 { design::geo().popover_gap }
+/// Below the main menu's bar, a popover's gap apart.
+fn top() -> f32 { style::TOP_PADDING + design::toolbar::TOOLBAR_H + design::geo().popover_gap }
 
 fn tool_type(t: Tool) -> Option<ElementType> {
     Some(match t {
@@ -53,7 +59,11 @@ fn tool_type(t: Tool) -> Option<ElementType> {
         Tool::Image => ElementType::Image,
         Tool::Frame => ElementType::Frame,
         Tool::StickyNote => ElementType::StickyNote,
-        Tool::Selection | Tool::Lasso | Tool::Hand | Tool::Eraser => return None,
+        Tool::Embeddable => ElementType::Embeddable,
+        // `autoshape` answers the predicates as an ellipse does (colors, fill,
+        // stroke, sloppiness; no roundness)
+        Tool::Autoshape => ElementType::Ellipse,
+        Tool::Selection | Tool::Lasso | Tool::Hand | Tool::Eraser | Tool::Laser | Tool::BucketFill => return None,
     })
 }
 
@@ -66,6 +76,7 @@ struct Show {
     fill: bool,
     stroke_width: bool,
     stroke_style: bool,
+    freedraw_mode: bool,
     sloppiness: bool,
     roundness: bool,
     arrow_type: bool,
@@ -74,10 +85,16 @@ struct Show {
     text_align: bool,
     vertical_align: bool,
     layers: bool,
+    /// Not for the draw-to-shape tool alone (it commits at the current opacity, previews at 70%).
+    opacity: bool,
     align: bool,
     distribute: bool,
     crop_editor: bool,
     line_editor: bool,
+    /// `link`: one element, or a container with its label.
+    link: bool,
+    /// The bucket fill tool's own background (`changeBucketFillBackgroundColor`).
+    bucket: bool,
 }
 
 fn show(me: &BoardView, tool: Tool, a: &AppState, elements: &[Element], targets: &[&Element]) -> Show {
@@ -93,6 +110,13 @@ fn show(me: &BoardView, tool: Tool, a: &AppState, elements: &[Element], targets:
         || targets.iter().any(|e| has_stroke_color(e.ty()));
     let background_color = tt.is_some_and(has_background) || targets.iter().any(|e| has_background(get_color_target_element(e, ColorProperty::Background, &map).ty()));
     let freedraw_sel = get_selected_elements(elements, &a.selected_element_ids, SelectedOpts::default()).iter().any(|e| e.is_freedraw());
+    // the bucket fill tool configures only the fill it makes: its color, the
+    // fill style, the opacity (`SelectedShapeActions`' bucketfill branch)
+    if tool == Tool::BucketFill {
+        return Show { extra: false, stroke_color: false, background_color: false, fill: true, stroke_width: false, stroke_style: false, freedraw_mode: false, sloppiness: false,
+            roundness: false, arrow_type: false, arrowheads: false, text: false, text_align: false, vertical_align: false, layers: false, align: false, distribute: false,
+            crop_editor: false, line_editor: false, link: false, bucket: true, opacity: true };
+    }
     Show {
         extra: has_selection && a.editing_text_element.is_none(),
         stroke_color,
@@ -100,6 +124,7 @@ fn show(me: &BoardView, tool: Tool, a: &AppState, elements: &[Element], targets:
         fill: (tt.is_some_and(has_fill_style) && !is_transparent(&a.current_item_background_color)) || targets.iter().any(|e| has_fill_style(e.ty()) && !is_transparent(&e.background_color)),
         stroke_width: for_tool_or_sel(has_stroke_width),
         stroke_style: for_tool_or_sel(has_stroke_style),
+        freedraw_mode: for_tool_or_sel(has_freedraw_mode),
         sloppiness: for_tool_or_sel(has_roughness),
         roundness: for_tool_or_sel(can_change_roundness),
         arrow_type: for_tool_or_sel(tool_is_arrow),
@@ -107,11 +132,14 @@ fn show(me: &BoardView, tool: Tool, a: &AppState, elements: &[Element], targets:
         text: tool == Tool::Text || targets.iter().any(|e| e.is_text()),
         text_align: tool == Tool::Text || supports_horizontal_align(targets, &map),
         vertical_align: should_allow_vertical_align(targets, &map),
-        layers: (tool != Tool::FreeDraw && !targets.iter().any(|e| e.is_freedraw())) || freedraw_sel,
+        layers: (tool != Tool::FreeDraw && tool != Tool::Autoshape && !targets.iter().any(|e| e.is_freedraw())) || freedraw_sel,
+        opacity: tool != Tool::Autoshape || has_selection,
         align: !single_container && align_actions_predicate(elements, a),
         distribute: targets.len() > 2,
         crop_editor: a.cropping_element_id.is_none() && single && targets[0].is_image(),
         line_editor: !me.linear.as_ref().is_some_and(|l| l.is_editing) && single && targets[0].is_linear() && !targets[0].is_elbow_arrow(),
+        link: single || single_container,
+        bucket: false,
     }
 }
 
@@ -132,6 +160,18 @@ fn opt(id: impl Into<ElementId>, pic: &str, on: bool, tip: &str, keys: Option<&s
     Toggle::new(id).outline().pressed(on).child(picture(pic, 16., design::color::foreground())).ex_tip(tip, keys).on_click(run(a, cx))
 }
 
+/// A `RadioSelection` by the keyboard: its options one tab stop, the arrows moving among them
+/// and picking (upstream's radio inputs); a row like `options`.
+fn radio<const N: usize>(id: &'static str, items: [(Toggle, BoardAction); N], cx: &Context<BoardView>) -> ToggleGroup {
+    let board = cx.entity().downgrade();
+    let acts: Vec<BoardAction> = items.iter().map(|i| i.1.clone()).collect();
+    items.into_iter().fold(ToggleGroup::new(id).spacing(0.).w_full(), |g, (t, _)| g.child(t.flex_1().min_w(px(0.))))
+        .on_move(move |i, window, cx| { let a = acts[i].clone(); let _ = board.update(cx, |me, cx| me.run(a, window, cx)); })
+}
+
+/// `opt` and its action, for `radio`.
+fn ropt(id: impl Into<ElementId>, pic: &str, on: bool, tip: &str, a: BoardAction, cx: &Context<BoardView>) -> (Toggle, BoardAction) { (opt(id, pic, on, tip, None, a.clone(), cx), a) }
+
 /// An action: an outline icon button (`glyph`: upstream's picture, or one of the app's icons).
 fn act(id: impl Into<ElementId>, glyph: Svg, tip: &str, keys: Option<&str>, a: BoardAction, cx: &Context<BoardView>) -> Button {
     Button::outline(id).sized(ButtonSize::Sm).child(glyph).ex_tip(tip, keys).on_click(run(a, cx))
@@ -142,7 +182,56 @@ fn act(id: impl Into<ElementId>, glyph: Svg, tip: &str, keys: Option<&str>, a: B
 /// `getArrowheadOptions`: the four shown, then "More options".
 const VISIBLE: [(Option<Arrowhead>, &str); 4] = [(None, "q"), (Some(Arrowhead::Arrow), "w"), (Some(Arrowhead::Triangle), "e"), (Some(Arrowhead::TriangleOutline), "r")];
 const HIDDEN: [(Option<Arrowhead>, &str); 5] = [(Some(Arrowhead::Circle), "a"), (Some(Arrowhead::CircleOutline), "s"), (Some(Arrowhead::Diamond), "d"), (Some(Arrowhead::DiamondOutline), "f"), (Some(Arrowhead::Bar), "z")];
-const CARDINALITY: [Arrowhead; 6] = [Arrowhead::CardinalityOne, Arrowhead::CardinalityMany, Arrowhead::CardinalityOneOrMany, Arrowhead::CardinalityExactlyOne, Arrowhead::CardinalityZeroOrOne, Arrowhead::CardinalityZeroOrMany];
+const CARDINALITY: [(Option<Arrowhead>, Option<&str>); 6] = [(Some(Arrowhead::CardinalityOne), Some("x")), (Some(Arrowhead::CardinalityMany), Some("c")), (Some(Arrowhead::CardinalityOneOrMany), Some("v")),
+    (Some(Arrowhead::CardinalityExactlyOne), None), (Some(Arrowhead::CardinalityZeroOrOne), None), (Some(Arrowhead::CardinalityZeroOrMany), None)];
+
+/// Every option in order (`flattenOptions`) with its letter.
+fn all_heads() -> impl Iterator<Item = (Option<Arrowhead>, Option<&'static str>)> {
+    VISIBLE.iter().chain(HIDDEN.iter()).map(|(h, k)| (*h, Some(*k))).chain(CARDINALITY.iter().copied())
+}
+
+/// The picker's rows of four as shown (`getNavigationRows`): the hidden
+/// sections only with "More options" open.
+fn head_rows(more: bool) -> Vec<Vec<Option<Arrowhead>>> {
+    let mut sections: Vec<Vec<Option<Arrowhead>>> = vec![VISIBLE.iter().map(|(h, _)| *h).collect()];
+    if more { sections.push(HIDDEN.iter().map(|(h, _)| *h).collect()); sections.push(CARDINALITY.iter().map(|(h, _)| *h).collect()); }
+    sections.iter().flat_map(|s| s.chunks(4).map(<[_]>::to_vec).collect::<Vec<_>>()).collect()
+}
+
+/// `IconPicker`'s `handleKeyDown` while an arrowhead picker is open (its
+/// own key handler, `head_key`): an option's letter picks it, ← → step through
+/// them all, ↑ ↓ go a row (as shown), Tab / ⇧Tab step, Enter closes (Esc is
+/// the board's, which closes popups first). True: the key was the picker's.
+fn arrowhead_key(me: &mut BoardView, key: &str, shift: bool, window: &mut Window, cx: &mut Context<BoardView>) -> bool {
+    let end = match pop(cx) { Some(Pop::StartArrowhead) => End::Start, Some(Pop::EndArrowhead) => End::End, _ => return false };
+    let current = HEAD.with(|c| c.get());
+    let all: Vec<(Option<Arrowhead>, Option<&str>)> = all_heads().collect();
+    let pick = |h: Option<Arrowhead>, me: &mut BoardView, window: &mut Window, cx: &mut Context<BoardView>| {
+        // a hidden option opens "More options"
+        if !VISIBLE.iter().any(|(v, _)| *v == h) { MORE.with(|m| m.set(true)); }
+        me.run(BoardAction::Arrowhead(end, h), window, cx);
+    };
+    if key == "enter" { set_pop(None, cx); return true; }
+    if let Some((h, _)) = all.iter().find(|(_, k)| *k == Some(key)) { pick(*h, me, window, cx); return true; }
+    let Some(cur) = current else { return matches!(key, "left" | "right" | "up" | "down") };
+    let Some(i) = all.iter().position(|(h, _)| *h == cur) else { return matches!(key, "left" | "right" | "up" | "down") };
+    let n = all.len();
+    let next = match key {
+        "tab" if shift => all[(n + i - 1) % n].0,
+        "tab" | "right" => all[(i + 1) % n].0,
+        "left" => all[(n + i - 1) % n].0,
+        "up" | "down" => {
+            let rows = head_rows(MORE.with(|m| m.get()));
+            let Some(r) = rows.iter().position(|row| row.contains(&cur)) else { return true };
+            let col = rows[r].iter().position(|h| *h == cur).unwrap_or(0);
+            let to = &rows[if key == "down" { (r + 1) % rows.len() } else { (rows.len() + r - 1) % rows.len() }];
+            to.get(col.min(to.len() - 1)).copied().unwrap_or(cur)
+        }
+        _ => return false,
+    };
+    pick(next, me, window, cx);
+    true
+}
 
 fn arrowhead_icon(h: Option<Arrowhead>) -> String { format!("arrowhead-{}", h.map(|h| h.as_str()).unwrap_or("none")) }
 
@@ -176,19 +265,43 @@ fn head_icon(h: Option<Arrowhead>, start: bool, size: Size<Pixels>, color: Hsla)
 thread_local! {
     /// The arrowhead picker's "More options" is open.
     static MORE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The open picker's value as last shown (None: a mixed selection).
+    static HEAD: std::cell::Cell<Option<Option<Arrowhead>>> = const { std::cell::Cell::new(None) };
+    /// The open arrowhead picker's keys (it takes them when it opens).
+    static HEAD_KEYS: RefCell<HashMap<EntityId, (Pop, FocusHandle)>> = RefCell::default();
+}
+
+/// The open picker's own key handler: `arrowhead_key`'s letters, arrows and Tab, ↩ and Esc shut
+/// it; every other key stops here.
+fn head_key(me: &mut BoardView, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<BoardView>) {
+    let (key, m) = (ev.keystroke.key.as_str(), &ev.keystroke.modifiers);
+    cx.stop_propagation();
+    if key == "escape" { set_pop(None, cx); return; }
+    if !(m.platform || m.alt || m.control) && arrowhead_key(me, &key.to_lowercase(), m.shift, window, cx) { design::focus::show(window); }
 }
 
 /// The trigger shows the current head; its picker hangs 4 under it: the
 /// options as ghost toggles (the current one pressed) with their letters,
 /// "More options" opening the rest and the cardinality heads.
-fn arrowhead_picker(end: End, current: Option<Option<Arrowhead>>, cx: &Context<BoardView>) -> Toggle {
+fn arrowhead_picker(end: End, current: Option<Option<Arrowhead>>, window: &mut Window, cx: &mut Context<BoardView>) -> Toggle {
     let (p, start, id) = if end == End::Start { (Pop::StartArrowhead, true, "board-head-start") } else { (Pop::EndArrowhead, false, "board-head-end") };
     let open = pop(cx) == Some(p);
     let cur = current.flatten();
     let fg = design::color::foreground();
     let b = Toggle::new(id).outline().pressed(open).relative().child(head_icon(cur, start, size(px(16.), px(16.)), fg))
-        .on_click(cx.listener(move |_, _, _, cx| { let o = pop(cx) == Some(p); if !o { MORE.with(|m| m.set(HIDDEN.iter().any(|(h, _)| current == Some(*h)) || current.flatten().is_some_and(|h| CARDINALITY.contains(&h)))); } set_pop(if o { None } else { Some(p) }, cx) }));
-    if !open { return b; }
+        .on_click(cx.listener(move |_, _, _, cx| { let o = pop(cx) == Some(p); if !o { MORE.with(|m| m.set(current.is_some_and(|c| !VISIBLE.iter().any(|(h, _)| *h == c)))); } set_pop(if o { None } else { Some(p) }, cx) }));
+    let eid = cx.entity_id();
+    if !open { HEAD_KEYS.with(|k| { let mut k = k.borrow_mut(); if k.get(&eid).is_some_and(|(q, _)| *q == p) { k.remove(&eid); } }); return b; }
+    HEAD.with(|c| c.set(current));
+    // opening, it takes the keys (and gives them back when it shuts: `focus::took`)
+    let keys = HEAD_KEYS.with(|k| k.borrow().get(&eid).filter(|(q, _)| *q == p).map(|(_, h)| h.clone()));
+    let keys = keys.unwrap_or_else(|| {
+        let h = cx.focus_handle();
+        design::focus::took(&h, window.focused(cx), window);
+        window.focus(&h, cx);
+        HEAD_KEYS.with(|k| { k.borrow_mut().insert(eid, (p, h.clone())); });
+        h
+    });
     let option = |i: usize, h: Option<Arrowhead>, k: Option<&'static str>| {
         Toggle::new((id, i)).pressed(current == Some(h)).relative().child(head_icon(h, start, size(px(36.), px(18.)), fg))
             .when_some(k, |d, k| d.child(keybinding(k)))
@@ -204,9 +317,11 @@ fn arrowhead_picker(end: End, current: Option<Option<Arrowhead>>, cx: &Context<B
     if more {
         sections = sections.child(grid(HIDDEN.iter().enumerate().map(|(i, (h, k))| option(10 + i, *h, Some(*k))).collect()))
             .child(MenuLabel::new(tr("基数", "Cardinality")))
-            .child(grid(CARDINALITY.iter().enumerate().map(|(i, h)| option(20 + i, Some(*h), None)).collect()));
+            .child(grid(CARDINALITY.iter().enumerate().map(|(i, (h, k))| option(20 + i, *h, *k)).collect()));
     }
     let picker = panel((id, 99usize)).p(px(design::menu::PAD)).child(sections)
+        .track_focus(&keys).key_context("IconPicker")
+        .on_key_down(cx.listener(move |me, ev: &KeyDownEvent, window, cx| head_key(me, ev, window, cx)))
         .on_mouse_down_out(cx.listener(move |_, _, _, cx| if pop(cx) == Some(p) { set_pop(None, cx) }));
     b.child(div().absolute().top(px(design::toolbar::TOOLBAR_H - 2. * design::toolbar::TOOLBAR_PAD + design::menu::SIDE_OFFSET)).left_0()
         .child(deferred(anchored().snap_to_window_with_margin(px(design::menu::EDGE)).child(picker)).with_priority(3)))
@@ -325,7 +440,7 @@ fn pick_font(me: &mut BoardView, f: u32, cx: &mut Context<BoardView>) {
 
 fn font_picker(me: &BoardView, current: Option<u32>, window: &mut Window, cx: &mut Context<BoardView>) -> Div {
     let open = pop(cx) == Some(Pop::Font);
-    let picks = options(FONT_PICKS.map(|f| opt(("board-font-pick", f as usize), font_icon(f), current == Some(f), font_pick_label(f), None, BoardAction::FontFamily(f), cx)));
+    let picks = radio("board-font-picks", FONT_PICKS.map(|f| ropt(("board-font-pick", f as usize), font_icon(f), current == Some(f), font_pick_label(f), BoardAction::FontFamily(f), cx)), cx);
     // the trigger (`FontPickerTrigger`); the list opens beside the panel, level with it
     let eid = cx.entity_id();
     let trig = Toggle::new("board-font-more").outline().icon("type").pressed(open)
@@ -368,10 +483,10 @@ fn font_picker(me: &BoardView, current: Option<u32>, window: &mut Window, cx: &m
         if scene.is_empty() && rest.is_empty() {
             list = list.child(div().py(px(24.)).flex().justify_center().text_size(px(design::geo().text)).text_color(muted).child(tr("未找到字体", "No fonts found")));
         }
-        // shadcn's `CommandInput`: h-9, the search icon, a rule under it
-        let search = div().h(px(36.)).px(px(12.)).flex().items_center().gap(px(8.)).border_b_1().border_color(design::color::border())
-            .child(design::icon("search", 16., muted)).child(div().flex_1().child(field));
-        let content = panel("board-font-list").menu().pt(px(0.)).w(px(design::menu_w::SM)).child(search).child(list.pt(px(design::menu::PAD)))
+        // the search: a small `Field` with the search icon, as the app's own font menu (settings.rs)
+        let search = design::Field::new("board-font-search").sized(design::FieldSize::Sm).focused(field.read(cx).focus_handle(cx).is_focused(window))
+            .child(design::icon("search", 14., muted)).child(div().flex_1().min_w_0().child(field));
+        let content = panel("board-font-list").menu().w(px(design::menu_w::SM)).child(div().p(px(design::menu::PAD)).child(search)).child(list)
             // `onPointerLeave`: the preview goes
             .on_hover(cx.listener(|me, h: &bool, _, cx| if !*h {
                 FONT_LIST.with(|m| if let Some(l) = m.borrow_mut().get_mut(&cx.entity_id()) { l.hovered = None; });
@@ -383,7 +498,7 @@ fn font_picker(me: &BoardView, current: Option<u32>, window: &mut Window, cx: &m
     }
     fieldset(tr("字体", "Font family")).child(div().flex().items_center()
         .child(picks.flex_1())
-        .child(div().w(px(17.)).h(px(16.)).flex().justify_center().child(ButtonGroupSeparator::new().my(px(0.))))
+        .child(rule())
         .child(trig))
         .children(list_el)
 }
@@ -419,7 +534,9 @@ fn opacity(value: Option<f64>, fallback: f64, cx: &Context<BoardView>) -> Div {
     div().flex().flex_col()
         .child(legend(tr("透明度", "Opacity")).flex().justify_between().child(div().child(format!("{}", v.round() as i64))))
         .child(div().id("board-opacity").relative().w_full().py(px(2.))
-        .child(design::Slider::new("board-opacity-slider", (v / 100.) as f32).mixed(value.is_none()))
+        // the keys (Radix's, upstream's `<input type="range" step="10">`): a step of 10, each its own undo step
+        .child(design::Slider::new("board-opacity-slider", (v / 100.) as f32).mixed(value.is_none())
+            .keys(0.1, { let board = cx.entity().downgrade(); move |t, window, cx| { let _ = board.update(cx, |me, cx| me.run(BoardAction::Opacity((t * 100.).round() as f64), window, cx)); } }))
         .child(canvas(move |b, _, _| b1.set(b), |_, _, _, _| {}).absolute().inset_0())
         // one undo step per drag: the steps aren't captured till the release
         .on_mouse_down(MouseButton::Left, cx.listener(move |me, ev: &MouseDownEvent, window, cx| { me.begin_slider(); set(ev.position.x, b2.get(), me, window, cx) }))
@@ -445,7 +562,10 @@ struct Model {
     width: Option<StrokeWidthKey>,
     style_v: Option<StrokeStyle>,
     rough: Option<i64>,
+    freedraw_mode: StrokeVariability,
     round: Option<StrokeRoundness>,
+    /// The polygon toggle shows in the edges row (every selected line a polygon).
+    polygon: bool,
     arrow_type: Option<ArrowType>,
     start_head: Option<Option<Arrowhead>>,
     end_head: Option<Option<Arrowhead>>,
@@ -474,7 +594,11 @@ fn model(me: &BoardView) -> Option<Model> {
     let width = get_form_value(elements, a, |e| if has_stroke_width(e.ty()) { get_stroke_width_key_for_element(e) } else { None }, |e| has_stroke_width(e.ty()), |sel| (!sel).then_some(a.current_item_stroke_width_key));
     let style_v = get_form_value(elements, a, |e| has_stroke_style(e.ty()).then_some(e.stroke_style), |e| has_stroke_style(e.ty()), |sel| (!sel).then_some(a.current_item_stroke_style));
     let rough = get_form_value(elements, a, |e| Some(e.roughness.round() as i64), |_| true, |sel| (!sel).then_some(a.current_item_roughness.round() as i64));
-    let round = get_form_value(elements, a, |e| can_change_roundness(e.ty()).then(|| if e.roundness.is_some() { StrokeRoundness::Round } else { StrokeRoundness::Sharp }), |e| can_change_roundness(e.ty()), |sel| (!sel).then_some(a.current_item_roundness));
+    // legacy roundness anywhere in the targets shows as mixed (`hasLegacyRoundness`)
+    let legacy = has_legacy_roundness(&targets);
+    let round = get_form_value(elements, a, |e| if legacy { None } else { Some(if e.roundness.is_some() { StrokeRoundness::Round } else { StrokeRoundness::Sharp }) }, |e| !e.is_arrow() && can_change_roundness(e.ty()), |sel| (!sel).then_some(a.current_item_roundness));
+    let freedraw_mode = get_form_value(elements, a, |e| e.freedraw().map(|f| f.stroke_options.variability), |e| e.is_freedraw(), |sel| (!sel).then_some(a.current_item_stroke_variability)).unwrap_or(a.current_item_stroke_variability);
+    let polygon = show_polygon_toggle(elements, a);
     let arrow_type = get_form_value(elements, a, |e| e.is_arrow().then(|| if e.is_elbow_arrow() { ArrowType::Elbow } else if e.roundness.is_some() { ArrowType::Round } else { ArrowType::Sharp }), |e| e.is_arrow(), |sel| (!sel).then_some(a.current_item_arrow_type));
     let start_head = get_form_value(elements, a, |e| if e.is_linear() && can_have_arrowheads(e.ty()) { Some(e.linear().and_then(|l| l.start_arrowhead)) } else { Some(a.current_item_start_arrowhead) }, |_| true, |sel| (!sel).then_some(a.current_item_start_arrowhead));
     let end_head = get_form_value(elements, a, |e| if e.is_linear() && can_have_arrowheads(e.ty()) { Some(e.linear().and_then(|l| l.end_arrowhead)) } else { Some(a.current_item_end_arrowhead) }, |_| true, |sel| (!sel).then_some(a.current_item_end_arrowhead));
@@ -482,7 +606,8 @@ fn model(me: &BoardView) -> Option<Model> {
     let map = array_to_map(elements);
     let text_of = |e: &Element| -> Option<Element> { if e.is_text() { Some(e.clone()) } else { crate::board::bounds::get_bound_text_element(e, &map).cloned() } };
     let family = get_form_value(elements, a, |e| text_of(e).and_then(|t| t.text().map(|t| t.font_family)), |e| e.is_text() || e.has_bound_text(), |sel| (!sel).then_some(a.current_item_font_family));
-    let font_size = get_form_value(elements, a, |e| text_of(e).and_then(|t| t.text().map(|t| t.font_size)), |e| e.is_text() || e.has_bound_text(), |sel| (!sel).then_some(a.current_item_font_size));
+    // a note's label shows the size picked, not the one it shrank to (`getBaseFontSize`)
+    let font_size = get_form_value(elements, a, |e| text_of(e).map(|t| get_base_font_size(&t, &map)), |e| e.is_text() || e.has_bound_text(), |sel| (!sel).then_some(a.current_item_font_size));
     let align = get_form_value(elements, a, |e| text_of(e).and_then(|t| t.text().map(|t| t.text_align)), |e| e.is_text() || e.has_bound_text(), |sel| (!sel).then_some(a.current_item_text_align));
     let valign = get_form_value(elements, a, |e| text_of(e).and_then(|t| t.text().map(|t| t.vertical_align)), |e| e.is_text() || e.has_bound_text(), |sel| (!sel).then_some(VerticalAlign::Middle));
     let opacity_v = get_form_value(elements, a, |e| Some(e.opacity), |_| true, |sel| (!sel).then_some(a.current_item_opacity));
@@ -490,7 +615,7 @@ fn model(me: &BoardView) -> Option<Model> {
     // hachure when all are hachure makes zigzag
     let fills: Vec<FillStyle> = if s.fill { get_selected_elements(elements, &a.selected_element_ids, SelectedOpts::default()).iter().filter(|e| has_fill_style(e.ty())).map(|e| e.fill_style).collect() } else { vec![] };
     Some(Model {
-        stroke_kind: stroke_target.kind, bg_kind: bg_target.kind, stroke, background, fill, width, style_v, rough, round, arrow_type, start_head, end_head,
+        stroke_kind: stroke_target.kind, bg_kind: bg_target.kind, stroke, background, fill, width, style_v, rough, freedraw_mode, round, polygon, arrow_type, start_head, end_head,
         family, font_size, align, valign, opacity_v,
         zigzag: !fills.is_empty() && fills.iter().all(|f| *f == FillStyle::Zigzag),
         all_hachure: fills.iter().all(|f| *f == FillStyle::Hachure),
@@ -525,12 +650,14 @@ fn cached_model(me: &BoardView, board: EntityId) -> Option<Rc<Model>> {
 }
 
 pub(crate) fn render(me: &BoardView, window: &mut Window, cx: &mut Context<BoardView>) -> Option<AnyElement> {
+    // none in zen or view mode (`LayerUI`'s `zen-mode-transition`, `!viewModeEnabled`)
+    if me.app.zen_mode_enabled || me.app.view_mode_enabled { return None; }
     let model = cached_model(me, cx.entity_id())?;
     let a = me.app_state();
-    let Model { s, stroke_kind, bg_kind, stroke, background, fill, width, style_v, rough, round, arrow_type, start_head, end_head, family, font_size, align, valign, opacity_v, zigzag, all_hachure, can_group, editing_arrow } = (*model).clone();
+    let Model { s, stroke_kind, bg_kind, stroke, background, fill, width, style_v, rough, freedraw_mode, round, polygon, arrow_type, start_head, end_head, family, font_size, align, valign, opacity_v, zigzag, all_hachure, can_group, editing_arrow } = (*model).clone();
 
     // `.selected-shape-actions`: a column of sections
-    let mut body = div().w(px(W)).flex().flex_col().gap(px(GAP));
+    let mut body = div().w(px(W)).flex().flex_col().gap(px(gap()));
     let fg = design::color::foreground();
     if s.stroke_color {
         let title = if stroke_kind == ColorTargetKind::Sticky { tr("文字颜色", "Text color") } else { tr("描边", "Stroke") };
@@ -540,74 +667,92 @@ pub(crate) fn render(me: &BoardView, window: &mut Window, cx: &mut Context<Board
         let picks = if bg_kind == ColorTargetKind::Sticky { colors::STICKY_BACKGROUND_PICKS } else { colors::BACKGROUND_PICKS };
         body = body.child(color_picker("board-bg", Some(tr("背景", "Background")), Pop::Background, background, picks, BoardAction::BackgroundColor, me.elements(), window, cx));
     }
+    if s.bucket {
+        // the effective color (transparent shows the fallback); its own top picks
+        let c = crate::board::bucket_fill::get_bucket_fill_background_color(&a.current_item_background_color);
+        body = body.child(color_picker("board-bucket", Some(tr("背景", "Background")), Pop::Background, Some(c), crate::board::bucket_fill::BUCKET_FILL_BACKGROUND_PICKS, BoardAction::BucketFillColor, me.elements(), window, cx));
+    }
     if s.fill {
         let first_tip = format!("{} ({}-Click)", if zigzag { tr("之字形折线", "Zigzag") } else { tr("斜线", "Hachure") }, if cfg!(target_os = "macos") { "Option" } else { "Alt" });
         let first_on = zigzag || fill == Some(FillStyle::Hachure);
-        body = body.child(fieldset(tr("填充", "Fill")).child(options([
-            Toggle::new(("board-fill", 0usize)).outline().pressed(first_on).child(picture(if zigzag { "fill-zigzag" } else { "fill-hachure" }, 16., fg))
+        body = body.child(fieldset(tr("填充", "Fill")).child(radio("board-fill", [
+            (Toggle::new(("board-fill", 0usize)).outline().pressed(first_on).child(picture(if zigzag { "fill-zigzag" } else { "fill-hachure" }, 16., fg))
                 .ex_tip(&first_tip, None)
                 .on_click(cx.listener(move |me, ev: &ClickEvent, window, cx| { let f = if ev.modifiers().alt && all_hachure { FillStyle::Zigzag } else { FillStyle::Hachure }; me.run(BoardAction::FillStyle(f), window, cx) })),
-            opt(("board-fill", 1usize), "fill-cross-hatch", fill == Some(FillStyle::CrossHatch), tr("交叉线条", "Cross-hatch"), None, BoardAction::FillStyle(FillStyle::CrossHatch), cx),
-            opt(("board-fill", 2usize), "fill-solid", fill == Some(FillStyle::Solid), tr("实心", "Solid"), None, BoardAction::FillStyle(FillStyle::Solid), cx)])));
+                BoardAction::FillStyle(if zigzag { FillStyle::Zigzag } else { FillStyle::Hachure })),
+            ropt(("board-fill", 1usize), "fill-cross-hatch", fill == Some(FillStyle::CrossHatch), tr("交叉线条", "Cross-hatch"), BoardAction::FillStyle(FillStyle::CrossHatch), cx),
+            ropt(("board-fill", 2usize), "fill-solid", fill == Some(FillStyle::Solid), tr("实心", "Solid"), BoardAction::FillStyle(FillStyle::Solid), cx)], cx)));
     }
     if s.stroke_width {
-        let o = |k: StrokeWidthKey, i: usize, ic, tip| opt(("board-width", i), ic, width == Some(k), tip, None, BoardAction::StrokeWidth(STROKE_WIDTH[i]), cx);
-        body = body.child(fieldset(tr("描边宽度", "Stroke width")).child(options([
+        let o = |k: StrokeWidthKey, i: usize, ic, tip| ropt(("board-width", i), ic, width == Some(k), tip, BoardAction::StrokeWidth(STROKE_WIDTH[i]), cx);
+        body = body.child(fieldset(tr("描边宽度", "Stroke width")).child(radio("board-widths", [
             o(StrokeWidthKey::Thin, 0, "stroke-width-base", tr("细", "Thin")),
             o(StrokeWidthKey::Medium, 1, "stroke-width-bold", tr("粗", "Bold")),
-            o(StrokeWidthKey::Bold, 2, "stroke-width-extra-bold", tr("特粗", "Extra bold"))])));
+            o(StrokeWidthKey::Bold, 2, "stroke-width-extra-bold", tr("特粗", "Extra bold"))], cx)));
     }
     if s.stroke_style {
-        let o = |v: StrokeStyle, ic, tip| opt(("board-style", v as usize), ic, style_v == Some(v), tip, None, BoardAction::StrokeStyle(v), cx);
-        body = body.child(fieldset(tr("边框样式", "Stroke style")).child(options([
+        let o = |v: StrokeStyle, ic, tip| ropt(("board-style", v as usize), ic, style_v == Some(v), tip, BoardAction::StrokeStyle(v), cx);
+        body = body.child(fieldset(tr("边框样式", "Stroke style")).child(radio("board-styles", [
             o(StrokeStyle::Solid, "stroke-width-base", tr("实线", "Solid")),
             o(StrokeStyle::Dashed, "stroke-style-dashed", tr("虚线", "Dashed")),
-            o(StrokeStyle::Dotted, "stroke-style-dotted", tr("点虚线", "Dotted"))])));
+            o(StrokeStyle::Dotted, "stroke-style-dotted", tr("点虚线", "Dotted"))], cx)));
+    }
+    if s.freedraw_mode {
+        let o = |v: StrokeVariability, ic, tip| opt(("board-pressure", v as usize), ic, freedraw_mode == v, tip, None, BoardAction::FreedrawMode(v), cx);
+        body = body.child(fieldset(tr("压感", "Pressure")).child(options([
+            o(StrokeVariability::Constant, "stroke-variability-constant", tr("恒定", "Constant")),
+            o(StrokeVariability::Variable, "stroke-variability-variable", tr("可变", "Variable"))])));
     }
     if s.sloppiness {
-        let o = |v: i64, ic, tip| opt(("board-rough", v as usize), ic, rough == Some(v), tip, None, BoardAction::Roughness(v as f64), cx);
-        body = body.child(fieldset(tr("线条风格", "Sloppiness")).child(options([
+        let o = |v: i64, ic, tip| ropt(("board-rough", v as usize), ic, rough == Some(v), tip, BoardAction::Roughness(v as f64), cx);
+        body = body.child(fieldset(tr("线条风格", "Sloppiness")).child(radio("board-roughs", [
             o(0, "sloppiness-architect", tr("朴素", "Architect")),
             o(1, "sloppiness-artist", tr("艺术", "Artist")),
-            o(2, "sloppiness-cartoonist", tr("漫画家", "Cartoonist"))])));
+            o(2, "sloppiness-cartoonist", tr("漫画家", "Cartoonist"))], cx)));
     }
     if s.roundness {
-        body = body.child(fieldset(tr("边角", "Edges")).child(options([
-            opt("board-edge-sharp", "edge-sharp", round == Some(StrokeRoundness::Sharp), tr("尖锐", "Sharp"), None, BoardAction::Roundness(false), cx),
-            opt("board-edge-round", "edge-round", round == Some(StrokeRoundness::Round), tr("圆润", "Round"), None, BoardAction::Roundness(true), cx)])));
+        let edges = radio("board-edges", [
+            ropt("board-edge-sharp", "edge-sharp", round == Some(StrokeRoundness::Sharp), tr("尖锐", "Sharp"), BoardAction::Roundness(false), cx),
+            ropt("board-edge-round", "edge-round", round == Some(StrokeRoundness::Round), tr("圆润", "Round"), BoardAction::Roundness(true), cx)], cx);
+        // `renderAction("togglePolygon")`: pressed, it breaks the polygons
+        let row = if polygon {
+            div().flex().items_center().gap(px(8.)).child(edges.flex_1())
+                .child(Toggle::new("board-polygon").outline().pressed(true).child(picture("polygon", 16., fg)).ex_tip(tr("解除多边形", "Break polygon"), None).on_click(run(BoardAction::TogglePolygon, cx)))
+        } else { div().child(edges) };
+        body = body.child(fieldset(tr("边角", "Edges")).child(row));
     }
     if s.arrow_type {
-        let o = |v: ArrowType, ic, tip| opt(("board-arrow-type", v as usize), ic, arrow_type == Some(v), tip, None, BoardAction::ArrowType(v), cx);
-        body = body.child(fieldset(tr("箭头类型", "Arrow type")).child(options([
+        let o = |v: ArrowType, ic, tip| ropt(("board-arrow-type", v as usize), ic, arrow_type == Some(v), tip, BoardAction::ArrowType(v), cx);
+        body = body.child(fieldset(tr("箭头类型", "Arrow type")).child(radio("board-arrow-types", [
             o(ArrowType::Sharp, "arrow-sharp", tr("直箭头", "Sharp arrow")),
             o(ArrowType::Round, "arrow-round", tr("曲线箭头", "Curved arrow")),
-            o(ArrowType::Elbow, "arrow-elbow", tr("拐角箭头", "Elbow arrow"))])));
+            o(ArrowType::Elbow, "arrow-elbow", tr("拐角箭头", "Elbow arrow"))], cx)));
     }
     if s.text {
         body = body.child(font_picker(me, family, window, cx));
         let sizes = [("font-size-small", tr("小", "Small")), ("font-size-medium", tr("中", "Medium")), ("font-size-large", tr("大", "Large")), ("font-size-extra-large", tr("加大", "Very large"))];
-        body = body.child(fieldset(tr("字体大小", "Font size")).child(options(sizes.into_iter().enumerate()
-            .map(|(i, (ic, tip))| opt(("board-font-size", i), ic, font_size == Some(FONT_SIZES[i]), tip, None, BoardAction::FontSize(FONT_SIZES[i]), cx)))));
+        let sizes: [_; 4] = std::array::from_fn(|i| ropt(("board-font-size", i), sizes[i].0, font_size == Some(FONT_SIZES[i]), sizes[i].1, BoardAction::FontSize(FONT_SIZES[i]), cx));
+        body = body.child(fieldset(tr("字体大小", "Font size")).child(radio("board-font-sizes", sizes, cx)));
         if s.text_align {
-            let o = |v: TextAlign, ic, tip| opt(("board-align-text", v as usize), ic, align == Some(v), tip, None, BoardAction::TextAlign(v), cx);
-            body = body.child(fieldset(tr("文本对齐", "Text align")).child(options([
+            let o = |v: TextAlign, ic, tip| ropt(("board-align-text", v as usize), ic, align == Some(v), tip, BoardAction::TextAlign(v), cx);
+            body = body.child(fieldset(tr("文本对齐", "Text align")).child(radio("board-align-texts", [
                 o(TextAlign::Left, "text-align-left", tr("左对齐", "Left")),
                 o(TextAlign::Center, "text-align-center", tr("居中", "Center")),
-                o(TextAlign::Right, "text-align-right", tr("右对齐", "Right"))])));
+                o(TextAlign::Right, "text-align-right", tr("右对齐", "Right"))], cx)));
         }
     }
     if s.vertical_align {
         // (no legend upstream)
-        let o = |v: VerticalAlign, ic, tip| opt(("board-valign", v as usize), ic, valign == Some(v), tip, None, BoardAction::VerticalAlign(v), cx);
-        body = body.child(options([
+        let o = |v: VerticalAlign, ic, tip| ropt(("board-valign", v as usize), ic, valign == Some(v), tip, BoardAction::VerticalAlign(v), cx);
+        body = body.child(radio("board-valigns", [
             o(VerticalAlign::Top, "text-align-top", tr("顶部对齐", "Align top")),
             o(VerticalAlign::Middle, "text-align-middle", tr("垂直居中", "Center vertically")),
-            o(VerticalAlign::Bottom, "text-align-bottom", tr("底端对齐", "Align bottom"))]));
+            o(VerticalAlign::Bottom, "text-align-bottom", tr("底端对齐", "Align bottom"))], cx));
     }
     if s.arrowheads {
-        body = body.child(fieldset(tr("端点", "Arrowheads")).child(options([arrowhead_picker(End::Start, start_head, cx), arrowhead_picker(End::End, end_head, cx)])));
+        body = body.child(fieldset(tr("端点", "Arrowheads")).child(options([arrowhead_picker(End::Start, start_head, window, cx), arrowhead_picker(End::End, end_head, window, cx)])));
     }
-    body = body.child(opacity(opacity_v, a.current_item_opacity, cx));
+    if s.opacity { body = body.child(opacity(opacity_v, a.current_item_opacity, cx)); }
     if s.layers {
         let o = |l: Layer, ic, tip, k: &str| act(("board-layer", l as usize), picture(ic, 16., fg), tip, Some(&shortcut(k)), BoardAction::Layer(l), cx);
         body = body.child(fieldset(tr("图层", "Layers")).child(options([
@@ -636,6 +781,13 @@ pub(crate) fn render(me: &BoardView, window: &mut Window, cx: &mut Context<Board
             act("board-act-delete", design::icon("bin", 16., fg), tr("删除", "Delete"), None, BoardAction::Delete, cx)];
         if can_group { v.push(act("board-act-group", picture("group", 16., fg), tr("编组", "Group selection"), Some(&shortcut("CtrlOrCmd+G")), BoardAction::Group, cx)); }
         if can_ungroup(a) { v.push(act("board-act-ungroup", picture("ungroup", 16., fg), tr("解除编组", "Ungroup selection"), Some(&shortcut("CtrlOrCmd+Shift+G")), BoardAction::Ungroup, cx)); }
+        if s.link {
+            // `actionLink`'s toggle: on while the element has a link
+            let sel = me.selected_elements();
+            let on = sel.len() == 1 && sel[0].link.as_deref().is_some_and(|l| !l.is_empty());
+            let tip = if sel.first().is_some_and(|e| e.is_embeddable()) { tr("链接与嵌入", "Link & embed") } else { tr("链接", "Link") };
+            v.push(act("board-act-link", design::icon("link", 16., fg), tip, Some(&shortcut("CtrlOrCmd+K")), BoardAction::Link, cx).selected(on).relative().children(crate::devtools::anchor_probe("board-act-link")));
+        }
         if s.crop_editor { v.push(act("board-act-crop", picture("crop", 16., fg), tr("裁剪图片", "Crop image"), None, BoardAction::ToggleCrop, cx)); }
         if s.line_editor { v.push(act("board-act-line", picture("line-editor", 16., fg), if editing_arrow { tr("编辑箭头", "Edit arrow") } else { tr("编辑线条", "Edit line") }, None, BoardAction::ToggleLinearEditor, cx)); }
         body = body.child(fieldset(tr("操作", "Actions")).child(options(v)));
@@ -643,7 +795,7 @@ pub(crate) fn render(me: &BoardView, window: &mut Window, cx: &mut Context<Board
 
     // `appState.height - 166`
     let max_h = f32::from((me.bounds.get().size.height - px(166.)).max(px(120.)));
-    Some(div().absolute().left(px(style::PADDING)).top(px(TOP))
+    Some(div().absolute().left(px(style::PADDING)).top(px(top()))
         .child(panel("board-props").fit(max_h).inset(PAD).w(px(PANEL_W)).child(div().p(px(PAD)).child(body)))
         .into_any_element())
 }

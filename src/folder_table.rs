@@ -51,7 +51,7 @@ impl Workspace {
         let Some(dir) = self.table_dir(folder) else { return };
         if self.folder_page.tables.0.borrow().get(folder).is_some_and(|o| o.dir == dir) { return }
         let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let state = BaseState::open_folder(&dir, &name, self.folder_page.masonry.table_views(folder), cx);
+        let state = BaseState::open_folder(&dir, &name, self.folder_page.masonry.table_views(folder), None, cx);
         let view = cx.new(|cx| TableView::new(state.clone(), &TableRef::new(""), true, true, window, cx));
         let (f1, f2) = (folder.to_string(), folder.to_string());
         let subs = vec![
@@ -71,6 +71,18 @@ impl Workspace {
     /// The document in folder page `folder` that is file `path`.
     fn table_row_doc(&self, folder: &str, path: &Path) -> Option<String> {
         self.level_entries(Some(folder)).iter().find(|e| self.store.file_path(&e.id).as_deref() == Some(path)).map(|e| e.id.clone())
+    }
+
+    /// An Obsidian `.base`'s table (#498) on folder `dir`: its rows made, renamed and deleted as the
+    /// folder table's are. A row deleted and brought back by ⌘Z is a new page here (the folder
+    /// table's own keeps which page it trashed).
+    pub(crate) fn base_table_ops(&mut self, dir: &Path, state: &Entity<BaseState>, ops: Vec<Change>, window: &mut Window, cx: &mut Context<Self>) {
+        let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let want = real(dir);
+        let top = self.store.top_keys_dirs().into_iter().find(|(_, p)| real(p) == want).map(|(k, _)| crate::shared_store::top_row(&k));
+        let folder = top.or_else(|| self.entries.iter().find(|e| e.meta.folder.is_some() && self.store.folder_dir(Some(&e.id)).is_some_and(|d| real(&d) == want)).map(|e| e.id.clone()));
+        let Some(folder) = folder else { return self.show_toast_kind(crate::ui::ToastKind::Error, crate::settings::tr("这个文件夹不在文档库里，不能在这里新建、改名或删除页面", "This folder isn't in the library: pages can't be added, renamed or deleted here"), cx) };
+        self.folder_table_ops(&folder, state, ops, window, cx);
     }
 
     /// New, renamed and deleted rows: pages made, renamed and put in the trash as the sidebar does.

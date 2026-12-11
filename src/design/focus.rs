@@ -68,6 +68,12 @@ pub fn handle(id: &ElementId, window: &mut Window, cx: &mut App) -> FocusHandle 
 pub fn control(mut e: Stateful<Div>, r: f32, bordered: bool, autofocus: bool, window: &mut Window, cx: &mut App) -> Stateful<Div> {
     let Some(id) = e.interactivity().element_id.clone() else { return e };
     let h = handle(&id, window, cx);
+    control_with(e, h, r, bordered, autofocus, window)
+}
+
+/// `control` with a handle its owner keeps (a group whose arrows move the focus, Radix's
+/// `RovingFocusGroup`: the owner says which member is the tab stop, `FocusHandle::tab_stop`).
+pub fn control_with(e: Stateful<Div>, h: FocusHandle, r: f32, bordered: bool, autofocus: bool, window: &mut Window) -> Stateful<Div> {
     if autofocus { self::autofocus(&h); }
     let shown = visible() && h.is_focused(window);
     let mut e = e.track_focus(&h).key_context("Button")

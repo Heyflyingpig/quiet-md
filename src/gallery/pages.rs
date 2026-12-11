@@ -168,7 +168,8 @@ pub fn toggles(g: &mut Gallery, _w: &mut Window, cx: &mut Cx) -> Div {
             .child(Radio::new(g.at(("rd", 0)) == i)).child(t(["仅文本", "所有内容"][i])), 6.).picked(g.at(("rd", 0)) == i)
             .on_click(tap(cx, move |g, _, _| { g.pick.insert(("rd", 0), i); }))))).picks()))
         .child(item("Swatch（选项、填色、画板颜色）", swatches(g, ("sw-c", 0), 10, 22., cx).w(px(200.))))
-        .child(item("Slider（按下、拖动）", slider(g, cx)));
+        .child(item("Slider（按下、拖动；Tab 到它后 ← → / Home / End）", slider(g, cx)))
+        .child(item("Progress", crate::design::Progress::new(g.at(("sld", 0)) as f32 / 10.).w(px(200.))));
     let still = row()
         .child(item("Checkbox · 关 / 开 / 部分 / 不可用", div().flex().gap(px(16.)).child(checkbox(false)).child(checkbox(true)).child(checkbox(false).partial(true)).child(checkbox(true).disabled(true))))
         .child(item("Radio · 关 / 开 / 不可用", div().flex().gap(px(16.)).child(Radio::new(false)).child(Radio::new(true)).child(Radio::new(true).disabled(true))))
@@ -738,12 +739,26 @@ pub fn toolbars(g: &mut Gallery, _w: &mut Window, cx: &mut Cx) -> Div {
         let k = ("tgl", i);
         Toggle::new(k).editor_icon(*ic).pressed(g.is(k)).on_click(tap(cx, move |g, _, _| g.flip(k)))
     }));
+    // one tab stop each; ← → move round the group, ↩ / space pick (ToggleGroup), or the arrows pick (radio)
+    let group = |id: &'static str, k: &'static str, radio: bool, joined: bool, cx: &mut Cx| {
+        let gal = cx.entity().downgrade();
+        let at = g.at((k, 0));
+        let mut tg = crate::design::ToggleGroup::new(id).children(["align-left", "align-center", "align-right"].iter().enumerate().map(|(i, ic)| {
+            let t = Toggle::new((id, i)).editor_icon(*ic).pressed(at == i).on_click(tap(cx, move |g, _, _| { g.pick.insert((k, 0), i); }));
+            if joined { t.outline() } else { t }
+        }));
+        if joined { tg = tg.spacing(0.); }
+        if radio { tg = tg.on_move(move |i, _, cx| { let _ = gal.update(cx, |g, cx| { g.pick.insert((k, 0), i); cx.notify() }); }); }
+        tg
+    };
+    let groups = div().flex().items_center().gap(px(16.)).child(group("tgg0", "tgg-a", false, false, cx)).child(group("tgg1", "tgg-b", true, true, cx));
     let handles = div().flex().items_center().gap(px(16.))
         .child(block_handle(900, Some(crate::editor_ui::icon("list-ordered", 12., crate::editor::overlays::kind_color(&crate::model::BlockKind::Bullet))), 42., g.is(("hdl", 0))).on_click(tap(cx, |g, _, _| g.flip(("hdl", 0)))))
         .child(block_handle(901, None, 28., g.is(("hdl", 1))).on_click(tap(cx, |g, _, _| g.flip(("hdl", 1)))));
     let live = row()
         .child(item("Toolbar（选中文字工具条的排法；T▾ 点一下展开，记号点一下切换）", div().pb(px(if open.is_some() { 96. } else { 0. })).child(turn)))
         .child(item("Toggle（sm）", toggles))
+        .child(item("ToggleGroup（单选：方向键在组内走、↩ 选中）/ 连成一组、方向键直接选（RadioGroup）", groups))
         .child(item("块手柄（点一下 = 菜单开着）", handles))
         .child(item("Agent 面板里的工具条（最右是主按钮 问 Codex）", agent_toolbar("tba", "Codex", cx)))
         .child(item("Agent 面板 · 数据表选中格子 / 画板选中元素（问 Codex）", div().flex().items_center().gap(px(16.))

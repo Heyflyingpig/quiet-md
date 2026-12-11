@@ -2768,7 +2768,9 @@ async function authenticate(env, req, ctx) {
   if (t - s.last_seen > SEEN_EVERY) {
     ctx.waitUntil(env.DB.prepare("UPDATE sessions SET last_seen = ?, expires_at = ? WHERE token_hash = ?").bind(t, t + LIFETIME[s.kind], hash).run());
   }
-  return { user: s.user_id, session: hash, device: web ? webDevice(req) : s.device_id, device_name: s.device_name ?? "", web: !!web };
+  const device = web ? webDevice(req) : s.device_id;
+  if (web && !s.device_id && device !== "web") ctx.waitUntil(env.DB.prepare("UPDATE sessions SET device_id = ? WHERE token_hash = ? AND device_id = ''").bind(device, hash).run());
+  return { user: s.user_id, session: hash, device, device_name: s.device_name ?? "", web: !!web };
 }
 __name(authenticate, "authenticate");
 
@@ -4853,6 +4855,21 @@ async function revokeSessions(env, user, id, current = null) {
   return { revoked: rows.length, current: current !== null && rows.some((r) => r.token_hash === current) };
 }
 __name(revokeSessions, "revokeSessions");
+async function revokeDevice(env, user, device, current = null) {
+  if (!/^[A-Za-z0-9-]{8,80}$/.test(device)) fail("bad_request", "device: its id on the device list");
+  const which = " AND device_id != '' AND (device_id = ? OR device_id LIKE ? || '-%' OR ? LIKE device_id || '-%')";
+  const rows = (await env.DB.prepare(`SELECT token_hash FROM sessions WHERE user_id = ? AND revoked_at IS NULL${which}`).bind(user, device, device, device).all()).results;
+  if (current !== null && rows.some((r) => r.token_hash === current)) fail("bad_request", "that is this device");
+  if (!rows.length) return { revoked: 0, current: false };
+  const t = now();
+  await env.DB.batch([
+    env.DB.prepare(`UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL${which}`).bind(t, user, device, device, device),
+    env.DB.prepare("INSERT INTO audit (user_id, kind, detail, time) VALUES (?, 'sessions_revoked', ?, ?)").bind(user, `device ${rows.length}`, t)
+  ]);
+  await closeFeeds(env, user, rows.map((r) => sessionId(r.token_hash)));
+  return { revoked: rows.length, current: false };
+}
+__name(revokeDevice, "revokeDevice");
 async function closeFeeds(env, user, ids) {
   if (!ids.length) return;
   const libs = (await env.DB.prepare("SELECT id FROM libraries WHERE user_id = ? AND deleted_at IS NULL").bind(user).all()).results;
@@ -5664,6 +5681,7 @@ async function route(req, env, ctx) {
     return json({});
   }
   if (is("GET", "v1", "sessions")) return json({ sessions: await sessionsOf(env, who.user, who.session) });
+  if (is("DELETE", "v1", "sessions") && url.searchParams.has("device")) return json(await revokeDevice(env, who.user, url.searchParams.get("device"), who.session));
   if (is("DELETE", "v1", "sessions")) return json(await revokeSessions(env, who.user, null, who.session));
   if (is("DELETE", "v1", "sessions", "*")) return json(await revokeSessions(env, who.user, parts[2], who.session));
   if (is("GET", "v1", "me")) return json(await me(env, who.user));

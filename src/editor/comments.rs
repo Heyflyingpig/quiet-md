@@ -1095,7 +1095,7 @@ impl Editor {
     /// 复制链接: a `quietmd://` link that opens this page with the thread picked.
     fn copy_comment_link(&mut self, id: &str, cx: &mut Context<Self>) {
         if self.links.me.is_empty() { return }
-        let url = fdl_core::app_url::Target::Doc { top: None, doc: self.links.me.clone(), block: None, comment: Some(id.to_string()) }.to_url();
+        let url = fdl_core::app_url::Target::Doc { top: None, doc: self.links.me.clone(), block: None, comment: Some(id.to_string()), element: None }.to_url();
         cx.write_to_clipboard(ClipboardItem::new_string(url));
         self.toast_with(crate::design::Toast::new(ToastKind::Success, tr("链接已复制", "Link copied")), cx);
     }

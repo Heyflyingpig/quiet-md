@@ -607,12 +607,19 @@ fn split(name: &str) -> Option<(&str, bool)> {
 
 /// Font colour swatches as the colour panel shows them (first = default).
 pub fn text_color(name: &str) -> Option<Hsla> {
-    hue::of(name).map(|h| lift(c(h.0), 4.5))
+    hue::of(name).map(|h| lift(c(h.0), 4.5)).or_else(|| custom(name).map(|v| lift(c(v), 4.5)))
+}
+
+/// A colour of one's own (`#rrggbb`, #606) as the page draws it: as picked, its lightness
+/// mirrored in dark mode like every page colour.
+fn custom(name: &str) -> Option<u32> {
+    crate::palette::custom(name).map(|v| (v.r as u32) << 16 | (v.g as u32) << 8 | v.b as u32)
 }
 
 /// Text highlight: the marker colours at 35% (yellow #FFF100 → #FFFAA6
 /// measured), 65% for the strong row.
 pub fn bg_color(name: &str) -> Option<Hsla> {
+    if let Some(v) = custom(name) { return Some(c(v)) }
     let (h, strong) = split(name)?;
     let m = hue::of(h)?;
     let (r, g, b) = ((m.1 >> 16) as u8, (m.1 >> 8) as u8, m.1 as u8);
@@ -623,6 +630,7 @@ pub fn bg_color(name: &str) -> Option<Hsla> {
 /// Block background (blocks, table cells): the block decoration, the
 /// block colour at 7.5% (#004ABD → #ECF1FA measured); the strong row at 15%.
 pub fn block_bg(name: &str) -> Option<Hsla> {
+    if let Some(v) = custom(name) { return Some(c(v)) }
     let (h, strong) = split(name)?;
     let m = hue::of(h)?;
     Some(if strong { mix(m.5, craft::N00, 0.85) } else { mix(m.5, craft::N00, 0.925) })
@@ -630,6 +638,7 @@ pub fn block_bg(name: &str) -> Option<Hsla> {
 
 /// Block palette swatch (what the picker shows for a block colour).
 pub fn bg_swatch(name: &str) -> Option<Hsla> {
+    if let Some(v) = custom(name) { return Some(c(v)) }
     let (h, strong) = split(name)?;
     let m = hue::of(h)?;
     Some(if strong { c(m.4) } else { c(m.3) })

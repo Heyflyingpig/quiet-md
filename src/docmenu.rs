@@ -85,6 +85,14 @@ pub(crate) fn on_ws(cx: &Context<Workspace>, f: impl Fn(&mut Workspace, &mut Con
 }
 
 impl Workspace {
+    /// 下载为 › PNG / SVG… (the board's image export dialog) or Excalidraw (its 另存为…), for the open board.
+    fn board_files(&mut self, scene: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_doc_menu(cx);
+        let Some(view) = self.editor.as_ref().and_then(|e| e.read(cx).board_view()) else { return };
+        view.update(cx, |v, cx| if scene { crate::board::chrome::export::save_scene(v, window, cx) } else { crate::board::chrome::export::open(v, window, cx) });
+        cx.notify();
+    }
+
     pub(crate) fn close_doc_menu(&mut self, cx: &mut Context<Self>) {
         self.doc_menu = false;
         self.doc_sub = None;
@@ -305,7 +313,9 @@ impl Workspace {
         // 新建子文档 (#357): under a document of the library.
         // not on iOS: child pages stay low-key there (the sheet below leaves it out too)
         let child = matches!(page, Page::Doc | Page::Board) && !cfg!(mobile) && self.takes_children(&id);
-        let list = items(page, child);
+        // an `.html` or a `.base` is read, never written: no versions of it to keep or look back on
+        let read_only_file = entry.is_some_and(|e| e.meta.read_only_file());
+        let list: Vec<Item> = items(page, child).into_iter().filter(|i| !(read_only_file && matches!(i, Item::History))).collect();
         let child_id = id.clone();
         let window_id = id.clone();
         // → opens a row's submenu from the keyboard, as the pointer resting on it does
@@ -480,7 +490,11 @@ impl Workspace {
                         .w(px(crate::design::menu_w::SM))
                         .child(recorder())
                         .when(crate::printing::SUPPORTED, |d| d.child(sub_item("dm-pdf", "PDF").on_click(cx.listener(move |w, _, window, cx| w.export_pdf(&pdf, window, cx)))))
-                        .child(sub_item("dm-md", "Markdown").on_click(cx.listener(move |w, _, _, cx| w.open_export_md(&id, cx))))
+                        // a board file has no Markdown; a board (open or a file) has its picture and its `.excalidraw`
+                        .when(page != Page::BoardFile, |d| d.child(sub_item("dm-md", "Markdown").on_click(cx.listener(move |w, _, _, cx| w.open_export_md(&id, cx)))))
+                        .when(matches!(page, Page::Board | Page::BoardFile), |d| d
+                            .child(sub_item("dm-board-image", "PNG / SVG…").on_click(cx.listener(|w, _, window, cx| w.board_files(false, window, cx))))
+                            .child(sub_item("dm-board-scene", "Excalidraw").on_click(cx.listener(|w, _, window, cx| w.board_files(true, window, cx)))))
                         .into_any_element()
                 },
             )),

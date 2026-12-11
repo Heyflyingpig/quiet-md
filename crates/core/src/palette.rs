@@ -74,7 +74,31 @@ pub const CALLOUT_BG_COLORS: [Option<&str>; 16] = [
 ];
 
 pub fn text_color(name: &str) -> Option<Rgba> {
-    FONT_COLORS.iter().find(|(n, _)| *n == Some(name)).map(|(_, v)| hex(*v))
+    FONT_COLORS.iter().find(|(n, _)| *n == Some(name)).map(|(_, v)| hex(*v)).or_else(|| custom(name))
+}
+
+/// A colour of one's own (#606): `#rrggbb`, lowercase, written where a palette name goes
+/// (`text-color="#3370ff"`). Older builds keep it as they read it and draw the default.
+pub fn custom(name: &str) -> Option<Rgba> {
+    let h = name.strip_prefix('#').filter(|h| h.len() == 6 && h.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))?;
+    u32::from_str_radix(h, 16).ok().map(hex)
+}
+
+pub fn custom_name(r: u8, g: u8, b: u8) -> String {
+    format!("#{r:02x}{g:02x}{b:02x}")
+}
+
+/// What one types in the hex field: `#3370FF`, `3370ff`, `#37f`.
+pub fn custom_from_input(s: &str) -> Option<String> {
+    let h = s.trim();
+    let h = h.strip_prefix('#').unwrap_or(h);
+    if !h.bytes().all(|b| b.is_ascii_hexdigit()) { return None; }
+    let h = match h.len() {
+        3 => h.chars().flat_map(|c| [c, c]).collect(),
+        6 => h.to_string(),
+        _ => return None,
+    };
+    Some(format!("#{}", h.to_ascii_lowercase()))
 }
 
 /// Text highlight for a DocxXML color name: the
@@ -97,7 +121,7 @@ pub fn bg_color(name: &str) -> Option<Rgba> {
         "medium-green" | "green" => hex(0x62d256),
         "medium-blue" | "blue" => rgba(78, 131, 253, 0.55),
         "medium-purple" | "purple" => rgba(147, 90, 246, 0.55),
-        _ => return None,
+        _ => return custom(name),
     })
 }
 
@@ -129,7 +153,7 @@ pub fn block_bg(name: &str) -> Option<Rgba> {
         "medium-green" | "green" => hex(0xd9f5d6),
         "medium-blue" | "blue" => hex(0xe1eaff),
         "medium-purple" | "purple" => hex(0xece2fe),
-        _ => return None,
+        _ => return custom(name),
     })
 }
 
@@ -213,4 +237,22 @@ pub fn callout_border_swatch(name: &str) -> Option<Rgba> {
         "purple" => hex(0xad82f7),
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod custom_tests {
+    use super::*;
+
+    #[test]
+    fn colours_of_ones_own() {
+        assert_eq!(custom_from_input(" #3370FF "), Some("#3370ff".into()));
+        assert_eq!(custom_from_input("37f"), Some("#3377ff".into()));
+        assert_eq!(custom_from_input("#12345"), None);
+        assert_eq!(custom_from_input("red"), None);
+        assert_eq!(custom("#3370ff"), Some(hex(0x3370ff)));
+        assert_eq!(custom("#3370FF"), None, "written lowercase only");
+        assert_eq!(text_color("#010203"), Some(hex(0x010203)));
+        assert_eq!(bg_color("#fafafa"), Some(hex(0xfafafa)));
+        assert_eq!(custom_name(51, 112, 255), "#3370ff");
+    }
 }

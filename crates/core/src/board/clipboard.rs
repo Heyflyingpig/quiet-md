@@ -8,8 +8,8 @@
 //!
 //! The system clipboard and drag-and-drop plumbing are the app's: it hands
 //! over the plain text, the HTML and the files, and writes what
-//! `copy_to_clipboard` returns. Not ported: spreadsheets (charts), Mermaid,
-//! embeddable URLs (no embeds on our board), fetching pasted image URLs, the
+//! `copy_to_clipboard` returns; it opens the charts dialog for a spreadsheet
+//! (`charts`) and converts Mermaid (`mermaid`). Not ported: embeddable URLs (no embeds on our board), fetching pasted image URLs, the
 //! stats panel and scroll-into-view tweaks of text paste, the host's
 //! `onPaste` / `onDuplicate`.
 
@@ -176,11 +176,15 @@ pub enum PasteContent {
     MixedContent(Vec<MixedItem>),
     /// The pasted image files (by index into what the app passed).
     ImageFiles(Vec<usize>),
+    /// Spreadsheet data, for the charts dialog (`raw`: the pasted text).
+    Spreadsheet { data: super::charts::Spreadsheet, raw: String },
     /// SVG code pasted as text, inserted as an SVG image.
     SvgText(String),
     /// Excalidraw elements, raw (`skeletons`: to convert with
     /// `transform::convert_to_excalidraw_elements` first), and their files.
     Elements { elements: Value, files: Option<Value>, skeletons: bool },
+    /// Maybe a Mermaid definition: converted, or pasted as `Text` if it fails.
+    Mermaid(String),
     Text(String),
     Nothing,
 }
@@ -189,6 +193,9 @@ pub enum PasteContent {
 /// the pasted files.
 pub fn route_paste(data: &ClipboardData, image_files: &[&str], is_plain_paste: bool) -> PasteContent {
     if image_files.is_empty() && !is_plain_paste && let Some(m) = &data.mixed_content { return PasteContent::MixedContent(m.clone()); }
+    if !is_plain_paste && let Some(t) = data.text.as_ref().filter(|t| !t.is_empty()) && let Ok(s) = super::charts::try_parse_spreadsheet(t) {
+        return PasteContent::Spreadsheet { data: s, raw: t.clone() };
+    }
     let images: Vec<usize> = image_files.iter().enumerate().filter(|(_, m)| is_supported_image_file_type(m)).map(|(i, _)| i).collect();
     if !images.is_empty() { return PasteContent::ImageFiles(images); }
     if image_files.is_empty() && !is_plain_paste && let Some(t) = &data.text {
@@ -196,7 +203,11 @@ pub fn route_paste(data: &ClipboardData, image_files: &[&str], is_plain_paste: b
         if t.starts_with("<svg") && t.ends_with("</svg>") { return PasteContent::SvgText(t.into()); }
     }
     if let Some(e) = &data.elements { return PasteContent::Elements { elements: e.clone(), files: data.files.clone(), skeletons: data.programmatic_api }; }
-    match &data.text { Some(t) if !t.is_empty() => PasteContent::Text(t.clone()), _ => PasteContent::Nothing }
+    match &data.text {
+        Some(t) if !t.is_empty() && !is_plain_paste && super::mermaid::is_maybe_mermaid_definition(t) => PasteContent::Mermaid(t.clone()),
+        Some(t) if !t.is_empty() => PasteContent::Text(t.clone()),
+        _ => PasteContent::Nothing,
+    }
 }
 
 // ---------------------------------------------------------------------------

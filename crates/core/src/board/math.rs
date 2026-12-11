@@ -1,5 +1,5 @@
 //! 2D math for the board. Port of Excalidraw `packages/math/src` (angle,
-//! constants, curve, ellipse, line, point, polygon, range, rectangle,
+//! constants, curve, ellipse, line, pca, point, polygon, range, rectangle,
 //! segment, triangle, utils, vector) @ 3a317b5. Numbers are `f64` like JS so
 //! results match upstream to the last bit; global and local points share one
 //! type.
@@ -499,3 +499,57 @@ pub fn curve_point_at_length(c: Curve, percent: f64, total: Option<f64>) -> Poin
     }
     bezier_equation(c, t)
 }
+
+// pca.ts
+
+/// `PrincipalAxes`: the eigen decomposition of a point set's covariance,
+/// `major` the unit direction of largest variance.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PrincipalAxes { pub centroid: Point, pub major: Vector, pub minor: Vector, pub major_variance: f64, pub minor_variance: f64 }
+
+pub fn centroid(points: &[Point]) -> Point {
+    let (mut cx, mut cy) = (0., 0.);
+    for p in points { cx += p[0]; cy += p[1]; }
+    let n = points.len() as f64;
+    [cx / n, cy / n]
+}
+/// `principalAxes` (at least two points; fewer leave the axes degenerate).
+pub fn principal_axes(points: &[Point]) -> PrincipalAxes {
+    let c = centroid(points);
+    let (mut m20, mut m02, mut m11) = (0., 0., 0.);
+    for p in points { let (dx, dy) = (p[0] - c[0], p[1] - c[1]); m20 += dx * dx; m02 += dy * dy; m11 += dx * dy; }
+    let n = points.len() as f64;
+    (m20, m02, m11) = (m20 / n, m02 / n, m11 / n);
+    let trace = m20 + m02;
+    let diff = (m20 - m02).hypot(2. * m11);
+    let (major_variance, minor_variance) = ((trace + diff) / 2., (trace - diff) / 2.);
+    let major = if m11.abs() > f64::EPSILON { vector_normalize(vector(major_variance - m02, m11)) } else if m20 >= m02 { vector(1., 0.) } else { vector(0., 1.) };
+    PrincipalAxes { centroid: c, major, minor: vector_normal(major), major_variance, minor_variance }
+}
+/// `principalCoords`: `[u, v]` along the major and minor axes, from the centroid.
+pub fn principal_coords(points: &[Point], a: &PrincipalAxes, scale: f64) -> Vec<[f64; 2]> {
+    let (c, ma, mi) = (a.centroid, a.major, a.minor);
+    points.iter().map(|p| { let (dx, dy) = (p[0] - c[0], p[1] - c[1]); [(dx * ma[0] + dy * ma[1]) * scale, (dx * mi[0] + dy * mi[1]) * scale] }).collect()
+}
+/// `orientPrincipalAxes`: the major axis toward the denser end.
+pub fn orient_principal_axes(points: &[Point], a: PrincipalAxes) -> PrincipalAxes {
+    let u: Vec<f64> = principal_coords(points, &a, 1.).iter().map(|p| p[0]).collect();
+    if skewness(&u) <= 0. { return a; }
+    let major = vector_scale(a.major, -1.);
+    PrincipalAxes { major, minor: vector_normal(major), ..a }
+}
+/// `elongation`: minor over major variance, 0 straight, 1 no direction.
+pub fn elongation(a: &PrincipalAxes) -> f64 { if a.major_variance > 0. { a.minor_variance / a.major_variance } else { 1. } }
+/// `standardizedMoment`: 0 for a sample without variance.
+pub fn standardized_moment(values: &[f64], order: i32) -> f64 {
+    let n = values.len() as f64;
+    let mean = values.iter().sum::<f64>() / n;
+    let (mut variance, mut moment) = (0., 0.);
+    for v in values { let d = v - mean; variance += d * d; moment += d.powi(order); }
+    (variance, moment) = (variance / n, moment / n);
+    let sigma = variance.sqrt();
+    if sigma > f64::EPSILON { moment / sigma.powi(order) } else { 0. }
+}
+pub fn skewness(values: &[f64]) -> f64 { standardized_moment(values, 3) }
+/// Not excess kurtosis: a normal sample gives 3.
+pub fn kurtosis(values: &[f64]) -> f64 { standardized_moment(values, 4) }

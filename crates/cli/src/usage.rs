@@ -119,7 +119,7 @@ pub fn count(command: &str, ok: bool) {
     write(&path, &v);
     if due && let Ok(me) = std::env::current_exe() {
         let mut c = Command::new(me);
-        c.arg("__send-usage").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        c.args(["--cli", "__send-usage"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         #[cfg(windows)]
         { use std::os::windows::process::CommandExt; c.creation_flags(0x0800_0000 | 0x0000_0008); } // no window, detached
         let _ = c.spawn();

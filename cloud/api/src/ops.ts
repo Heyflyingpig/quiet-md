@@ -173,6 +173,27 @@ export async function revokeSessions(env: Env, user: string, id: string | null, 
   return { revoked: rows.length, current: current !== null && rows.some((r) => r.token_hash === current) };
 }
 
+/**
+ * Ends the sessions of the device removed from end-to-end encryption (cloud-e2ee.md §6.6 step 1):
+ * `device` is its id, and a session's device id may add `-<suffix>` to it (a browser's names its
+ * tab) or it to the session's (a device let in again is on the log under a new id). Sessions
+ * that never named a device aren't touched.
+ */
+export async function revokeDevice(env: Env, user: string, device: string, current: string | null = null): Promise<Revoked> {
+  if (!/^[A-Za-z0-9-]{8,80}$/.test(device)) fail("bad_request", "device: its id on the device list");
+  const which = " AND device_id != '' AND (device_id = ? OR device_id LIKE ? || '-%' OR ? LIKE device_id || '-%')";
+  const rows = (await env.DB.prepare(`SELECT token_hash FROM sessions WHERE user_id = ? AND revoked_at IS NULL${which}`).bind(user, device, device, device).all<{ token_hash: string }>()).results;
+  if (current !== null && rows.some((r) => r.token_hash === current)) fail("bad_request", "that is this device");
+  if (!rows.length) return { revoked: 0, current: false };
+  const t = now();
+  await env.DB.batch([
+    env.DB.prepare(`UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL${which}`).bind(t, user, device, device, device),
+    env.DB.prepare("INSERT INTO audit (user_id, kind, detail, time) VALUES (?, 'sessions_revoked', ?, ?)").bind(user, `device ${rows.length}`, t),
+  ]);
+  await closeFeeds(env, user, rows.map((r) => sessionId(r.token_hash)));
+  return { revoked: rows.length, current: false };
+}
+
 /** Closes the live feeds those sessions have open, in each of the account's libraries. */
 async function closeFeeds(env: Env, user: string, ids: string[]) {
   if (!ids.length) return;

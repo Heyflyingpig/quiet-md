@@ -924,6 +924,13 @@ mod board {
         assert_eq!(route_paste(&d, &[], false), PasteContent::SvgText("<svg></svg>".into()));
         assert_eq!(route_paste(&d, &[mime::PNG], false), PasteContent::ImageFiles(vec![0]));
         assert_eq!(route_paste(&parse_clipboard(Some(""), None, false), &[], false), PasteContent::Nothing);
+        // spreadsheets before images, Mermaid after elements; neither on a plain paste
+        let d = parse_clipboard(Some("a\tb\n1\t2\n3\t4"), None, false);
+        assert!(matches!(route_paste(&d, &[mime::PNG], false), PasteContent::Spreadsheet { .. }));
+        assert_eq!(route_paste(&d, &[], true), PasteContent::Text("a\tb\n1\t2\n3\t4".into()));
+        let d = parse_clipboard(Some("flowchart LR\nA-->B"), None, false);
+        assert_eq!(route_paste(&d, &[], false), PasteContent::Mermaid("flowchart LR\nA-->B".into()));
+        assert_eq!(route_paste(&d, &[], true), PasteContent::Text("flowchart LR\nA-->B".into()));
         // copying: the selection with bound text and frame children
         let mut c = rect("c", 0., 0., 10., 10.);
         c.bound_elements = Some(vec![BoundElement { id: "t".into(), kind: BoundType::Text }]);

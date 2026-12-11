@@ -3,7 +3,8 @@
 //! stroke / background color, fill style, stroke width and style, roughness
 //! (kept in the file, not drawn), freedraw mode, opacity, font size (set,
 //! bigger, smaller), font family, text align, vertical align, edges, arrowheads
-//! and arrow type — plus `getFormValue`, what the panel shows.
+//! and arrow type, the polygon toggle (`actionLinearEditor.tsx`
+//! `actionTogglePolygon`) — plus `getFormValue`, what the panel shows.
 //!
 //! Text changes re-lay out the text after the change is in the element list
 //! (upstream lays out the uncommitted copy against the scene; same result).
@@ -333,6 +334,43 @@ pub fn action_change_roundness(elements: &[Element], a: &AppState, value: Stroke
         new_element_with(e, |n| n.roundness = (value == StrokeRoundness::Round).then_some(Roundness { kind, value: None }), false)
     });
     changed(next, AppState { current_item_roundness: value, ..a.clone() })
+}
+
+/// `hasLegacyRoundness`: the edges row shows a mixed value when any target
+/// still has the legacy roundness (`actionChangeRoundness`'s panel).
+pub fn has_legacy_roundness(targets: &[&Element]) -> bool { targets.iter().any(|e| e.roundness.is_some_and(|r| r.kind == roundness::LEGACY)) }
+
+/// `actionTogglePolygon`'s predicate (actionLinearEditor.tsx): every
+/// selected element is a line of 4 points or more.
+pub fn can_toggle_polygon(elements: &[Element], a: &AppState) -> bool {
+    let s = get_selected_elements(elements, &a.selected_element_ids, SelectedOpts::default());
+    !s.is_empty() && s.iter().all(|e| e.is_line() && e.points().is_some_and(|p| p.len() >= 4))
+}
+
+/// `actionTogglePolygon`'s button (in the edges row): only when every
+/// selected element is a polygon line of 3 points or more, to break them.
+pub fn show_polygon_toggle(elements: &[Element], a: &AppState) -> bool {
+    let s = get_selected_elements(elements, &a.selected_element_ids, SelectedOpts::default());
+    !s.is_empty() && s.iter().all(|e| e.is_line_polygon() && e.points().is_some_and(|p| p.len() >= 3))
+}
+
+/// `actionTogglePolygon` (actionLinearEditor.tsx): closes the selected lines
+/// into polygons when any isn't one, else opens them (their background
+/// going transparent). Nothing when anything else is selected.
+pub fn action_toggle_polygon(elements: &[Element], a: &AppState) -> ActionResult {
+    let s = get_selected_elements(elements, &a.selected_element_ids, SelectedOpts::default());
+    if s.is_empty() || s.iter().any(|e| !e.is_line()) { return ActionResult::none(); }
+    let next_polygon = s.iter().any(|e| !e.is_line_polygon());
+    let ids: FxHashSet<&str> = s.iter().map(|e| e.id.as_str()).collect();
+    let next = elements.iter().map(|e| {
+        if !ids.contains(e.id.as_str()) || !e.is_line() { return e.clone(); }
+        let st = toggle_line_polygon_state(e, next_polygon);
+        new_element_with(e, |n| {
+            if !next_polygon { n.background_color = "transparent".into(); }
+            if let Some((poly, pts)) = &st && let Kind::Line { polygon, linear } = &mut n.kind { *polygon = *poly; linear.points = pts.clone(); }
+        }, false)
+    }).collect();
+    ActionResult::new(Some(next), Some(a.clone()), CaptureUpdateAction::Immediately)
 }
 
 /// `actionChangeArrowhead`: elbow arrows re-route.

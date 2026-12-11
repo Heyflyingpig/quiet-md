@@ -147,6 +147,10 @@ pub(crate) fn lookup(kind: DiagramKind) -> Option<&'static dyn Diagram> {
 /// A parsed model that owns its data and can be reused on background workers.
 pub(crate) trait Parsed: Send + Sync {
     fn render(&self, input: &Input<'_>) -> Result<Output, Error>;
+    /// The flowchart's model (Quiet: local change, see README.md).
+    fn flowchart(&self) -> Option<crate::FlowchartModel> {
+        None
+    }
 }
 
 impl<F> Parsed for F

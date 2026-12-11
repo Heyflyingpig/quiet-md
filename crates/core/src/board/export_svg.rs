@@ -12,9 +12,9 @@
 //! data rounded to `MAX_DECIMALS_FOR_SVG_EXPORT`, text as `<text>` lines with
 //! the font family names, images as `<symbol>` + `<use>`, the fonts inlined
 //! as `@font-face` data URLs (`font_faces`). Differences: fonts are TrueType
-//! subsets (`font_subset.rs`), not woff2, the scene isn't
-//! embedded as metadata (the `.excalidraw` file travels alongside), and
-//! element opacity is multiplied into each paint's opacity.
+//! subsets (`font_subset.rs`), not woff2, the `<metadata>` is left empty
+//! (the caller puts the scene in when it embeds one: `encode_svg_base64_payload`),
+//! and element opacity is multiplied into each paint's opacity.
 
 use super::bounds::{get_common_bounds, get_element_absolute_coords};
 use super::color::{Rgba, color_or_black};
@@ -40,10 +40,21 @@ pub struct SvgExportOpts<'a> {
     /// What an image's `href` is; defaults to the file's data URL. Images
     /// without one aren't drawn, as upstream.
     pub image_href: Option<&'a dyn Fn(&FileData) -> Option<String>>,
+    /// `exportWithDarkMode`: every color through `applyDarkModeFilter`, as
+    /// the canvas paints them in the dark theme (`display::theme_color`),
+    /// the background too.
+    pub dark: bool,
+    /// `exportingFrame`: the one frame being exported (by id). Only what
+    /// overlaps it, cut to its bounds with no padding, its name and outline
+    /// not drawn (`getFrameRenderingConfig`, `prepareElementsForRender`).
+    pub exporting_frame: Option<String>,
+    /// `exportScale`: the SVG's `width` and `height` times this (its
+    /// `viewBox` stays the scene's), as `configExportDimension`.
+    pub scale: f64,
 }
 
 impl Default for SvgExportOpts<'_> {
-    fn default() -> Self { SvgExportOpts { padding: DEFAULT_EXPORT_PADDING, background: "#ffffff".into(), paint_background: true, frames: RenderOpts::default(), image_href: None } }
+    fn default() -> Self { SvgExportOpts { padding: DEFAULT_EXPORT_PADDING, background: "#ffffff".into(), paint_background: true, frames: RenderOpts::default(), image_href: None, dark: false, exporting_frame: None, scale: 1. } }
 }
 
 /// `MAX_DECIMALS_FOR_SVG_EXPORT` rounding (`+n.toFixed(2)`).
@@ -79,10 +90,12 @@ pub fn path_data(cmds: &[PathCmd]) -> String {
     d
 }
 
-struct Ctx<'a> { background: Rgba, opacity: f64, files: &'a BTreeMap<String, FileData>, href: Option<&'a dyn Fn(&FileData) -> Option<String>>, defs: &'a mut String, symbols: &'a mut FxHashMap<String, ()> }
+struct Ctx<'a> { background: Rgba, opacity: f64, dark: bool, ty: super::types::ElementType, files: &'a BTreeMap<String, FileData>, href: Option<&'a dyn Fn(&FileData) -> Option<String>>, defs: &'a mut String, symbols: &'a mut FxHashMap<String, ()> }
 
 impl Ctx<'_> {
-    fn rgba(&self, p: Paint) -> Rgba { match p { Paint::Color(c) => c, Paint::CanvasBackground => self.background } }
+    fn rgba(&self, p: Paint) -> Rgba {
+        match p { Paint::Color(c) => theme_color(c, self.ty, self.dark), Paint::CanvasBackground => self.background, Paint::Neutral(n) => n.light() }
+    }
     fn paint_attrs(&self, out: &mut String, kind: &str, p: Paint) {
         let c = self.rgba(p);
         let _ = write!(out, r#" {kind}="{}""#, c.hex_rgb());
@@ -170,6 +183,7 @@ fn write_image(o: &mut String, img: &ImageItem, cx: &mut Ctx, ed: &ElementDispla
 
 fn write_element(o: &mut String, ed: &ElementDisplay, offset: [f64; 2], cx: &mut Ctx) {
     cx.opacity = ed.opacity;
+    cx.ty = ed.ty;
     let mut close = vec![];
     if let Some(l) = &ed.link { let _ = write!(o, r#"<a href="{}">"#, esc(&normalize_link(l))); close.push("</a>"); }
     if let Some(c) = &ed.clip {
@@ -229,20 +243,27 @@ fn font_faces(elements: &[Element]) -> String {
 
 /// `exportToSvg`: the non-deleted `elements` as a standalone SVG document.
 pub fn export_to_svg(elements: &[Element], files: &BTreeMap<String, FileData>, m: &dyn Measure, opts: &SvgExportOpts) -> String {
-    let live: Vec<Element> = elements.iter().filter(|e| !e.is_deleted && !is_invisibly_small_element(e)).cloned().collect();
+    let mut live: Vec<Element> = elements.iter().filter(|e| !e.is_deleted && !is_invisibly_small_element(e)).cloned().collect();
+    let frame = opts.exporting_frame.as_deref().and_then(|id| live.iter().find(|e| e.id == id && e.is_frame_like())).cloned();
+    if let Some(f) = &frame {
+        let all: FxHashMap<&str, &Element> = live.iter().map(|e| (e.id.as_str(), e)).collect();
+        let keep: rustc_hash::FxHashSet<String> = super::frame::get_elements_overlapping_frame(&live, f, &all).into_iter().map(|e| e.id.clone()).chain([f.id.clone()]).collect();
+        live.retain(|e| keep.contains(&e.id));
+    }
+    let frames = if frame.is_some() { RenderOpts { frame_outline: false, frame_name: false, frame_clip: true } } else { opts.frames };
     let map: FxHashMap<&str, &Element> = live.iter().map(|e| (e.id.as_str(), e)).collect();
-    let list = scene_display(&live, &map, m, &opts.frames);
+    let list = scene_display(&live, &map, m, &frames);
     // getRootElements: bound text goes with its container
     let roots = live.iter().filter(|e| !e.container_id().is_some_and(|c| map.has_element(c)));
-    let mut b = get_common_bounds(roots, &map);
-    if opts.frames.frame_name {
+    let mut b = match &frame { Some(f) => get_common_bounds(std::iter::once(f), &map), None => get_common_bounds(roots, &map) };
+    if frames.frame_name {
         for f in live.iter().filter(|e| e.is_frame_like()) {
             let (_, [x, y, w, h]) = frame_label(f, m);
             b = [b[0].min(x), b[1].min(y), b[2].max(x + w), b[3].max(y + h)];
         }
     }
     if live.is_empty() { b = [0., 0., 0., 0.]; }
-    let p = opts.padding;
+    let p = if frame.is_some() { 0. } else { opts.padding };
     let (w, h) = ((b[2] - b[0]).abs() + p * 2., (b[3] - b[1]).abs() + p * 2.);
     let offset = [-(b[0] - p), -(b[1] - p)];
 
@@ -261,14 +282,16 @@ pub fn export_to_svg(elements: &[Element], files: &BTreeMap<String, FileData>, m
 
     let mut body = String::new();
     {
-        let mut cx = Ctx { background: color_or_black(&opts.background), opacity: 1., files, href: opts.image_href, defs: &mut defs, symbols: &mut symbols };
+        let mut cx = Ctx { background: canvas_color(&opts.background, opts.dark), opacity: 1., dark: opts.dark, ty: super::types::ElementType::Rectangle, files, href: opts.image_href, defs: &mut defs, symbols: &mut symbols };
         for ed in &list { write_element(&mut body, ed, offset, &mut cx); }
     }
 
     let (ws, hs) = (js_number(w), js_number(h));
-    let mut out = format!(r#"<svg version="1.1" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {ws} {hs}" width="{ws}" height="{hs}"><!-- svg-source:excalidraw --><metadata></metadata><defs>{defs}</defs>"#);
+    let k = if opts.scale.is_finite() && opts.scale > 0. { opts.scale } else { 1. };
+    let (sw, sh) = (js_number(w * k), js_number(h * k));
+    let mut out = format!(r#"<svg version="1.1" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {ws} {hs}" width="{sw}" height="{sh}"><!-- svg-source:excalidraw --><metadata></metadata><defs>{defs}</defs>"#);
     if opts.paint_background && !color_or_black(&opts.background).is_transparent() {
-        let bg = color_or_black(&opts.background);
+        let bg = canvas_color(&opts.background, opts.dark);
         let _ = write!(out, r#"<rect x="0" y="0" width="{ws}" height="{hs}" fill="{}""#, bg.hex_rgb());
         if bg.a < 255 { let _ = write!(out, r#" fill-opacity="{}""#, js_number(bg.alpha())); }
         out.push_str("></rect>");

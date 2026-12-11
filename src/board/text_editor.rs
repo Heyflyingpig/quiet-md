@@ -3,8 +3,12 @@
 //! selection, caret) laid over the text where core's `TextEditSession`
 //! places it, at the zoomed font size; every change re-lays the element
 //! out (containers grow, labels re-center) and arrows bound to it follow.
-//! Tab / ⇧Tab indent / outdent the selected lines. Escape, ⌘Enter or a
-//! click elsewhere submits; empty text is deleted.
+//! Tab / ⇧Tab (and ⌘] / ⌘[) indent / outdent the selected lines; ⌘= / ⌘- /
+//! ⌘0 zoom about the caret and ⌘⇧> / ⌘⇧< change the font size (the
+//! `onkeydown` keys, bound in `keys`). Escape, ⌘Enter or a click elsewhere
+//! submits; empty text is deleted. An alt-press on the field (selection or
+//! lasso tool) submits and hands the press to the canvas, which alt-drags a
+//! duplicate of the text (`onPointerDown`, `handOverTextEditorPress`).
 //! GPUI can't rotate the field: a rotated text is edited upright.
 
 use super::BoardView;
@@ -54,8 +58,9 @@ fn style_field(f: &mut TextField, l: &EditorLayout, m: &Rc<GpuiMeasure>) {
     f.font_runs = Some(std::rc::Rc::new(move |s: &str| super::fonts::runs(s, family)));
 }
 
-/// `handleTextWysiwyg`: starts editing the text `id`.
-pub fn begin(me: &mut BoardView, id: &str, existing: bool, caret_at: Option<[f64; 2]>, window: &mut Window, cx: &mut Context<BoardView>) {
+/// `handleTextWysiwyg`: starts editing the text `id`, the caret where
+/// `caret_at` lands, or `select` selected (`initialSelection`), else all of it.
+pub fn begin(me: &mut BoardView, id: &str, existing: bool, caret_at: Option<[f64; 2]>, select: Option<std::ops::Range<usize>>, window: &mut Window, cx: &mut Context<BoardView>) {
     let m = me.m.clone();
     let mut session = TextEditSession::new(&me.scene, id, existing);
     let original = me.scene.get_element(id).and_then(|e| e.text()).map(|t| t.original_text.clone()).unwrap_or_default();
@@ -68,8 +73,9 @@ pub fn begin(me: &mut BoardView, id: &str, existing: bool, caret_at: Option<[f64
     me.clear_selection();
     me.set_linear(None);
     // a caret where the click landed, else everything selected (`autoSelect`)
-    let caret = match (&layout, caret_at) {
-        (Some(l), Some(p)) => { let i = caret_index_at(&*m, &l.text, &original, p, l.wraps); i..i }
+    let caret = match (&layout, caret_at, select) {
+        (_, _, Some(r)) => crate::input::clamp_range(&original, r),
+        (Some(l), Some(p), None) => { let i = caret_index_at(&*m, &l.text, &original, p, l.wraps); i..i }
         _ => 0..original.len(),
     };
     let field = cx.new(|cx| {
@@ -88,13 +94,7 @@ pub fn begin(me: &mut BoardView, id: &str, existing: bool, caret_at: Option<[f64
         }
         TextFieldEvent::Cancel => submit(me, true, window, cx),
         // Tab / ⇧Tab: indent / outdent the selected lines
-        TextFieldEvent::Tab | TextFieldEvent::ShiftTab => {
-            let (v, r) = { let f = field.read(cx); (f.text.clone(), f.selection()) };
-            let (next, a, b) = if *ev == TextFieldEvent::Tab { indent(&v, r.start, r.end) } else { outdent(&v, r.start, r.end) };
-            if next == v { return; }
-            field.update(cx, |f, cx| { f.set_text(&next, cx); f.select_range(a..b, cx); });
-            changed(me, &next, cx);
-        }
+        TextFieldEvent::Tab | TextFieldEvent::ShiftTab => indent_lines(me, *ev == TextFieldEvent::ShiftTab, cx),
         _ => {}
     });
     // after the press that started the edit is done with focus
@@ -103,6 +103,30 @@ pub fn begin(me: &mut BoardView, id: &str, existing: bool, caret_at: Option<[f64
     window.defer(cx, move |window, cx| window.focus(&fh, cx));
     me.text = Some(TextEditing { session, field, _sub: sub, layout, restyle: false });
     me.commit(None, cx);
+}
+
+/// `indent` / `outdent` on the selected lines (Tab, ⌘]; ⇧Tab, ⌘[).
+pub fn indent_lines(me: &mut BoardView, out: bool, cx: &mut Context<BoardView>) {
+    let Some(field) = me.text.as_ref().map(|t| t.field.clone()) else { return };
+    let (v, r) = { let f = field.read(cx); (f.text.clone(), f.selection()) };
+    let (next, a, b) = if out { outdent(&v, r.start, r.end) } else { indent(&v, r.start, r.end) };
+    if next == v { return; }
+    field.update(cx, |f, cx| { f.set_text(&next, cx); f.select_range(a..b, cx); });
+    changed(me, &next, cx);
+}
+
+/// `getCaretZoomAnchor`: the caret's middle (window px), kept within the canvas.
+pub fn caret_anchor(me: &BoardView, window: &mut Window, cx: &mut Context<BoardView>) -> Option<[f64; 2]> {
+    use gpui::EntityInputHandler;
+    let field = me.text.as_ref()?.field.clone();
+    let b = field.update(cx, |f, cx| {
+        let c = f.caret();
+        let c16 = crate::input::to16(&f.text, c);
+        f.bounds_for_range(c16..c16, Bounds::default(), window, cx)
+    })?;
+    let c = me.canvas();
+    let mid = b.center();
+    Some([(f32::from(mid.x) as f64).clamp(c.offset_left, c.offset_left + c.width), (f32::from(mid.y) as f64).clamp(c.offset_top, c.offset_top + c.height)])
 }
 
 /// `onChange`.
@@ -190,13 +214,54 @@ fn place(l: &EditorLayout, scale: f32) -> (Point<Pixels>, Pixels, Point<Pixels>)
     (point(px(snapped.x), px(snapped.y)), px(w), point(px(at.x - snapped.x), px(at.y - snapped.y)))
 }
 
+/// An alt-press on the field (`onPointerDown`): the edit ends as by the
+/// keyboard (the text stays selected) and the press goes to the canvas as a
+/// press on the text, or its container, for an alt-drag to duplicate.
+fn hand_over(me: &mut BoardView, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<BoardView>) {
+    let cmd = if cfg!(target_os = "macos") { ev.modifiers.platform } else { ev.modifiers.control };
+    if !ev.modifiers.alt || cmd || !matches!(me.app.active_tool.ty, ToolType::Selection | ToolType::Lasso) { return; }
+    let Some(id) = me.text.as_ref().map(|t| t.session.element_id.clone()) else { return };
+    cx.stop_propagation();
+    submit(me, true, window, cx);
+    me.pointer = ev.position;
+    let p = me.scene_point(ev.position);
+    super::tools::selection::down_handed_over(me, p, super::canvas::Mods::of(&ev.modifiers), &id, cx);
+}
+
+thread_local! {
+    /// The modifiers of the last key pressed (a keystroke interceptor, which runs before the
+    /// bindings: `Window::modifiers` only follows modifier and mouse events).
+    static LAST_KEY_MODS: std::cell::Cell<Modifiers> = std::cell::Cell::default();
+}
+
+/// Starts recording `LAST_KEY_MODS` (once).
+pub fn watch_keys(cx: &mut App) {
+    cx.intercept_keystrokes(|ev, _, _| LAST_KEY_MODS.with(|m| m.set(ev.keystroke.modifiers))).detach();
+}
+
+/// The key that brought an action is upstream's `CtrlOrCmd` + a key, without ⌥.
+fn ctrl_or_cmd(_: &Window) -> bool {
+    let m = LAST_KEY_MODS.with(|m| m.get());
+    (if cfg!(target_os = "macos") { m.platform } else { m.control }) && !m.alt
+}
+
 /// The field, placed over the text (relative to the board view, which the
 /// canvas fills).
-pub fn element(me: &BoardView, window: &Window) -> Option<AnyElement> {
+pub fn element(me: &BoardView, window: &Window, cx: &mut Context<BoardView>) -> Option<AnyElement> {
     let t = me.text.as_ref()?;
     let l = t.layout.as_ref()?;
     let (at, w, _) = place(l, window.scale_factor());
     Some(div().key_context("BoardText").absolute().left(at.x).top(at.y).w(w).min_h(px(l.height as f32 * l.placement.zoom as f32))
+        .capture_any_mouse_down(cx.listener(|me, ev: &MouseDownEvent, window, cx| if ev.button == MouseButton::Left { hand_over(me, ev, window, cx) }))
+        // ⌘] / ⌘[ and ⌘= / ⌘- / ⌘0 are also the window's (back / forward, the note's text size),
+        // bound without a context, which outranks `BoardText`'s: taken here, on their way down, but
+        // only as upstream's CtrlOrCmd keys (back / forward are also alt-← / alt-→ off the Mac, and
+        // the keys can be changed in the settings): anything else goes on to the window
+        .capture_action(cx.listener(|me, _: &crate::nav_history::GoForward, w, cx| if ctrl_or_cmd(w) { cx.stop_propagation(); indent_lines(me, false, cx) }))
+        .capture_action(cx.listener(|me, _: &crate::nav_history::GoBack, w, cx| if ctrl_or_cmd(w) { cx.stop_propagation(); indent_lines(me, true, cx) }))
+        .capture_action(cx.listener(|me, _: &crate::zoom::ZoomInText, w, cx| if ctrl_or_cmd(w) { cx.stop_propagation(); super::keys::text_zoom(me, super::viewport::zoom_in, w, cx) }))
+        .capture_action(cx.listener(|me, _: &crate::zoom::ZoomOutText, w, cx| if ctrl_or_cmd(w) { cx.stop_propagation(); super::keys::text_zoom(me, super::viewport::zoom_out, w, cx) }))
+        .capture_action(cx.listener(|me, _: &crate::zoom::ResetTextZoom, w, cx| if ctrl_or_cmd(w) { cx.stop_propagation(); super::keys::text_zoom(me, super::viewport::reset_zoom, w, cx) }))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
         .child(div().flex().w_full().child(t.field.clone()))

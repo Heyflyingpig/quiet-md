@@ -74,10 +74,10 @@ def run(tag, appearance, cache):
 
 def moved(a, b):
     """The difference beyond the caret (a column at most 4px wide: a 2pt caret at 2x), as a box."""
-    # the canvas right of the properties panel and its shadow (the panel
+    # the canvas right of the properties panel and its shadow (`shadow::frame`, faint to x≈530; the panel
     # shows while editing), below the hint, above the zoom bar; the sidebar is
     # closed first (`key cmd-\\`), so the board starts at the window's left
-    box = (520, 280, a.width, a.height - 60)
+    box = (540, 280, a.width, a.height - 60)
     d = ImageChops.difference(a.convert("RGB").crop(box), b.convert("RGB").crop(box)).convert("L").point(lambda v: 255 if v else 0)
     bb = d.getbbox()
     if bb is None or bb[2] - bb[0] <= 4:

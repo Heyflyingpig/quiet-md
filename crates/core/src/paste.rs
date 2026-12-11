@@ -11,6 +11,10 @@ pub fn html_to_blocks(html: &str) -> Vec<Block> {
     };
     let root = find(&dom.document, "body").unwrap_or_else(|| dom.document.clone());
     let mut out = vec![];
+    // The size most of the text is in: big text against it reads as a heading (#607).
+    let mut sizes = Sizes::default();
+    sized_text(&root, None, &mut sizes);
+    BODY.with(|b| b.set((sizes.most(), sizes.chars())));
     container(&root, &Ctx::default(), &mut out);
     // Markdown typed into another app's rich text still converts (inline).
     if !has_class(&dom.document, "lark-doc") {
@@ -103,6 +107,62 @@ const BLOCK: &[&str] = &[
 struct Ctx {
     marks: Marks,
     align: Option<Align>,
+    /// The font size in px the elements around set, if any.
+    font: Option<f32>,
+}
+
+/// Unstyled text is the browser's 16px.
+const DEFAULT_PX: f32 = 16.;
+
+thread_local! {
+    /// The size most of the pasted text is in (`html_to_blocks`).
+    static BODY: std::cell::Cell<(f32, usize)> = const { std::cell::Cell::new((DEFAULT_PX, 0)) };
+}
+
+/// Characters of text by font size (in quarter px).
+#[derive(Default)]
+struct Sizes(std::collections::HashMap<u32, usize>);
+
+impl Sizes {
+    fn add(&mut self, px: Option<f32>, chars: usize) {
+        if chars > 0 { *self.0.entry((px.unwrap_or(DEFAULT_PX) * 4.).round() as u32).or_default() += chars; }
+    }
+    fn most(&self) -> f32 {
+        self.0.iter().max_by_key(|(k, n)| (**n, std::cmp::Reverse(**k))).map_or(DEFAULT_PX, |(k, _)| *k as f32 / 4.)
+    }
+    fn chars(&self) -> usize { self.0.values().sum() }
+}
+
+/// The visible text under `n` by the size it is drawn in.
+fn sized_text(n: &Handle, font: Option<f32>, out: &mut Sizes) {
+    match &n.data {
+        NodeData::Text { contents } => out.add(font, contents.borrow().chars().filter(|c| !c.is_whitespace()).count()),
+        NodeData::Element { .. } => {
+            let t = tag(n).unwrap_or_default();
+            let st = style(n);
+            if SKIP.contains(&t.as_str()) || hidden(&st) { return; }
+            let font = font_size(&st, font).or(font).or_else(|| tag_size(&t));
+            for c in n.children.borrow().iter() { sized_text(c, font, out); }
+        }
+        _ => n.children.borrow().iter().for_each(|c| sized_text(c, font, out)),
+    }
+}
+
+/// What a heading tag draws in without a style (the browser's sheet).
+fn tag_size(t: &str) -> Option<f32> {
+    Some(DEFAULT_PX * match t { "h1" => 2., "h2" => 1.5, "h3" => 1.17, "small" => 0.83, _ => return None })
+}
+
+/// A paragraph in big text, against the size most of the paste is in: 1.75× a heading 1,
+/// 1.4× a 2, 1.2× a 3 (pasted alone, against 16px). Long ones stay text (a lead paragraph, a page all in big type).
+fn heading_for_size(n: &Handle, font: Option<f32>) -> Option<u8> {
+    let mut s = Sizes::default();
+    sized_text(n, font, &mut s);
+    if s.chars() == 0 || s.chars() > 120 { return None; }
+    // Alone in the paste, it is measured against unstyled text.
+    let (body, all) = BODY.with(|b| b.get());
+    let r = s.most() / if s.chars() >= all { DEFAULT_PX } else { body };
+    if r >= 1.75 { Some(1) } else if r >= 1.4 { Some(2) } else if r >= 1.2 { Some(3) } else { None }
 }
 
 fn tag(n: &Handle) -> Option<String> {
@@ -159,12 +219,24 @@ fn style(n: &Handle) -> Vec<(String, String)> {
         .collect()
 }
 
-fn font_px(st: &[(String, String)]) -> Option<f32> {
-    let v = &st.iter().find(|(k, _)| k == "font-size")?.1;
-    if let Some(n) = v.strip_suffix("px") {
-        return n.trim().parse().ok();
-    }
-    v.strip_suffix("pt").and_then(|n| n.trim().parse::<f32>().ok()).map(|pt| pt * 4. / 3.)
+/// `font-size` in px: px, pt, em / % of the size around, rem, the keywords.
+fn font_size(st: &[(String, String)], parent: Option<f32>) -> Option<f32> {
+    let v = st.iter().find(|(k, _)| k == "font-size")?.1.trim_end_matches("!important").trim();
+    let num = |s: &str| s.trim().parse::<f32>().ok().filter(|n| n.is_finite() && *n > 0.);
+    let around = parent.unwrap_or(DEFAULT_PX);
+    let px = if let Some(n) = v.strip_suffix("px") { num(n)? }
+        else if let Some(n) = v.strip_suffix("pt") { num(n)? * 4. / 3. }
+        else if let Some(n) = v.strip_suffix("rem") { num(n)? * DEFAULT_PX }
+        else if let Some(n) = v.strip_suffix("em") { num(n)? * around }
+        else if let Some(n) = v.strip_suffix('%') { num(n)? / 100. * around }
+        else {
+            DEFAULT_PX * match v {
+                "xx-small" => 0.6, "x-small" => 0.75, "small" => 0.89, "medium" => 1., "large" => 1.2,
+                "x-large" => 1.5, "xx-large" => 2., "xxx-large" => 3., "smaller" => around / DEFAULT_PX * 0.83, "larger" => around / DEFAULT_PX * 1.2,
+                _ => return None,
+            }
+        };
+    Some(px.clamp(1., 400.))
 }
 
 fn hidden(st: &[(String, String)]) -> bool {
@@ -201,6 +273,7 @@ fn align_of(n: &Handle, st: &[(String, String)]) -> Option<Align> {
 /// `ctx` with the marks an inline element and its style add.
 fn inline_ctx(n: &Handle, t: &str, st: &[(String, String)], ctx: &Ctx) -> Ctx {
     let mut c = ctx.clone();
+    c.font = font_size(st, ctx.font).or(ctx.font);
     let m = &mut c.marks;
     match t {
         "b" | "strong" => m.bold = true,
@@ -229,14 +302,15 @@ fn inline_ctx(n: &Handle, t: &str, st: &[(String, String)], ctx: &Ctx) -> Ctx {
                 m.underline |= v.contains("underline");
                 m.strike |= v.contains("line-through");
             }
-            // Only colors of the palette survive.
+            // The palette's colours by name, others as they are (#607); the greys and
+            // blacks a page sets its text in, and white or dark grounds, are the page's.
             "color" => {
-                if let Some(n) = parse_color(v).and_then(palette_text) {
+                if let Some(n) = parse_color(v).and_then(|c| palette_text(c).or_else(|| custom_text(c))) {
                     m.text_color = n;
                 }
             }
             "background-color" | "background" => {
-                if let Some(n) = parse_color(v).and_then(palette_bg) {
+                if let Some(n) = parse_color(v).and_then(|c| palette_bg(c).or_else(|| custom_bg(c))) {
                     m.bg_color = n;
                 }
             }
@@ -276,6 +350,28 @@ fn palette_text(c: (u8, u8, u8, f32)) -> Option<Option<ColorName>> {
         .iter()
         .find(|(_, v)| same(c, ((v >> 16) as u8, (v >> 8) as u8, *v as u8, 1.)))
         .map(|(n, _)| n.map(|n| ColorName(n.into())))
+}
+
+/// Saturation and lightness (0–1) of a colour laid over white.
+fn sat_light(c: (u8, u8, u8, f32)) -> ((u8, u8, u8), f32, f32) {
+    let over = |x: u8| (x as f32 * c.3 + 255. * (1. - c.3)).round() as u8;
+    let (r, g, b) = (over(c.0), over(c.1), over(c.2));
+    let (mx, mn) = (r.max(g).max(b) as f32 / 255., r.min(g).min(b) as f32 / 255.);
+    let l = (mx + mn) / 2.;
+    let s = if mx == mn { 0. } else { (mx - mn) / (1. - (2. * l - 1.).abs()) };
+    ((r, g, b), s, l)
+}
+
+/// A text colour outside the palette, kept when it is a colour and readable on the page.
+fn custom_text(c: (u8, u8, u8, f32)) -> Option<Option<ColorName>> {
+    let ((r, g, b), s, l) = sat_light(c);
+    (c.3 >= 0.5 && s >= 0.25 && l <= 0.8).then(|| Some(ColorName(crate::palette::custom_name(r, g, b))))
+}
+
+/// A highlight outside the palette, kept when it is a colour and not a dark ground.
+fn custom_bg(c: (u8, u8, u8, f32)) -> Option<Option<ColorName>> {
+    let ((r, g, b), s, l) = sat_light(c);
+    (s >= 0.2 && (0.3..0.97).contains(&l)).then(|| Some(ColorName(crate::palette::custom_name(r, g, b))))
 }
 
 fn palette_bg(c: (u8, u8, u8, f32)) -> Option<Option<ColorName>> {
@@ -368,6 +464,7 @@ fn node(n: &Handle, ctx: &Ctx, out: &mut Vec<Block>, para: &mut RichText) {
             if let Some(a) = align_of(n, &st) {
                 bctx.align = Some(a);
             }
+            bctx.font = font_size(&st, ctx.font).or(ctx.font);
             match t.as_str() {
                 "br" => {
                     trim_end_spaces(para);
@@ -481,11 +578,12 @@ fn node(n: &Handle, ctx: &Ctx, out: &mut Vec<Block>, para: &mut RichText) {
                     flush(para, ctx, out);
                     let before = out.len();
                     container(n, &bctx, out);
-                    // Big text (a styled title) reads as a heading 1.
-                    if font_px(&st).is_some_and(|px| px >= 20.) {
+                    // Big text (a styled title) reads as a heading, by how big (#607).
+                    // One paragraph only: a box holding a title and its byline isn't all title.
+                    if out.len() == before + 1 && let Some(level) = heading_for_size(n, ctx.font) {
                         for b in &mut out[before..] {
                             if matches!(b.kind, BlockKind::Text) && b.children.is_empty() {
-                                b.kind = BlockKind::Heading { level: 1, seq_auto: false };
+                                b.kind = BlockKind::Heading { level, seq_auto: false };
                             }
                         }
                     }
@@ -2795,6 +2893,24 @@ mod tests {
         assert!(x.contains("<ol>\n  <li>第一项</li>\n  <li>Second</li>\n</ol>"), "{x}");
         assert!(x.contains("<td><p><b>b</b></p></td>"), "{x}");
         assert!(!x.contains('·'), "{x}");
+    }
+
+    #[test]
+    fn colours_and_sizes_survive() {
+        // #607: the palette's colours by name, others as they are; the page's greys go.
+        let x = xml("<p><span style=\"color: rgb(216, 57, 49)\">红</span><span style=\"color:#FF00AA\">品红</span>\
+            <span style=\"color:#333\">灰</span><span style=\"background-color: rgb(255, 200, 0)\">黄底</span>\
+            <span style=\"background-color: #fafafa\">白底</span></p>");
+        assert!(x.contains("<span text-color=\"red\">红</span><span text-color=\"#ff00aa\">品红</span>灰<span background-color=\"#ffc800\">黄底</span>白底"), "{x}");
+        // Big text against the size most of the paste is in.
+        let body = "正文的字。".repeat(30);
+        let x = xml(&format!("<p style=\"font-size: 32px\">大标题</p><p><span style=\"font-size: 1.5em\">小节</span></p>\
+            <section style=\"font-size: 15px\"><p><span style=\"font-size: 19px\">小小节</span></p><p>{body}</p><p>{body}</p></section>"));
+        assert!(x.contains("<h1>大标题</h1>") && x.contains("<h2>小节</h2>") && x.contains("<h3>小小节</h3>"), "{x}");
+        // A page set all in big type stays text; a big line pasted alone is a heading.
+        let x = xml(&format!("<div style=\"font-size: 21px\"><p>{body}</p><p>短的一段</p></div>"));
+        assert!(!x.contains("<h"), "{x}");
+        assert!(xml("<p style=\"font-size: 28px\">标题</p>").contains("<h1>标题</h1>"));
     }
 
     #[test]

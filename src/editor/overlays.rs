@@ -180,6 +180,22 @@ fn none_swatch() -> Div {
     div().flex().items_center().justify_center().bg(crate::theme::raised(Theme::bg_body())).child(icon("swatch-none", 20., Theme::block_placeholder()))
 }
 
+/// The 自定义 picker's swatches: twelve hues a row at five lightnesses, then twelve greys
+/// from black to white (#606).
+fn custom_grid() -> Vec<Vec<u32>> {
+    let rgb = |h: f32, s: f32, l: f32| {
+        let c = Rgba::from(hsla(h / 360., s, l, 1.));
+        let b = |x: f32| (x * 255.).round().clamp(0., 255.) as u32;
+        b(c.r) << 16 | b(c.g) << 8 | b(c.b)
+    };
+    let mut rows: Vec<Vec<u32>> = [0.85, 0.7, 0.55, 0.42, 0.3]
+        .iter()
+        .map(|&l| (0..12).map(|i| rgb(i as f32 * 30., if l > 0.8 { 0.9 } else { 0.75 }, l)).collect())
+        .collect();
+    rows.push((0..12).map(|i| rgb(0., 0., i as f32 / 11.)).collect());
+    rows
+}
+
 fn color_title(t: &'static str) -> Div {
     div().mt(px(7.)).mb(px(4.)).text_size(px(12.)).line_height(px(20.)).text_color(Theme::text()).child(crate::settings::text(t))
 }
@@ -445,6 +461,8 @@ impl Editor {
         // design::toolbar::block_handle: an outline ButtonGroup
         let glyph = (!add).then(|| icon(kind_icon(&kind), 12., kind_color(&kind)));
         let el = crate::design::toolbar::block_handle(id.0, glyph, w, active)
+            .relative()
+            .children(crate::devtools::anchor_probe("block-handle"))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |e, ev: &MouseDownEvent, window, cx| {
@@ -1057,6 +1075,7 @@ impl Editor {
             ));
         }
         let title = color_title;
+        let cur_custom_t = cur_t.clone();
         Popover::new("color-panel")
             .w(px(CALLOUT_PANEL_W))
             .pt(px(4.))
@@ -1065,8 +1084,10 @@ impl Editor {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(title(crate::settings::text("字体颜色")))
             .child(fonts)
+            .child(self.custom_colors(false, block, cur_custom_t, cx))
             .child(title(crate::settings::text("背景颜色")))
             .child(bgs)
+            .child(self.custom_colors(true, block, cur_b, cx))
             .child(
                 Button::outline("color-reset")
                     .sized(ButtonSize::Xs)
@@ -1087,6 +1108,116 @@ impl Editor {
                         }),
                     ),
             )
+    }
+
+    /// 自定义 under a colour row (#606): the colours of one's own used last (text ones as an
+    /// "A", fills as fills) and "+", which opens the picker below: a grid of hues by
+    /// lightness and greys, and a hex field.
+    fn custom_colors(&self, bg: bool, block: Option<BlockId>, cur: Option<ColorName>, cx: &mut Context<Self>) -> Div {
+        let recent = crate::settings::prefs().custom_colors;
+        let open = self.custom_pick == Some((bg, block));
+        let key = if bg { "cb" } else { "ct" };
+        let mut row = div().mt(px(4.)).flex().justify_between();
+        let slots = crate::settings::CUSTOM_COLORS;
+        for (i, hex) in recent.iter().take(slots - 1).enumerate() {
+            let Some(v) = fdl_core::palette::custom(hex) else { continue };
+            let v = (v.r as u32) << 16 | (v.g as u32) << 8 | v.b as u32;
+            let sel = cur.as_ref().is_some_and(|c| &c.0 == hex);
+            let inner = if bg { div().bg(theme::c(v)) } else { font_swatch(v) };
+            let hex = hex.clone();
+            row = row.child(swatch((key, i), sel, !bg, inner).on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |e, _, window, cx| {
+                    cx.stop_propagation();
+                    e.pick_custom_color(bg, block, &hex, window, cx);
+                }),
+            ));
+        }
+        let shown = recent.iter().take(slots - 1).filter(|h| fdl_core::palette::custom(h).is_some()).count();
+        row = row.child(
+            swatch((key, slots), open, true, div().flex().items_center().justify_center().child(icon("plus", 14., Theme::text_caption())))
+                .relative()
+                .children(crate::devtools::anchor_probe(if bg { "color-custom-bg" } else { "color-custom-text" }))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |e, _, window, cx| {
+                        cx.stop_propagation();
+                        e.custom_pick = if open { None } else { Some((bg, block)) };
+                        if !open {
+                            e.color_field.update(cx, |f, cx| f.set_text("", cx));
+                            let h = e.color_field.focus_handle(cx);
+                            window.focus(&h, cx);
+                        }
+                        cx.notify();
+                    }),
+                ),
+        );
+        // The row keeps the swatches' spacing however few there are.
+        for _ in shown + 1..slots {
+            row = row.child(div().size(px(26.)));
+        }
+        let mut el = div().child(row);
+        if open {
+            let mut grid = div().mt(px(6.)).flex().flex_col().gap(px(3.));
+            for (r, line) in custom_grid().iter().enumerate() {
+                let mut cells = div().flex().justify_between();
+                for (i, &v) in line.iter().enumerate() {
+                    let hex = fdl_core::palette::custom_name((v >> 16) as u8, (v >> 8) as u8, v as u8);
+                    let sel = cur.as_ref().is_some_and(|c| c.0 == hex);
+                    cells = cells.child(
+                        div().id((key, 100 + r * 16 + i)).size(px(15.)).rounded(px(3.)).bg(theme::c(v)).cursor_control()
+                            .when(sel, |d| d.border_2().border_color(Theme::primary_500()))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |e, _, window, cx| {
+                                    cx.stop_propagation();
+                                    e.pick_custom_color(bg, block, &hex, window, cx);
+                                }),
+                            ),
+                    );
+                }
+                grid = grid.child(cells);
+            }
+            let text = self.color_field.read(cx).text.clone();
+            let valid = text.trim().is_empty() || fdl_core::palette::custom_from_input(&text).is_some();
+            let preview = fdl_core::palette::custom_from_input(&text).and_then(|h| fdl_core::palette::custom(&h));
+            let field = Field::new(if bg { "cb-hex" } else { "ct-hex" })
+                .sized(FieldSize::Sm)
+                .flex_1()
+                .invalid(!valid)
+                .focused(true)
+                .child(div().size(px(14.)).rounded(px(3.)).flex_none().border_1().border_color(Theme::swatch_border())
+                    .when_some(preview, |d, v| d.bg(theme::c((v.r as u32) << 16 | (v.g as u32) << 8 | v.b as u32))))
+                .child(self.color_field.clone());
+            let apply = Button::outline(if bg { "cb-ok" } else { "ct-ok" }).sized(ButtonSize::Sm).label(crate::settings::text("确定"))
+                .on_mouse_down(MouseButton::Left, cx.listener(|e, _, window, cx| {
+                    cx.stop_propagation();
+                    let text = e.color_field.read(cx).text.clone();
+                    e.submit_custom_color(&text, window, cx);
+                }));
+            el = el.child(grid).child(div().mt(px(8.)).flex().gap(px(6.)).child(field).child(apply));
+        }
+        el
+    }
+
+    /// A colour of one's own put on the selection (or the handle menu's blocks), and
+    /// remembered first in 最近使用.
+    pub(super) fn pick_custom_color(&mut self, bg: bool, block: Option<BlockId>, hex: &str, window: &mut Window, cx: &mut Context<Self>) {
+        crate::settings::remember_color(hex);
+        let name = Some(ColorName(hex.into()));
+        match (bg, block) {
+            (false, _) => self.apply_color(Some(name), None, window, cx),
+            (true, Some(id)) => self.set_block_bg(id, name, window, cx),
+            (true, None) => self.apply_color(None, Some(name), window, cx),
+        }
+        cx.notify();
+    }
+
+    /// The hex field's Enter / 确定: `#3370ff`, `3370FF` or `#37f`.
+    pub(super) fn submit_custom_color(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((bg, block)) = self.custom_pick else { return };
+        let Some(hex) = fdl_core::palette::custom_from_input(text) else { cx.notify(); return };
+        self.pick_custom_color(bg, block, &hex, window, cx);
     }
 
     /// Records an overlay's painted bounds into the callout hover zone.

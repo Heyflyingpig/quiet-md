@@ -4,6 +4,7 @@
 //!   wait <ms> | key <keystroke> | type <text> | type @<file> | move x y | click x y |
 //!   dclick x y | rclick x y | drag x1 y1 x2 y2 | shot <name> | burst <name> n |
 //!   nav back | nav forward (a mouse's back / forward side button) |
+//!   rdown x y | rdragto x y | rup x y (the right button pressed, dragged, released) |
 //!   mods shift|cmd|alt|ctrl… (held for the mouse steps after it; `mods none` lets go) |
 //!   mark <text> (IME composition) | commit <text> | nkey <keystroke> (a native
 //!   key press through AppKit, so the active input method sees it) |
@@ -25,6 +26,8 @@
 //!   url <quietmd://…> | url @<file> (a link handed over as `quiet open` hands one, or the one in that file; logs the block selected after it) |
 //!   origin board | origin window (the points of the mouse and file steps after it count from the open
 //!   画板's top-left corner, or again from the window's; no board open ends the run with exit code 3)
+//!   board-state <label> (logs the open 画板's tool, viewport, selection, line editor and menu, and its canvas aids) |
+//!   board-focus (logs the open 画板's tool, popup, dialogs and where the keys are) |
 //!   filedrag x y <path>[|<path>...] / filedrop x y / fileleave (files dragged in from the Finder) |
 //!   downat / dragat / upat / moveat <name> [fx fy] (down, dragto, up or move at `fx fy` of a tracked
 //!   control's or sidebar row's size from its top-left; default its middle)
@@ -41,6 +44,7 @@
 
 mod priority;
 mod board_reload;
+mod board_state;
 
 use gpui::*;
 use std::sync::Mutex;
@@ -697,9 +701,26 @@ pub fn start(window: &mut Window, cx: &mut App) {
                 ws.update(cx, |ws, window, cx| priority::step(rest, ws, window, cx)).unwrap();
                 continue;
             }
+            // `board-focus`: the open board's tool, popup, dialogs and where the keys are (for keyboard checks)
+            if cmd == "board-focus" {
+                let ws = handle.downcast::<crate::app::Workspace>().unwrap();
+                ws.update(cx, |ws, window, cx| {
+                    if window.needs_draw() { window.draw(cx).clear(cx); }
+                    match ws.editor.as_ref().and_then(|e| e.read(cx).board_view()) {
+                        Some(b) => eprintln!("devtools: board-focus {}", crate::board::chrome::devtools_state(&b, window, cx)),
+                        None => eprintln!("devtools: board-focus none"),
+                    }
+                }).unwrap();
+                continue;
+            }
             if cmd == "check-board-reload" {
                 let ws = handle.downcast::<crate::app::Workspace>().unwrap();
                 ws.update(cx, |ws, window, cx| board_reload::step(rest, ws, window, cx)).unwrap();
+                continue;
+            }
+            if cmd == "board-state" {
+                let ws = handle.downcast::<crate::app::Workspace>().unwrap();
+                ws.update(cx, |ws, _, cx| board_state::step(rest.trim(), ws, cx)).unwrap();
                 continue;
             }
             if cmd == "check-save-safety" {
@@ -872,7 +893,7 @@ fn shifted(cmd: &str, rest: &str) -> String {
     let (ox, oy) = *ORIGIN.lock().unwrap();
     if (ox, oy) == (0., 0.) { return rest.to_string() }
     let points = match cmd {
-        "move" | "click" | "dclick" | "rclick" | "down" | "dragto" | "up" | "mdown" | "mdragto" | "mup" | "wheel" | "pinch" | "glide" | "scroll" | "filedrag" | "filedrop" => 1,
+        "move" | "click" | "dclick" | "rclick" | "down" | "dragto" | "up" | "mdown" | "mdragto" | "mup" | "rdown" | "rdragto" | "rup" | "wheel" | "pinch" | "glide" | "scroll" | "filedrag" | "filedrop" => 1,
         "drag" => 2,
         "bench" => {
             let (n, step) = rest.trim().split_once(' ').unwrap_or((rest.trim(), ""));
@@ -945,6 +966,7 @@ mod native {
     pub const RIGHT_DOWN: u64 = 3;
     pub const RIGHT_UP: u64 = 4;
     pub const LEFT_DRAGGED: u64 = 6;
+    pub const RIGHT_DRAGGED: u64 = 7;
     pub const OTHER_DOWN: u64 = 25;
     pub const OTHER_UP: u64 = 26;
     pub const OTHER_DRAGGED: u64 = 27;
@@ -1202,12 +1224,13 @@ mod native {
                 eventNumber: 0isize
                 clickCount: clicks
                 pressure: 1.0f32];
-            // the middle button: `mouseEventWithType` leaves the button
+            // the middle and right buttons: `mouseEventWithType` leaves the button
             // number 0 (left); set it on the CGEvent and rebuild the NSEvent
-            let ev: *mut Object = if matches!(kind, OTHER_DOWN | OTHER_UP | OTHER_DRAGGED) {
+            let button = match kind { OTHER_DOWN | OTHER_UP | OTHER_DRAGGED => 2, RIGHT_DOWN | RIGHT_UP | RIGHT_DRAGGED => 1, _ => 0 };
+            let ev: *mut Object = if button != 0 {
                 unsafe extern "C" { fn CGEventSetIntegerValueField(event: *mut std::ffi::c_void, field: u32, value: i64); }
                 let cg: *mut std::ffi::c_void = msg_send![ev, CGEvent];
-                CGEventSetIntegerValueField(cg, 3, 2); // kCGMouseEventButtonNumber
+                CGEventSetIntegerValueField(cg, 3, button); // kCGMouseEventButtonNumber
                 msg_send![class!(NSEvent), eventWithCGEvent: cg]
             } else { ev };
             // Deliver straight to the view: going through `-[NSWindow sendEvent:]`
@@ -1218,6 +1241,7 @@ mod native {
                 RIGHT_DOWN => msg_send![view, rightMouseDown: ev],
                 RIGHT_UP => msg_send![view, rightMouseUp: ev],
                 LEFT_DRAGGED => msg_send![view, mouseDragged: ev],
+                RIGHT_DRAGGED => msg_send![view, rightMouseDragged: ev],
                 OTHER_DOWN => msg_send![view, otherMouseDown: ev],
                 OTHER_UP => msg_send![view, otherMouseUp: ev],
                 OTHER_DRAGGED => msg_send![view, otherMouseDragged: ev],
@@ -1286,6 +1310,10 @@ fn mouse_step(view: usize, cmd: &str, n: &[f32]) -> bool {
         "mdown" if n.len() >= 2 => { send(view, MOVED, n[0], n[1], 0); send(view, OTHER_DOWN, n[0], n[1], 1) }
         "mdragto" if n.len() >= 2 => send(view, OTHER_DRAGGED, n[0], n[1], 1),
         "mup" if n.len() >= 2 => send(view, OTHER_UP, n[0], n[1], 1),
+        // the right button held down: `rdown`, `rdragto`, `rup`
+        "rdown" if n.len() >= 2 => { send(view, MOVED, n[0], n[1], 0); send(view, RIGHT_DOWN, n[0], n[1], 1) }
+        "rdragto" if n.len() >= 2 => send(view, RIGHT_DRAGGED, n[0], n[1], 1),
+        "rup" if n.len() >= 2 => send(view, RIGHT_UP, n[0], n[1], 1),
         _ => return false,
     }
     true

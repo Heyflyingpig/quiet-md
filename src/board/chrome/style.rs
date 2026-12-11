@@ -22,7 +22,9 @@ pub const PADDING: f32 = crate::app::HEADER_INSET_L;
 /// header's foot, whose margin already leaves room (upstream: `PADDING`).
 pub const TOP_PADDING: f32 = 0.;
 
-/// `--color-primary`.
+/// `--color-primary` (no longer drawn: the frame name's input took the app's ring; kept for the
+/// canvas marks still to come, e.g. search highlights).
+#[allow(dead_code)]
 pub fn primary() -> Hsla { pick(0x6965db, 0xa8a5ff) }
 /// `--color-selection`: the interactive canvas's selection color.
 pub fn selection() -> Hsla { pick(0x6965db, 0xb4b0ff) }

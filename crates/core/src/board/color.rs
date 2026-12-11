@@ -42,6 +42,28 @@ pub fn apply_dark_mode_filter(c: Rgba) -> Rgba {
     Rgba { r: ch(r * m[0] + g * m[1] + b * m[2]), g: ch(r * m[3] + g * m[4] + b * m[5]), b: ch(r * m[6] + g * m[7] + b * m[8]), a: c.a }
 }
 
+/// `removeDarkModeFilter`: the color drawn under the dark theme back to the
+/// one it was drawn for (the 180° rotation undone first, then the invert);
+/// alpha is kept.
+pub fn remove_dark_mode_filter(c: Rgba) -> Rgba {
+    let a = DARK_MODE_FILTER_HUE_ROTATE_DEGREES * std::f64::consts::PI / 180.;
+    let (cs, sn) = (a.cos(), a.sin());
+    let m = [
+        0.213 + cs * 0.787 - sn * 0.213, 0.715 - cs * 0.715 - sn * 0.715, 0.072 - cs * 0.072 + sn * 0.928,
+        0.213 - cs * 0.213 + sn * 0.143, 0.715 + cs * 0.285 + sn * 0.14, 0.072 - cs * 0.072 - sn * 0.283,
+        0.213 - cs * 0.213 - sn * 0.787, 0.715 - cs * 0.715 + sn * 0.715, 0.072 + cs * 0.928 + sn * 0.072,
+    ];
+    let (r, g, b) = (c.r as f64 / 255., c.g as f64 / 255., c.b as f64 / 255.);
+    let ch = |v: f64| crate::board::math::js_round(v.clamp(0., 1.) * 255.);
+    let rot = [ch(r * m[0] + g * m[1] + b * m[2]), ch(r * m[3] + g * m[4] + b * m[5]), ch(r * m[6] + g * m[7] + b * m[8])];
+    let p = DARK_MODE_FILTER_INVERT;
+    let restore = |v: f64| crate::board::math::js_round(((v - 255. * p) / (1. - 2. * p)).clamp(0., 255.)) as u8;
+    Rgba { r: restore(rot[0]), g: restore(rot[1]), b: restore(rot[2]), a: c.a }
+}
+
+/// `rgbToHex`: `#rrggbb`, with `aa` when not opaque.
+pub fn rgb_to_hex(c: Rgba) -> String { if c.a < 255 { format!("{}{:02x}", c.hex_rgb(), c.a) } else { c.hex_rgb() } }
+
 /// Parses a CSS color; `None` for anything a browser would reject (upstream
 /// then keeps the previous canvas color, which in practice is black).
 pub fn parse_color(s: &str) -> Option<Rgba> {

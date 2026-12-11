@@ -36,12 +36,10 @@
 	<string>Quiet uses the camera to scan the code shown on your other device, so this one can open your encrypted notes.</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
-	<!-- End-to-end encryption of the user's notes with standard, published algorithms (X25519 + ML-KEM-768,
-	     XChaCha20-Poly1305, Ed25519, HKDF, Argon2id; open-source crates, nothing proprietary): mass market,
-	     EAR 5D992.c under 740.17(b)(1). App Store Connect asks for no documentation for standard algorithms
-	     off the French store (docs/design/cloud-e2ee.md §11.1). -->
-	<key>ITSAppUsesNonExemptEncryption</key>
-	<true/>
+	<!-- No ITSAppUsesNonExemptEncryption yet: with it set to true, an upload needs ITSEncryptionExportComplianceCode
+	     from an approved declaration, and this app has none (0.2.8's upload was refused). Each build is answered in
+	     App Store Connect instead: standard algorithms (X25519 + ML-KEM-768, XChaCha20-Poly1305, Ed25519, HKDF,
+	     Argon2id), not on the French store (docs/design/cloud-e2ee.md §11.1); put the key back with the code that gives. -->
 	<!-- The iOS OAuth client of Google sign-in (no secret), from Config/*.xcconfig; empty: not set up in this build. -->
 	<key>QuietGoogleIOSClientID</key>
 	<string>$(GOOGLE_IOS_CLIENT_ID)</string>

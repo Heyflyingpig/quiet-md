@@ -36,11 +36,11 @@
 | `menu.rs` | `Popover`（`.menu()`、`.padded()`）、`MenuItem`、`MenuLabel`、`MenuSeparator`；常量 `menu::PAD`、`ROW_H`、`SEP_H`、`LABEL_H` 给算子菜单位置用 ；`MenuItem::switch(on)`（带开关的行：点了只切换，菜单留着，Esc 和点外面才关）；`hang`（按钮菜单挂在量到的按钮下 4、`Align::Start / End`、放不下翻上去）、`room` + `Popover::fit`（放不下时限高、滚动）；`Popover::keyboard(close)` + `MenuItem::opens(f)`（键盘菜单，见 [FOCUS.md](FOCUS.md)） | DropdownMenu、Popover |
 | `scroll.rs` | `ScrollBar`（`render(&handle)`；`rounded(r)` / `corners(top, bottom)`：上下各让出整个圆角加 1，`ends_for`，贴窗口角的用 `WINDOW_R`；`make_room(el, inset)` / `room(inset)`：框溢出时右边让出滚动条通道，`inset` 是内容本来离右边的距离，定宽的框加宽）、`scroll::bar(key, &handle, r)` / `bar_corners`（给任何 `overflow_y_scroll` 框挂上，放在框的最后一个子元素）和 `scroll::make_room(el, key, inset)`（同一个框，放在它样式的最后）、`Fade`、`THUMB` / `PAD` / `thumb_color`（页面和宽表格自己的滚动条也用）。`Popover::fit` 自己做好这些，内容不是菜单行时用 `.inset(x)` 说明 | ScrollArea、ScrollBar |
 | `field.rs` | `Field`（`Field::select`、`Field::select_value`，`FieldSize`）、`Textarea`、`Label` | Input、SelectTrigger、Textarea、Label |
-| `control.rs` | `Checkbox`（含半选）、`Radio`、`Switch`（`.keyed(id)`：切换时滑过去）、`Segmented` + `Segment`（可带图标） | Checkbox、RadioGroupItem、Switch、Tabs |
+| `control.rs` | `Checkbox`（含半选）、`Radio`、`Switch`（`.keyed(id)`：切换时滑过去）、`Segmented` + `Segment`（可带图标）、`Swatch`、`Slider`（`.keys` 后可用键盘）、`Progress` | Checkbox、RadioGroupItem、Switch、Tabs、Slider、Progress |
 | `badge.rs` | `Badge`（`new` / `primary` / `outline` / `destructive`、`chip(i)`、`colored`、`closable`）、`Kbd`、`KbdGroup` | Badge、Kbd、KbdGroup |
 | `dialog.rs` | `Dialog`（`title`、`description`、`footer`、`closable`、`keys`；`Dialog::alert`）、`DialogFocus`（即 `focus::Scope`）、`scrim()` | Dialog、AlertDialog |
-| `focus.rs` | 键盘焦点：`root`（窗口根：Tab / ⇧Tab、焦点环何时显示）、`control`（控件进 Tab 顺序、焦点环、鼠标点击不抢焦点）、`ring`、`Scope`（打开时接焦点、关上还回去）、`trap`（Tab 不出框）、`autofocus`、`on_button`、`keyboard_click`、`restore`、`focusable`（给只负责画的开关、复选框、单选接焦点）、`Roving`（一组一个停靠点、方向键在组内走）、`member`、`eat_key_up`；`Field::select` 的触发框自带焦点；见 [FOCUS.md](FOCUS.md) | Radix 的 FocusScope、RovingFocusGroup、`:focus-visible` |
-| `toolbar.rs` | `Toggle`（`ToggleSize`）、`ButtonGroup`、`ButtonGroupSeparator`、`Toolbar`、`block_handle()`；常量 `TOOLBAR_H`、`TOOLBAR_PAD`、`TOOLBAR_GAP`、`toolbar::w::*` 和 `toolbar_layout()` 给算下拉位置用 | Toggle、ToggleGroup、ButtonGroup（Toolbar 是这几样拼的） |
+| `focus.rs` | 键盘焦点：`root`（窗口根：Tab / ⇧Tab、焦点环何时显示）、`control`（控件进 Tab 顺序、焦点环、鼠标点击不抢焦点）、`control_with`（同上，焦点句柄由外层持有：方向键走的一组）、`ring`、`Scope`（打开时接焦点、关上还回去）、`trap`（Tab 不出框）、`autofocus`、`on_button`、`keyboard_click`、`restore`、`focusable`（给只负责画的开关、复选框、单选接焦点）、`Roving`（一组一个停靠点、方向键在组内走）、`member`、`eat_key_up`；`Field::select` 的触发框自带焦点；见 [FOCUS.md](FOCUS.md) | Radix 的 FocusScope、RovingFocusGroup、`:focus-visible` |
+| `toolbar.rs` | `Toggle`（`ToggleSize`）、`ToggleGroup`（单选、方向键在组内走）、`ButtonGroup`、`ButtonGroupSeparator`、`Toolbar`、`block_handle()`；常量 `TOOLBAR_H`、`TOOLBAR_PAD`、`TOOLBAR_GAP`、`toolbar::w::*` 和 `toolbar_layout()` 给算下拉位置用 | Toggle、ToggleGroup、ButtonGroup（Toolbar 是这几样拼的） |
 | `status.rs` | `Progress`、`Avatar`、`Spinner`、`StatusDot`、`Notice`；颜色 `color::warning()` / `warning_foreground()` / `warning_soft()`（Tailwind amber，「需要处理」用） | Progress、Avatar、Spinner、Alert |
 
 ### 公开 API
@@ -60,8 +60,9 @@
 | `Checkbox` | `Checkbox::new(checked)` | — | `.partial(bool)`（部分选中：实心加横杠）、`.disabled(bool)` | `Styled`（点击由外层可点元素接） |
 | `Radio` | `Radio::new(picked)` | — | `.disabled(bool)` | `Styled`（同上） |
 | `Switch` | `Switch::new(on)` | — | `.disabled(bool)` | `Styled`（同上） |
-| `Swatch` | `Swatch::new(id, fill)` | `.sized(f32)`（默认 22） | `.selected(bool)`（选中：2pt 的 `ring` 环，用边框画；否则 1pt 的 `border` 边）；`.child()` 叠在颜色上（快捷键角标、无色的棋盘格） | 同 `Button` |
-| `Slider` | `Slider::new(id, value)`（0–1） | — | `.mixed(bool)`（多选值不同：只显示轨道和滑块）、`.disabled(bool)`、`.keys(step, f)`（键盘：方向键、PgUp/PgDn、Home/End，见 FOCUS.md）；6pt 的 `muted` 轨道、`primary` 已选段、16pt 白底 `primary` 边的滑块，悬停时 4pt 焦点光晕（shadcn 的 Slider）；拖动由外层元素接，`design::control::SLIDER_THUMB` 是滑块直径 | `Styled` |
+| `Swatch` | `Swatch::new(id, fill)` | `.sized(f32)`（默认 22） | `.selected(bool)`（选中：2pt 的 `ring` 环，用边框画；否则 1pt 的 `border` 边）；`.child()` 叠在颜色上（快捷键角标、无色的棋盘格）；是按钮：进 Tab 顺序、有焦点环，↩ / 空格点它；`.focus(&handle, tab_stop)`（焦点句柄由外层持有，如颜色选择器用方向键在色块间走） | 同 `Button` |
+| `Slider` | `Slider::new(id, value)`（0–1） | — | `.mixed(bool)`（多选值不同：只显示轨道和滑块）、`.disabled(bool)`、`.keys(step, f)`（键盘：方向键、⇧ 加方向键十步、PgUp/PgDn、Home/End，见 FOCUS.md）；6pt 的 `muted` 轨道、`primary` 已选段、16pt 白底 `primary` 边的滑块，悬停时 4pt 焦点光晕（shadcn 的 Slider）；拖动由外层元素接，`design::control::SLIDER_THUMB` 是滑块直径 | `Styled` |
+| `Progress` | `Progress::new(value)`（0–1） | — | 8pt 高、`primary/20` 的圆角轨道，`primary` 填到 `value`（shadcn 的 Progress） | `Styled` |
 | `Segmented` / `Segment` | `Segmented::new().child(Segment::new(id, label).selected(bool))`；`Segmented::of(id, &[..], picked)` | — | `Segment::selected(bool)`、`Segment::disabled(bool)`、`Segment::icon(name)`（文字为空时是图标分段，如宫格 / 列表切换） | `Segment`：同 `Button` |
 | `Badge` | `Badge::new(s)`（secondary）、`Badge::primary / outline / destructive(s)`、`Badge::chip(s, i)`（第 i 种选项色，9 为灰）、`Badge::colored(s, (底, 字))` | — | `.closable()`（末尾 ×） | `Styled` |
 | `Kbd` | `Kbd::new(s)` | — | — | — |
@@ -73,7 +74,8 @@
 | `Item` | `Item::new(title)` | — | `.description(Option<s>)`；`.child()` 是右边的控件 | `Styled`、`ParentElement` |
 | `Separator` | `Separator::new()` | `.vertical()` | — | `Styled` |
 | `Toast` | `Toast::new(ToastTone::{Success, Error, Info}, 标题)`，可加 `.description(s)`、`.action(名字, 回调)`、`.cancel(名字, 回调)`（Sonner 的 cancel，次要按钮放在操作前，如「稍后」）、`.close_button()`、`.lasting()`（不自动消失，等按钮关掉，Sonner 的 `duration: Infinity`）；`toast::show(窗口, toast, cx)` 放进那个窗口的堆叠（Sonner：宽 356、圆角 18、13 号字、Lucide 的线框图标；标题和描述各自换行，最多 3 行后加省略号） | — | — | 直接放（组件库的样例） |
-| `Toggle` | `Toggle::new(id)`（默认 sm） | `.sized(ToggleSize::{Default 36, Sm 32, Lg 40})`、`.outline()` | `.icon(name)` / `.editor_icon(name)`、`.label(s)`、`.pressed(bool)`（`aria-pressed`：`muted` 底，深色弹层上提一档）、`.disabled(bool)` | 同 `Button` |
+| `Toggle` | `Toggle::new(id)`（默认 sm） | `.sized(ToggleSize::{Default 36, Sm 32, Lg 40})`、`.outline()` | `.icon(name)` / `.editor_icon(name)`、`.label(s)`、`.pressed(bool)`（`aria-pressed`：`muted` 底，深色弹层上提一档）、`.disabled(bool)`；进 Tab 顺序、有焦点环（不可用时不进），↩ / 空格按它 | 同 `Button` |
+| `ToggleGroup` | `ToggleGroup::new(id).child(toggle)…` | `.spacing(f32)`（默认 `TOOLBAR_GAP`；0 时连成一组，像 `ButtonGroup`） | 整组一个 Tab 停靠点：按下的那个，没有就第一个可用的；← → ↑ ↓ 在组内绕圈走，Home / End 到两头，跳过不可用的；↩ / 空格按下（Radix ToggleGroup `type="single"`）；`.on_move(f)`：方向键走到哪个就选哪个（Radix RadioGroup，画板工具栏） | `Styled`、`InteractiveElement` |
 | `ButtonGroup` | `ButtonGroup::new().child(button)…` | — | 子元素紧挨着，里侧圆角变直角、里侧左边框去掉；`.separator(ButtonGroupSeparator::new())` | `Styled` |
 | `ButtonGroupSeparator` | `ButtonGroupSeparator::new()` | — | 1px `input` 竖线，和这一行一样高，上下各缩 1 | `Styled` |
 | `Toolbar` | `Toolbar::new(id)` | — | `.child()` 是一排工具（Toggle、ghost `Button`、`ButtonGroup`、分隔线）；`.overlay(el)` / `.overlays(..)` 挂下拉（绝对定位，从工具条左上角算） | `Styled`、`InteractiveElement`、`StatefulInteractiveElement`、`ParentElement` |

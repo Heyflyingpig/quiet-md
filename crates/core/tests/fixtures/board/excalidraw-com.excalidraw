@@ -1,0 +1,353 @@
+{
+  "type": "excalidraw",
+  "version": 2,
+  "source": "https://excalidraw.com",
+  "elements": [
+    {
+      "id": "box-a",
+      "type": "rectangle",
+      "x": 0,
+      "y": 0,
+      "width": 160,
+      "height": 80,
+      "angle": 0,
+      "strokeColor": "#1e1e1e",
+      "backgroundColor": "transparent",
+      "fillStyle": "solid",
+      "strokeWidth": 2,
+      "strokeStyle": "solid",
+      "roughness": 1,
+      "opacity": 100,
+      "groupIds": [
+        "lockgrp"
+      ],
+      "frameId": null,
+      "index": "a0",
+      "roundness": {
+        "type": 3
+      },
+      "seed": 105,
+      "version": 3,
+      "versionNonce": 560,
+      "isDeleted": false,
+      "boundElements": [
+        {
+          "id": "elbow",
+          "type": "arrow"
+        }
+      ],
+      "updated": 1764720000000,
+      "link": null,
+      "locked": true
+    },
+    {
+      "id": "box-b",
+      "type": "rectangle",
+      "x": 400,
+      "y": 200,
+      "width": 160,
+      "height": 80,
+      "angle": 0,
+      "strokeColor": "#1e1e1e",
+      "backgroundColor": "transparent",
+      "fillStyle": "solid",
+      "strokeWidth": 2,
+      "strokeStyle": "solid",
+      "roughness": 1,
+      "opacity": 100,
+      "groupIds": [
+        "lockgrp"
+      ],
+      "frameId": null,
+      "index": "a1",
+      "roundness": {
+        "type": 3
+      },
+      "seed": 105,
+      "version": 3,
+      "versionNonce": 560,
+      "isDeleted": false,
+      "boundElements": [
+        {
+          "id": "elbow",
+          "type": "arrow"
+        }
+      ],
+      "updated": 1764720000000,
+      "link": null,
+      "locked": true
+    },
+    {
+      "id": "elbow",
+      "type": "arrow",
+      "x": 160,
+      "y": 40,
+      "width": 240,
+      "height": 200,
+      "angle": 0,
+      "strokeColor": "#1e1e1e",
+      "backgroundColor": "transparent",
+      "fillStyle": "solid",
+      "strokeWidth": 2,
+      "strokeStyle": "solid",
+      "roughness": 1,
+      "opacity": 100,
+      "groupIds": [],
+      "frameId": null,
+      "index": "a2",
+      "roundness": null,
+      "seed": 105,
+      "version": 3,
+      "versionNonce": 560,
+      "isDeleted": false,
+      "boundElements": [],
+      "updated": 1764720000000,
+      "link": null,
+      "locked": false,
+      "points": [
+        [
+          0,
+          0
+        ],
+        [
+          120,
+          0
+        ],
+        [
+          120,
+          200
+        ],
+        [
+          240,
+          200
+        ]
+      ],
+      "startBinding": {
+        "elementId": "box-a",
+        "fixedPoint": [
+          1.0001,
+          0.5001
+        ],
+        "mode": "orbit"
+      },
+      "endBinding": {
+        "elementId": "box-b",
+        "fixedPoint": [
+          -0.0001,
+          0.5001
+        ],
+        "mode": "orbit"
+      },
+      "startArrowhead": null,
+      "endArrowhead": "arrow",
+      "elbowed": true,
+      "fixedSegments": [
+        {
+          "index": 2,
+          "start": [
+            120,
+            0
+          ],
+          "end": [
+            120,
+            200
+          ]
+        }
+      ],
+      "startIsSpecial": false,
+      "endIsSpecial": false
+    },
+    {
+      "id": "yt",
+      "type": "embeddable",
+      "x": 0,
+      "y": 300,
+      "width": 320,
+      "height": 180,
+      "angle": 0,
+      "strokeColor": "#1e1e1e",
+      "backgroundColor": "transparent",
+      "fillStyle": "solid",
+      "strokeWidth": 2,
+      "strokeStyle": "solid",
+      "roughness": 1,
+      "opacity": 100,
+      "groupIds": [],
+      "frameId": null,
+      "index": "a3",
+      "roundness": null,
+      "seed": 102,
+      "version": 3,
+      "versionNonce": 557,
+      "isDeleted": false,
+      "boundElements": [],
+      "updated": 1764720000000,
+      "link": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+      "locked": false
+    },
+    {
+      "id": "frame-1",
+      "type": "iframe",
+      "x": 400,
+      "y": 400,
+      "width": 200,
+      "height": 120,
+      "angle": 0,
+      "strokeColor": "#1e1e1e",
+      "backgroundColor": "transparent",
+      "fillStyle": "solid",
+      "strokeWidth": 2,
+      "strokeStyle": "solid",
+      "roughness": 1,
+      "opacity": 100,
+      "groupIds": [],
+      "frameId": null,
+      "index": "a4",
+      "roundness": null,
+      "seed": 107,
+      "version": 3,
+      "versionNonce": 562,
+      "isDeleted": false,
+      "boundElements": [],
+      "updated": 1764720000000,
+      "link": null,
+      "locked": false,
+      "customData": {
+        "generationData": {
+          "status": "done"
+        }
+      }
+    },
+    {
+      "id": "ai",
+      "type": "magicframe",
+      "x": 700,
+      "y": 0,
+      "width": 300,
+      "height": 300,
+      "angle": 0,
+      "strokeColor": "#1e1e1e",
+      "backgroundColor": "transparent",
+      "fillStyle": "solid",
+      "strokeWidth": 2,
+      "strokeStyle": "solid",
+      "roughness": 1,
+      "opacity": 100,
+      "groupIds": [],
+      "frameId": null,
+      "index": "a5",
+      "roundness": null,
+      "seed": 102,
+      "version": 3,
+      "versionNonce": 557,
+      "isDeleted": false,
+      "boundElements": [],
+      "updated": 1764720000000,
+      "link": null,
+      "locked": false,
+      "name": "Magic"
+    },
+    {
+      "id": "pic-svg",
+      "type": "image",
+      "x": 700,
+      "y": 400,
+      "width": 80,
+      "height": 40,
+      "angle": 0,
+      "strokeColor": "#1e1e1e",
+      "backgroundColor": "transparent",
+      "fillStyle": "solid",
+      "strokeWidth": 2,
+      "strokeStyle": "solid",
+      "roughness": 1,
+      "opacity": 100,
+      "groupIds": [],
+      "frameId": null,
+      "index": "a6",
+      "roundness": null,
+      "seed": 107,
+      "version": 3,
+      "versionNonce": 562,
+      "isDeleted": false,
+      "boundElements": [],
+      "updated": 1764720000000,
+      "link": null,
+      "locked": false,
+      "status": "saved",
+      "fileId": "svgfile",
+      "scale": [
+        1,
+        1
+      ],
+      "crop": null
+    },
+    {
+      "id": "pic-png",
+      "type": "image",
+      "x": 800,
+      "y": 400,
+      "width": 20,
+      "height": 20,
+      "angle": 0,
+      "strokeColor": "#1e1e1e",
+      "backgroundColor": "transparent",
+      "fillStyle": "solid",
+      "strokeWidth": 2,
+      "strokeStyle": "solid",
+      "roughness": 1,
+      "opacity": 100,
+      "groupIds": [],
+      "frameId": null,
+      "index": "a7",
+      "roundness": null,
+      "seed": 107,
+      "version": 3,
+      "versionNonce": 562,
+      "isDeleted": false,
+      "boundElements": [],
+      "updated": 1764720000000,
+      "link": null,
+      "locked": false,
+      "status": "saved",
+      "fileId": "pngfile",
+      "scale": [
+        -1,
+        1
+      ],
+      "crop": {
+        "x": 0,
+        "y": 0,
+        "width": 1,
+        "height": 1,
+        "naturalWidth": 1,
+        "naturalHeight": 1
+      }
+    }
+  ],
+  "appState": {
+    "gridSize": 20,
+    "gridStep": 5,
+    "gridModeEnabled": true,
+    "viewBackgroundColor": "#fff9db",
+    "lockedMultiSelections": {
+      "lockgrp": true
+    }
+  },
+  "files": {
+    "svgfile": {
+      "mimeType": "image/svg+xml",
+      "id": "svgfile",
+      "dataURL": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI0MCIgaGVpZ2h0PSIyMCIgdmlld0JveD0iMCAwIDQwIDIwIj48cmVjdCB3aWR0aD0iNDAiIGhlaWdodD0iMjAiIGZpbGw9IiNlMDMxMzEiLz48L3N2Zz4=",
+      "created": 1764720000000,
+      "lastRetrieved": 1764720000000
+    },
+    "pngfile": {
+      "mimeType": "image/png",
+      "id": "pngfile",
+      "dataURL": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+      "created": 1764720000000,
+      "lastRetrieved": 1764720000000
+    }
+  }
+}

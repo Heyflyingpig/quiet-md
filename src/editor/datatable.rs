@@ -22,6 +22,10 @@ pub struct DataTablesUi {
     resize: Option<(BlockId, f32, f32, f32, f32)>,
     /// The page was swapped under a standalone file's full view (版本历史): open its table again.
     reopen: bool,
+    /// Obsidian `.base` blocks whose views are being read (`obsidian_base::views_for`, off the main thread).
+    reading: std::collections::HashSet<BlockId>,
+    /// A `.base` table's folder events (rows made, renamed, deleted), by block.
+    folder_subs: HashMap<BlockId, Subscription>,
 }
 
 /// The narrowest a table in a page can be dragged.
@@ -87,6 +91,7 @@ impl Editor {
         self.core.doc.for_each_block(|b| if let BlockKind::DataTable(t) = &b.kind { blocks.push((b.id, t.clone())) });
         if blocks.is_empty() && self.datatables.views.is_empty() { return; }
         self.datatables.views.retain(|id, _| blocks.iter().any(|b| b.0 == *id));
+        self.datatables.folder_subs.retain(|id, _| blocks.iter().any(|b| b.0 == *id));
         let lost = self.datatables.open.is_some_and(|id| !self.datatables.views.contains_key(&id) && !blocks.iter().any(|b| b.0 == id)) || std::mem::take(&mut self.datatables.reopen);
         if lost { self.datatables.open = None; }
         // a standalone file's page was replaced (a version previewed, or back): its table fills the pane again
@@ -94,6 +99,7 @@ impl Editor {
         let root = crate::store::Store::active_dir();
         for (id, t) in blocks {
             if self.datatables.views.contains_key(&id) { continue; }
+            if fdl_core::table::obsidian_base::is_base_name(&t.src) { self.read_base(id, root.join(&t.src), window, cx); continue; }
             let state = BaseState::open(&root.join(&t.src), cx);
             let standalone = self.table_file;
             let view = cx.new(|cx| TableView::new(state, &t, standalone, standalone, window, cx));
@@ -118,6 +124,63 @@ impl Editor {
             });
             self.datatables.views.insert(id, (view, sub));
         }
+    }
+
+    /// An Obsidian `.base` (#498): the table of the folder it picks, its views as the file says,
+    /// read off the main thread (it reads the folder's pages to find their columns). The views are
+    /// the file's: changed here they are not kept (the file is Obsidian's, read again each time);
+    /// the cells are the pages' properties and are written to them as a folder table's are.
+    fn read_base(&mut self, id: BlockId, path: std::path::PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.datatables.reading.insert(id) { return }
+        cx.spawn_in(window, async move |e, cx| {
+            let p = path.clone();
+            let r = cx.background_spawn(async move { fdl_core::table::obsidian_base::views_for(&p) }).await;
+            let _ = e.update_in(cx, |e, window, cx| {
+                e.datatables.reading.remove(&id);
+                let still = e.core.block(id).is_some_and(|b| matches!(&b.kind, BlockKind::DataTable(_)));
+                match r {
+                    Ok((dir, views, skipped)) if still => e.open_base(id, &path, &dir, views, &skipped, window, cx),
+                    Ok(_) => {}
+                    Err(err) => e.toast_kind(crate::ui::ToastKind::Error, &crate::localized_format!("无法读取 .base：{}", "Could not read the .base: {}", crate::settings::diagnostic(&err.to_string())), cx),
+                }
+            });
+        }).detach();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn open_base(&mut self, id: BlockId, path: &std::path::Path, dir: &std::path::Path, views: String, skipped: &[String], window: &mut Window, cx: &mut Context<Self>) {
+        let name = path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        // its own state, never the folder table's of the same folder: their views are each their own
+        let state = BaseState::open_folder(dir, &name, Some(views), Some(path), cx);
+        let standalone = self.table_file;
+        let view = cx.new(|cx| TableView::new(state.clone(), &TableRef::new(""), standalone, standalone, window, cx));
+        let d = dir.to_path_buf();
+        let folder_sub = cx.subscribe_in(&state, window, move |_, state, ev: &crate::table::FolderEvent, _, cx| match ev {
+            crate::table::FolderEvent::Ops(ops) => cx.emit(EditorEvent::FolderOps(d.clone(), state.clone(), ops.clone())),
+            // the views are the file's (Obsidian's): not kept
+            crate::table::FolderEvent::Views(_) => {}
+        });
+        let sub = cx.subscribe_in(&view, window, move |e, _, ev: &TableEvent, window, cx| match ev {
+            TableEvent::Close => e.close_table(window, cx),
+            TableEvent::Expand => e.open_table(id, window, cx),
+            TableEvent::OpenPage(p) => cx.emit(EditorEvent::OpenPath(p.clone())),
+            TableEvent::OpenNote(doc) => cx.emit(EditorEvent::OpenDoc(doc.clone())),
+            TableEvent::LibraryChanged => cx.emit(EditorEvent::LibraryChanged),
+            TableEvent::NoteSaved(n) => cx.emit(EditorEvent::NoteSaved(n.clone())),
+            TableEvent::Toast(msg) => e.toast_kind(crate::ui::ToastKind::Info, msg, cx),
+            TableEvent::Ask(p) => e.ask_table(id, p.clone(), cx),
+            TableEvent::Shown => {}
+        });
+        self.datatables.folder_subs.insert(id, folder_sub);
+        self.datatables.views.insert(id, (view, sub));
+        // what the file says that the table can't: said, not dropped without a word (Obsidian would show fewer rows)
+        if !skipped.is_empty() {
+            let some = skipped.iter().take(3).cloned().collect::<Vec<_>>().join("、");
+            let more = if skipped.len() > 3 { "…" } else { "" };
+            self.toast_kind(crate::ui::ToastKind::Info, &crate::localized_format!(".base 里有 {} 项没有用上：{}{}", "Not used from the .base ({}): {}{}", skipped.len(), some, more), cx);
+        }
+        if self.table_file { self.open_table(id, window, cx); }
+        cx.notify();
     }
 
     fn drag_table_width(&mut self, x: f32, (lo, hi): (f32, f32), cx: &mut Context<Self>) {
@@ -164,6 +227,15 @@ impl Editor {
         if let Some(view) = self.datatables.views.get(&id).map(|v| v.0.clone()) { view.update(cx, |v, cx| { v.finish(window, cx); v.full = v.standalone; cx.notify(); }); }
         if self.table_file { cx.emit(EditorEvent::Leave); } else { window.focus(&self.focus, cx); }
         cx.notify();
+    }
+
+    /// A standalone 数据库 opened from a note's 反向引用: its table full-pane, the `index`th record of
+    /// the table shown selected and in sight.
+    pub fn reveal_record(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.table_file { return }
+        self.open_table_file(window, cx);
+        let Some(view) = self.datatables.open.and_then(|id| self.datatables.views.get(&id)).map(|v| v.0.clone()) else { return };
+        view.update(cx, |v, cx| v.reveal_record(index, cx));
     }
 
     /// The header's breadcrumb: back from a block's full view to its page.
@@ -217,7 +289,8 @@ impl Editor {
     /// A standalone table's file moved (its page was renamed).
     pub fn table_file_at(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
         if !self.table_file { return }
-        for (view, _) in self.datatables.views.values() { let state = view.read(cx).state.clone(); state.update(cx, |s, cx| s.moved(path, cx)); }
+        // an Obsidian `.base`'s table is its folder's, wherever the file goes
+        for (view, _) in self.datatables.views.values() { let state = view.read(cx).state.clone(); if state.read(cx).folder.is_none() { state.update(cx, |s, cx| s.moved(path, cx)); } }
     }
 
 }

@@ -102,6 +102,7 @@ pub(crate) fn load_cursor(style: CursorStyle) -> Option<HCURSOR> {
     static NO: OnceLock<SafeCursor> = OnceLock::new();
     static GRAB: OnceLock<SafeCursor> = OnceLock::new();
     static GRABBING: OnceLock<SafeCursor> = OnceLock::new();
+    static SIZEALL: OnceLock<SafeCursor> = OnceLock::new();
     let (lock, name) = match style {
         // hidden: the element draws its own pointer (`SetCursor(NULL)`)
         CursorStyle::None => return None,
@@ -122,6 +123,7 @@ pub(crate) fn load_cursor(style: CursorStyle) -> Option<HCURSOR> {
         CursorStyle::ResizeUpLeftDownRight => (&SIZENWSE, IDC_SIZENWSE),
         CursorStyle::ResizeUpRightDownLeft => (&SIZENESW, IDC_SIZENESW),
         CursorStyle::OperationNotAllowed => (&NO, IDC_NO),
+        CursorStyle::Move => (&SIZEALL, IDC_SIZEALL),
         _ => (&ARROW, IDC_ARROW),
     };
     Some(

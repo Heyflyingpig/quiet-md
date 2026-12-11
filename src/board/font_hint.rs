@@ -1,10 +1,10 @@
-//! A quiet note at the foot of the board while Xiaolai, its CJK handwriting
-//! font, downloads (`crate::font_downloads`): 正在下载中文手写字体… 45%, then
-//! 已就绪 for a moment. Meanwhile the board draws CJK with the system fonts
-//! and redraws once the font is here. A failed download says so once per run
-//! (with 重试); later attempts, after the backoff, stay silent. Its own view,
-//! so progress repaints the note and not the board. Styled as the chrome's
-//! bars (`design::Toolbar`), out of the way of the zoom and help controls.
+//! Xiaolai, the board's CJK handwriting font, downloads without a word
+//! (`crate::font_downloads`; #618: a first board that announced a download
+//! felt like a chore): meanwhile the board draws CJK with the system fonts
+//! and redraws once the font is here. Only a failed download says so, once
+//! per run, at the foot of the board (with 重试); later attempts, after the
+//! backoff, stay silent. Styled as the chrome's bars (`design::Toolbar`), out
+//! of the way of the zoom and help controls.
 
 use super::chrome::{self, style};
 use crate::design::{self, Button, ButtonSize};
@@ -18,28 +18,20 @@ use std::time::Duration;
 static FAILURE_SHOWN: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Copy, PartialEq)]
-enum Shown { Nothing, Downloading, Done, Failed }
+enum Shown { Nothing, Failed }
 
 pub struct FontHint { shown: Shown, hide: Option<Task<()>> }
 
 impl FontHint {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        cx.observe_global::<fd::Tick>(|me, cx| {
-            if fd::pending(XIAOLAI) { me.shown = Shown::Downloading; cx.notify(); }
-        }).detach();
         cx.observe_global::<fd::Changed>(|me, cx| {
             let c = cx.global::<fd::Changed>().clone();
             if c.id != XIAOLAI { return; }
-            if c.ok {
-                if me.shown == Shown::Downloading { me.show(Shown::Done, 2, cx); }
-            } else if c.error.is_some() && !FAILURE_SHOWN.swap(true, Ordering::Relaxed) {
-                me.show(Shown::Failed, 8, cx);
-            } else if me.shown == Shown::Downloading {
-                me.shown = Shown::Nothing;
-            }
+            if c.ok { me.shown = Shown::Nothing; }
+            else if c.error.is_some() && !FAILURE_SHOWN.swap(true, Ordering::Relaxed) { me.show(Shown::Failed, 8, cx); }
             cx.notify();
         }).detach();
-        FontHint { shown: if fd::pending(XIAOLAI) { Shown::Downloading } else { Shown::Nothing }, hide: None }
+        FontHint { shown: Shown::Nothing, hide: None }
     }
 
     /// Show `s`, then nothing after `secs`.
@@ -54,7 +46,7 @@ impl FontHint {
     fn retry(&mut self, cx: &mut Context<Self>) {
         FAILURE_SHOWN.store(false, Ordering::Relaxed);
         self.hide = None;
-        self.shown = Shown::Downloading;
+        self.shown = Shown::Nothing;
         fd::want(XIAOLAI, fd::Mode::Now);
         cx.notify();
     }
@@ -66,22 +58,9 @@ impl Render for FontHint {
         if self.shown == Shown::Nothing { return row; }
         let g = design::geo();
         let text = |t: SharedString| div().text_size(px(g.text)).text_color(design::color::foreground()).child(t);
-        let note = match self.shown {
-            Shown::Downloading => {
-                let p = fd::progress(XIAOLAI);
-                div().flex().items_center().gap(px(10.))
-                    .child(text(tr("正在下载中文手写字体…", "Downloading the handwriting font…").into()))
-                    // a progress bar: the slider's track and range
-                    .child(div().w(px(56.)).h(px(6.)).rounded_full().overflow_hidden().bg(design::color::muted()).child(div().h_full().w(px(56. * p)).bg(design::color::primary())))
-                    .child(div().w(px(36.)).whitespace_nowrap().text_size(px(g.text_xs)).text_color(design::color::muted_foreground()).child(format!("{:.0}%", p * 100.)))
-            }
-            Shown::Done => div().flex().items_center().gap(px(8.))
-                .child(design::icon("check", 16., design::color::foreground()))
-                .child(text(tr("中文手写字体已就绪", "Handwriting font ready").into())),
-            _ => div().flex().items_center().gap(px(4.))
-                .child(text(tr("手写字体下载失败，暂用系统字体", "Couldn't download the handwriting font; using the system font").into()))
-                .child(Button::link("font-hint-retry").sized(ButtonSize::Sm).label(tr("重试", "Retry")).on_click(cx.listener(|me, _, _, cx| me.retry(cx)))),
-        };
+        let note = div().flex().items_center().gap(px(4.))
+            .child(text(tr("手写字体下载失败，暂用系统字体", "Couldn't download the handwriting font; using the system font").into()))
+            .child(Button::link("font-hint-retry").sized(ButtonSize::Sm).label(tr("重试", "Retry")).on_click(cx.listener(|me, _, _, cx| me.retry(cx))));
         row.child(chrome::bar("font-hint").child(div().px(px(8.)).flex().items_center().child(note)))
     }
 }

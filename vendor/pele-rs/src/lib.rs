@@ -75,6 +75,49 @@ pub mod scene;
 mod source_map;
 pub use parsed::{ParseOptions, ParsedDiagram, parse};
 
+/// A flowchart's model, as Pele's JavaScript API hands it out (`model.nodes`, `model.edges`,
+/// `model.subgraphs`): what a converter reads alongside the SVG (Quiet: local change, see
+/// README.md).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FlowchartModel {
+    pub nodes: Vec<FlowchartNode>,
+    pub edges: Vec<FlowchartEdge>,
+    pub subgraphs: Vec<FlowchartSubgraph>,
+    pub default_interpolate: Option<String>,
+}
+
+/// A node: its id, label, the label's type (`"text"`, `"string"`, `"markdown"`) and its shape
+/// (`"round"`, `"diamond"`, … or none).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FlowchartNode {
+    pub id: String,
+    pub text: Option<String>,
+    pub label_type: &'static str,
+    pub kind: Option<String>,
+}
+
+/// An edge: its id (the SVG's `data-id`), ends, type (`"arrow_point"`, …), label and stroke.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FlowchartEdge {
+    pub id: String,
+    pub start: String,
+    pub end: String,
+    pub kind: Option<String>,
+    pub text: String,
+    pub label_type: &'static str,
+    pub stroke: Option<String>,
+    pub interpolate: Option<String>,
+}
+
+/// A subgraph: its id, what is in it (nodes and subgraphs), title.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FlowchartSubgraph {
+    pub id: String,
+    pub nodes: Vec<String>,
+    pub title: String,
+    pub label_type: &'static str,
+}
+
 use preprocess::{Preprocessed, preprocess};
 
 /// Detects the type of a diagram without parsing it.

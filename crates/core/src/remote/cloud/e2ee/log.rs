@@ -137,6 +137,8 @@ pub struct Device {
     pub xwing: String,
     pub name: String,
     pub added: u64,
+    /// When it was added (ms since 1970, by the signer's clock): for telling two of one name apart.
+    pub time: u64,
     /// The entry that revoked it.
     pub revoked: Option<u64>,
     /// Who let it in: `device` (paired), `recovery` (the recovery code), `escrow` (restored from
@@ -227,7 +229,7 @@ pub fn verify(records: &[Record], genesis_signer: Option<&str>, trusted: Option<
                     Action::AddDevice { device, sign, xwing, name } => {
                         if m.devices.contains_key(device) { return fail("a device added twice") }
                         key(sign)?;
-                        m.devices.insert(device.clone(), Device { id: device.clone(), sign: sign.clone(), xwing: xwing.clone(), name: name.clone(), added: b.seq, revoked: None, via });
+                        m.devices.insert(device.clone(), Device { id: device.clone(), sign: sign.clone(), xwing: xwing.clone(), name: name.clone(), added: b.seq, time: b.time, revoked: None, via });
                         // An escrow key lets in one device and is spent: it signs nothing more and gets no
                         // new epoch; the device it let in puts a new one in the escrow (cloud-sec-review).
                         if via == "escrow" && let Some(e) = m.escrow.as_mut() { e.sign.clear(); e.xwing.clear(); }

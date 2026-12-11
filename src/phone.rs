@@ -464,7 +464,9 @@ impl Workspace {
                     .child(div().text_size(px(17.)).text_color(color::muted_foreground()).child(tr("搜索", "Search")))
                     .on_click(cx.listener(|w, _, window, cx| w.open_search(window, cx)))))
             .child(div().h(px(TITLE_H)).flex_none().px(px(16.)).text_size(px(34.)).line_height(px(41.)).font_weight(FontWeight::BOLD).text_color(color::foreground()).truncate()
-                .child(ui_text(title.clone())));
+                .child(ui_text(title.clone())))
+            // end-to-end encryption needing the person: this device waiting to be let in, a new device asking
+            .children(self.e2ee_banner(16., cx));
         // Its folder still coming down (a first download): skeleton cards after what is here, not 还是空的.
         let downloading = self.first_downloading(&fid, cx);
         if entries.is_empty() && !downloading {
@@ -513,8 +515,9 @@ impl Workspace {
         div().relative().flex_1().min_w_0().h_full().flex().flex_col()
             .child(self.phone_bar(lead, title, shown, trail, window))
             .child(column)
-            // Under the open drawer 新建 would straddle its edge: it goes until the drawer closes.
-            .when(!self.sidebar_open, |d| d.child(fab))
+            // Under the open drawer 新建 would straddle its edge, and under a dialog's scrim it sat by
+            // the card's edge as if part of it: it goes until they close.
+            .when(!self.sidebar_open && !self.scrim_open(), |d| d.child(fab))
             .into_any_element()
     }
 
@@ -538,6 +541,12 @@ impl Workspace {
                 cx.notify();
             }));
         vec![display.into_any_element(), search.into_any_element(), more.into_any_element()]
+    }
+
+    /// A dialog over the page (its scrim): 恢复码, 登录, 确认, 移动, 导出, 导入, 文档信息, 头像, 搜索.
+    fn scrim_open(&self) -> bool {
+        self.e2ee_recover.is_some() || self.email_login.is_some() || self.confirm.is_some() || self.move_dlg.is_some()
+            || self.export_md.is_some() || self.import_apps.is_some() || self.doc_info.is_some() || self.avatar_crop.is_some() || self.search_open
     }
 
     /// The long-pressed row over a dimmed page: the page's first screen in

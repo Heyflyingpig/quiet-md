@@ -146,6 +146,14 @@ mod bind {
             match super::core::connect(&self.w.home.data, Arc::new(Xhr { device: String::new() }), link) { Ok(base) => json!({ "base": base }).to_string(), Err(e) => err(&e).to_string() }
         }
 
+        /// The protocol this engine speaks (`api::PROTOCOL`): the live feed's `?protocol=`, as a
+        /// browser's WebSocket can't send the header; an encrypted library's feed needs 3.
+        #[wasm_bindgen(getter)]
+        pub fn protocol(&self) -> u32 { fdl_core::remote::cloud::api::PROTOCOL }
+        /// This browser holds device keys: false again once another device removed it (the
+        /// engine let them go), and the script asks `keys` to ask to be let in again.
+        #[wasm_bindgen(getter)]
+        pub fn has_keys(&self) -> bool { self.w.home.device_keys().is_some() }
         #[wasm_bindgen(getter)]
         pub fn device_id(&self) -> String { self.w.device.id.clone() }
         #[wasm_bindgen(getter)]
@@ -272,6 +280,8 @@ mod bind {
         pub fn keys(&mut self) -> String { match self.w.keys() { Ok(u) => serde_json::to_string(&u).expect("encodes"), Err(e) => err(&e).to_string() } }
         pub fn ask_step(&mut self) -> String { match self.w.ask_step() { Ok(u) => serde_json::to_string(&u).expect("encodes"), Err(e) => err(&e).to_string() } }
         pub fn stop_asking(&mut self) { self.w.stop_asking() }
+        /// 用恢复码找回: the words, or the recovery password. As `keys`.
+        pub fn recover(&mut self, text: &str, password: bool) -> String { match self.w.recover(text, password) { Ok(u) => serde_json::to_string(&u).expect("encodes"), Err(e) => err(&e).to_string() } }
         /// Let in: the encrypted libraries that waited for it open (`Worker::open_waiting`), with the
         /// account's list as `account` has it. `[opened]`.
         pub fn open_waiting(&mut self, libraries: &str) -> String {

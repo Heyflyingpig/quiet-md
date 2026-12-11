@@ -26,6 +26,29 @@ fn recover_link(on: &OnAct) -> AnyElement {
         .relative().children(crate::devtools::anchor_probe("sync-e2ee-recover")).into_any_element()
 }
 
+pub fn several_text() -> String { crate::settings::tr("有多个设备同时请求加入，为了安全没有允许。请在新设备上取消，再重新发起。", "Several devices are asking to join at once, so none was let in, to be safe. Cancel on the new device and ask again.").into() }
+
+/// What a pairing or a recovery that stopped says to the person (its error, from the engine).
+pub(crate) fn stopped_text(e: &str) -> String {
+    use crate::settings::tr;
+    // The web worker's errors come as the engine's `Error` says them: what it says inside is the same.
+    let e = e.strip_prefix("end-to-end encrypted, locked here: ").unwrap_or(e);
+    if e.starts_with("password: ") { tr("恢复密码不对，请再输一次。", "That recovery password isn’t right. Try again.").into() }
+    else if e == "several asking" { several_text() }
+    else if e.starts_with("recovery: ") { tr("恢复码不对，请对照着再输一次。", "That recovery code isn’t right. Check it and try again.").into() }
+    else if e.contains("didn't match") && e.contains("digits") { tr("数字不一样，已经取消，没有共享任何内容。", "The digits didn’t match, so it stopped. Nothing was shared.").into() }
+    else if e.contains("stopped the pairing") { tr("另一台设备没有允许。", "The other device didn’t allow it.").into() }
+    // the request gone from the service: the other device said no and closed it, or it ran out
+    else if e.contains("no such pairing") { tr("另一台设备没有允许，或者等得太久已经失效。", "The other device didn’t allow it, or it waited too long.").into() }
+    else if e.contains("not asking") { tr("这个二维码已经失效，请在另一台设备上重新打开。", "This code is no longer valid. Open it again on the other device.").into() }
+    else if e.contains("ran out of time") { tr("等了太久，已经取消。", "It waited too long and stopped.").into() }
+    // the connection's and the service's own words ("offline: The request timed out.") are for the log
+    else if e.starts_with("offline: ") { tr("连不上云端，检查网络后再试。", "Couldn’t reach the cloud. Check your connection and try again.").into() }
+    else if e.starts_with("not signed in or not allowed: ") { tr("登录已失效，重新登录后再试。", "Your sign-in has expired. Sign in again and try once more.").into() }
+    else if e.starts_with("not found: ") { tr("新设备已经取消了请求，或者请求已经过期。", "The new device cancelled its request, or the request expired.").into() }
+    else { log::warn!("e2ee: pairing stopped: {e}"); tr("没有完成，请再试一次。", "It didn’t finish. Try again.").into() }
+}
+
 fn join_title() -> &'static str {
     if crate::cloud::web_client() { tr("让这个浏览器加入", "Let this browser in") } else if crate::cloud::sync_first() { tr("让这台设备加入", "Let this device in") } else { tr("让这台电脑加入", "Let this computer in") }
 }
@@ -77,6 +100,37 @@ pub fn waiting_note(e: &E2ee) -> Option<Notice> {
         _ if crate::cloud::web_client() => Notice::new(tr("这个浏览器还没加入，加入后才能打开加密的文件夹。", "This browser hasn’t joined yet. Once it has, it can open your encrypted folders.")),
         _ => Notice::new(tr("你的文件夹是端到端加密的。在已登录的电脑或手机上打开 设置 › 同步，点「允许」，这里就能打开它们。", "Your folders are end-to-end encrypted. Open Settings › Sync on a computer or phone that’s signed in and choose Allow, and they’ll open here.")).title(join_title()),
     })
+}
+
+/// On top of a folder page and a phone's home, so it isn't only in 设置 › 同步: this device waiting to be let in
+/// (`locked`: the encrypted folders it can't open yet), a new device asking (允许, then the four digits).
+pub fn home_alerts(e: &E2ee, locked: usize, on: &OnAct) -> Vec<AnyElement> {
+    // the browser has its own (the empty page's, with the code to scan)
+    if !e.on || crate::cloud::web_client() { return vec![] }
+    let asked = matches!(e.pairing, Some(Pairing::Asking { digits: Some(_) }) | Some(Pairing::Stopped(_)));
+    if e.waiting && !asked && !e.needs_app {
+        let title = if locked > 0 { crate::localized_count!(locked, "{} 个加密的文件夹还打不开", "{} encrypted folder can’t be opened yet", "{} encrypted folders can’t be opened yet", locked) } else { join_title().to_string() };
+        return vec![Notice::new(tr("在另一台设备上允许，或输入恢复码：在已登录的电脑或手机上打开 设置 › 同步，点「允许」。", "Allow it on another device, or enter your recovery code: open Settings › Sync on a computer or phone that’s signed in and choose Allow."))
+            .title(title)
+            .action(Button::outline("home-e2ee-recover").sized(ButtonSize::Sm).label(tr("输入恢复码…", "Enter Recovery Code…")).on_click(send(on, Act::RecoverWords)).relative().children(crate::devtools::anchor_probe("home-e2ee-recover")))
+            .when(MOBILE, |n| n.action(Button::outline("home-e2ee-scan").sized(ButtonSize::Sm).label(tr("扫码加入", "Scan to Join")).on_click(send(on, Act::ScanPair))))
+            .into_any_element()];
+    }
+    let mut e = e.clone();
+    e.remind = false;
+    alerts(&e, on)
+}
+
+impl Workspace {
+    /// [`home_alerts`] laid out for a page (`pad`: its sides), or None when nothing needs the person.
+    pub(crate) fn e2ee_banner(&self, pad: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let s = Cloud::status(cx);
+        if !s.e2ee.on || !matches!(s.account, AccountState::SignedIn { .. }) { return None }
+        let locked = s.elsewhere.iter().filter(|l| crate::cloud::locked(l)).count() + s.folders.iter().filter(|f| matches!(f.state, SyncState::Attention(Reason::Locked))).count();
+        let e = s.e2ee.clone();
+        let items = home_alerts(&e, locked, &self.cloud_on(cx));
+        (!items.is_empty()).then(|| div().id("home-e2ee").w_full().flex_none().px(px(pad)).pt(px(8.)).pb(px(4.)).flex().flex_col().gap(px(8.)).children(items).into_any_element())
+    }
 }
 
 /// On top of the home, only what needs the person.
@@ -153,7 +207,10 @@ pub fn page(e: &E2ee, on: &OnAct) -> Vec<AnyElement> {
     if !e.devices.is_empty() {
         let rows = e.devices.iter().map(|d| {
             let name = if d.name.is_empty() { tr("未命名设备", "Unnamed device").to_string() } else { d.name.clone() };
-            let desc = [d.here.then(here), via(&d.via)].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+            // two of one name (two Macs both called after the machine): told apart by when each joined
+            let twin = e.devices.iter().any(|x| x.id != d.id && x.name == d.name);
+            let joined = (twin && d.since > 0).then(|| crate::localized_format!("{}加入", "Joined {}", super::ago(d.since)));
+            let desc = [d.here.then(|| here().to_string()), via(&d.via).map(str::to_string), joined].into_iter().flatten().collect::<Vec<_>>().join(" · ");
             let mut item = Item::new(name).description((!desc.is_empty()).then_some(desc));
             if !d.here {
                 item = item.child(Button::outline(SharedString::from(format!("sync-e2ee-remove-{}", d.id))).sized(ButtonSize::Sm).label(tr("移除…", "Remove…"))
@@ -266,15 +323,35 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Finding the keys again goes to the runtime (how it went shows on the page, with 用恢复码找回… again); a new
-    /// password is set here, and the dialog waits for it (Argon2id, about a second).
+    /// Finding the keys again goes to the runtime, and the dialog waits for it with a spinner (a slow network takes a
+    /// minute or two): closed once in, or what went wrong under the field (a mistyped code); a new password is
+    /// set here, and the dialog waits for it too (Argon2id, about a second).
     fn submit_e2ee_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(f) = &mut self.e2ee_recover else { return };
         if f.busy { return }
         let text = f.a.read(cx).text.clone();
         match f.kind {
-            FormKind::Words => { if text.trim().is_empty() { return } Cloud::e2ee(E2eeAct::Recover(text.trim().to_string()), cx); self.close_e2ee_form(window, cx) }
-            FormKind::Password => { if text.is_empty() { return } Cloud::e2ee(E2eeAct::RecoverPassword(text), cx); self.close_e2ee_form(window, cx) }
+            FormKind::Words | FormKind::Password => {
+                let words = f.kind == FormKind::Words;
+                if text.trim().is_empty() { return }
+                f.busy = true;
+                f.error = None;
+                Cloud::e2ee(if words { E2eeAct::Recover(text.trim().to_string()) } else { E2eeAct::RecoverPassword(text) }, cx);
+                window.dismiss_virtual_keyboard();
+                cx.spawn_in(window, async move |this, cx| loop {
+                    cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
+                    let done = this.update_in(cx, |w, window, cx| {
+                        let Some(f) = &mut w.e2ee_recover else { return true };
+                        if !f.busy { return true }
+                        let e = Cloud::status(cx).e2ee.clone();
+                        if e.recovering { return false }
+                        match e.recover_error { Some(why) => { f.busy = false; f.error = Some(why); cx.notify() } None => w.close_e2ee_form(window, cx) }
+                        true
+                    }).unwrap_or(true);
+                    if done { break }
+                }).detach();
+                cx.notify();
+            }
             FormKind::SetPassword => {
                 let again = f.b.read(cx).text.clone();
                 if let Some(why) = weak(&text, &again) { f.error = Some(why.into()); cx.notify(); return }
@@ -304,13 +381,15 @@ impl Workspace {
         let vw = f32::from(window.viewport_size().width);
         let phone = crate::cloud::sync_first();
         let (title, lede, go) = match f.kind {
-            FormKind::Words => (tr("用恢复码找回", "Use a Recovery Code"), if phone { tr("输入导出过的恢复码，这台设备就能打开同步的文件夹。", "Enter a recovery code you exported, and this device can open your synced folders.") } else { tr("输入导出过的恢复码，这台电脑就能打开同步的文件夹。", "Enter a recovery code you exported, and this computer can open your synced folders.") }.to_string(), tr("找回", "Recover")),
-            FormKind::Password => (tr("用恢复密码找回", "Use the Recovery Password"), if phone { tr("输入设置过的恢复密码，这台设备就能打开同步的文件夹。", "Enter the recovery password you set, and this device can open your synced folders.") } else { tr("输入设置过的恢复密码，这台电脑就能打开同步的文件夹。", "Enter the recovery password you set, and this computer can open your synced folders.") }.to_string(), tr("找回", "Recover")),
+            FormKind::Words => (tr("用恢复码找回", "Use a Recovery Code"), if crate::cloud::web_client() { tr("输入导出过的恢复码，这个浏览器就能打开同步的文件夹。", "Enter a recovery code you exported, and this browser can open your synced folders.") } else if phone { tr("输入导出过的恢复码，这台设备就能打开同步的文件夹。", "Enter a recovery code you exported, and this device can open your synced folders.") } else { tr("输入导出过的恢复码，这台电脑就能打开同步的文件夹。", "Enter a recovery code you exported, and this computer can open your synced folders.") }.to_string(), tr("找回", "Recover")),
+            FormKind::Password => (tr("用恢复密码找回", "Use the Recovery Password"), if crate::cloud::web_client() { tr("输入设置过的恢复密码，这个浏览器就能打开同步的文件夹。", "Enter the recovery password you set, and this browser can open your synced folders.") } else if phone { tr("输入设置过的恢复密码，这台设备就能打开同步的文件夹。", "Enter the recovery password you set, and this device can open your synced folders.") } else { tr("输入设置过的恢复密码，这台电脑就能打开同步的文件夹。", "Enter the recovery password you set, and this computer can open your synced folders.") }.to_string(), tr("找回", "Recover")),
             FormKind::SetPassword => (tr("设置恢复密码", "Set a Recovery Password"), tr("服务器会保存一份用这个密码加密的副本：密码越弱，越容易被猜出。设备丢了、恢复码也找不到时，用它找回文件。", "The server keeps a copy locked with this password: the weaker it is, the easier it is to guess. If your device is lost and the recovery code can’t be found, it gets your files back.").to_string(), tr("设置密码", "Set Password")),
         };
         let input = |id: &'static str, e: &Entity<crate::input::TextField>| div().w_full().relative().child(crate::design::Field::new(id).focused(e.read(cx).is_focused(window)).invalid(f.error.is_some()).child(div().flex_1().min_w_0().child(e.clone()))).children(crate::devtools::anchor_probe(id));
         let body = div().w_full().flex().flex_col().gap(px(8.)).child(input("e2ee-form-a", &f.a))
             .when(f.kind == FormKind::SetPassword, |d| d.child(input("e2ee-form-b", &f.b)))
+            .children(f.busy.then(|| div().flex().items_center().gap(px(8.)).text_size(px(13.)).line_height(px(18.)).text_color(color::muted_foreground())
+                .child(Spinner::new(14.).id("e2ee-form-busy")).child(if f.kind == FormKind::SetPassword { tr("正在设置…", "Setting it…") } else { tr("正在找回，网络慢时要一两分钟…", "Recovering. On a slow network this takes a minute or two…") })))
             .children(f.error.clone().map(|e| div().text_size(px(13.)).line_height(px(18.)).text_color(color::destructive()).child(crate::ui::ui_para(SharedString::from(e)))));
         let other = (f.kind != FormKind::SetPassword).then(|| div().relative().child(Button::link("e2ee-form-switch").sized(ButtonSize::Sm)
             .label(if f.kind == FormKind::Words { tr("改用恢复密码", "Use the Recovery Password Instead") } else { tr("改用恢复码", "Use the Recovery Code Instead") })
@@ -322,11 +401,16 @@ impl Workspace {
             .title(title)
             .description(lede)
             .child(body)
-            .footer(div().w_full().flex().items_center().gap(px(8.)).child(div().flex_1().children(other))
-                .children(f.busy.then(|| Spinner::new(16.).id("e2ee-form-busy")))
-                .child(Button::outline("e2ee-recover-cancel").label(tr("取消", "Cancel")).on_click(cx.listener(|w, _, window, cx| w.close_e2ee_form(window, cx))))
-                .child(Button::primary("e2ee-recover-go").label(go).disabled(f.busy).on_click(cx.listener(|w, _, window, cx| w.submit_e2ee_form(window, cx)))
-                    .relative().children(crate::devtools::anchor_probe("e2ee-recover-go"))));
+            .footer({
+                let buttons = div().flex().items_center().justify_end().gap(px(8.))
+                    .child(Button::outline("e2ee-recover-cancel").label(tr("取消", "Cancel")).on_click(cx.listener(|w, _, window, cx| w.close_e2ee_form(window, cx))))
+                    .child(Button::primary("e2ee-recover-go").label(go).disabled(f.busy).on_click(cx.listener(|w, _, window, cx| w.submit_e2ee_form(window, cx)))
+                        .relative().children(crate::devtools::anchor_probe("e2ee-recover-go")));
+                // A phone's card has no room for the switch beside the buttons (Use the Recovery Password
+                // Instead pushed Recover off it): the switch on its own line over them
+                if crate::theme::compact(vw) { div().w_full().flex().flex_col().gap(px(8.)).children(other).child(buttons) }
+                else { div().w_full().flex().items_center().gap(px(8.)).child(div().flex_1().children(other)).child(buttons) }
+            });
         Some(crate::design::scrim().child(dialog).into_any_element())
     }
 }

@@ -34,6 +34,10 @@ pub trait KeyService {
     /// Every end-to-end encrypted library of the account, as the service lists them: a rotation
     /// gives each a key in the new epoch, not only those this device knows of.
     fn encrypted_libraries(&self) -> Result<Vec<String>>;
+    /// Signs out the device with this id on the log, wherever it is signed in (§6.6 step 1): what
+    /// it could still push after the `revoke` and before anyone writes again can't be told from
+    /// what it wrote before. Services with no sign-ins of their own have nothing to do.
+    fn sign_out_device(&self, _device: &str) -> Result<()> { Ok(()) }
 }
 
 // ------------------------------------------------------------ this device's own keys
@@ -109,6 +113,23 @@ fn records_of(svc: &dyn KeyService) -> Result<Vec<Record>> {
 
 fn recovery_recipient(rk: &RecoveryKey) -> Recipient { held_recipient("recovery", rk) }
 
+/// An id goes on the log once, ever (a removed device stays there, revoked): a device let in
+/// again (removed elsewhere, then paired or recovered) comes in under a new one.
+fn unused_id(device: &mut DeviceKeys, members: &Members) {
+    if members.devices.contains_key(&device.id) { device.id = format!("{}-{}", device.id, hex(&super::random::<4>())) }
+}
+
+/// The id a device signs in under, for its id on the log: a UUID, with `-<suffix>` once it was let
+/// in again ([`unused_id`]); the service matches its sessions (a browser's add the tab) from there.
+fn signed_in_as(id: &str) -> &str { if id.len() > 36 && id.as_bytes()[36] == b'-' && id[..36].bytes().filter(|&b| b == b'-').count() == 4 { &id[..36] } else { id } }
+
+/// [`unused_id`] before a pairing, read from the log as it stands (the holder checks it again).
+fn unused_on_log(svc: &dyn KeyService, mut device: DeviceKeys) -> Result<DeviceKeys> {
+    let records = records_of(svc)?;
+    if !records.is_empty() { unused_id(&mut device, &verify(&records, None, None)?) }
+    Ok(device)
+}
+
 /// A key held off the devices (the recovery key, the escrow key) as the log names it.
 fn held_recipient(kind: &str, k: &RecoveryKey) -> Recipient {
     Recipient { kind: kind.into(), sign: hex(k.signer().verifying_key().as_bytes()), xwing: b64::enc(&k.recipient().public().to_bytes()), params: None }
@@ -170,7 +191,7 @@ pub fn unlock(svc: &dyn KeyService, device: DeviceKeys, trusted: &(u64, String))
     let members = verify(&records, None, Some(trusted))?;
     match members.devices.get(&device.id) {
         Some(d) if d.sign == device.sign_hex() && d.revoked.is_none() => {}
-        Some(d) if d.revoked.is_some() => return fail("this device was removed from end-to-end encryption: pair it again or use the recovery key"),
+        Some(d) if d.revoked.is_some() => return fail(&format!("{REMOVED}: pair it again or use the recovery key")),
         _ => return fail("this device isn't paired for end-to-end encryption yet"),
     }
     let arks = open_boxes(svc, &device.xwing, &members)?;
@@ -193,7 +214,7 @@ pub fn recover(svc: &dyn KeyService, rk: &RecoveryKey, device: DeviceKeys, name:
     let arks = open_boxes(svc, &rk.recipient(), &members)?;
     if !arks.contains_key(&members.epoch) { return fail("the recovery key hasn't been given the newest key") }
     let mut u = Unlocked { device, members, records, arks };
-    if u.members.devices.contains_key(&u.device.id) { u.device.id = format!("{}-{}", u.device.id, hex(&super::random::<4>())) }
+    unused_id(&mut u.device, &u.members);
     let ark = u.arks[&u.members.epoch].clone();
     let boxes: Vec<KeyBox> = u.arks.iter().map(|(e, k)| seal_box(&u.device.public(), *e, k)).collect();
     svc.put_key_boxes(&boxes, &[])?;
@@ -236,7 +257,7 @@ impl Unlocked {
     pub fn refresh(&mut self, svc: &dyn KeyService) -> Result<()> {
         let records = records_of(svc)?;
         let members = verify(&records, None, Some(&self.members.last))?;
-        if !members.devices.get(&self.device.id).is_some_and(|d| d.revoked.is_none()) { return fail("this device was removed from end-to-end encryption") }
+        if !members.devices.get(&self.device.id).is_some_and(|d| d.revoked.is_none()) { return fail(REMOVED) }
         if members.epoch != self.members.epoch || !self.arks.contains_key(&members.epoch) {
             let arks = open_boxes(svc, &self.device.xwing, &members)?;
             self.arks.extend(arks);
@@ -316,6 +337,9 @@ impl Unlocked {
     pub fn revoke(&mut self, svc: &dyn KeyService, device: &str) -> Result<()> {
         if device == self.device.id { return fail("a device can't remove itself: remove it from another one") }
         let gone = self.members.devices.get(device).filter(|d| d.revoked.is_none()).ok_or_else(|| Error("no such device on the list".into()))?.clone();
+        // Signed out first, so it pushes nothing more meanwhile; not signed in anywhere (or a service
+        // that can't say) is no reason not to remove it.
+        let _ = svc.sign_out_device(signed_in_as(device));
         let me = self.device.signer();
         self.append(svc, Action::Revoke { device: device.into() }, &me)?;
         self.turn_off(svc, "escrow")?;
@@ -402,6 +426,9 @@ pub enum Hold { Qr, Code }
 pub enum Join { Qr(String), Code(String) }
 
 const WAIT_MS: u64 = 10 * 60_000;
+/// How the error for this device's keys starts once another device removed it (the log says so):
+/// they open nothing new, and `Home` lets them go so the device asks to be let in again.
+pub const REMOVED: &str = "this device was removed from end-to-end encryption";
 
 /// One side's view of a pairing mailbox, kept between reads (and between steps, `Asking`).
 struct Inbox { id: String, after: u64, mine: &'static str, seen: std::collections::BTreeSet<String> }
@@ -548,10 +575,17 @@ pub fn request(svc: &dyn KeyService, device: DeviceKeys, name: &str, ui: &dyn Pa
             Asked::Waiting => {}
         }
         // Nobody in the pairing yet: as often as the app says (not at all in the background); then every 400 ms.
+        // The wait is cut short when cancelled: the request closes at once, not after the wait, or a device that
+        // got its keys another way meanwhile (a recovery code) finds its own request still open and shows it as
+        // a new device asking.
         loop {
             if ui.cancelled() { a.refuse(svc); return fail("pairing cancelled") }
             let pace = if a.unanswered() { ui.pace() } else { Some(std::time::Duration::from_millis(400)) };
-            std::thread::sleep(pace.unwrap_or(std::time::Duration::from_secs(1)));
+            let until = std::time::Instant::now() + pace.unwrap_or(std::time::Duration::from_secs(1));
+            while let Some(left) = until.checked_duration_since(std::time::Instant::now()).filter(|d| !d.is_zero()) {
+                if ui.cancelled() { a.refuse(svc); return fail("pairing cancelled") }
+                std::thread::sleep(left.min(std::time::Duration::from_millis(100)));
+            }
             if pace.is_some() { break }
         }
     })();
@@ -580,6 +614,7 @@ pub enum Asked {
 
 impl Asking {
     pub fn start(svc: &dyn KeyService, device: DeviceKeys, name: &str) -> Result<Asking> {
+        let device = unused_on_log(svc, device)?;
         let id = svc.pair_open()?;
         let (req, commit) = super::pair::Request::new(&id);
         let a = Asking { ib: Inbox::new(&id, "n:"), start: now_ms(), device: Some(device), name: name.into(), stage: Stage::Key(req) };
@@ -660,6 +695,7 @@ impl Asking {
 /// match, gets the keys. `device` is this device's own keys, made for it.
 pub fn join(svc: &dyn KeyService, device: DeviceKeys, name: &str, how: Join, ui: &dyn PairUi) -> Result<Unlocked> {
     use super::pair::{Scan, Typed, normalise_code};
+    let device = unused_on_log(svc, device)?;
     let (id, base, mut mb);
     match how {
         Join::Qr(uri) => {

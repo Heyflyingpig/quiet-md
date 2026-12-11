@@ -1,0 +1,20 @@
+# quiet.exe on Windows: a console program that runs the app's own binary as the
+# command line (`quiet_md.exe --cli …`, src/main.rs `cli_args`) with its console,
+# and exits with its code. The app's binary is a GUI program, which a console
+# can't wait on or show the output of; this keeps the package to one big binary.
+[package]
+name = "quiet_cli_shim"
+edition = "2024"
+license = "MIT"
+publish = false
+# No version of its own: the three in the release checklist stay three.
+
+[[bin]]
+name = "quiet_shim"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_JobObjects", "Win32_System_Threading"] }

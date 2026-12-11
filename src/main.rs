@@ -86,6 +86,7 @@ mod page_keys;
 mod printing;
 mod search;
 mod comments_page;
+mod assets_page;
 mod phone;
 mod phone_nav;
 mod siyuan;
@@ -293,6 +294,7 @@ pub(crate) fn init_app(cx: &mut App) {
     editor::image::bind_keys(cx);
     board::bind_keys(cx);
     app::bind_keys(cx);
+    board::bind_late_keys(cx);
     regions::bind_keys(cx);
     settings::load();
     settings::apply_appearance(&settings::prefs().appearance);
@@ -306,8 +308,22 @@ pub(crate) fn init_app(cx: &mut App) {
 #[cfg(target_family = "wasm")]
 fn main() { web::main() }
 
+/// The `quiet` command line when this binary runs as it: the app ships one binary, not two
+/// (docs/performance/size-2026-12-10.md). macOS: `Contents/MacOS/quiet` is a link to this one,
+/// so the name it was started by says so. Windows: quiet.exe (crates/cli-shim), a console
+/// program, starts this one with `--cli` first and hands it its console.
+#[cfg(any(target_os = "macos", windows))]
+fn cli_args() -> Option<Vec<String>> {
+    let mut args = std::env::args_os();
+    let named = args.next().and_then(|a| std::path::Path::new(&a).file_stem().map(|s| s.eq_ignore_ascii_case("quiet"))).unwrap_or(false);
+    let rest: Vec<String> = args.map(|a| a.to_string_lossy().into_owned()).collect();
+    (named || rest.first().is_some_and(|a| a == "--cli")).then_some(rest)
+}
+
 #[cfg(not(target_family = "wasm"))]
 fn main() {
+    #[cfg(any(target_os = "macos", windows))]
+    if let Some(args) = cli_args() { quiet_cli::main(args) }
     // `--self-test`: runs the built-in release checks in launches of its own.
     if let Some(code) = selftest::command() { std::process::exit(code) }
     logging::init();
