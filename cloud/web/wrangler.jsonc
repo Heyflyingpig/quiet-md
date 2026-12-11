@@ -14,7 +14,7 @@
 // Until both are set the sign-in page says so instead of offering Google.
 {
   "$schema": "../node_modules/wrangler/config-schema.json",
-  "name": "quiet-web",
+  "name": "quiet-web-no-env", // not prod: a deploy without --env must not replace app.quiet.md (12-11 it did, for two minutes); each env names its own Worker
   "main": "src/index.ts",
   "compatibility_date": "2026-08-01",
   "observability": { "enabled": true },
