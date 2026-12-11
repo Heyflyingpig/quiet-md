@@ -1527,6 +1527,8 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("专注模式", "Mode concentration"),
     ("只留正文，鼠标移到顶部可退出", "Seulement la page ; pointez en haut pour quitter"),
     ("退出专注模式", "Quitter le mode concentration"),
+    ("进入专注模式", "Passer en mode concentration"),
+    ("页面设置", "Mise en page"),
     ("⌘ + 点击", "⌘ + clic"),
     ("一起删除", "Supprimer les deux"),
     ("保留笔记", "Garder les notes"),

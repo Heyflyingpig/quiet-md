@@ -169,6 +169,8 @@ impl RenderOnce for Popover {
                 .when(own_right, |d| d.pr(px(if padded { g.popover_pad } else { 0. } + room)))
                 .when_some(fit, |d, (h, (handle, bar))| d.max_h(px(h)).overflow_y_scroll().track_scroll(&handle).child(bar.render(&handle)))
                 .when(self.sub, |d| d.child(submenu_area()))
+                // a menu (not a submenu) painted: the submenus painted after it are its own
+                .when(menu && !self.sub, |d| d.child(canvas(|_, _, _| SUB.with(|s| s.borrow_mut().clear()), |_, _, _, _| {}).absolute().inset_0()))
         });
         let sub = self.sub;
         let d = match (keys, rows.clone()) {
@@ -432,8 +434,8 @@ struct Grace {
 thread_local! {
     static GRACE: RefCell<Option<Grace>> = const { RefCell::new(None) };
     static GEN: Cell<u64> = const { Cell::new(0) };
-    /// The open submenu as last painted.
-    static SUB: Cell<Option<Bounds<Pixels>>> = const { Cell::new(None) };
+    /// The open submenus as last painted, outermost first: a submenu's row may open one of its own.
+    static SUB: RefCell<Vec<Bounds<Pixels>>> = const { RefCell::new(vec![]) };
     /// The pointer's last point, and whether it last moved right (Radix's `pointerDirRef`).
     static LAST: Cell<Option<Point<Pixels>>> = const { Cell::new(None) };
     static DIR_RIGHT: Cell<Option<bool>> = const { Cell::new(None) };
@@ -472,7 +474,15 @@ fn end_grace(run: bool, window: &mut Window, cx: &mut App) {
 
 /// Marks where the open submenu is, for its row's grace area (`Popover::submenu` adds it).
 pub fn submenu_area() -> impl IntoElement {
-    canvas(|b, _, _| SUB.with(|s| s.set(Some(b))), |_, _, _, _| {}).absolute().inset_0()
+    // a few at most: under a popover that isn't a menu nothing clears them
+    canvas(|b, _, _| SUB.with(|s| { let mut s = s.borrow_mut(); if s.len() >= 4 { s.remove(0); } s.push(b) }), |_, _, _, _| {}).absolute().inset_0()
+}
+
+/// The open submenu `row` opens: the one beside it, nearest across (a submenu holding the row is
+/// the one the row is in, not its own); of two as near, the one painted last.
+fn row_sub(row: Bounds<Pixels>) -> Option<Bounds<Pixels>> {
+    let gap = |s: &Bounds<Pixels>| f32::from(if s.center().x > row.center().x { s.left() - row.right() } else { row.left() - s.right() });
+    SUB.with(|s| s.borrow().iter().rev().filter(|s| !s.contains(&row.center())).copied().min_by(|a, b| gap(a).abs().total_cmp(&gap(b).abs())))
 }
 
 /// Follows the pointer for the open submenu's row painted at `row`.
@@ -481,7 +491,7 @@ fn watch_grace(row: Bounds<Pixels>, window: &mut Window) {
         if phase != DispatchPhase::Capture { return }
         let (p, last) = (ev.position, LAST.with(|l| l.replace(Some(ev.position))));
         if let Some(l) = last.filter(|l| l.x != p.x) { DIR_RIGHT.with(|d| d.set(Some(p.x > l.x))); }
-        let sub = SUB.with(|s| s.get());
+        let sub = row_sub(row);
         // back on the row, or there: no grace
         if row.contains(&p) || sub.is_some_and(|s| s.contains(&p)) { end_grace(false, window, cx); return }
         let Some(sub) = sub else { return };
@@ -552,8 +562,6 @@ pub fn sub_move(f: impl Fn(&MouseMoveEvent, &mut Window, &mut App) + 'static) ->
 type RowKeys = (Option<FocusHandle>, Option<Rc<dyn Fn(&mut Window, &mut App)>>, Option<SharedString>);
 fn lit_fill(id: ElementId, selected: bool, open: bool, sub: bool, off: bool, fill: Hsla, r: f32, keys: RowKeys) -> impl IntoElement {
     canvas(move |bounds, window, _| {
-        // the open submenu's row: its submenu records itself afresh after it (`submenu_area`)
-        if open && sub { SUB.with(|s| s.set(None)); }
         let rows = scope()?;
         let hit = window.insert_hitbox(bounds, HitboxBehavior::Normal);
         let (focus, opens, label) = keys;

@@ -1436,6 +1436,8 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("撤销{}", "Hoàn tác {}"),
     ("重做{}", "Làm lại {}"),
     ("退出专注模式", "Thoát Chế độ tập trung"),
+    ("进入专注模式", "Vào Chế độ tập trung"),
+    ("页面设置", "Thiết lập trang"),
     ("原文件没有改动", "Các tệp gốc không bị thay đổi"),
     ("已复制到「{}」", "Đã sao chép vào “{}”"),
     ("松手即复制到「{}」", "Thả ra để sao chép vào “{}”"),

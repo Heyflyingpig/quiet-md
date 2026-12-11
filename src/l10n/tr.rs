@@ -1527,6 +1527,8 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("专注模式", "Odak modu"),
     ("只留正文，鼠标移到顶部可退出", "Yalnızca metin kalır; çıkmak için işaretçiyi üste götürün"),
     ("退出专注模式", "Odak modundan çık"),
+    ("进入专注模式", "Odak moduna gir"),
+    ("页面设置", "Sayfa düzeni"),
     ("⌘ + 点击", "⌘ + tıklama"),
     ("一起删除", "İkisini de sil"),
     ("保留笔记", "Notları koru"),
