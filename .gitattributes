@@ -16,3 +16,5 @@ assets/releases/*.md text eol=lf
 crates/core/tests/fixtures/siyuan/** -text
 # Compatibility corpora are compared byte for byte (CRLF and BOM files included): never converted.
 crates/core/tests/fixtures/compat/** -text
+# Real clipboard captures, kept byte for byte: a Windows checkout must not turn their line ends into CRLF
+crates/core/tests/fixtures/paste/** -text
