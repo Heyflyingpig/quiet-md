@@ -19,7 +19,11 @@ fn dir() -> PathBuf { Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures
 /// What ⌘V into an empty paragraph makes of a clipboard.
 fn pasted(html: Option<&str>, text: Option<&str>) -> Vec<Block> {
     let html = html.map(paste::html_to_blocks);
-    paste::rich_paste(html, text, false).filter(|b| !b.is_empty()).unwrap_or_else(|| text.map(|t| paste::markdown_to_blocks(&paste::terminal_text(t).unwrap_or_else(|| t.to_string()), Default::default())).unwrap_or_default())
+    paste::rich_paste(html, text, false).filter(|b| !b.is_empty()).unwrap_or_else(|| text.map(|t| {
+        // as `Core::paste_markdown` reads it: line ends made `\n`, then what a terminal drew
+        let t = t.replace("\r\n", "\n").replace('\r', "\n");
+        paste::markdown_to_blocks(&paste::terminal_text(&t).unwrap_or(t), Default::default())
+    }).unwrap_or_default())
 }
 
 fn kind(b: &Block) -> String {
@@ -211,6 +215,19 @@ fn windows_cf_html_pastes_the_same() {
         let (mut a, mut b) = (String::new(), String::new());
         outline(&pasted(Some(&html), text.as_deref()), 0, &mut a);
         outline(&pasted(Some(&fdl_core::clip_html::cf_html_page(&cf)), text.as_deref()), 0, &mut b);
+        assert_eq!(a, b, "{name}");
+    }
+}
+
+/// Windows' clipboard ends its lines `\r\n`, in the text and in the HTML: every capture pastes
+/// the same that way.
+#[test]
+fn windows_line_ends_paste_the_same() {
+    for (name, html, text, _) in captures() {
+        let crlf = |s: &str| s.replace("\r\n", "\n").replace('\n', "\r\n");
+        let (mut a, mut b) = (String::new(), String::new());
+        outline(&pasted(html.as_deref(), text.as_deref()), 0, &mut a);
+        outline(&pasted(html.as_deref().map(crlf).as_deref(), text.as_deref().map(crlf).as_deref()), 0, &mut b);
         assert_eq!(a, b, "{name}");
     }
 }
