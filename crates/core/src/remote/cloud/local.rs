@@ -1237,7 +1237,18 @@ pub fn encrypt_folder(run: &Run, link: &Link, name: &str, progress: &dyn Fn(u64,
     };
     let meta = u.lock().unwrap().seal_name(&vault, name);
     let sealed = QuietCloud::new(run.http.clone(), s, lib).with_vault(vault);
-    let mut copied: Vec<(String, String)> = vec![]; // (plaintext, encrypted)
+    // Where a migration cut short got to: the copies it uploaded, in order (a restart goes on from
+    // the last; the service is asked again only for what the next ones need).
+    let dir = run.home.state_dir(&link.key);
+    let saved = dir.join("encrypting.json");
+    #[derive(serde::Serialize, serde::Deserialize)]
+    struct Saved { library: String, copied: Vec<(String, String)> }
+    let mut copied: Vec<(String, String)> = crate::vfs::read(&saved).ok().and_then(|b| serde_json::from_slice::<Saved>(&b).ok()).filter(|s| s.library == *lib).map(|s| s.copied).unwrap_or_default(); // (plaintext, encrypted)
+    let keep = |copied: &[(String, String)]| -> Result<()> {
+        crate::vfs::create_dir_all(&dir).map_err(|e| Error::Local(e.to_string()))?;
+        crate::store::write_atomic(&saved, &serde_json::to_vec(&Saved { library: lib.clone(), copied: copied.to_vec() }).expect("encodes")).map_err(|e| Error::Local(e.to_string()))
+    };
+    let forget = || { let _ = crate::vfs::remove_file(&saved); };
     for _ in 0..5 {
         // The log, oldest first.
         let mut log: Vec<api::LogEntry> = vec![];
@@ -1249,38 +1260,81 @@ pub fn encrypt_folder(run: &Run, link: &Link, name: &str, progress: &dyn Fn(u64,
             log.extend(page);
         }
         log.reverse();
+        // What was copied is the log's beginning; anything else (the history cleared since) starts over.
+        if !copied.iter().zip(&log).all(|((p, _), e)| *p == e.commit) || copied.len() > log.len() { copied.clear() }
         let expect = log.last().map(|e| e.commit.clone());
         let total = log.len() as u64;
-        let files_of = |c: &str| -> Result<std::collections::BTreeMap<String, String>> { Ok(plain.files(c)?.into_iter().map(|(p, i)| (p, i.sha)).collect()) };
-        let mut prev_files = match copied.last() { Some((p, _)) => files_of(p)?, None => Default::default() };
-        for (i, e) in log.iter().enumerate() {
-            if copied.iter().any(|(p, _)| *p == e.commit) { progress(i as u64 + 1, total); continue }
-            let c = plain.commit_obj(&e.commit)?;
-            let files = files_of(&e.commit)?;
-            let mut changes: Vec<(String, Option<Vec<u8>>)> = vec![];
-            for (p, sha) in &files { if prev_files.get(p) != Some(sha) { changes.push((p.clone(), Some(plain.blob(sha)?))) } }
-            for p in prev_files.keys() { if !files.contains_key(p) { changes.push((p.clone(), None)) } }
-            let parent = copied.last().map(|(_, s)| s.clone());
-            let id = sealed.seal_copy(parent.as_deref(), &c, &e.commit, &changes)?;
-            copied.push((e.commit.clone(), id));
-            prev_files = files;
-            progress(i as u64 + 1, total);
+        let files_of = |c: &str| -> Result<std::collections::BTreeMap<String, (String, u64)>> { Ok(plain.files(c)?.into_iter().map(|(p, i)| (p, (i.sha, i.size.unwrap_or(0)))).collect()) };
+        let mut prev_files = match copied.last() { Some((p, _)) => { plain.prefetch_commits(std::slice::from_ref(p)); files_of(p)? } None => Default::default() };
+        progress(copied.len() as u64, total);
+        // A window of commits at a time: their commits and folders fetched together, then the files
+        // they change in groups of about GROUP bytes (fetched side by side), each group's copies
+        // sealed and uploaded together, and where it got to kept.
+        const WINDOW: usize = 200;
+        const GROUP: u64 = 16 * 1024 * 1024;
+        let todo = log[copied.len()..].to_vec();
+        for window in todo.chunks(WINDOW) {
+            let ids: Vec<String> = window.iter().map(|e| e.commit.clone()).collect();
+            plain.prefetch_commits(&ids);
+            let mut lists = vec![];
+            for e in window { lists.push(files_of(&e.commit)?) }
+            let mut at = 0;
+            while at < window.len() {
+                // A group: commits until the files they change come to GROUP bytes (at least one).
+                let (mut end, mut bytes, mut want) = (at, 0u64, vec![]);
+                let mut before = prev_files.clone();
+                while end < window.len() && (end == at || bytes < GROUP) {
+                    for (p, (sha, size)) in &lists[end] { if before.get(p).map(|x| &x.0) != Some(sha) { want.push(sha.clone()); bytes += size } }
+                    before = lists[end].clone();
+                    end += 1;
+                }
+                plain.prefetch_blobs(&want)?;
+                let mut pending = vec![];
+                let mut made = vec![];
+                for (e, files) in window[at..end].iter().zip(&lists[at..end]) {
+                    let c = plain.commit_obj(&e.commit)?;
+                    let mut changes: Vec<(String, Option<Vec<u8>>)> = vec![];
+                    for (p, (sha, _)) in files { if prev_files.get(p).map(|x| &x.0) != Some(sha) { changes.push((p.clone(), Some(plain.blob(sha)?))) } }
+                    for p in prev_files.keys() { if !files.contains_key(p) { changes.push((p.clone(), None)) } }
+                    let parent = made.last().map(|(_, s): &(String, String)| s.clone()).or_else(|| copied.last().map(|(_, s)| s.clone()));
+                    let id = sealed.seal_copy_pending(parent.as_deref(), &c, &e.commit, &changes, &mut pending)?;
+                    made.push((e.commit.clone(), id));
+                    prev_files = files.clone();
+                }
+                sealed.upload_pending(&pending)?;
+                plain.forget_blobs();
+                copied.extend(made);
+                keep(&copied)?;
+                progress(copied.len() as u64, total);
+                at = end;
+            }
         }
-        let commits: Vec<String> = log.iter().filter_map(|e| copied.iter().find(|(p, _)| *p == e.commit).map(|(_, s)| s.clone())).collect();
+        let by: std::collections::HashMap<&str, &str> = copied.iter().map(|(p, s)| (p.as_str(), s.as_str())).collect();
+        let commits: Vec<String> = log.iter().filter_map(|e| by.get(e.commit.as_str()).map(|s| s.to_string())).collect();
         let times: Vec<u64> = log.iter().map(|e| e.time).collect();
         // Nothing in the cloud yet: switched with no history (a device with the keys joining an empty library).
         let body = api::EncryptLibrary { expect, commits, times, meta: meta.clone(), keys: keys.clone() };
-        match api.encrypt(lib, &body) {
+        // The answer lost (the connection cut, a server error): asked again, the service says it was
+        // switched already, or switches it now.
+        let mut r = api.encrypt(lib, &body);
+        for wait in [2, 10, 30] {
+            if !matches!(r, Err(Error::Offline(_))) { break }
+            std::thread::sleep(std::time::Duration::from_secs(if cfg!(test) { 0 } else { wait }));
+            r = api.encrypt(lib, &body);
+        }
+        match r {
             Ok(head) => {
                 run.home.update(|c| c.encrypted.insert(lib.clone()))?;
+                forget();
                 // This device's sync state moves to the copy of where it was.
-                let dir = run.home.state_dir(&link.key);
-                if let Ok(mut st) = State::load(&dir) && let Some(c) = st.commit.clone() && let Some((_, s)) = copied.iter().find(|(p, _)| *p == c) { st.commit = Some(s.clone()); st.save(&dir)?; }
+                if let Ok(mut st) = State::load(&dir) && let Some(c) = st.commit.clone() && let Some(s) = by.get(c.as_str()) { st.commit = Some(s.to_string()); st.save(&dir)?; }
                 if let Some(h) = head.commit { run.home.set_floor(lib, &(copied.len() as u64, h)) }
                 return Ok(())
             }
             Err(Error::Rejected) => continue,   // another device synced meanwhile: its commits too
-            Err(e) => return Err(e),
+            Err(Error::Offline(m)) => return Err(Error::Offline(m)),
+            // Refused (copies the service no longer has, say): the next try copies all of it again.
+            Err(e) => { forget(); return Err(e) }
         }
     }
     Err(Error::Rejected)

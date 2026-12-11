@@ -4387,6 +4387,27 @@ var Account = class extends DurableObject3 {
     }
   }
   /**
+   * `verify` of each of `commits` in turn, each the next's parent, the first's `expect` (an encrypted
+   * library's copied history, cloud-e2ee.md §8), in one call: one call a commit took about 90 ms
+   * between the two Durable Objects, so a library of 700 commits went past the app's 60 s.
+   * Their times (the service's), or the first one that doesn't pass.
+   */
+  async verifySealedChain(commits, expect, user) {
+    if (user) this.remember(user);
+    const times = [];
+    let prev = expect;
+    for (const c of commits) {
+      const cb = this.small(c, "commit");
+      if (!cb) return { ok: false, code: "missing_objects", message: "the commit isn't stored", missing: [c] };
+      if (!isSealed(cb)) return { ok: false, code: "bad_object", message: "an encrypted library's commits are encrypted" };
+      const v = await this.verifySealed(c, prev, user);
+      if (!v.ok) return v;
+      times.push(v.time);
+      prev = c;
+    }
+    return { ok: true, times };
+  }
+  /**
    * `verify` for an encrypted library's commit, which can't be read: complete when everything it
    * reaches that `expect` doesn't is stored. No paths (the index of versions comes from the device),
    * the size by the new objects', the time the service's.
@@ -5331,15 +5352,10 @@ var Library = class extends DurableObject4 {
     const head = this.head();
     if (head.commit !== expect) return { ok: false, code: "head_moved", message: "another device synced first", head };
     const account2 = this.env.ACCOUNT.get(this.env.ACCOUNT.idFromName(user));
-    let prev = null;
-    const checked = [];
-    for (const c of commits) {
-      const v = await account2.verify(c, prev, user);
-      if (!v.ok) return { ok: false, code: v.code, message: v.message, missing: v.missing };
-      if (!v.sealed) return { ok: false, code: "bad_object", message: "an encrypted library's commits are encrypted" };
-      checked.push({ commit: c, time: v.time, parent: prev });
-      prev = c;
-    }
+    const v = await account2.verifySealedChain(commits, null, user);
+    if (!v.ok) return { ok: false, code: v.code, message: v.message, missing: v.missing };
+    const checked = commits.map((commit, i) => ({ commit, time: v.times[i], parent: i ? commits[i - 1] : null }));
+    const prev = commits.length ? commits[commits.length - 1] : null;
     const now2 = this.head();
     if (now2.commit !== expect) return { ok: false, code: "head_moved", message: "another device synced first", head: now2 };
     const old = this.sql.exec("SELECT seq FROM log").toArray().map((r) => r.seq);

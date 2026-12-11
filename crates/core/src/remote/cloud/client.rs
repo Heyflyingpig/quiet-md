@@ -250,6 +250,16 @@ impl QuietCloud {
     /// uploaded (only those missing: a migration cut short goes on where it was), the head left
     /// alone (cloud-e2ee.md §8). The same contents under the same key give the same ids.
     pub fn seal_copy(&self, parent: Option<&str>, plain: &Commit, plain_id: &str, changes: &[(String, Option<Vec<u8>>)]) -> Result<Sha> {
+        let mut objs = vec![];
+        let id = self.seal_copy_pending(parent, plain, plain_id, changes, &mut objs)?;
+        self.upload_pending(&objs)?;
+        Ok(id)
+    }
+
+    /// [`seal_copy`](Self::seal_copy) without the upload: its objects added to `out` for
+    /// [`upload_pending`](Self::upload_pending) (several commits' in one go), its trees and commit
+    /// kept here so the next copy builds on it before anything went up.
+    pub fn seal_copy_pending(&self, parent: Option<&str>, plain: &Commit, plain_id: &str, changes: &[(String, Option<Vec<u8>>)], out: &mut Vec<(Sha, Kind, Vec<u8>)>) -> Result<Sha> {
         let Codec::Sealed(v) = &self.codec else { return Err(Error::Other("not an encrypted library".into())) };
         let base_tree = match parent { Some(p) => Some(self.commit_obj(p)?.tree), None => None };
         let fetch = |s: &str| self.tree_items(s);
@@ -274,14 +284,47 @@ impl QuietCloud {
         let (id, env) = self.codec.seal(Kind::Commit, serde_json::to_vec(&c).expect("a commit encodes").into(), &[tree]);
         self.heights.lock().unwrap().insert(id.clone(), n);
         objs.push((id.clone(), Kind::Commit, env.into_owned().into()));
-        let mut seen = std::collections::HashSet::new();
-        objs.retain(|(s, _, _)| seen.insert(s.clone()));
-        let ids: Vec<Sha> = objs.iter().map(|(s, _, _)| s.clone()).collect();
-        let missing: HashSet<Sha> = self.missing(&ids)?.into_iter().collect();
-        let need: Vec<(&str, Kind, &[u8])> = objs.iter().filter(|(s, _, _)| missing.contains(s)).map(|(s, k, b)| (s.as_str(), *k, &**b)).collect();
-        for part in Self::parts(&need) { self.upload(&part, None)? }
+        for (s, k, b) in objs {
+            if matches!(k, Kind::Tree | Kind::Commit) && !self.cache.lock().unwrap().contains_key(&s) && let Ok(p) = self.codec.open(&s, k, b.to_vec()) { self.cache.lock().unwrap().insert(s.clone(), Arc::new(p)); }
+            out.push((s, k, b.into_owned()));
+        }
         Ok(id)
     }
+
+    /// `objs` the service lacks, uploaded ([`UPLOAD_PARALLEL`] requests at a time).
+    pub fn upload_pending(&self, objs: &[(Sha, Kind, Vec<u8>)]) -> Result<()> {
+        let mut seen = HashSet::new();
+        let objs: Vec<&(Sha, Kind, Vec<u8>)> = objs.iter().filter(|(s, _, _)| seen.insert(s.clone())).collect();
+        let ids: Vec<Sha> = objs.iter().map(|(s, _, _)| s.clone()).collect();
+        let missing: HashSet<Sha> = self.missing(&ids)?.into_iter().collect();
+        let need: Vec<(&str, Kind, &[u8])> = objs.iter().filter(|(s, _, _)| missing.contains(s)).map(|(s, k, b)| (s.as_str(), *k, b.as_slice())).collect();
+        self.upload_all(&Self::parts(&need), false, &mut |_| {})
+    }
+
+    /// `commits` and every tree they reach that isn't here yet, fetched a folder level at a time for
+    /// all of them together (a few requests for hundreds of commits, not a few for each).
+    pub fn prefetch_commits(&self, commits: &[Sha]) {
+        self.prefetch(commits, Kind::Commit);
+        let mut level: Vec<Sha> = commits.iter().filter_map(|c| self.commit_obj(c).ok()).map(|c| c.tree).collect();
+        while !level.is_empty() {
+            level.sort();
+            level.dedup();
+            // Only what wasn't here before is new: what was, its folders came with it.
+            let new: Vec<Sha> = level.into_iter().filter(|t| !self.cache.lock().unwrap().contains_key(t)).collect();
+            self.prefetch(&new, Kind::Tree);
+            level = new.iter().filter_map(|t| self.tree_items(t).ok()).flatten().filter(|i| i.kind == object::ItemKind::Dir).map(|i| i.sha).collect();
+        }
+    }
+
+    /// Files `shas` fetched together, several requests side by side, for [`blob`](SyncRemote::blob) to take;
+    /// [`forget_blobs`](Self::forget_blobs) lets them go.
+    pub fn prefetch_blobs(&self, shas: &[Sha]) -> Result<()> {
+        let small: Vec<Sha> = { let ch = self.chunked.lock().unwrap(); shas.iter().filter(|s| !ch.contains_key(*s)).cloned().collect() };
+        let got = self.small_blobs(&small)?;
+        self.inline.lock().unwrap().extend(got);
+        Ok(())
+    }
+    pub fn forget_blobs(&self) { self.inline.lock().unwrap().clear() }
 
     /// The encrypted commit at or below `head` that was made from plaintext commit `plain` (a device
     /// that synced before the library was encrypted takes it as where it was, §8).

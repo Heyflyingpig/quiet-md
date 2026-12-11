@@ -282,6 +282,28 @@ export class Account extends DurableObject<Env> {
   }
 
   /**
+   * `verify` of each of `commits` in turn, each the next's parent, the first's `expect` (an encrypted
+   * library's copied history, cloud-e2ee.md §8), in one call: one call a commit took about 90 ms
+   * between the two Durable Objects, so a library of 700 commits went past the app's 60 s.
+   * Their times (the service's), or the first one that doesn't pass.
+   */
+  async verifySealedChain(commits: string[], expect: string | null, user?: string): Promise<{ ok: true; times: number[] } | Extract<Verified, { ok: false }>> {
+    if (user) this.remember(user);
+    const times: number[] = [];
+    let prev = expect;
+    for (const c of commits) {
+      const cb = this.small(c, "commit");
+      if (!cb) return { ok: false, code: "missing_objects", message: "the commit isn't stored", missing: [c] };
+      if (!isSealed(cb)) return { ok: false, code: "bad_object", message: "an encrypted library's commits are encrypted" };
+      const v = await this.verifySealed(c, prev, user);
+      if (!v.ok) return v;
+      times.push(v.time);
+      prev = c;
+    }
+    return { ok: true, times };
+  }
+
+  /**
    * `verify` for an encrypted library's commit, which can't be read: complete when everything it
    * reaches that `expect` doesn't is stored. No paths (the index of versions comes from the device),
    * the size by the new objects', the time the service's.

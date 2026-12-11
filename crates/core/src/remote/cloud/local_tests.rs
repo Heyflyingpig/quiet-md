@@ -1414,10 +1414,10 @@ fn a_plaintext_folder_is_encrypted_and_the_other_computer_goes_on() {
     b.home.keep_unlocked(ub);
 
     let before = a.api().log(&lib, 100).unwrap().commits.len();
-    let steps = std::cell::Cell::new(0);
-    encrypt_folder(&a.run(), &a.link(), "Notes", &|_, _| steps.set(steps.get() + 1)).unwrap();
+    let steps = std::cell::Cell::new((0, 0));
+    encrypt_folder(&a.run(), &a.link(), "Notes", &|d, t| steps.set((d, t))).unwrap();
     assert!(a.home.is_encrypted(&lib));
-    assert_eq!(steps.get(), before, "every commit copied");
+    assert_eq!(steps.get(), (before as u64, before as u64), "every commit copied");
     let l = a.api().libraries().unwrap().into_iter().find(|l| l.id == lib).unwrap();
     assert!(l.encrypted() && l.name.is_empty());
     assert_eq!(a.api().log(&lib, 100).unwrap().commits.len(), before, "the history came along");
@@ -1647,6 +1647,38 @@ fn a_plaintext_folder_is_due_for_encryption_under_default() {
     encrypt_folder(&a.run(), &a.link(), "Notes", &|_, _| {}).unwrap();
     assert!(!migration_due(&a.home, &a.api(), &a.link()));
     assert!(synced(&a.state()));
+}
+
+/// A migration cut short just before the swap (the connection gone) goes on from what it copied:
+/// the second try uploads nothing again and reads no plaintext commit it copied already.
+#[test]
+fn a_migration_cut_short_goes_on_from_its_copies() {
+    let cloud = Arc::new(FakeCloud::new());
+    let a = Pc::new(&cloud, "ResumeMac");
+    a.write("a.md", "one");
+    let lib = a.on(None).library;
+    for i in 0..12 { a.write(&format!("n{}.md", i % 3), &format!("edit {i}")); assert!(synced(&a.state())) }
+    cloud.set_e2ee("default");
+    let a = Pc { home: Home::at(&a.home.data, BASE), ..a };
+    assert_eq!(a.home.ensure_keys(&a.api(), &Device { id: a.id.clone(), name: a.name.clone() }).unwrap(), Keys::Ready);
+    let total = a.api().log(&lib, 100).unwrap().commits.len() as u64;
+    // Every copy up, then the network goes: the swap fails (and so do its tries again).
+    let r = encrypt_folder(&a.run(), &a.link(), "Notes", &|d, t| if d == t && d > 0 { cloud.set_offline(true) });
+    assert!(matches!(r, Err(Error::Offline(_))), "{r:?}");
+    assert!(!a.home.is_encrypted(&lib));
+    assert!(a.home.state_dir(&a.link().key).join("encrypting.json").fs_is_file(), "where it got to is kept");
+    cloud.set_offline(false);
+    let n = cloud.requests().len();
+    let seen = std::cell::Cell::new(0);
+    encrypt_folder(&a.run(), &a.link(), "Notes", &|d, _| seen.set(d)).unwrap();
+    assert_eq!(seen.get(), total);
+    let again: Vec<_> = cloud.requests()[n..].to_vec();
+    assert!(!again.iter().any(|(m, p)| m == "POST" && p == "/v1/objects/upload"), "nothing uploaded again: {again:?}");
+    assert!(again.len() < 12, "a few requests, not the history again: {again:?}");
+    assert!(a.home.is_encrypted(&lib) && !a.home.state_dir(&a.link().key).join("encrypting.json").fs_is_file());
+    a.write("a.md", "after");
+    assert!(synced(&a.state()));
+    assert!(a.api().libraries().unwrap().iter().any(|l| l.id == lib && l.encrypted()));
 }
 
 /// Once this device has the account's keys, the service can't turn end-to-end encryption off

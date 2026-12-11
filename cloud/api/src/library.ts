@@ -165,15 +165,11 @@ export class Library extends DurableObject<Env> {
     const head = this.head();
     if (head.commit !== expect) return { ok: false, code: "head_moved", message: "another device synced first", head };
     const account = this.env.ACCOUNT.get(this.env.ACCOUNT.idFromName(user));
-    let prev: string | null = null;
-    const checked: { commit: string; time: number; parent: string | null }[] = [];
-    for (const c of commits) {
-      const v = await account.verify(c, prev, user);
-      if (!v.ok) return { ok: false, code: v.code, message: v.message, missing: v.missing };
-      if (!v.sealed) return { ok: false, code: "bad_object", message: "an encrypted library's commits are encrypted" };
-      checked.push({ commit: c, time: v.time, parent: prev });
-      prev = c;
-    }
+    // The whole chain checked in one call to the account (one a commit took minutes for thousands).
+    const v = await account.verifySealedChain(commits, null, user);
+    if (!v.ok) return { ok: false, code: v.code, message: v.message, missing: v.missing };
+    const checked = commits.map((commit, i) => ({ commit, time: v.times[i], parent: i ? commits[i - 1] : null }));
+    const prev: string | null = commits.length ? commits[commits.length - 1] : null;
     const now = this.head();
     if (now.commit !== expect) return { ok: false, code: "head_moved", message: "another device synced first", head: now };
     const old = this.sql.exec("SELECT seq FROM log").toArray().map((r) => r.seq as number);
