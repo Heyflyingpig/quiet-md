@@ -1,0 +1,17 @@
+h2 改了什么
+ul 保留富文本片段结构：在 src/editor/paste
+  ul 兼容纯文本回退：当系统剪贴板不包含可解析的富文本内容时，
+  ul 避免重复换行：在 src/editor/normaliz
+ul 补齐样式映射：在 src/editor/clipboar
+  ul 列表层级不再扁平化：嵌套 ul、ol 会保留缩进层级，粘
+  ul 链接内容可编辑：链接文本和 URL 被分别写入节点属性，
+code(Plain Text,8 lines) fn handle_paste(clipboard: &
+table(4x3)
+  | 对比项 | 修复前 | 修复后 |
+h2 怎么验证的
+ol 手动从浏览器、Markdown 预览页和另一份富文本编辑
+ol 分别测试只含纯文本、只含 HTML、同时含 HTML 与
+ol 对粘贴后的内容继续执行撤销、重做、编辑链接、保存并重新打
+h2 还剩什么
+p 目前已覆盖常见文本格式和嵌套列表；表格、图片、复杂 CS
+p 这次修复已经让常规富文本粘贴不再丢失核心格式。

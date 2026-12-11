@@ -19,7 +19,7 @@ fn dir() -> PathBuf { Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures
 /// What ⌘V into an empty paragraph makes of a clipboard.
 fn pasted(html: Option<&str>, text: Option<&str>) -> Vec<Block> {
     let html = html.map(paste::html_to_blocks);
-    paste::rich_paste(html, text, false).filter(|b| !b.is_empty()).unwrap_or_else(|| text.map(|t| paste::markdown_to_blocks(t, Default::default())).unwrap_or_default())
+    paste::rich_paste(html, text, false).filter(|b| !b.is_empty()).unwrap_or_else(|| text.map(|t| paste::markdown_to_blocks(&paste::terminal_text(t).unwrap_or_else(|| t.to_string()), Default::default())).unwrap_or_default())
 }
 
 fn kind(b: &Block) -> String {

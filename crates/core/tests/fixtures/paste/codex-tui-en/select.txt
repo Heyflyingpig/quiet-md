@@ -1,0 +1,69 @@
+• Migrated the service’s callback-based control flow to async/await
+  for clearer error handling and easier maintenance. The request
+  lifecycle now reads top-to-bottom without nested callback branches.
+  Existing behavior and response shapes were preserved while
+  simplifying asynchronous dependencies.
+
+  ## Changes
+
+  • Async request flow: Updated src/server.ts to await service calls
+    and route errors through the shared handler.
+      • Replaced callback parameters with promise-returning functions.
+      • Kept existing HTTP status codes and payload formats.
+
+  • Data access modernization: Converted src/repository.ts database
+    helpers to async functions.
+
+  • Error propagation: Revised src/errors.ts so rejected operations
+    retain useful context.
+      • Added consistent error wrapping for upstream failures.
+      • Removed callback-specific error forwarding utilities.
+
+  • Startup cleanup: Simplified initialization in src/index.ts to
+    await connection setup before listening.
+
+  export async function getUser(id: string): Promise<User> {
+    if (!id) throw new Error("Missing user id");
+    const row = await database.users.findUnique({ where: { id } });
+    if (!row) throw new NotFoundError("User not found");
+    return mapUser(row);
+  }
+
+  export async function start(): Promise<void> {
+    await connectDatabase();
+    app.listen(port);
+  }
+
+  ## Results
+
+   Area           Before           After                Outcome
+  ━━━━━━━━━━━━━  ━━━━━━━━━━━━━━━  ━━━━━━━━━━━━━━━━━━━  ━━━━━━━━━━━━━━━
+   Readability    Nested           Linear awaits        Easier
+                  callbacks                             tracing
+  ─────────────  ───────────────  ───────────────────  ───────────────
+   Errors         Callback         try/catch and        More
+                  forwarding       rejection            consistent
+  ─────────────  ───────────────  ───────────────────  ───────────────
+   Startup        Callback         Awaited              Safer
+                  completion       initialization       ordering
+  ─────────────  ───────────────  ───────────────────  ───────────────
+   Maintenance    Mixed            Promise-based        Smaller
+                  patterns         flow                 surface area
+
+  ## Next steps
+
+  1. Run the normal integration and production-smoke checks once the
+     service is deployed to confirm that database connection failures,
+     timeouts, and malformed upstream responses retain the expected
+     status codes and logging context.
+
+  2. Review any remaining third-party callback APIs and wrap or
+     replace them selectively so new features do not reintroduce mixed
+     asynchronous patterns across the service.
+
+  3. Add focused coverage for rejection paths around startup,
+     repository access, and request middleware when the team is ready
+     to resume the broader test pass.
+
+  The service is now ready for day-to-day development with a
+  consistent async control flow.

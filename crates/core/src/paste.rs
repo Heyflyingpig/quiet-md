@@ -1227,6 +1227,167 @@ fn table(n: &Handle, ctx: &Ctx) -> Option<Block> {
     Some(Block::new(BlockKind::Table(t), RichText::default()))
 }
 
+// ---- Terminal output (an agent's answer copied out of a terminal)
+
+/// Text copied out of a terminal, as the Markdown it was drawn from. Colour codes always go. An
+/// agent's answer as Claude Code or Codex draws it (its `⏺` / `•` marker and indent, `•` bullets, a
+/// box-drawn table) also loses that indent and marker, has the lines the terminal wrapped joined
+/// again, its tables made pipe tables and its code, drawn without fences, fenced: code and list
+/// items are never joined to what follows. None when nothing changes.
+pub fn terminal_text(s: &str) -> Option<String> {
+    let clean = strip_ansi(s);
+    let lines: Vec<String> = clean.split('\n').map(|l| l.replace('\t', "    ").trim_end().to_string()).collect();
+    let body: Vec<usize> = (0..lines.len()).filter(|&i| !lines[i].trim().is_empty()).collect();
+    let ind = |l: &str| l.len() - l.trim_start_matches(' ').len();
+    let dot = |l: &str| ["• ", "◦ ", "▪ ", "‣ "].iter().any(|m| l.trim_start().starts_with(m));
+    let marker = |l: &str| ["⏺ ", "● ", "• "].iter().find(|m| l.starts_with(**m)).map(|m| m.len());
+    // The answer's marker: on its first line, every other line under it indented.
+    let lead = body.first().and_then(|&i| marker(&lines[i])).filter(|_| body.len() > 1 && body[1..].iter().all(|&i| ind(&lines[i]) >= 2));
+    let common = body.iter().map(|&i| if lead.is_some() && i == body[0] { 2 } else { ind(&lines[i]) }).min().unwrap_or(0);
+    // Markdown's own source (its fences showing) wasn't drawn by a terminal: they draw code bare.
+    let source = lines.iter().any(|l| l.trim_start().starts_with("```") || l.trim_start().starts_with("~~~"));
+    let drawn = !source && (lead.is_some() || body.iter().any(|&i| box_rule(&lines[i]).is_some()) || (common >= 2 && body.iter().any(|&i| dot(&lines[i]))));
+    if !drawn { return (clean != s).then_some(clean); }
+    let lines: Vec<String> = lines.iter().enumerate().map(|(i, l)| {
+        let l = match lead { Some(n) if Some(&i) == body.first() => format!("  {}", &l[n..]), _ => l.clone() };
+        let l = if l.trim().is_empty() { String::new() } else { l[common.min(ind(&l))..].to_string() };
+        let n = ind(&l);
+        match ["• ", "◦ ", "▪ ", "‣ "].iter().find(|m| l[n..].starts_with(**m)) { Some(m) => format!("{}- {}", &l[..n], &l[n + m.len()..]), None => l }
+    }).collect();
+    let mut out: Vec<String> = vec![];
+    let (mut i, mut code_open) = (0, false);
+    while i < lines.len() {
+        if lines[i].is_empty() { i += 1; continue; }
+        let mut j = i;
+        while j < lines.len() && !lines[j].is_empty() { j += 1; }
+        let group = &lines[i..j];
+        if !out.is_empty() { out.push(String::new()); }
+        if let Some(t) = drawn_table(group) { out.extend(t); }
+        else if looks_code(group) {
+            let n = group.iter().map(|l| ind(l)).min().unwrap_or(0);
+            // code split by a blank line stays one block
+            if code_open { out.pop(); out.pop(); out.push(String::new()); } else { out.push("```".into()); }
+            out.extend(group.iter().map(|l| l[n..].to_string())); out.push("```".into());
+            i = j; code_open = true; continue;
+        } else { out.extend(unwrap_lines(group)); }
+        code_open = false;
+        i = j;
+    }
+    Some(out.join("\n"))
+}
+
+/// `s` without its terminal escape sequences (colours, cursor moves, OSC titles and links).
+fn strip_ansi(s: &str) -> String {
+    if !s.contains('\u{1b}') { return s.to_string(); }
+    let mut out = String::with_capacity(s.len());
+    let mut it = s.chars().peekable();
+    while let Some(c) = it.next() {
+        if c != '\u{1b}' { out.push(c); continue; }
+        match it.next() {
+            Some('[') => { for c in it.by_ref() { if ('@'..='~').contains(&c) { break; } } }
+            Some(']') => { while let Some(c) = it.next() { match c { '\u{7}' => break, '\u{1b}' => { it.next(); break } _ => {} } } }
+            _ => {}
+        }
+    }
+    out
+}
+
+const BOX: &str = "─━═│┃║┌┐└┘├┤┬┴┼╭╮╰╯┏┓┗┛┣┫┳┻╋╔╗╚╝╠╣╦╩╬╞╡╪╒╕╘╛";
+/// A line of a box-drawn table's rules: its runs of horizontal lines (display columns, end not in).
+fn box_rule(l: &str) -> Option<Vec<(usize, usize)>> {
+    if l.chars().filter(|c| BOX.contains(*c)).count() < 3 || !l.chars().all(|c| c == ' ' || BOX.contains(c)) { return None; }
+    let mut runs = vec![]; let mut start = None;
+    for (x, c) in l.chars().chain([' ']).enumerate() {
+        let h = "─━═".contains(c);
+        match (h, start) { (true, None) => start = Some(x), (false, Some(s)) => { runs.push((s, x)); start = None } _ => {} }
+    }
+    Some(runs)
+}
+
+/// A table drawn with box characters, as Markdown: cells between `│` (Claude Code), or columns
+/// set by the runs of its rule (Codex, `━━━  ━━━`). Lines between two rules are one row, its cells
+/// wrapped.
+fn drawn_table(group: &[String]) -> Option<Vec<String>> {
+    use unicode_width::UnicodeWidthChar;
+    let rule = group.iter().position(|l| box_rule(l).is_some())?;
+    let bars = group.iter().any(|l| box_rule(l).is_none() && l.contains(['│', '┃', '║']));
+    let cols: Vec<(usize, usize)> = box_rule(&group[rule])?;
+    if !bars && cols.len() < 2 { return None; }
+    // rows: runs of lines between rules; the header, a line right above the first rule when it isn't the top border
+    let mut rows: Vec<Vec<&String>> = vec![vec![]];
+    for l in group { if box_rule(l).is_some() { if !rows.last().unwrap().is_empty() { rows.push(vec![]) } } else { rows.last_mut().unwrap().push(l) } }
+    rows.retain(|r| !r.is_empty());
+    let cells_of = |l: &str| -> Vec<String> {
+        if bars { return l.trim().trim_matches(['│', '┃', '║']).split(['│', '┃', '║']).map(|c| c.trim().to_string()).collect(); }
+        let mut cells = vec![String::new(); cols.len()];
+        let mut x = 0;
+        for c in l.chars() {
+            let k = cols.iter().rposition(|&(s, _)| s <= x).unwrap_or(0);
+            cells[k].push(c);
+            x += c.width().unwrap_or(0);
+        }
+        cells.iter().map(|c| c.trim().to_string()).collect()
+    };
+    let mut table: Vec<Vec<String>> = vec![];
+    for r in rows {
+        let mut row: Vec<String> = vec![];
+        for l in r {
+            for (k, c) in cells_of(l).into_iter().enumerate() {
+                if k >= row.len() { row.push(c) } else if !c.is_empty() { let joined = join_wrapped(&row[k], &c); row[k] = joined; }
+            }
+        }
+        table.push(row);
+    }
+    let n = table.iter().map(Vec::len).max()?;
+    if table.len() < 2 || n < 2 { return None; }
+    let line = |r: &[String]| format!("| {} |", (0..n).map(|k| r.get(k).map_or("", |c| c.as_str()).replace('|', "\\|")).collect::<Vec<_>>().join(" | "));
+    let mut out = vec![line(&table[0]), format!("|{}", " --- |".repeat(n))];
+    out.extend(table[1..].iter().map(|r| line(r)));
+    Some(out)
+}
+
+/// Lines of code a terminal drew without their fences: most of them look like code.
+fn looks_code(group: &[String]) -> bool {
+    const LEADS: &[&str] = &["fn ", "pub ", "let ", "use ", "impl ", "struct ", "enum ", "match ", "if ", "} else", "for ", "while ", "return", "def ", "class ", "import ", "from ", "const ", "var ", "function ", "async ", "await ", "export ", "#include", "int ", "void ", "package ", "func ", "$ ", ">>> ", "//", "# ", "SELECT ", "try", "except", "catch"];
+    if group.len() < 2 || md_block_start(group[0].trim_start()) { return false; }
+    let code = group.iter().filter(|l| {
+        let t = l.trim();
+        t.ends_with(['{', '}', ';', '[', ']']) || t.starts_with(['}', ')', ']', '@']) || LEADS.iter().any(|k| t.starts_with(k)) || t.contains(" = ") || t.contains("=>") || t.contains("::") || t.contains("();")
+    }).count();
+    code * 5 >= group.len() * 3
+}
+
+/// A line that starts a Markdown block of its own: a list item, a heading, a quote, a table row, a fence.
+fn md_block_start(t: &str) -> bool {
+    let digits = t.chars().take_while(char::is_ascii_digit).count();
+    t.starts_with(['-', '*', '+']) && t[1..].starts_with(' ') || t.starts_with('#') || t.starts_with('>') || t.starts_with('|') || t.starts_with("```")
+        || digits > 0 && (t[digits..].starts_with(". ") || t[digits..].starts_with(") "))
+}
+
+/// The lines of a paragraph or list as the terminal wrapped them, each paragraph and item one line again.
+fn unwrap_lines(group: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    for l in group {
+        match out.last_mut() {
+            Some(last) if !md_block_start(l.trim_start()) => { let joined = join_wrapped(last, l.trim_start()); *last = joined; }
+            _ => out.push(l.clone()),
+        }
+    }
+    out
+}
+
+/// Two pieces of a wrapped line together: a space between them unless the break falls between
+/// two CJK characters or by full-width punctuation.
+fn join_wrapped(a: &str, b: &str) -> String {
+    let wide = |c: char| matches!(c as u32, 0x2E80..=0x9FFF | 0xF900..=0xFAFF | 0xFF00..=0xFFEF | 0xAC00..=0xD7AF);
+    let punct = |c: char| matches!(c as u32, 0x3000..=0x303F | 0xFF00..=0xFF0F | 0xFF1A..=0xFF20 | 0xFF3B..=0xFF40 | 0xFF5B..=0xFF65) || "“”‘’…—".contains(c);
+    match (a.chars().last(), b.chars().next()) {
+        (Some(x), Some(y)) if wide(x) && wide(y) || punct(x) || punct(y) => format!("{a}{b}"),
+        (Some(_), Some(_)) => format!("{a} {b}"),
+        _ => format!("{a}{b}"),
+    }
+}
+
 // ---- Markdown (plain-text paste, behavior-spec §2.5)
 
 /// Parses Markdown into blocks with the same rules as the live shortcuts plus
@@ -3295,6 +3456,23 @@ mod code_paste_tests {
         assert_eq!(html("<p><code>inline</code> 正文</p>"), [false]);
         // White space kept, but not in a monospace face (a chat app's message).
         assert_eq!(html("<div style=\"white-space: pre\">一\n二</div>"), [false]);
+    }
+
+    #[test]
+    fn terminal_answers_paste_as_their_markdown() {
+        use super::terminal_text as t;
+        // Claude Code: its marker and indent, the wrap joined, a table drawn with bars, bare code.
+        let cc = "⏺ 改好了。粘贴进来的内容现在保留\n  原来的结构，不再多出空行。\n\n  - 改了 paste.rs：空行只用来\n    分隔块\n  - 加了测试\n\n  ┌──────┬──────┐\n  │ 来源 │ 结果 │\n  ├──────┼──────┤\n  │ 网页 │ 干净 │\n  └──────┴──────┘\n\n  fn main() {\n      run();\n  }";
+        assert_eq!(t(cc).unwrap(), "改好了。粘贴进来的内容现在保留原来的结构，不再多出空行。\n\n- 改了 paste.rs：空行只用来分隔块\n- 加了测试\n\n| 来源 | 结果 |\n| --- | --- |\n| 网页 | 干净 |\n\n```\nfn main() {\n    run();\n}\n```");
+        // Codex: columns set by the rule's runs, a wrapped cell joined; English wraps join with a space.
+        let cx = "• Done. The service now\n  awaits its calls.\n\n   Area      Before\n  ━━━━━━━━  ━━━━━━━━━\n   Errors    Callback\n             forwarding";
+        assert_eq!(t(cx).unwrap(), "Done. The service now awaits its calls.\n\n| Area | Before |\n| --- | --- |\n| Errors | Callback forwarding |");
+        // Colour codes go; nothing else changes in a log.
+        assert_eq!(t("\u{1b}[1;32mok\u{1b}[0m done\n  next").unwrap(), "ok done\n  next");
+        // Text no terminal drew is left alone: lines, indented YAML, Markdown with its fences.
+        assert_eq!(t("第一行\n第二行"), None);
+        assert_eq!(t("  name: x\n  deps:\n    - a"), None);
+        assert_eq!(t("• a\n```\n│ x │\n```"), None);
     }
 
     #[test]

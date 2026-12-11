@@ -4176,6 +4176,8 @@ impl Core {
     /// own kind.
     pub fn paste_markdown(&mut self, s: &str) {
         let s = s.replace("\r\n", "\n").replace('\r', "\n");
+        // copied out of a terminal (an agent's answer, a coloured log): the Markdown it was drawn from
+        let s = crate::paste::terminal_text(&s).unwrap_or(s);
         let id = self.sel.head.block;
         if id == TITLE || self.is_code(id) {
             return self.paste_text(&s);
