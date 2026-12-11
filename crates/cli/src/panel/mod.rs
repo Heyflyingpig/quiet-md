@@ -48,7 +48,7 @@ pub fn start(args: &[String], library: &[String]) -> std::io::Result<Arc<Panel>>
         [d.join("../Resources/web"), d.join("web"), d.join("../share/quiet/web")].into_iter().find(|w| web::whole(w))
     });
     let web = opt("--web").map(PathBuf::from).or_else(|| std::env::var_os("QUIET_WEB_DIR").map(PathBuf::from)).or(beside);
-    if web.is_none() { std::thread::spawn(|| if let Err(e) = web::fetch() { eprintln!("quiet: the panel's web build: {e}") }); }
+    if web.is_none() { web::start(); }
     // As `Session::open` finds them: `--library DIR` alone, else the app's list (`QUIET_MD_HOME`, `QUIET_MD_FOLDERS`).
     let tops: Vec<(String, PathBuf)> = match library.get(1) {
         Some(d) => vec![("library".into(), std::path::absolute(d).unwrap_or_else(|_| PathBuf::from(d)))],
@@ -60,9 +60,18 @@ pub fn start(args: &[String], library: &[String]) -> std::io::Result<Arc<Panel>>
     let panel = Arc::new(Panel { origin, token: token(), web, mirror: mirror.clone(), tops, open: Mutex::new(None), library: library.to_vec() });
     let p = panel.clone();
     std::thread::spawn(move || http::serve(listener, p));
-    std::thread::spawn(move || loop { std::thread::sleep(Duration::from_secs(1)); mirror.rescan(); });
+    let trace = std::env::var_os("QUIET_PANEL_TRACE").is_some();
+    std::thread::spawn(move || loop {
+        std::thread::sleep(Duration::from_secs(1));
+        let t = std::time::Instant::now();
+        mirror.rescan();
+        if trace { eprintln!("[panel] rescan {:.1} ms", t.elapsed().as_secs_f64() * 1e3); }
+    });
     Ok(panel)
 }
+
+/// The panel's web build, fetched now if it isn't here (`quiet mcp --fetch-web`); `tick` sees how far it has got.
+pub fn fetch_web(tick: &dyn Fn(&Value)) -> Result<PathBuf, String> { web::fetch(tick) }
 
 /// A path for a `quiet://doc/` URI: `%`-encoded but for `/`.
 fn encode(s: &str) -> String {

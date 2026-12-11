@@ -101,7 +101,9 @@ fn connection(conn: TcpStream, panel: &Panel) -> std::io::Result<()> {
     conn.set_read_timeout(Some(Duration::from_secs(120)))?;
     let mut w = conn.try_clone()?;
     let mut r = BufReader::new(conn);
+    let trace = std::env::var_os("QUIET_PANEL_TRACE").is_some();
     while let Some(req) = read_req(&mut r)? {
+        let t = std::time::Instant::now();
         let ok_origin = req.origin.as_deref().is_none_or(|o| allowed(o, &panel.origin));
         let mut rep = if !ok_origin { reply(403, "origin not allowed") }
             else if req.method == "OPTIONS" { let mut r = reply(204, ""); r.headers.push(("access-control-allow-methods", "GET, POST, OPTIONS".into())); r.headers.push(("access-control-allow-headers", req.acr_headers.clone().unwrap_or_else(|| "content-type".into()))); r.headers.push(("access-control-allow-private-network", "true".into())); r.headers.push(("access-control-max-age", "600".into())); r }
@@ -116,6 +118,8 @@ fn connection(conn: TcpStream, panel: &Panel) -> std::io::Result<()> {
         w.write_all(head.as_bytes())?;
         w.write_all(&rep.body)?;
         w.flush()?;
+        // `QUIET_PANEL_TRACE=1`: each request, its answer and how long it took, on stderr.
+        if trace { eprintln!("[panel] {} {} {} {} B {:.1} ms", req.method, req.path, rep.status, rep.body.len(), t.elapsed().as_secs_f64() * 1e3); }
         if req.close { break; }
     }
     Ok(())
@@ -137,7 +141,8 @@ fn route(panel: &Panel, req: &Req) -> Reply {
     let p = req.path.as_str();
     if p == "/ping" { return reply(200, "pong"); }
     if let Some(rest) = p.strip_prefix("/web/") {
-        let dir = match &panel.web { Some(d) => d.clone(), None => match super::web::fetch() { Ok(d) => d, Err(e) => return reply(503, format!("no web build ({e}): pass --web DIR or set QUIET_WEB_DIR")) } };
+        // not here yet: the page waits for it (`/web-status`) rather than this request
+        let dir = match panel.web.clone().or_else(super::web::ready) { Some(d) => d, None => { super::web::start(); return reply(503, "the web build is being fetched: /web-status") } };
         if rest.split(['/', '\\']).any(|s| s == ".." || s.is_empty() || s.contains(':')) { return reply(403, "no"); }
         return match std::fs::read(dir.join(rest)) { Ok(b) => Reply { status: 200, ctype: content_type(rest), headers: vec![], body: b }, Err(_) => reply(404, "not found") };
     }
@@ -148,6 +153,9 @@ fn route(panel: &Panel, req: &Req) -> Reply {
     let since = req.q("since").and_then(|n| n.parse().ok()).unwrap_or(0);
     let r: Result<Reply, Fail> = (|| Ok(match p {
         "/boot" => json_reply(&panel.boot()),
+        // the web build being fetched (web.rs): how far it has got; `/web-retry` after a failure
+        "/web-status" => json_reply(&if panel.web.is_some() { json!({ "state": "ready" }) } else { super::web::status() }),
+        "/web-retry" => { super::web::start(); json_reply(&super::web::status()) }
         "/snapshot" => { let (b, n) = m.snapshot(); bytes(b, n) }
         "/changes" => { let (b, n) = m.changes(c, since, Duration::from_secs(25)); bytes(b, n) }
         "/fs/read" => Reply { status: 200, ctype: "application/octet-stream", headers: vec![], body: m.read(need("p")?)? },

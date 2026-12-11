@@ -570,7 +570,12 @@ Also Quiet itself in the agent's side panel (Codex's MCP Apps): the tools
 the page `ui://quiet/panel` and each document as `quiet://doc/PATH`. The page
 edits the real files through a server on 127.0.0.1 (a random port, a token of
 its own), which takes the same write lock as the app. DIR: the web build
-(else QUIET_WEB_DIR, else ../Resources/web beside this program)."),
+(else QUIET_WEB_DIR, else ../Resources/web beside this program, else the copy
+fetched once per version from download.quiet.md, ~11 MB).
+
+  quiet mcp --fetch-web
+
+Fetches that copy now, if it isn't here yet, and prints its folder."),
     (&["folders"], "quiet folders [ls] | quiet folders add PATH [--force] | quiet folders remove NAME|PATH|KEY
 quiet folders rename NAME|PATH|KEY NEW | quiet folders order NAME|KEY…
 

@@ -258,6 +258,8 @@ fn start(existed: bool, scripted: bool, background: bool, opening: impl FnOnce()
     update::init(cx);
     cloud::init(cx);
     usage::init(cx);
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+    if !scripted { agent_connect::prefetch_panel_web(); }
     devtools::before_windows();
     // Started at login (autostart, #486): no window, only the tray icon or the Dock, unless something
     // needs saying (the library couldn't be made) or there is nowhere else to find it (no tray).

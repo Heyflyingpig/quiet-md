@@ -2,12 +2,15 @@
 //! mounts as virtual paths, what the last scan saw of each (version token, size,
 //! time) and which client changed what since, so a long poll or a lock answers with
 //! what that client hasn't seen. Writes check the token against a fresh `stat` first.
+//! The disk is watched (FSEvents, inotify, ReadDirectoryChangesW): a change is looked at
+//! where it happened, and the whole of it only now and then, outside the state lock (a
+//! whole look at a library of 17,000 files takes ~60 ms, which every write waited for).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 /// Small text files come with their bytes, the rest on first use (`/fs/read`).
@@ -15,8 +18,10 @@ const INLINE_MAX: u64 = 512 * 1024;
 const REMOTE_EXT: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff", "heic", "ico", "svg", "pdf", "mp3", "mp4", "m4a", "mov", "wav", "ogg", "webm", "avi", "mkv", "flac",
     "zip", "gz", "tgz", "tar", "7z", "rar", "xz", "bz2", "dmg", "sqlite", "sqlite3", "db", "qmdb", "ttf", "otf", "woff", "woff2"];
 const LEASE: Duration = Duration::from_secs(30);
+/// A whole look at the disk, besides the watched changes: what a watcher may have missed (none: every tick).
+const WHOLE: Duration = Duration::from_secs(30);
 
-pub struct Mount { pub virt: String, pub real: PathBuf, pub rw: bool, kind: MountKind }
+pub struct Mount { pub virt: String, pub real: PathBuf, pub rw: bool, kind: MountKind, canon: PathBuf }
 #[derive(Clone, Copy, PartialEq)]
 enum MountKind { Top, Local, Settings }
 
@@ -32,11 +37,20 @@ struct State {
     changed: HashMap<String, (u64, Option<String>)>,
 }
 
+/// What the watcher saw change since the last look: virtual paths, or everything (it lost track).
+#[derive(Default)]
+struct Dirty { paths: BTreeSet<String>, all: bool }
+
 pub struct Mirror {
     pub mounts: Vec<Mount>,
     /// Names under the local data's `libraries/` and `locks/` that are these folders' (the rest are other libraries').
     keys: Vec<String>,
+    /// Each top-level folder's virtual path and its names there, to find whose lock a lock file is.
+    owners: Vec<(String, Vec<String>)>,
     state: Mutex<State>,
+    dirty: Arc<Mutex<Dirty>>,
+    watcher: Mutex<Option<notify::RecommendedWatcher>>,
+    whole_at: Mutex<Instant>,
     moved: Condvar,
     locks: Mutex<HashMap<(String, String), (fs::File, Instant)>>,
 }
@@ -78,19 +92,47 @@ fn inline(virt: &str, size: u64) -> bool {
 impl Mirror {
     /// `tops`: (key, folder); `local`: Quiet's local data; `settings`: its 应用级设置.
     pub fn new(tops: &[(String, PathBuf)], local: PathBuf, settings: PathBuf) -> Mirror {
-        let mut mounts: Vec<Mount> = tops.iter().map(|(_, p)| Mount { virt: virt_of(p), real: p.clone(), rw: true, kind: MountKind::Top }).collect();
-        mounts.push(Mount { virt: "/tmp/quiet-md".into(), real: local, rw: true, kind: MountKind::Local });
-        mounts.push(Mount { virt: "/quiet-settings".into(), real: settings, rw: false, kind: MountKind::Settings });
-        let mut keys = vec![];
+        let mount = |virt: String, real: PathBuf, rw: bool, kind: MountKind| Mount { canon: fs::canonicalize(&real).unwrap_or_else(|_| real.clone()), virt, real, rw, kind };
+        let mut mounts: Vec<Mount> = tops.iter().map(|(_, p)| mount(virt_of(p), p.clone(), true, MountKind::Top)).collect();
+        mounts.push(mount("/tmp/quiet-md".into(), local, true, MountKind::Local));
+        mounts.push(mount("/quiet-settings".into(), settings, false, MountKind::Settings));
+        let (mut keys, mut owners) = (vec![], vec![]);
         for (k, p) in tops {
-            keys.push(k.clone());
-            keys.push(fdl_core::store::library_key(p));
+            let mut mine = vec![k.clone(), fdl_core::store::library_key(p)];
             let id = fs::read(p.join(fdl_core::store::INTERNAL).join("format.json")).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()).and_then(|v| v["id"].as_str().map(str::to_string));
-            keys.extend(id.filter(|s| !s.is_empty()));
+            mine.extend(id.filter(|s| !s.is_empty()));
+            keys.extend(mine.iter().cloned());
+            owners.push((virt_of(p), mine));
         }
-        let m = Mirror { mounts, keys, state: Mutex::new(State::default()), moved: Condvar::new(), locks: Mutex::new(HashMap::new()) };
-        m.rescan();
+        let m = Mirror { mounts, keys, owners, state: Mutex::new(State::default()), dirty: Arc::default(), watcher: Mutex::new(None), whole_at: Mutex::new(Instant::now()), moved: Condvar::new(), locks: Mutex::new(HashMap::new()) };
+        // Watching before the first look: nothing changed meanwhile is missed.
+        *m.watcher.lock().unwrap_or_else(|e| e.into_inner()) = m.watch();
+        { let mut st = m.st(); m.apply(&mut st, None, None); }
         m
+    }
+
+    /// A watcher over every mount noting what changed in `dirty` (as virtual paths); None if one can't
+    /// be had (then the disk is looked at whole every tick, as before there was one).
+    fn watch(&self) -> Option<notify::RecommendedWatcher> {
+        use notify::Watcher;
+        let roots: Vec<(PathBuf, PathBuf, String)> = self.mounts.iter().map(|m| (m.canon.clone(), m.real.clone(), m.virt.clone())).collect();
+        let dirty = self.dirty.clone();
+        let mut w = notify::recommended_watcher(move |r: notify::Result<notify::Event>| {
+            let mut d = dirty.lock().unwrap_or_else(|e| e.into_inner());
+            let e = match r { Ok(e) => e, Err(_) => { d.all = true; return } };
+            // inotify also reports reads: not a change
+            if matches!(e.kind, notify::EventKind::Access(k) if k != notify::event::AccessKind::Close(notify::event::AccessMode::Write)) { return }
+            if e.need_rescan() { d.all = true; return }
+            for p in &e.paths {
+                // the longest root holding it (a top-level folder can sit inside another)
+                let hit = roots.iter().filter_map(|(c, r, v)| p.strip_prefix(c).or_else(|_| p.strip_prefix(r)).ok().map(|rest| (c.as_os_str().len(), v, rest))).max_by_key(|h| h.0);
+                let Some((_, v, rest)) = hit else { continue };
+                let rest = rest.to_string_lossy().replace('\\', "/");
+                d.paths.insert(if rest.is_empty() { v.clone() } else { format!("{v}/{rest}") });
+            }
+        }).ok()?;
+        for m in &self.mounts { if m.real.is_dir() && w.watch(&m.real, notify::RecursiveMode::Recursive).is_err() { return None } }
+        Some(w)
     }
 
     fn st(&self) -> MutexGuard<'_, State> { self.state.lock().unwrap_or_else(|e| e.into_inner()) }
@@ -173,8 +215,15 @@ impl Mirror {
     /// Bring what was seen under `under` (all: None) up to the disk; changes are `client`'s (None: from elsewhere).
     fn apply(&self, st: &mut State, under: Option<&str>, client: Option<&str>) {
         let now = self.scan(under);
+        self.diff(st, under, now, client);
+    }
+
+    /// Bring what was seen under `under` to `now`, what a scan saw there.
+    fn diff(&self, st: &mut State, under: Option<&str>, now: BTreeMap<String, Seen>, client: Option<&str>) {
         let inside = |k: &str| under.is_none_or(|u| { let u = u.trim_end_matches('/'); k == u || k.strip_prefix(u).is_some_and(|r| r.starts_with('/')) });
-        let gone: Vec<String> = st.seen.keys().filter(|k| inside(k) && !now.contains_key(*k)).cloned().collect();
+        // what starts with `under` sits together in the map: only that part of it is gone through
+        let from = under.map_or(String::new(), |u| u.trim_end_matches('/').to_string());
+        let gone: Vec<String> = st.seen.range(from.clone()..).map(|(k, _)| k).take_while(|k| k.starts_with(&from)).filter(|k| inside(k) && !now.contains_key(*k)).cloned().collect();
         let mut moved = !gone.is_empty();
         for k in gone { st.seen.remove(&k); st.seq += 1; let s = st.seq; st.changed.insert(k, (s, client.map(str::to_string))); }
         for (k, v) in now {
@@ -188,17 +237,88 @@ impl Mirror {
         if moved { self.moved.notify_all(); }
     }
 
-    /// A look at the disk (every second, and under each lock); expired leases are let go.
+    /// What the watcher saw change, looked at where it happened (every tick, and under each lock).
+    fn settle(&self, st: &mut State) {
+        let paths = std::mem::take(&mut self.dirty.lock().unwrap_or_else(|e| e.into_inner()).paths);
+        // a folder before what is in it: a new one is taken in whole, and then its files are known
+        for p in paths { self.refresh(st, &p); }
+    }
+
+    /// A look at path `p` the watcher named: a file as it is now (or gone); a new folder whole; a folder
+    /// already seen, its own time and what came into it or left (what is still there has events of its own).
+    /// Nothing outside what a scan lists: its folder must be listed.
+    fn refresh(&self, st: &mut State, p: &str) {
+        let p = p.trim_end_matches('/');
+        let root = self.mounts.iter().any(|m| m.virt == p);
+        if !root && !p.rsplit_once('/').is_some_and(|(up, _)| st.seen.get(up).is_some_and(|s| s.dir)) { return }
+        let Ok((_, real)) = self.resolve(p) else { return };
+        // its folder's time moved with it, which the watcher doesn't tell
+        if !root && let Some((up, _)) = p.rsplit_once('/') { self.restat(st, up); }
+        let dir_now = fs::symlink_metadata(&real).is_ok_and(|m| m.is_dir());
+        if !(dir_now && st.seen.get(p).is_some_and(|s| s.dir)) { return self.apply(st, Some(p), None) }
+        let names: BTreeSet<String> = fs::read_dir(&real).map(|rd| rd.flatten().filter_map(|e| e.file_name().into_string().ok()).collect()).unwrap_or_default();
+        let pre = format!("{p}/");
+        let known: BTreeSet<String> = st.seen.range(pre.clone()..).take_while(|(k, _)| k.starts_with(&pre)).filter(|(k, _)| !k[pre.len()..].contains('/')).map(|(k, _)| k[pre.len()..].to_string()).collect();
+        for n in known.symmetric_difference(&names) { self.apply(st, Some(&format!("{pre}{n}")), None); }
+        self.restat(st, p);
+    }
+
+    /// A folder already seen, its own record as it is now (changed on disk).
+    fn restat(&self, st: &mut State, p: &str) {
+        if !st.seen.get(p).is_some_and(|s| s.dir) { return }
+        let Ok((_, real)) = self.resolve(p) else { return };
+        if let Ok(md) = fs::metadata(&real) && md.is_dir() && st.seen.get(p) != Some(&seen_of(&md)) {
+            st.seq += 1;
+            let n = st.seq;
+            st.changed.insert(p.to_string(), (n, None));
+            st.seen.insert(p.to_string(), seen_of(&md));
+            self.moved.notify_all();
+        }
+    }
+
+    /// Every tick: what the watcher saw; the whole disk now and then (every tick without a watcher, or
+    /// when it lost track), scanned outside the state lock and taken in if nothing changed meanwhile
+    /// (else tried again, under the lock the third time); expired leases are let go.
     pub fn rescan(&self) {
-        { let mut st = self.st(); self.apply(&mut st, None, None); }
+        let watched = self.watcher.lock().unwrap_or_else(|e| e.into_inner()).is_some();
+        let lost = std::mem::take(&mut self.dirty.lock().unwrap_or_else(|e| e.into_inner()).all);
+        if !watched || lost || self.whole_at.lock().unwrap_or_else(|e| e.into_inner()).elapsed() >= WHOLE {
+            for tries in 1.. {
+                let seq = self.st().seq;
+                // what the watcher noted until now is in what is seen next; what it notes from here, looked at again
+                self.dirty.lock().unwrap_or_else(|e| e.into_inner()).paths.clear();
+                let now = self.scan(None);
+                let mut st = self.st();
+                if st.seq != seq && tries < 3 { continue }
+                let now = if st.seq != seq { self.scan(None) } else { now };
+                self.diff(&mut st, None, now, None);
+                break;
+            }
+            *self.whole_at.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
+        } else {
+            let mut st = self.st();
+            self.settle(&mut st);
+        }
         let mut locks = self.locks.lock().unwrap_or_else(|e| e.into_inner());
         locks.retain(|_, (f, at)| { let keep = at.elapsed() < LEASE; if !keep { let _ = f.unlock(); } keep });
     }
 
-    /// Records for `paths` as they are now (removed when not seen).
+    /// Records for `paths` as they are now (removed when not seen). The files that come with their bytes
+    /// are read on several threads: a library's snapshot reads thousands (17,000 files, 48 MB: 1.5 s on one).
     fn records(&self, paths: Vec<(String, Option<Seen>)>) -> Vec<u8> {
+        let wanted: Vec<usize> = paths.iter().enumerate().filter(|(_, (p, s))| s.as_ref().is_some_and(|s| !s.dir && inline(p, s.size))).map(|(i, _)| i).collect();
+        let read = |i: &usize| self.resolve(&paths[*i].0).ok().and_then(|(_, real)| fs::read(real).ok());
+        let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(8).min(wanted.len() / 64 + 1);
+        let mut bytes: HashMap<usize, Option<Vec<u8>>> = HashMap::with_capacity(wanted.len());
+        if threads <= 1 { bytes.extend(wanted.iter().map(|i| (*i, read(i)))); } else {
+            let chunk = wanted.len().div_ceil(threads);
+            std::thread::scope(|sc| {
+                let parts: Vec<_> = wanted.chunks(chunk).map(|c| sc.spawn(move || c.iter().map(|i| (*i, read(i))).collect::<Vec<_>>())).collect();
+                for h in parts { if let Ok(v) = h.join() { bytes.extend(v); } }
+            });
+        }
         let mut out = vec![];
-        for (p, s) in paths {
+        for (i, (p, s)) in paths.into_iter().enumerate() {
             let put = |out: &mut Vec<u8>, kind: u8, token: &str, size: u64, mtime: u64| {
                 out.push(kind);
                 out.extend((p.len() as u32).to_le_bytes()); out.extend(p.as_bytes());
@@ -208,7 +328,7 @@ impl Mirror {
             match s {
                 None => put(&mut out, 3, "", 0, 0),
                 Some(s) if s.dir => put(&mut out, 0, "", 0, s.mtime),
-                Some(s) if inline(&p, s.size) => match self.resolve(&p).ok().and_then(|(_, real)| fs::read(real).ok()) {
+                Some(s) if inline(&p, s.size) => match bytes.remove(&i).flatten() {
                     // The bytes as read now: the token goes with them (a change since comes with the next look).
                     Some(b) => { put(&mut out, 1, &s.token, b.len() as u64, s.mtime); out.extend(b); }
                     None => put(&mut out, 3, "", 0, 0),
@@ -353,8 +473,24 @@ impl Mirror {
             }
             self.locks.lock().unwrap_or_else(|e| e.into_inner()).insert(key, (f, Instant::now()));
         }
+        // The watcher tells a change a few ms after it is made (FSEvents): what was written just before the
+        // lock was had is given that long to be told.
+        if self.watcher.lock().unwrap_or_else(|e| e.into_inner()).is_some() { std::thread::sleep(Duration::from_millis(25)); }
         let mut st = self.st();
-        self.apply(&mut st, None, None);
+        // What changed on disk until now: what the watcher saw, and the library's own records (its
+        // index, metadata) looked at whole, for a change the watcher hasn't told yet (its owner wrote
+        // them under this lock just before letting go). Without a watcher, or one that lost track, all.
+        let watched = self.watcher.lock().unwrap_or_else(|e| e.into_inner()).is_some();
+        if watched && !self.dirty.lock().unwrap_or_else(|e| e.into_inner()).all {
+            self.settle(&mut st);
+            let name = p.rsplit('/').next().unwrap_or("");
+            for (top, names) in &self.owners {
+                if names.iter().any(|k| name.starts_with(&format!("{k}."))) { self.apply(&mut st, Some(&format!("{top}/{}", fdl_core::store::INTERNAL)), None); }
+            }
+        } else {
+            self.apply(&mut st, None, None);
+            *self.dirty.lock().unwrap_or_else(|e| e.into_inner()) = Dirty::default();
+        }
         let list = Self::since(&st, client, since);
         let seq = st.seq;
         drop(st);
@@ -363,5 +499,70 @@ impl Mirror {
 
     pub fn unlock(&self, client: &str, p: &str) {
         if let Some((f, _)) = self.locks.lock().unwrap_or_else(|e| e.into_inner()).remove(&(client.to_string(), p.to_string())) { let _ = f.unlock(); }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The paths in records (PANEL.md), with their kinds.
+    fn paths(b: &[u8]) -> Vec<(u8, String)> {
+        let (mut at, mut out) = (0, vec![]);
+        let u32_at = |at: &mut usize| { let n = u32::from_le_bytes(b[*at..*at + 4].try_into().unwrap()) as usize; *at += 4; n };
+        while at < b.len() {
+            let kind = b[at]; at += 1;
+            let n = u32_at(&mut at); let p = String::from_utf8(b[at..at + n].to_vec()).unwrap(); at += n;
+            let n = u32_at(&mut at); at += n;
+            let size = u64::from_le_bytes(b[at..at + 8].try_into().unwrap()); at += 16;
+            if kind == 1 { at += size as usize; }
+            out.push((kind, p));
+        }
+        out
+    }
+
+    /// What changed on disk after `since`, as a client that changed nothing sees it, waiting for the watcher.
+    fn seen_after(m: &Mirror, since: u64, want: impl Fn(&[(u8, String)]) -> bool) -> (Vec<(u8, String)>, u64) {
+        let mut all = vec![];
+        for _ in 0..100 {
+            m.rescan();
+            let (b, n) = m.changes("x", since, Duration::from_millis(50));
+            all = paths(&b);
+            if want(&all) { return (all, n) }
+        }
+        panic!("not seen: {all:?}")
+    }
+
+    /// Changes made elsewhere reach a client through the watcher: a new file, a changed one, a new folder
+    /// with files in it, a removed one; nothing in a folder a library never goes into.
+    #[test]
+    fn watched_changes_reach_clients() {
+        let d = std::env::temp_dir().join(format!("quiet-mirror-test-{}", uuid::Uuid::new_v4().simple()));
+        let top = d.join("top");
+        fs::create_dir_all(top.join("old")).unwrap();
+        fs::write(top.join("a.md"), "a").unwrap();
+        fs::write(top.join("old/b.md"), "b").unwrap();
+        let m = Mirror::new(&[("k".into(), top.clone())], d.join("local"), d.join("settings"));
+        let v = |rel: &str| format!("{}/{rel}", virt_of(&top));
+        let (snap, start) = m.snapshot();
+        assert!(paths(&snap).contains(&(1, v("old/b.md"))));
+        fs::write(top.join("a.md"), "changed").unwrap();
+        fs::write(top.join("c.md"), "c").unwrap();
+        fs::create_dir_all(top.join("new/deep")).unwrap();
+        fs::write(top.join("new/deep/d.md"), "d").unwrap();
+        fs::create_dir_all(top.join("node_modules/x")).unwrap();
+        fs::write(top.join("node_modules/x/e.md"), "e").unwrap();
+        fs::remove_dir_all(top.join("old")).unwrap();
+        let want = [(1, v("a.md")), (1, v("c.md")), (0, v("new")), (0, v("new/deep")), (1, v("new/deep/d.md")), (3, v("old")), (3, v("old/b.md"))];
+        let (got, _) = seen_after(&m, start, |got| want.iter().all(|w| got.contains(w)));
+        assert!(!got.iter().any(|(_, p)| p.contains("node_modules/x")), "{got:?}");
+        // a client's own write is not news to it, and nothing else changed
+        let (_, n) = m.changes("x", 0, Duration::ZERO);
+        assert!(m.put("x", &v("c.md"), Some("*"), b"mine").is_ok());
+        std::thread::sleep(Duration::from_millis(200));
+        m.rescan();
+        let (b, _) = m.changes("x", n, Duration::from_millis(100));
+        assert!(paths(&b).iter().all(|(_, p)| p != &v("c.md")), "{:?}", paths(&b));
+        let _ = fs::remove_dir_all(&d);
     }
 }

@@ -4,7 +4,7 @@ Quiet is distributed under the [MIT license](LICENSE). The following third-party
 
 ## Rust dependencies
 
-This table lists 896 packages from `cargo metadata` and their declared licenses, including MPL-2.0. Consult each component's license text for its terms.
+This table lists 899 packages from `cargo metadata` and their declared licenses, including MPL-2.0. Consult each component's license text for its terms.
 
 Run `scripts/licences.sh` to regenerate the table from the full dependency list.
 
@@ -33,6 +33,8 @@ GPUI and its Zed dependencies (the `gpui*`, `collections`, `refineable`, `derive
 | aho-corasick | 1.1.5 | Unlicense OR MIT |
 | aligned | 0.4.3 | MIT OR Apache-2.0 |
 | aligned-vec | 0.6.4 | MIT |
+| alloc-no-stdlib | 2.0.4 | BSD-3-Clause |
+| alloc-stdlib | 0.2.4 | BSD-3-Clause |
 | allocator-api2 | 0.2.21 | MIT OR Apache-2.0 |
 | android-native-keyring-store | 2.0.0 | MIT OR Apache-2.0 |
 | android_log-sys | 0.3.2 | MIT OR Apache-2.0 |
@@ -95,6 +97,7 @@ GPUI and its Zed dependencies (the `gpui*`, `collections`, `refineable`, `derive
 | blocking | 1.7.0 | Apache-2.0 OR MIT |
 | bon | 3.10.2 | MIT OR Apache-2.0 |
 | bon-macros | 3.10.2 | MIT OR Apache-2.0 |
+| brotli-decompressor | 5.0.3 | BSD-3-Clause/MIT |
 | bstr | 1.14.0 | MIT OR Apache-2.0 |
 | built | 0.8.1 | MIT |
 | bumpalo | 3.20.3 | MIT OR Apache-2.0 |

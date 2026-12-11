@@ -54,6 +54,28 @@ fn install_link() -> std::io::Result<PathBuf> {
     Ok(link)
 }
 
+/// Quiet's side panel in Codex or Claude (`quiet mcp --app`, integrations/codex/PANEL.md) runs the web build,
+/// which the `quiet` command fetches on first use (crates/cli/src/panel/web.rs; ~11 MB): when one of their
+/// Quiet plugins is installed, the app's own `quiet` fetches it now, in the background a little after the
+/// launch, so the panel opens at once. Nothing when it is here already, or no plugin is installed (the
+/// plugins have no install step that could fetch it).
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+pub fn prefetch_panel_web() {
+    use std::path::PathBuf;
+    let Some(home) = dirs::home_dir() else { return };
+    let has = |p: PathBuf, mark: &str| std::fs::read_to_string(p).is_ok_and(|t| t.contains(mark));
+    let codex = std::env::var_os("CODEX_HOME").map_or_else(|| home.join(".codex"), PathBuf::from);
+    if !has(codex.join("config.toml"), "[plugins.\"quiet@") && !has(home.join(".claude/plugins/installed_plugins.json"), "\"quiet@") { return }
+    let web = fdl_core::store::local_data_dir().join("web").join(env!("CARGO_PKG_VERSION"));
+    if web.join("quiet_md_bg.wasm").is_file() { return }
+    let Some(cli) = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.join(if cfg!(windows) { "quiet.exe" } else { "quiet" }))).filter(|p| p.is_file()) else { return };
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(20));
+        let r = std::process::Command::new(&cli).args(["mcp", "--fetch-web"]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+        if !r.as_ref().is_ok_and(|s| s.success()) { log::info!("the panel's web build wasn't fetched ahead ({r:?}): the panel fetches it when opened"); }
+    });
+}
+
 /// Text in the monospace face on the muted fill, with its copy button.
 fn code(id: &'static str, text: String, cx: &mut Context<Workspace>) -> Div { snippet(id, text, true, cx) }
 
@@ -100,7 +122,7 @@ pub(crate) fn page(cx: &mut Context<Workspace>) -> AnyElement {
         Some(div().flex().items_center().gap(px(10.))
             .child(Button::outline("install-cli").sized(ButtonSize::Sm).label(if done { tr("已安装", "Installed") } else { tr("安装命令行工具", "Install Command") }).disabled(done || bundled_cli().is_none())
                 .on_click(cx.listener(|w, _, _, cx| match install_link() {
-                    Ok(_) => { w.show_toast_kind(ToastKind::Success, tr("已安装到 ~/.local/bin", "Installed in ~/.local/bin"), cx); cx.notify(); }
+                    Ok(_) => { w.show_toast_kind(ToastKind::Success, tr("已安装到 ~/.local/bin", "Installed in ~/.local/bin"), cx); cx.notify(); prefetch_panel_web(); }
                     Err(e) => w.show_toast_with(crate::design::Toast::new(ToastKind::Error, tr("安装失败", "Install failed")).description(e.to_string()), cx),
                 })))
             .child(small(tr("装到 ~/.local/bin，不需要管理员密码", "Goes in ~/.local/bin, no password needed")))

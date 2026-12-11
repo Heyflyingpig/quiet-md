@@ -32,7 +32,13 @@ writes on disk, and a check that nothing changed behind the panel's back.
   and the CLI lock) in the server and returns what changed since the panel's cursor; the panel applies
   that before `lock` returns, so everything its Store reads under the lock is the disk as it is.
   `unlock` releases it. A lock the panel forgets is released after 30 s.
-- **Changes.** The server rescans the mounts every second (stat only) and on each lock; the panel
+- **Changes.** The server watches the mounts (FSEvents, inotify, ReadDirectoryChangesW) and every
+  second looks where the watcher saw changes: a file's `stat`, a new folder whole, a known folder's
+  list of names. Each lock also looks at its library's `.quiet` whole (what its owner wrote just before
+  letting go may not have been told yet). The whole of the mounts is scanned every 30 s, outside the
+  state lock (taken in only if nothing changed meanwhile), and every second when there is no watcher or
+  it lost track (a whole scan of 17,000 files takes ~60 ms, which every write and lock used to wait for);
+  `QUIET_PANEL_TRACE=1` prints each request and each look on stderr. The panel
   long-polls `/changes` and applies them to the vfs. The app's own 2 s look (`refresh_external`,
   `relist`) then does what it does on the desktop: a clean editor takes the new text in.
 - Writes outside the mounts stay in memory. Read-only mounts take no writes (the vfs call succeeds,
@@ -64,13 +70,21 @@ What the snapshot and the rescans list (writes go anywhere in a rw mount):
 
 `quiet mcp --app` serves the first of: `--web <dir>`, `QUIET_WEB_DIR`, a build beside the executable
 (`../Resources/web` in the macOS app, `web`, `../share/quiet/web`), the one fetched earlier for this version
-(`<local data>/web/<version>`). Without any, it fetches one in the background at start (a `/web/` request
-waits for it): `quiet-web-<version>.json` and its `.minisig` from `https://download.quiet.md/web/v<version>/`
+(`<local data>/web/<version>`). Without any, it fetches one in the background as the server starts:
+`quiet-web-<version>.json` and its `.minisig` from `https://download.quiet.md/web/v<version>/`
 (`QUIET_WEB_URL` for another base; plain http only on 127.0.0.1 / localhost), the signature checked with the
 update key (`packaging/update-key.pub`) and its trusted comment equal to the file name, then each file it
-lists, checked against its SHA-256, into a temporary folder renamed into place. The manifest's paths must be
-plain relative paths. `scripts/publish-downloads.sh` publishes the build with each release (`--web` alone).
-A failed fetch answers `/web/*` with 503 and the reason; the next request tries again.
+lists, four at a time, biggest first, checked against its SHA-256, into a temporary folder renamed into place.
+The manifest's paths must be plain relative paths. Besides `files` (path → SHA-256) it gives `sizes` (path →
+bytes) and `br` (path → bytes of `<path>.br`, a brotli copy beside it, for the files it makes ≥10% smaller):
+the copy is fetched instead and unpacked (35 → 11 MB in all, the wasm 26 → 7; R2 doesn't compress
+`application/wasm`); a list without them still works (each file whole, no total). `scripts/publish-downloads.sh`
+publishes the build with each release (`--web` alone; `web/manifest.py` writes the list). Until it is here
+`/web/*` answers 503 and the page shows how far it has got (`/web-status`), and a failure's reason with a
+button that tries again (`/web-retry`). `quiet mcp --fetch-web` fetches it and exits (printing the folder);
+the desktop app runs that a little after it starts when a Quiet plugin is installed in Codex
+(`[plugins."quiet@…"]` in `~/.codex/config.toml`) or Claude, so the panel usually finds it ready. The
+plugins themselves have no install step that could run it.
 
 ## HTTP
 
@@ -86,6 +100,8 @@ Panel requests use `POST` with `Content-Type: text/plain` (a CORS simple request
 |---|---|
 | `GET /ping` | `pong` |
 | `GET /web/<file>` | the web build (`quiet_md.js`, `quiet_md_bg.wasm`, `fonts/*`); `--web DIR`, else `QUIET_WEB_DIR`, else `../Resources/web` beside the binary |
+| `GET /web-status?t=` | the web build: `{"state":"ready"}`, `{"state":"fetching","got":B,"total":B,"files":N,"done":N,"eta":S\|null}` (`total` 0: unknown) or `{"state":"failed","error":"…"}` |
+| `POST /web-retry?t=` | fetch it again after a failure; answers as `/web-status` |
 | `GET /boot?t=` | JSON `{ "client": "<id>", "cursor": N, "tops": [{"key","path","name"}], "mounts": [{"path","mode":"rw"\|"ro"}], "local": "/tmp/quiet-md", "settings": "/quiet-settings", "platform": "macos", "open": "<doc path or null>", "lang": "zh"\|"en"\|null }` |
 | `GET /snapshot?t=` | records (below) for every file and folder under the mounts; `x-cursor: N` |
 | `POST /fs/put?t=&c=&p=&base=` | body = the bytes. 200 `x-token: <new>`; 409 (changed: `x-token: <now>`, `-` when absent); 403 |

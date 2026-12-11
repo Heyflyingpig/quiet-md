@@ -26,6 +26,10 @@ dirs = "7.0.0"
 uuid = { version = "1.28.0", features = ["v4"] }
 minisign-verify = "0.3.0"
 sha2 = "0.10.9"
+# The panel's mirror watches the library (panel/mirror.rs); the version the app has.
+# The panel's web build comes as brotli (panel/web.rs).
+brotli-decompressor = "5"
+notify = { version = "=8.2.1", default-features = false, features = ["macos_fsevent"] }
 
 [lints]
 workspace = true

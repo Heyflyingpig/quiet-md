@@ -7,19 +7,23 @@
 <!-- The panel's page (integrations/codex/PANEL.md, "The page and the app"): `quiet mcp --app` serves it as
      ui://quiet/panel with {{ORIGIN}} (its 127.0.0.1 server) and {{TOKEN}} filled in. It boots the web build
      from that server and is the app's bridge to the host (MCP Apps: JSON-RPC 2.0 over postMessage). -->
-<link rel="modulepreload" href="{{ORIGIN}}/web/quiet_md.js">
-<link rel="preload" as="fetch" crossorigin href="{{ORIGIN}}/web/quiet_md_bg.wasm" type="application/wasm">
 <style>
   html, body { margin: 0; height: 100%; overflow: hidden; background: #f4f5f4; }
   @media (prefers-color-scheme: dark) { html:not([data-theme="light"]), html:not([data-theme="light"]) body { background: #1f2020; } }
   html[data-theme="dark"], html[data-theme="dark"] body { background: #1f2020; }
   canvas { display: block; width: 100%; height: 100%; outline: none; }
-  #status { position: fixed; inset: 0; display: grid; place-items: center; padding: 0 24px; text-align: center; font: 500 14px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif; color: #6b716e; pointer-events: none; }
-  #status:empty { display: none; }
+  #status { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 0 24px; text-align: center; font: 500 14px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif; color: #6b716e; }
+  #status:empty, #status [hidden] { display: none; }
+  #bar { width: 240px; height: 4px; border-radius: 2px; background: rgba(0, 0, 0, .08); overflow: hidden; }
+  #bar i { display: block; height: 100%; width: 0; border-radius: 2px; background: #6b716e; transition: width .25s; }
+  #detail { font-size: 12px; font-weight: 400; font-variant-numeric: tabular-nums; }
+  #retry { font: inherit; font-size: 13px; padding: 4px 12px; border-radius: 6px; border: 1px solid rgba(0, 0, 0, .15); background: transparent; color: inherit; cursor: pointer; }
+  @media (prefers-color-scheme: dark) { html:not([data-theme="light"]) #status { color: #a1a5a3; } html:not([data-theme="light"]) #bar { background: rgba(255, 255, 255, .1); } html:not([data-theme="light"]) #bar i { background: #a1a5a3; } html:not([data-theme="light"]) #retry { border-color: rgba(255, 255, 255, .2); } }
+  html[data-theme="dark"] #status { color: #a1a5a3; } html[data-theme="dark"] #bar { background: rgba(255, 255, 255, .1); } html[data-theme="dark"] #bar i { background: #a1a5a3; } html[data-theme="dark"] #retry { border-color: rgba(255, 255, 255, .2); }
 </style>
 </head>
 <body>
-<div id="status">Loading…</div>
+<div id="status"><div id="msg">Loading…</div><div id="bar" hidden><i></i></div><div id="detail" hidden></div><button id="retry" hidden></button></div>
 <script>
 (() => {
   const ORIGIN = "{{ORIGIN}}", WEB = ORIGIN + "/web/";
@@ -138,14 +142,48 @@
     }, (e) => console.error("ui/initialize", e));
   }
 
-  // ---- boot
-  const status = (t) => { document.getElementById("status").textContent = t; };
+  // ---- boot: the web build, once it is here (the first time, `quiet` fetches it: web.rs; how far it has got, shown)
   const zh = /^zh/i.test(navigator.language || "");
   // the parts fetched when first needed (src/web_parts.rs): KaTeX, Mermaid
   window.quietPart = (name) => import(WEB + `quiet_${name}.js`).then(async (m) => { await m.default({ module_or_path: WEB + `quiet_${name}_bg.wasm` }); return m; });
-  import(WEB + "quiet_md.js")
-    .then(({ default: init }) => init({ module_or_path: WEB + "quiet_md_bg.wasm" }))
-    .catch((e) => { console.error(e); status((zh ? "Quiet 无法在这里启动：" : "Quiet could not start here: ") + (e && e.message || e)); });
+  const $ = (id) => document.getElementById(id);
+  const status = (t, s = {}) => {
+    $("msg").textContent = t;
+    $("bar").hidden = s.bar == null; $("bar").firstChild.style.width = (s.bar || 0) * 100 + "%";
+    $("detail").hidden = !s.detail; $("detail").textContent = s.detail || "";
+    $("retry").hidden = !s.retry; $("retry").textContent = zh ? "重试" : "Try Again";
+  };
+  const mb = (n) => (n / 1e6).toFixed(1);
+  const left = (s) => s == null ? "" : s < 60 ? (zh ? `，还要约 ${s} 秒` : ` · about ${s} s left`) : (zh ? `，还要约 ${Math.ceil(s / 60)} 分钟` : ` · about ${Math.ceil(s / 60)} min left`);
+  const server = (route, opts) => fetch0(ORIGIN + route + "?t={{TOKEN}}", opts).then((r) => r.ok ? r.json() : Promise.reject(new Error("HTTP " + r.status)));
+  const ready = async () => {
+    for (;;) {
+      let s;
+      try { s = await server("/web-status"); } catch (e) { s = { state: "failed", error: String(e && e.message || e) }; }
+      if (s.state === "ready") return;
+      if (s.state === "failed") {
+        status(zh ? "没能下载 Quiet" : "Quiet couldn't be downloaded", { detail: s.error, retry: true });
+        await new Promise((ok) => { $("retry").onclick = ok; });
+        status(zh ? "正在重试…" : "Trying again…");
+        await server("/web-retry", { method: "POST" }).catch(() => {});
+        continue;
+      }
+      if (s.state === "fetching") {
+        const pct = s.total ? Math.min(1, s.got / s.total) : null;
+        const detail = s.total ? `${mb(s.got)} / ${mb(s.total)} MB · ${Math.floor(pct * 100)}%${left(s.eta)}` : `${mb(s.got)} MB`;
+        status(zh ? "正在下载 Quiet（只有第一次需要）" : "Downloading Quiet (only the first time)", { bar: pct || 0, detail });
+      }
+      await new Promise((ok) => setTimeout(ok, 250));
+    }
+  };
+  ready().then(() => {
+    // one line again, the app's from here (src/web.rs `status`: emptied once it has drawn, or an error)
+    $("status").textContent = "Loading…";
+    const pre = document.createElement("link");
+    Object.assign(pre, { rel: "preload", as: "fetch", crossOrigin: "anonymous", href: WEB + "quiet_md_bg.wasm", type: "application/wasm" });
+    document.head.appendChild(pre);
+    return import(WEB + "quiet_md.js").then(({ default: init }) => init({ module_or_path: WEB + "quiet_md_bg.wasm" }));
+  }).catch((e) => { console.error(e); $("status").textContent = (zh ? "Quiet 无法在这里启动：" : "Quiet could not start here: ") + (e && e.message || e); });
 })();
 </script>
 </body>

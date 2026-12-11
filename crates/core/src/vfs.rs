@@ -444,7 +444,17 @@ mod mem {
             Some(Node::Dir(_)) => Err(Err(io::Error::new(io::ErrorKind::IsADirectory, "is a directory"))),
             None => Err(Err(not_found(&p))),
         });
-        match key { Ok(k) => load(&k), Err(r) => r }
+        match key {
+            // In an agent's panel each read of a file not held was a request to the disk's server, made while the
+            // page waits (a picture drawn twice, read twice): held from the first one, as an opened file is.
+            Ok(k) if BACKEND.lock().unwrap().is_some() => {
+                let bytes = load(&k)?;
+                with(|m| { if let Some(Node::Backed { key, at, .. }) = m.get(&p) && *key == k { let at = *at; m.insert(p.clone(), Node::File(Arc::new(Mutex::new(bytes.clone())), at)); } });
+                Ok(bytes)
+            }
+            Ok(k) => load(&k),
+            Err(r) => r,
+        }
     }
     pub fn read_to_string<P: AsRef<Path>>(p: P) -> io::Result<String> {
         String::from_utf8(read(p)?).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))

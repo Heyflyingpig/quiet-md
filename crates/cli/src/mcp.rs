@@ -109,6 +109,17 @@ fn handle(msg: &Value, library: &[String], panel: Option<&Panel>) -> Option<Valu
 pub fn serve(args: Vec<String>) -> i32 {
     // `--library DIR` applies to every call.
     let library: Vec<String> = ["--library"].iter().flat_map(|k| match args.iter().position(|a| a == k) { Some(i) if i + 1 < args.len() => vec![k.to_string(), args[i + 1].clone()], _ => vec![] }).collect();
+    // `--fetch-web`: the panel's web build fetched now (an install, or the app, getting it ready), then done.
+    if args.iter().any(|a| a == "--fetch-web") {
+        let shown = std::sync::Mutex::new(String::new());
+        let tick = |s: &Value| {
+            let (got, total) = (s["got"].as_u64().unwrap_or(0), s["total"].as_u64().unwrap_or(0));
+            let line = if total > 0 { format!("{:.1} / {:.1} MB", got as f64 / 1e6, total as f64 / 1e6) } else { format!("{:.1} MB", got as f64 / 1e6) };
+            let mut last = shown.lock().unwrap_or_else(|e| e.into_inner());
+            if *last != line { eprintln!("quiet: fetching the panel's web build: {line}"); *last = line; }
+        };
+        return match crate::panel::fetch_web(&tick) { Ok(d) => { println!("{}", d.display()); 0 } Err(e) => { eprintln!("quiet: the panel's web build: {e}"); 1 } };
+    }
     // `--app`: the panel's HTTP server, for as long as the client keeps stdin open.
     let panel = if args.iter().any(|a| a == "--app") {
         match crate::panel::start(&args, &library) { Ok(p) => Some(p), Err(e) => { eprintln!("quiet mcp --app: {e}"); return 1; } }

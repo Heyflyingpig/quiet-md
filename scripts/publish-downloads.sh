@@ -77,28 +77,28 @@ fi
 # (web/build.sh, no libraries), its files under web/v<version>/ with quiet-web-<version>.json listing their
 # SHA-256, signed like a package; the `quiet` command of that version fetches it on first use (crates/cli/src/panel/web.rs).
 publish_web() {
-  local built="$work/web" list="$work/quiet-web-$expected.json"
+  local built="$work/web" packed="$work/web-br" list="$work/quiet-web-$expected.json"
   web/build.sh "$built" >/dev/null || { echo "web/build.sh failed" >&2; exit 1; }
   rm -rf "$built/libraries" "$built/index.html"
-  python3 - "$built" "$expected" >"$list" <<'PY'
-import hashlib, json, os, sys
-root, ver = sys.argv[1], sys.argv[2]
-files = {}
-for d, _, names in os.walk(root):
-    for n in names:
-        p = os.path.join(d, n); files[os.path.relpath(p, root).replace(os.sep, "/")] = hashlib.sha256(open(p, "rb").read()).hexdigest()
-print(json.dumps({"version": ver, "files": dict(sorted(files.items()))}, indent=1))
-PY
+  # Beside each file a brotli copy where that is much smaller (the wasm 26 → 7 MB): the `quiet` command
+  # fetches it instead and unpacks it (R2 doesn't compress application/wasm, and a proxy may not pass it on).
+  command -v brotli >/dev/null || { echo "brotli is not installed (brew install brotli)" >&2; exit 1; }
+  (cd "$built" && find . -type f | sed 's|^\./||') | while read -r f; do
+    mkdir -p "$packed/$(dirname "$f")"; brotli -q 11 -c "$built/$f" >"$packed/$f.br"
+    [ $(wc -c <"$packed/$f.br") -lt $(( $(wc -c <"$built/$f") * 9 / 10 )) ] || rm "$packed/$f.br"
+  done
+  python3 web/manifest.py "$built" "$packed" "$expected" >"$list"
   [ -z "${DRY_RUN:-}" ] && sign "$list" "quiet-web-$expected.json" "$list.minisig"
   (cd "$built" && find . -type f | sed 's|^\./||') | while read -r f; do
     case "$f" in *.wasm) type=application/wasm ;; *.js) type="text/javascript; charset=utf-8" ;; *.ttf) type=font/ttf ;; *.otf) type=font/otf ;; *.woff2) type=font/woff2 ;; *) type=application/octet-stream ;; esac
     put "web/v$expected/$f" "$built/$f" "$type" "public, max-age=31536000, immutable"
+    [ -f "$packed/$f.br" ] && put "web/v$expected/$f.br" "$packed/$f.br" application/octet-stream "public, max-age=31536000, immutable"
   done
   # the list last: a copy finds nothing (and waits for the next try) until every file is there
   put "web/v$expected/quiet-web-$expected.json.minisig" "$list.minisig" "text/plain; charset=utf-8" "public, max-age=31536000, immutable"
   put "web/v$expected/quiet-web-$expected.json" "$list" "application/json" "public, max-age=31536000, immutable"
   [ -n "${DRY_RUN:-}" ] || curl -sf "$host/web/v$expected/quiet-web-$expected.json" >/dev/null || { echo "web/v$expected is not served" >&2; exit 1; }
-  echo "$host/web/v$expected/ ($(wc -c <"$built/quiet_md_bg.wasm" | tr -d ' ') bytes of wasm)"
+  echo "$host/web/v$expected/ ($(wc -c <"$built/quiet_md_bg.wasm" | tr -d ' ') bytes of wasm, $(wc -c <"$packed/quiet_md_bg.wasm.br" | tr -d ' ') as brotli)"
 }
 if [ "$1" = --web ]; then
   [ $# -eq 1 ] || { echo "--web takes no packages" >&2; exit 1; }
