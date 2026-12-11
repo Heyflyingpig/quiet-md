@@ -437,6 +437,44 @@ pub fn start(window: &mut Window, cx: &mut App) {
                     }
                     continue
                 }
+                // `trace <ms> <label> [<lines> <count> <gap ms>]`: draws a frame every 8 ms for that
+                // long, as a 120 Hz display asks while something moves, running what waits for the
+                // next frame first (a mouse wheel's glide), and logs where the page in front is
+                // scrolled after each: `trace <label> <ms since start> <y>`, the settings page's or the
+                // document's offset. With the numbers, `count` notches of `lines` (as `notch`, at the
+                // window's middle) go in from the start, `gap` ms apart.
+                "trace" => {
+                    let mut it = rest.split_whitespace();
+                    let ms: u64 = it.next().and_then(|v| v.parse().ok()).unwrap_or(300);
+                    let label = it.next().unwrap_or("").to_string();
+                    let n: Vec<f32> = it.filter_map(|v| v.parse().ok()).collect();
+                    let (lines, count, gap) = (n.first().copied().unwrap_or(0.), n.get(1).copied().unwrap_or(0.) as u32, n.get(2).copied().unwrap_or(50.));
+                    let start = Instant::now();
+                    let end = start + Duration::from_millis(ms);
+                    let mut sent = 0;
+                    loop {
+                        if sent < count && start.elapsed().as_secs_f32() * 1e3 >= sent as f32 * gap {
+                            sent += 1;
+                            let _ = handle.update(cx, |_, window, cx| {
+                                let s = window.viewport_size();
+                                let event = ScrollEvent { position: point(s.width / 2., s.height / 2.), delta: ScrollDelta::Lines(point(0., -lines)), modifiers: held(), ..Default::default() };
+                                window.dispatch_event(PlatformInput::Scroll(event), cx);
+                            });
+                        }
+                        if Instant::now() >= end { break }
+                        cx.background_executor().timer(Duration::from_millis(8)).await;
+                        let y = handle.update(cx, |root, window, cx| {
+                            window.run_next_frame_callbacks(cx);
+                            if window.needs_draw() { window.draw(cx).clear(cx); }
+                            let ws = root.downcast::<crate::app::Workspace>().ok()?;
+                            let w = ws.read(cx);
+                            Some(if w.view == crate::app::View::Settings { -f32::from(w.settings_scroll.offset().y) }
+                                 else { f32::from(w.editor.as_ref()?.read(cx).list.scroll_px_offset_for_scrollbar().y).abs() })
+                        }).ok().flatten();
+                        eprintln!("devtools: trace {label} {:.1} {}", start.elapsed().as_secs_f64() * 1e3, y.map_or("none".into(), |y| format!("{y:.1}")));
+                    }
+                    continue
+                }
                 "caret" => {
                     let at = handle.update(cx, |root, _, cx| {
                         let ws = root.downcast::<crate::app::Workspace>().ok()?;
@@ -1478,6 +1516,16 @@ fn run(cmd: &str, rest: &str, window: &mut Window, cx: &mut App) {
                 window.dispatch_event(PlatformInput::Scroll(event), cx);
             }
         }
+        // `notch x y n`: a mouse wheel's notch, n lines (positive reveals what is below), as a
+        // wheel without precise deltas sends them; `wheelglide on|off`: whether notches glide in.
+        "notch" => {
+            let n = nums(rest);
+            if n.len() >= 3 {
+                let event = ScrollEvent { position: point(px(n[0]), px(n[1])), delta: ScrollDelta::Lines(point(0., -n[2])), modifiers: held(), ..Default::default() };
+                window.dispatch_event(PlatformInput::Scroll(event), cx);
+            }
+        }
+        "wheelglide" => gpui::set_wheel_glide(rest.trim() != "off"),
         "pinch" => {
             let n = nums(rest);
             if n.len() >= 3 {

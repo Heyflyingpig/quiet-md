@@ -1274,6 +1274,10 @@ pub struct Window {
     pub(crate) focus_lost_listeners: SingleSubscriberSet<AnyObserver>,
     focus_lost_path: SmallVec<[FocusId; 8]>,
     default_prevented: bool,
+    /// Quiet: the mouse wheel's notches still gliding in (`glide_wheel`).
+    wheel_glide: Option<WheelGlide>,
+    /// Quiet: a glide's step is being dispatched, not a notch to glide.
+    wheel_gliding: bool,
     mouse_position: Point<Pixels>,
     mouse_hit_test: HitTest,
     modifiers: Modifiers,
@@ -2432,6 +2436,8 @@ impl Window {
             focus_lost_listeners: SingleSubscriberSet::new(),
             focus_lost_path: SmallVec::new(),
             default_prevented: true,
+            wheel_glide: None,
+            wheel_gliding: false,
             mouse_position,
             mouse_hit_test: HitTest::default(),
             modifiers,
@@ -2497,6 +2503,28 @@ impl Window {
 pub struct DispatchEventResult {
     pub propagate: bool,
     pub default_prevented: bool,
+}
+
+/// Quiet: how long a mouse wheel's notch glides in (`Window::glide_wheel`); Safari's and Chrome's
+/// take about as long.
+const WHEEL_GLIDE: Duration = Duration::from_millis(140);
+
+static WHEEL_GLIDE_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Quiet: turns the mouse wheel's glide (`Window::glide_wheel`) on or off; on by default. Off, a
+/// notch scrolls its lines at once, as GPUI's did (scripts compare the two).
+pub fn set_wheel_glide(on: bool) { WHEEL_GLIDE_ON.store(on, std::sync::atomic::Ordering::Relaxed) }
+
+/// Quiet: a mouse wheel's glide, in lines: from `from` at `start` to `to`, `done` dispatched so far.
+struct WheelGlide { modifiers: Modifiers, start: Instant, from: Point<f32>, to: Point<f32>, done: Point<f32> }
+
+impl WheelGlide {
+    /// Where the glide is at `now`: an ease-out (cubic) from `from` to `to`.
+    fn at(&self, now: Instant) -> Point<f32> {
+        let t = (now.saturating_duration_since(self.start).as_secs_f32() / WHEEL_GLIDE.as_secs_f32()).min(1.);
+        let e = 1. - (1. - t).powi(3);
+        point(self.from.x + (self.to.x - self.from.x) * e, self.from.y + (self.to.y - self.from.y) * e)
+    }
 }
 
 /// Indicates which region of the window is visible. Content falling outside of this mask will not be
@@ -3227,6 +3255,15 @@ impl Window {
     pub fn render_to_image(&self) -> anyhow::Result<image::RgbaImage> {
         self.platform_window
             .render_to_image(&self.rendered_frame.scene)
+    }
+
+    /// quiet.md: runs pending next-frame callbacks, as the platform does before it draws a frame;
+    /// for scripts that draw frames themselves (the display link may be asleep).
+    pub fn run_next_frame_callbacks(&mut self, cx: &mut App) {
+        let callbacks = self.next_frame_callbacks.take();
+        for callback in callbacks {
+            callback(self, cx);
+        }
     }
 
     /// quiet.md: runs pending next-frame callbacks, draws a frame and renders
@@ -6133,9 +6170,77 @@ impl Window {
             .unwrap_or_else(|| action.name().to_string())
     }
 
+    /// Quiet: a mouse wheel's notch (lines, from a pointer, no ⌃ ⌘ ⌥: those zoom, step by step)
+    /// glides in over `WHEEL_GLIDE` with an ease-out, as Safari and Chrome scroll one, instead of
+    /// jumping lines at once; notches turned while it glides add to where it is heading (turned
+    /// the other way, it heads from where it is). Each frame dispatches the part gone since the
+    /// last as a scroll of fractional lines, to whatever is under the pointer then. A trackpad's
+    /// pixels pass through, first landing what is left of a glide. Off with reduced motion and in
+    /// tests. Returns the result when the event was taken.
+    fn glide_wheel(&mut self, scroll: &crate::ScrollEvent, cx: &mut App) -> Option<DispatchEventResult> {
+        let lines = match scroll.delta { crate::ScrollDelta::Lines(l) => Some(l), crate::ScrollDelta::Pixels(_) => None };
+        let m = scroll.modifiers;
+        let glides = cfg!(not(any(test, feature = "test-support"))) && WHEEL_GLIDE_ON.load(std::sync::atomic::Ordering::Relaxed) && scroll.source == crate::ScrollSource::Pointer
+            && !(m.control || m.platform || m.alt) && !cx.reduce_motion();
+        let Some(delta) = lines.filter(|_| glides) else {
+            if let Some(g) = self.wheel_glide.take() {
+                let rest = g.to - g.done;
+                self.dispatch_glide_step(g.modifiers, rest, cx);
+            }
+            return None;
+        };
+        self.mouse_position = scroll.position;
+        let now = cx.background_executor().now();
+        match &mut self.wheel_glide {
+            Some(g) => {
+                let at = g.at(now);
+                let ahead = g.to - at;
+                let turned = |a: f32, d: f32| a != 0. && d != 0. && a.signum() != d.signum();
+                g.to = point(if turned(ahead.x, delta.x) { at.x } else { g.to.x } + delta.x, if turned(ahead.y, delta.y) { at.y } else { g.to.y } + delta.y);
+                g.from = at;
+                g.start = now;
+                g.modifiers = m;
+            }
+            None => {
+                self.wheel_glide = Some(WheelGlide { modifiers: m, start: now, from: point(0., 0.), to: delta, done: point(0., 0.) });
+                self.on_next_frame(|window, cx| window.step_wheel_glide(cx));
+            }
+        }
+        Some(DispatchEventResult { propagate: false, default_prevented: false })
+    }
+
+    /// Quiet: one frame of the wheel's glide (`glide_wheel`).
+    fn step_wheel_glide(&mut self, cx: &mut App) {
+        let now = cx.background_executor().now();
+        let Some(g) = &mut self.wheel_glide else { return };
+        let at = g.at(now);
+        let step = at - g.done;
+        g.done = at;
+        let modifiers = g.modifiers;
+        if now.saturating_duration_since(g.start) >= WHEEL_GLIDE { self.wheel_glide = None } else { self.on_next_frame(|window, cx| window.step_wheel_glide(cx)) }
+        self.dispatch_glide_step(modifiers, step, cx);
+    }
+
+    fn dispatch_glide_step(&mut self, modifiers: Modifiers, step: Point<f32>, cx: &mut App) {
+        if step.x == 0. && step.y == 0. { return }
+        let held = self.modifiers;
+        let event = crate::ScrollEvent { position: self.mouse_position, delta: crate::ScrollDelta::Lines(step), modifiers, touch_phase: crate::TouchPhase::Moved, source: crate::ScrollSource::Pointer };
+        self.wheel_gliding = true;
+        self.dispatch_event(PlatformInput::Scroll(event), cx);
+        self.wheel_gliding = false;
+        self.modifiers = held;
+    }
+
+
     /// Dispatch a mouse, keyboard, or touch event on the window.
     #[profiling::function]
     pub fn dispatch_event(&mut self, event: PlatformInput, cx: &mut App) -> DispatchEventResult {
+        if let PlatformInput::Scroll(scroll) = &event
+            && !self.wheel_gliding
+            && let Some(result) = self.glide_wheel(scroll, cx)
+        {
+            return result;
+        }
         #[cfg(feature = "profiler")]
         self.window_profiler.begin_input(event.kind_name());
         let update_count_before = self.invalidator.update_count();

@@ -2600,7 +2600,9 @@ fn make_scroll_wheel_event(
         delta: ScrollDelta::Lines(delta),
         modifiers,
         touch_phase: TouchPhase::default(),
-        source: gpui::ScrollSource::Pointer,
+        // Quiet: whole lines are a wheel's notches; a fraction, XInput2's smooth scrolling of a
+        // touchpad, which GPUI doesn't glide.
+        source: if delta.x.fract() == 0. && delta.y.fract() == 0. { gpui::ScrollSource::Pointer } else { gpui::ScrollSource::FinePointer },
     }
 }
 

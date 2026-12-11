@@ -577,6 +577,9 @@ impl WindowsWindowInner {
 
         let wheel_distance =
             (wparam.signed_hiword() as f32 / WHEEL_DELTA as f32) * wheel_scroll_amount as f32;
+        // Quiet: a delta in whole notches is a wheel's; finer, a precision touchpad's or a
+        // high-resolution wheel's, which GPUI doesn't glide (as Chrome tells them apart).
+        let source = if wparam.signed_hiword() % WHEEL_DELTA as i16 == 0 { ScrollSource::Pointer } else { ScrollSource::FinePointer };
         let mut cursor_point = POINT {
             x: lparam.signed_loword().into(),
             y: lparam.signed_hiword().into(),
@@ -596,7 +599,7 @@ impl WindowsWindowInner {
             }),
             modifiers,
             touch_phase: TouchPhase::Moved,
-            source: ScrollSource::Pointer,
+            source,
         });
         let handled = !func(input).propagate;
         self.state.callbacks.input.set(Some(func));
@@ -622,6 +625,7 @@ impl WindowsWindowInner {
 
         let wheel_distance =
             (-wparam.signed_hiword() as f32 / WHEEL_DELTA as f32) * wheel_scroll_chars as f32;
+        let source = if wparam.signed_hiword() % WHEEL_DELTA as i16 == 0 { ScrollSource::Pointer } else { ScrollSource::FinePointer };
         let mut cursor_point = POINT {
             x: lparam.signed_loword().into(),
             y: lparam.signed_hiword().into(),
@@ -635,7 +639,7 @@ impl WindowsWindowInner {
             }),
             modifiers: current_modifiers(),
             touch_phase: TouchPhase::Moved,
-            source: ScrollSource::Pointer,
+            source,
         });
         let handled = !func(event).propagate;
         self.state.callbacks.input.set(Some(func));
