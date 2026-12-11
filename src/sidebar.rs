@@ -123,7 +123,9 @@ impl Workspace {
             None => row.h(px(ACCOUNT_H)).gap(px(8.)).line_height(px(18.))
                 .child(div().size(px(ACCOUNT_AVATAR)).flex_none().flex().items_center().justify_center().child(icon("ft-person", ROW_ICON, Theme::icon())))
                 .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(crate::settings::tr("登录", "Sign in")))
-                .on_click(cx.listener(|_, _, _, cx| crate::cloud::Cloud::sign_in(cx))),
+                // In a browser, the ways to sign in (设置 › 同步) rather than Google at once: where
+                // accounts.google.com doesn't load (mainland China), 用邮箱登录 is right there.
+                .on_click(cx.listener(|w, _, _, cx| if crate::cloud::web_client() { w.open_settings(crate::settings::Page::Sync, cx); cx.notify() } else { crate::cloud::Cloud::sign_in(cx) })),
         }
     }
 
