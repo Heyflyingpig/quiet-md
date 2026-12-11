@@ -327,6 +327,9 @@ fn cli_args() -> Option<Vec<String>> {
 
 #[cfg(not(target_family = "wasm"))]
 fn main() {
+    // The restart into an update's helper (Windows), started by the copy that quits.
+    #[cfg(windows)]
+    if let Some(rest) = std::env::args_os().nth(1).filter(|a| a == "--update-swap").map(|_| std::env::args_os().skip(2).collect::<Vec<_>>()) { std::process::exit(update::swap_main(&rest)) }
     #[cfg(any(target_os = "macos", windows))]
     if let Some(args) = cli_args() { quiet_cli::main(args) }
     // `--self-test`: runs the built-in release checks in launches of its own.
@@ -432,6 +435,7 @@ fn main() {
     gpui_android::run_with(app, launch);
     #[cfg(not(target_os = "android"))]
     app.run(launch);
+    devtools::mark("ran");
 }
 
 /// This system's GPUI application.

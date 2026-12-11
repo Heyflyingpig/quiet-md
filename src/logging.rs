@@ -23,6 +23,14 @@ pub fn dir() -> PathBuf {
 /// The file actually written (the temp fallback included).
 pub fn path() -> PathBuf { OPENED.get().cloned().unwrap_or_else(|| dir().join("quiet-md.log")) }
 
+/// One line from a process that does not keep the log open (the update's helper on Windows,
+/// writing while the new version has it open).
+#[cfg(windows)]
+pub fn append(line: &str) {
+    let secs = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path()) { let _ = writeln!(f, "[{secs}] {line}"); }
+}
+
 struct Logger;
 
 impl log::Log for Logger {

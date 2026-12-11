@@ -295,6 +295,7 @@ pub fn bind_keys(cx: &mut App) {
 /// (重试 / 放弃修改) and quits afterwards. Call it outside any window update
 /// (`cx.defer`): a window on the update stack cannot be asked to save.
 pub fn quit(cx: &mut App) {
+    crate::devtools::mark("quit");
     let ready = cx
         .windows()
         .into_iter()
@@ -303,6 +304,7 @@ pub fn quit(cx: &mut App) {
         .fold(true, |ready, saved| ready & saved);
     if ready {
         crate::usage::quitting();
+        crate::devtools::mark("quitting");
         cx.quit();
     }
 }

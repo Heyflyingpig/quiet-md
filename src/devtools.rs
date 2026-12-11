@@ -437,6 +437,15 @@ pub fn start(window: &mut Window, cx: &mut App) {
                     }
                     continue
                 }
+                // `listed`: waits up to 10 minutes for the library's listing (a first read of a big
+                // library on Windows), so that what follows finds the parse cache written.
+                "listed" => {
+                    let end = Instant::now() + Duration::from_secs(600);
+                    while Instant::now() < end && !LISTED.load(std::sync::atomic::Ordering::Relaxed) {
+                        cx.background_executor().timer(Duration::from_millis(20)).await;
+                    }
+                    continue
+                }
                 // `update`: 检查更新 at once, waits up to a minute for the package to be staged, logs
                 // `update-restart epoch-ms <ms>` and restarts into it as the 重启 button does
                 // (tools/perf/update_restart.py times what follows from outside).
@@ -446,7 +455,7 @@ pub fn start(window: &mut Window, cx: &mut App) {
                     while Instant::now() < end && !cx.update(|cx| matches!(crate::update::state(cx), crate::update::State::Ready(..))) {
                         cx.background_executor().timer(Duration::from_millis(20)).await;
                     }
-                    eprintln!("devtools: update-restart epoch-ms {:.1}", epoch_ms());
+                    emit(format!("devtools: update-restart epoch-ms {:.1}", epoch_ms()));
                     cx.update(crate::update::install);
                     continue
                 }
@@ -883,7 +892,22 @@ static STEP: Mutex<Option<(String, Instant)>> = Mutex::new(None);
 pub fn epoch_ms() -> f64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0., |d| d.as_secs_f64() * 1e3) }
 
 /// With `FDL_FRAMES`: `<what> epoch-ms <ms>`, for timing what happens across processes.
-pub fn mark(what: &str) { if frames_on() { eprintln!("devtools: {what} epoch-ms {:.1}", epoch_ms()) } }
+pub fn mark(what: &str) {
+    if what == "listed" { LISTED.store(true, std::sync::atomic::Ordering::Relaxed) }
+    if frames_on() { emit(format!("devtools: {what} epoch-ms {:.1}", epoch_ms())) }
+}
+/// The library's listing is in (the step `listed` waits for it).
+static LISTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A timing line on stderr, and appended to `FDL_MARKS` when set: a copy started by the update's helper
+/// (Windows) has no stderr anyone reads.
+fn emit(line: String) {
+    eprintln!("{line}");
+    if let Some(path) = std::env::var_os("FDL_MARKS") && let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        use std::io::Write;
+        let _ = writeln!(f, "{line}");
+    }
+}
 
 /// When the kernel started this process (macOS; 0 elsewhere), on [`epoch_ms`]'s clock.
 fn exec_epoch_ms() -> f64 {
@@ -916,7 +940,7 @@ pub fn frame_probe() -> Option<AnyElement> {
         let instr = instructions().saturating_sub(FRAME_INSTR.with(|i| i.get())) as f64 / 1e6;
         // The first frame at once, with the wall clock, for timing a launch from outside.
         if FIRST_FRAME.swap(false, std::sync::atomic::Ordering::Relaxed) {
-            eprintln!("devtools: first-frame epoch-ms {:.1} draw {:.2} exec epoch-ms {:.1}", epoch_ms(), t0.elapsed().as_secs_f64() * 1e3, exec_epoch_ms());
+            emit(format!("devtools: first-frame epoch-ms {:.1} draw {:.2} exec epoch-ms {:.1}", epoch_ms(), t0.elapsed().as_secs_f64() * 1e3, exec_epoch_ms()));
         }
         if let Some((step, at)) = STEP.lock().unwrap().take() { frame_log(format!("devtools: step {step} to frame {:.2}", at.elapsed().as_secs_f64() * 1e3)); }
         frame_log(format!("devtools: frame-time {:.4} draw {:.2} gap {gap:.2} minstr {instr:.2}", since_launch(t0), t0.elapsed().as_secs_f64() * 1e3));

@@ -10,9 +10,9 @@
 //! package cannot pose as a newer version), and on macOS the unpacked app must
 //! also carry this copy's code signature team. Only then does the sidebar's
 //! update button appear, with a toast once per version (立即重启 / 稍后); one click quits through the usual save path and a detached
-//! helper waits for this process to exit, then swaps the bundle (macOS) or runs
-//! the Inno installer silently (Windows), or replaces the AppImage (Linux), then
-//! restarts.
+//! helper waits for this process to exit, then swaps the bundle (macOS), moves in
+//! the files the installer unpacked ahead (Windows; the installer itself, silently,
+//! when that cannot be done), or replaces the AppImage (Linux), then restarts.
 //!
 //! Staging (`updates/<version>/`): the verified package and its manifest stay
 //! across launches, so a later launch shows the pill at once, even offline,
@@ -144,6 +144,8 @@ pub fn init(cx: &mut App) {
     }).detach();
     #[cfg(target_os = "macos")]
     cx.background_executor().spawn(async { tidy_renamed() }).detach();
+    #[cfg(target_os = "windows")]
+    std::thread::spawn(tidy_moved_aside);
     // The policy, regardless of 自动检查更新: soon after launch, then whenever it is due.
     cx.spawn(async |cx| {
         cx.background_executor().timer(Duration::from_secs(3)).await;
@@ -312,7 +314,9 @@ pub fn restarting() -> bool { RESTARTING.load(std::sync::atomic::Ordering::Relax
 /// A failure says so in a toast with the way round it: the website.
 pub fn install(cx: &mut App) {
     let State::Ready(m, path) = state(cx) else { return };
-    match start_installer(&path) {
+    let started = start_installer(&path);
+    crate::devtools::mark("helper-started");
+    match started {
         // After the click's window update: the quit asks every window to save.
         Ok(()) => { RESTARTING.store(true, std::sync::atomic::Ordering::Relaxed); set(State::Installing(m), cx); cx.defer(crate::app::quit); }
         // A required update keeps its package and says why in the banner
@@ -794,24 +798,60 @@ fn stage(m: &Manifest, download: bool) -> Result<PathBuf, String> {
             // Signed by the same team as this copy (unsigned only against unsigned, when testing).
             let mine = app_bundle().and_then(|a| team(&a));
             if team(&app) != mine || mine.is_none() && override_url().is_none() { return Err(failed("team")) }
-            warm(&app);
+            warm(&app.join("Contents/MacOS/quiet_md"));
             Ok(app)
         })();
         if app.is_err() { let _ = std::fs::remove_dir_all(&unpacked); discard(); }
         app
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    { let _ = discard; unpack_setup(&file, &dir, &m.version); Ok(file) }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     { let _ = discard; Ok(file) }
 }
 
-/// Runs the unpacked app's program once (`quiet --version`), now, in the background: the first
-/// run of a program new to this Mac waits for the system to look it over (XProtect, the
-/// notarization ticket; 0.4–0.65 s on an M5 Pro, longer on a slow connection), and what it found
-/// stays with the file through the move into place, so 重启 does not wait for it.
-#[cfg(target_os = "macos")]
-fn warm(app: &Path) {
+/// The first version whose installer stages its files without installing them (`/STAGE=1`); an
+/// older one (a rollback to 0.2.10, say) would install itself into the folder given, its
+/// uninstaller and file types with it. Copies from before this one have no `registration` file,
+/// so the first update from them runs the installer.
+#[cfg(target_os = "windows")]
+const STAGES_FROM: &str = "0.2.11";
+
+/// Windows: the installer's files, unpacked by the installer itself (`/STAGE=1`, nothing registered)
+/// into `files` beside it, now, in the background, once per version (`files.ok` says it finished). The
+/// restart then only moves them into place (`swap_main`); without them it runs the installer.
+#[cfg(target_os = "windows")]
+fn unpack_setup(setup: &Path, dir: &Path, version: &str) {
+    use std::os::windows::process::CommandExt;
+    if newer(STAGES_FROM, version) || dir.join("files.ok").is_file() && dir.join("files").is_dir() { return }
+    let (files, part) = (dir.join("files"), dir.join(part_name("files")));
+    let _ = std::fs::remove_file(dir.join("files.ok"));
+    let _ = std::fs::remove_dir_all(&files);
+    let _ = std::fs::remove_dir_all(&part);
     let t = std::time::Instant::now();
-    let ran = Command::new(app.join("Contents/MacOS/quiet_md")).args(["--cli", "--version"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    let ran = command(setup).args(["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/NOCANCEL", "/STAGE=1"])
+        .raw_arg(format!("/DIR=\"{}\"", part.display())).raw_arg(format!("/LOG=\"{}\"", dir.join("files.log").display()))
+        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    let done = ran.as_ref().is_ok_and(|s| s.success()) && part.join("quiet_md.exe").is_file() && part.join("registration").is_file()
+        && std::fs::rename(&part, &files).is_ok() && std::fs::write(dir.join("files.ok"), version).is_ok();
+    if !done {
+        let _ = std::fs::remove_dir_all(&part);
+        crate::logging::write(&format!("update: unpacking {version} ended in {ran:?}; the restart runs the installer"));
+        return
+    }
+    if t.elapsed() > Duration::from_secs(10) { crate::logging::write(&format!("update: unpacking {version} took {:.1} s", t.elapsed().as_secs_f32())) }
+    warm(&files.join("quiet_md.exe"));
+}
+
+/// Runs the unpacked program once (`quiet --version`), now, in the background: the first run of
+/// a program new to this computer waits for the system to look it over (macOS: XProtect, the
+/// notarization ticket, 0.4–0.65 s on an M5 Pro, longer on a slow connection; Windows: Defender,
+/// 0.1 s on sida-windows), and what it found stays with the file through the move into place,
+/// so 重启 does not wait for it.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn warm(program: &Path) {
+    let t = std::time::Instant::now();
+    let ran = command(program).args(["--cli", "--version"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
     if !ran.as_ref().is_ok_and(|s| s.success()) { crate::logging::write(&format!("update: the new version's first run ended in {ran:?}")) }
     else if t.elapsed() > Duration::from_secs(2) { crate::logging::write(&format!("update: the new version's first run took {:.1} s", t.elapsed().as_secs_f32())) }
 }
@@ -1205,17 +1245,135 @@ fn start_installer(new: &Path) -> Result<(), String> {
         .process_group(0).spawn().map(drop).map_err(|e| e.to_string())
 }
 
-/// PowerShell waits for this process, then runs the installer silently;
-/// `/UPDATE=1` makes it start the app again (packaging/windows/quiet-md.iss).
+/// Windows' restart: this same program again, `--update-swap` (`swap_main`), started at the click.
+/// Already running and looked over by Defender, it is up in milliseconds, before this process
+/// has quit; PowerShell took 0.3 s, and Defender's look at an encoded command line up to 1.2 s.
 #[cfg(target_os = "windows")]
 fn start_installer(setup: &Path) -> Result<(), String> {
-    let quote = |s: &str| format!("'{}'", s.replace('\'', "''"));
-    let script = format!(
-        "Wait-Process -Id {} -ErrorAction SilentlyContinue; Start-Process -FilePath {} -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CLOSEAPPLICATIONS','/UPDATE=1'",
-        fdl_core::vfs::process_id(), quote(&setup.to_string_lossy()));
-    command("powershell.exe").args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &script])
+    let dir = setup.parent().ok_or("parent")?;
+    let version = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let swap = std::env::var("QUIET_MD_UPDATE_SWAP").ok().is_none_or(|v| v != "0");
+    let files = if swap && dir.join("files.ok").is_file() && dir.join("files").is_dir() { dir.join("files") } else { PathBuf::new() };
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let app = exe.parent().ok_or("app")?;
+    command(&exe).arg("--update-swap").arg(fdl_core::vfs::process_id().to_string()).arg(setup).arg(&files).arg(app).arg(&version)
         .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
         .spawn().map(drop).map_err(|e| e.to_string())
+}
+
+/// Windows: `quiet_md.exe --update-swap <pid> <setup> <files> <app> <version>`, the restart's
+/// helper. Settles whether the staged files (`unpack_setup`) can go in while the old copy quits,
+/// waits for it, moves them into the install folder and the old ones aside into
+/// `.update-old-<pid>` (renaming a running program is allowed, this one included), starts the new
+/// version and brings the uninstaller's entry up to it (version, size, date); the uninstaller's
+/// own record still holds, as the files are the same ones. Only when both installs agree on what
+/// they register (`registration`, packaging/windows/quiet-md.iss) and the new one adds nothing;
+/// anything that fails puts back what moved and runs the installer silently as before
+/// (`/UPDATE=1` starts the app again). `QUIET_MD_UPDATE_SWAP=0` always runs it (testing).
+#[cfg(target_os = "windows")]
+pub fn swap_main(args: &[std::ffi::OsString]) -> i32 {
+    let [pid, setup, files, app, version] = args else { return 2 };
+    let pid: u32 = pid.to_string_lossy().parse().unwrap_or(0);
+    let (setup, files, app, version) = (PathBuf::from(setup), PathBuf::from(files), PathBuf::from(app), version.to_string_lossy().into_owned());
+    let note = |m: &str| crate::logging::append(&format!("update: {m}"));
+    let installer = || { if let Err(e) = command(&setup).args(["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS", "/UPDATE=1"]).spawn() { note(&format!("the installer did not start: {e}")) } };
+    let mark = |d: &Path| std::fs::read_to_string(d.join("registration")).map(|s| s.trim().to_owned());
+    let names = (|| -> Result<Vec<std::ffi::OsString>, String> {
+        if files.as_os_str().is_empty() { return Err(String::new()) }
+        if !app.join("unins000.exe").is_file() { return Err("no uninstaller beside the app".into()) }
+        let installed = mark(&app).map_err(|_| "the installed copy predates swapping")?;
+        if mark(&files).map_err(|e| e.to_string())? != installed { return Err("the new version registers something else".into()) }
+        let names: Vec<_> = std::fs::read_dir(&files).map_err(|e| e.to_string())?.flatten().map(|e| e.file_name()).collect();
+        if let Some(n) = names.iter().find(|n| !app.join(n).exists()) { return Err(format!("the new version adds {}", n.to_string_lossy())) }
+        Ok(names)
+    })();
+    wait_exit(pid);
+    let names = match names {
+        Ok(names) => names,
+        Err(why) => { if !why.is_empty() { note(&format!("not moving the new files in ({why}); running the installer")) } installer(); return 0 }
+    };
+    let t = std::time::Instant::now();
+    let old = app.join(format!(".update-old-{pid}"));
+    let (mut moved, mut placed) = (vec![], vec![]);
+    let result = (|| -> std::io::Result<()> {
+        std::fs::create_dir_all(&old)?;
+        for n in &names {
+            std::fs::rename(app.join(n), old.join(n))?; moved.push(n);
+            std::fs::rename(files.join(n), app.join(n))?; placed.push(n);
+        }
+        Ok(())
+    })();
+    if let Err(e) = result {
+        for n in placed { let _ = std::fs::rename(app.join(n), files.join(n)); }
+        for n in moved { let _ = std::fs::rename(old.join(n), app.join(n)); }
+        let _ = std::fs::remove_dir_all(&old);
+        note(&format!("moving the new files in failed ({e}); running the installer"));
+        installer();
+        return 0
+    }
+    if let Err(e) = Command::new(app.join("quiet_md.exe")).current_dir(&app).spawn() { note(&format!("the new version did not start: {e}")) }
+    let swapped = t.elapsed().as_millis();
+    if let Err(e) = register(&app, &version, &old) { note(&format!("the uninstaller's entry still says the old version: {e}")) }
+    // What moved aside goes once this helper, running from there, has quit (`tidy_moved_aside`).
+    let _ = std::fs::remove_dir_all(&files);
+    let _ = std::fs::remove_file(files.with_file_name("files.ok"));
+    note(&format!("{version} moved in and started in {swapped} ms"));
+    0
+}
+
+/// Windows: returns once process `pid` has exited (at once when it is gone already).
+#[cfg(target_os = "windows")]
+fn wait_exit(pid: u32) {
+    use windows::Win32::{Foundation::CloseHandle, System::Threading::{OpenProcess, WaitForSingleObject, INFINITE, PROCESS_SYNCHRONIZE}};
+    let Ok(h) = (unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) }) else { return };
+    unsafe { WaitForSingleObject(h, INFINITE); let _ = CloseHandle(h); }
+}
+
+/// Windows: the uninstaller's entry (Settings › Apps) of the install in `app` says `version`, as
+/// the installer would have left it: name, version, date, size. HKCU for a per-user install, HKLM
+/// when installed for everyone and this user may write there.
+#[cfg(target_os = "windows")]
+fn register(app: &Path, version: &str, aside: &Path) -> Result<(), String> {
+    use windows::Win32::System::SystemInformation::GetLocalTime;
+    const KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{59DC98EE-A136-40C9-A7BD-EB0CC50E37C2}_is1";
+    fn size(d: &Path, skip: &Path) -> u64 {
+        std::fs::read_dir(d).into_iter().flatten().flatten().filter(|e| e.path() != skip)
+            .map(|e| if e.file_type().is_ok_and(|t| t.is_dir()) { size(&e.path(), skip) } else { e.metadata().map_or(0, |m| m.len()) }).sum()
+    }
+    let here = |l: &str| l.trim_end_matches('\\').eq_ignore_ascii_case(app.to_string_lossy().trim_end_matches('\\'));
+    let mut found = false;
+    for root in [windows_registry::CURRENT_USER, windows_registry::LOCAL_MACHINE] {
+        let Ok(k) = root.options().read().write().open(KEY) else { continue };
+        if !k.get_string("InstallLocation").is_ok_and(|l| here(&l)) { continue }
+        found = true;
+        let e = |e: windows_registry::Result<()>| e.map_err(|e| e.to_string());
+        if let (Ok(name), Ok(was)) = (k.get_string("DisplayName"), k.get_string("DisplayVersion")) && !was.is_empty() { e(k.set_string("DisplayName", name.replace(&was, version)))? }
+        e(k.set_string("DisplayVersion", version))?;
+        let now = unsafe { GetLocalTime() };
+        e(k.set_string("InstallDate", format!("{:04}{:02}{:02}", now.wYear, now.wMonth, now.wDay)))?;
+        let mut v = version.split('.').map(|p| p.parse::<u32>().unwrap_or(0));
+        let (major, minor) = (v.next().unwrap_or(0), v.next().unwrap_or(0));
+        for n in ["MajorVersion", "VersionMajor"] { e(k.set_u32(n, major))? }
+        for n in ["MinorVersion", "VersionMinor"] { e(k.set_u32(n, minor))? }
+        e(k.set_u32("EstimatedSize", (size(app, aside) / 1024) as u32))?;
+    }
+    if found { Ok(()) } else { Err("no entry for this folder".into()) }
+}
+
+/// Windows: what an in-app update moved aside goes at the next launch, once the helper that moved
+/// it (running from there until it has started this copy and written the uninstaller's entry) has
+/// quit: tried for up to a minute.
+#[cfg(target_os = "windows")]
+fn tidy_moved_aside() {
+    let Some(app) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) else { return };
+    let Ok(entries) = std::fs::read_dir(&app) else { return };
+    for e in entries.flatten() {
+        if !e.file_name().to_string_lossy().starts_with(".update-old-") { continue }
+        for _ in 0..120 {
+            if std::fs::remove_dir_all(e.path()).is_ok() || !e.path().exists() { break }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    }
 }
 
 /// The runtime supplies APPIMAGE and APPDIR; extracted tarballs and distro packages

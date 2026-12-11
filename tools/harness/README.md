@@ -136,6 +136,7 @@ Write one command per line. Lines beginning with `#` are comments. See the top o
 | `wheel x y dy [dx]` | Send one wheel event. Optional horizontal delta simulates a trackpad. Positive values reveal content to the right. |
 | `notch x y n` | Send one mouse wheel notch of n lines (positive reveals content below), as a wheel without precise deltas sends them; it glides in over 140 ms (vendor patch 0123). |
 | `wheelglide on\|off` | Turn the wheel's glide on (the default) or off, when a notch scrolls its lines at once as GPUI's did. |
+| `listed` | Wait up to 10 minutes for the library's listing to come in (a big library's first read). |
 | `update` | 检查更新 at once, wait up to a minute for the package to be staged, log `update-restart epoch-ms <ms>` and restart into it as the 重启 button does (needs `QUIET_MD_UPDATE_URL` and a build with a test key; `tools/perf/update_restart.py` times it). |
 | `trace <ms> <label> [<lines> <count> <gap>]` | Draw a frame every 8 ms for ms, running next-frame callbacks first, and log the settings page's or the document's scroll after each: `devtools: trace <label> <ms> <y>`. With the numbers, `count` notches of `lines` go in at the window's middle, `gap` ms apart, from the start. |
 | `pinch x y delta` | Send one trackpad pinch event at (x, y). A delta of 0.1 zooms in by 10%; negative values zoom out. |
