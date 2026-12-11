@@ -435,7 +435,7 @@ async function client(req: Request, url: URL, env: Env, signedIn: () => Promise<
   return out;
 }
 
-const TYPES: Record<string, string> = { wasm: "application/wasm", bin: "application/octet-stream", js: "text/javascript; charset=utf-8" };
+const TYPES: Record<string, string> = { wasm: "application/wasm", bin: "application/octet-stream", js: "text/javascript; charset=utf-8", ttf: "font/ttf" };
 
 /**
  * A client file kept as brotli at its highest level (`<name>.br`: the wasm and the late

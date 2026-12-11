@@ -24,22 +24,35 @@ function start() {
   window.quietSync = { worker, early };
   keepPictures();
   const bar = skeleton();
-  const wasm = download(bar);
+  const wasm = download(bar, loading());
   import(A["quiet_md.js"])
     .then(({ default: init }) => init({ module_or_path: wasm }))
     .then(() => navigator.serviceWorker?.register("/sw.js").catch((e) => console.warn("service worker", e)))
     .catch((e) => { document.getElementById("skeleton")?.remove(); status(`This browser could not start Quiet (${e}).`); console.error(e); });
 }
 
-/** The wasm, compiled as it comes (application/wasm), with how much has come on the bar. */
-async function download(bar) {
+/** Words under the skeleton once loading takes a while (on a phone, many seconds): how much of the
+ * editor has come, then that it starts; gone once the editor has drawn. */
+function loading() {
+  const zh = /^zh/i.test(navigator.language || "");
+  const note = document.createElement("div"); note.id = "loading";
+  let pct = 0, started = false;
+  const show = () => { note.textContent = started ? (zh ? "正在启动…" : "Starting…") : `${zh ? "正在加载 Quiet" : "Loading Quiet"} · ${pct}%`; };
+  const shown = setTimeout(() => { if (window.quietDrawn) { show(); document.body.append(note); } }, 1500);
+  const drawn = window.quietDrawn;
+  window.quietDrawn = () => { clearTimeout(shown); note.remove(); drawn?.(); };
+  return { at(p) { pct = p; show(); }, starting() { started = true; show(); } };
+}
+
+/** The wasm, compiled as it comes (application/wasm), with how much has come on the bar and in words. */
+async function download(bar, words) {
   const r = await fetch(A["quiet_md_bg.wasm"]);
   if (!r.ok || !r.body) throw new Error(`the editor didn't download (HTTP ${r.status})`);
   let got = 0;
   const counted = r.body.pipeThrough(new TransformStream({
-    transform(chunk, c) { got += chunk.byteLength; bar.style.transform = `scaleX(${Math.min(1, got / A.wasmSize)})`; c.enqueue(chunk); },
+    transform(chunk, c) { got += chunk.byteLength; const f = Math.min(1, got / A.wasmSize); bar.style.transform = `scaleX(${f})`; words.at(Math.floor(f * 100)); c.enqueue(chunk); },
     // Downloaded: the bar turns to a light running along it while the editor compiles and starts.
-    flush() { bar.parentElement.classList.add("starting"); performance.mark("quiet-wasm"); },
+    flush() { bar.parentElement.classList.add("starting"); words.starting(); performance.mark("quiet-wasm"); },
   }));
   return new Response(counted, { headers: { "Content-Type": "application/wasm" } });
 }
@@ -107,8 +120,10 @@ function skeleton() {
   try { shell = JSON.parse(localStorage.getItem("quiet.shell") || "{}"); snap = JSON.parse(localStorage.getItem("quiet.snap") || "null"); } catch {}
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e; };
   // Inter as the editor draws in it (src/web.rs FONTS); CJK falls back to the browser's, as the editor's does.
+  // Read with fetch, as the page preloads them and the editor reads them: a FontFace given the url
+  // asks again (a font request doesn't take a fetch preload), and on a phone each is another 160 KB.
   for (const [f, wt] of [["Regular", 400], ["Medium", 500], ["SemiBold", 600]]) if (A[`fonts/Inter-${f}.ttf`]) {
-    const face = new FontFace("QuietInter", `url(${A[`fonts/Inter-${f}.ttf`]})`, { weight: String(wt) }); document.fonts.add(face); face.load().catch(() => {});
+    fetch(A[`fonts/Inter-${f}.ttf`]).then((r) => r.arrayBuffer()).then((b) => { const face = new FontFace("QuietInter", b, { weight: String(wt) }); document.fonts.add(face); return face.load(); }).catch(() => {});
   }
   const root = el("div", "sk"); root.id = "skeleton";
   const dark0 = matchMedia("(prefers-color-scheme: dark)").matches;

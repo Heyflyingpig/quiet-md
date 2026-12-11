@@ -234,10 +234,12 @@ opt-level = 3
 codegen-units = 16
 incremental = false
 
-# The web demo (web/build.sh): small over fast, then wasm-opt -Oz.
+# The web client and demo (web/build.sh, build-cloud.sh): smallest, then wasm-opt -Oz. A phone downloads it
+# all before the first screen: "z" makes the editor 7.10 → 6.19 MB as brotli (the sync worker 1.28 → 1.17),
+# about 5 s less on Slow 4G, for ~70 ms more starting and no change seen in scrolling frame times (12-11).
 [profile.web]
 inherits = "release"
-opt-level = "s"
+opt-level = "z"
 lto = "fat"
 codegen-units = 1
 strip = "symbols"

@@ -38,7 +38,8 @@ wasm = (raw / "quiet_md_bg.wasm").read_bytes()
 put("quiet_md_bg.wasm", wasm, packed=True)
 put("quiet_md.js", (raw / "quiet_md.js").read_bytes())
 put("assets-late.bin", (raw / "assets-late.bin").read_bytes(), packed=True)
-for f in sorted((raw / "fonts").iterdir()): put(f"fonts/{f.name}", f.read_bytes())
+# Fonts too: brotli at 11 makes them a fifth smaller than the edge's own compression.
+for f in sorted((raw / "fonts").iterdir()): put(f"fonts/{f.name}", f.read_bytes(), packed=f.suffix == ".ttf")
 put("cloud.css", (web / "cloud.css").read_bytes())
 # The boot script, told where everything is.
 manifest = {k: v for k, v in urls.items() if k in ("sync-worker.js", "quiet_md.js", "quiet_md_bg.wasm", "assets-late.bin") or k.startswith("fonts/")}
