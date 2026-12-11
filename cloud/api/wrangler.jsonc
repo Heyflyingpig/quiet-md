@@ -41,7 +41,7 @@
     "prod": {
       "name": "quiet-api",
       "routes": [{ "pattern": "api.quiet.md", "custom_domain": true }],
-      "vars": { "ENVIRONMENT": "prod", "EMAIL_FROM": "no-reply@quiet.md", "SIGNUP": "open", "APPLE_CLIENT_IDS": "com.s1dashu.quietmd,com.s1dashu.quietmd.web", "GOOGLE_DESKTOP_CLIENT_ID": "314653000605-sa5f21o0eo34oc9js7s5qv3qeotsgqf3.apps.googleusercontent.com", "GOOGLE_CLIENT_IDS": "314653000605-98hl6bdas5pa6t4ad6molvkcujpq9set.apps.googleusercontent.com,314653000605-sa5f21o0eo34oc9js7s5qv3qeotsgqf3.apps.googleusercontent.com,314653000605-4ijodbfel0tjmga3ah1j404aakcdbnff.apps.googleusercontent.com", "PUBLIC_API": "https://api.quiet.md", "PUBLIC_WEB": "https://app.quiet.md" },
+      "vars": { "ENVIRONMENT": "prod", "E2EE": "default", "EMAIL_FROM": "no-reply@quiet.md", "SIGNUP": "open", "APPLE_CLIENT_IDS": "com.s1dashu.quietmd,com.s1dashu.quietmd.web", "GOOGLE_DESKTOP_CLIENT_ID": "314653000605-sa5f21o0eo34oc9js7s5qv3qeotsgqf3.apps.googleusercontent.com", "GOOGLE_CLIENT_IDS": "314653000605-98hl6bdas5pa6t4ad6molvkcujpq9set.apps.googleusercontent.com,314653000605-sa5f21o0eo34oc9js7s5qv3qeotsgqf3.apps.googleusercontent.com,314653000605-4ijodbfel0tjmga3ah1j404aakcdbnff.apps.googleusercontent.com", "PUBLIC_API": "https://api.quiet.md", "PUBLIC_WEB": "https://app.quiet.md" },
       "triggers": { "crons": ["23 * * * *"] },
       "d1_databases": [{ "binding": "DB", "database_name": "quiet-accounts", "database_id": "2938eafe-1a50-4443-ad9a-808a9e66668c", "migrations_dir": "../migrations" }],
       "r2_buckets": [{ "binding": "OBJECTS", "bucket_name": "quiet-objects" }],
