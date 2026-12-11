@@ -64,8 +64,10 @@ cp LICENSE THIRD_PARTY.md "$app/Contents/Resources/"
 # The web build in Resources/web, for Quiet in an agent's side panel (`quiet mcp --app`, integrations/codex/PANEL.md):
 # installed, it opens at once (31 MB, ~9 MB more in the DMG, ~14 in the update zip; 0.2.11 on). WEB_PANEL=0 leaves it
 # out: `quiet` then fetches the signed build `scripts/publish-downloads.sh --web` puts on download.quiet.md.
+# QUIET_WEB_BUILD: a build made already (CI's web-panel job), copied in place of building one.
 if [ "${WEB_PANEL:-1}" != 0 ]; then
-  web/build.sh "$out/web"
+  rm -rf "$out/web"
+  if [ -n "${QUIET_WEB_BUILD:-}" ]; then cp -R "$QUIET_WEB_BUILD" "$out/web"; else web/build.sh "$out/web"; fi
   rm -rf "$out/web/libraries" "$out/web/index.html"
   mv "$out/web" "$app/Contents/Resources/web"
 fi

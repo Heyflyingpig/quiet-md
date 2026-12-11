@@ -124,6 +124,10 @@ jobs:
     # Packaging is two fat-LTO `dist` builds (Apple Silicon, then Intel), close to an hour each since
     # 2026-12-06 (the codebase grew); with the tests that is about 2.5 hours, and 90 / 120 cut it off.
     timeout-minutes: 180
+    # actions: read for the web-panel job's artifact, fetched while this run goes on
+    permissions:
+      contents: read
+      actions: read
     env:
       MACOSX_DEPLOYMENT_TARGET: "13.0"
     steps:
@@ -180,6 +184,13 @@ jobs:
 
       # Both packages share this ARM runner; do not allocate a second Mac job.
       # Ad-hoc CI packages are for validation, not public distribution.
+      # The agent panel's web build for the app's Resources/web, from the web-panel job.
+      - name: Fetch the web build for the agent panel
+        if: steps.filter.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/ci-web-build.sh
+
       - name: Package Apple Silicon
         if: steps.filter.outputs.skip != 'true'
         env:
@@ -389,19 +400,7 @@ jobs:
         if: steps.filter.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          api=repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID
-          for i in $(seq 1 120); do
-            id=$(gh api "$api/artifacts" --jq '.artifacts[] | select(.name == "web-panel") | .id' || true)
-            [ -n "$id" ] && break
-            gh api "$api/jobs" --jq '.jobs[] | select(.name == "Web build (agent panel)") | .conclusion' | grep -qE 'failure|cancelled' && { echo "the web-panel job failed" >&2; exit 1; }
-            sleep 15
-          done
-          [ -n "$id" ] || { echo "no web build after 30 minutes" >&2; exit 1; }
-          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$RUNNER_TEMP/web-panel.zip"
-          mkdir -p "$RUNNER_TEMP/web-panel" && unzip -q "$RUNNER_TEMP/web-panel.zip" -d "$RUNNER_TEMP/web-panel"
-          test -f "$RUNNER_TEMP/web-panel/quiet_md_bg.wasm"
-          echo "QUIET_WEB_BUILD=$RUNNER_TEMP/web-panel" >> "$GITHUB_ENV"
+        run: scripts/ci-web-build.sh
 
       - name: Build and inspect AppImage
         if: steps.filter.outputs.skip != 'true'
