@@ -1563,36 +1563,39 @@ fn open_target(target: impl AsRef<OsStr>) -> Result<()> {
     }
 }
 
+/// quiet.md: the path the shell parses. `ParseDisplayName` takes neither forward slashes
+/// (E_INVALIDARG: a path joined from a relative key like `clip/a.mp4`, as 云端空间's file list
+/// does, came to nothing) nor a verbatim `\\?\` prefix (`canonicalize`).
+fn shell_path(target: &Path) -> PathBuf {
+    let s = target.as_os_str().to_string_lossy().replace('/', "\\");
+    let s = match s.strip_prefix(r"\\?\UNC\") { Some(rest) => format!(r"\\{rest}"), None => s.strip_prefix(r"\\?\").map_or(s.clone(), str::to_string) };
+    PathBuf::from(s)
+}
+
 fn open_target_in_explorer(target: &Path) -> Result<()> {
-    let dir = target.parent().context("No parent folder found")?;
+    // quiet.md: a missing target opens the nearest folder that is there instead of failing.
+    let target = shell_path(target);
+    let target = target.ancestors().find(|p| p.exists()).context("No such path")?.to_path_buf();
+    let Some(dir) = target.parent() else { return open_target(&target) };
+    // quiet.md: this runs on a background thread, where COM isn't initialized and
+    // SHOpenFolderAndSelectItems fails with CO_E_NOTINITIALIZED.
+    let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
+    let result = select_in_explorer(dir, &target);
+    if com { unsafe { CoUninitialize() } }
+    result
+}
+
+fn select_in_explorer(dir: &Path, target: &Path) -> Result<()> {
     let desktop = unsafe { SHGetDesktopFolder()? };
-
-    let mut dir_item = std::ptr::null_mut();
-    unsafe {
-        desktop.ParseDisplayName(
-            HWND::default(),
-            None,
-            &HSTRING::from(dir),
-            None,
-            &mut dir_item,
-            std::ptr::null_mut(),
-        )?;
-    }
-
-    let mut file_item = std::ptr::null_mut();
-    unsafe {
-        desktop.ParseDisplayName(
-            HWND::default(),
-            None,
-            &HSTRING::from(target),
-            None,
-            &mut file_item,
-            std::ptr::null_mut(),
-        )?;
-    }
-
+    let parse = |path: &Path| -> Result<*mut Common::ITEMIDLIST> {
+        let mut item = std::ptr::null_mut();
+        unsafe { desktop.ParseDisplayName(HWND::default(), None, &HSTRING::from(path), None, &mut item, std::ptr::null_mut())? };
+        Ok(item)
+    };
+    let dir_item = parse(dir)?;
+    let file_item = match parse(target) { Ok(f) => f, Err(e) => { unsafe { ILFree(Some(dir_item as *const _)) }; return Err(e) } };
     let highlight = [file_item as *const _];
-    unsafe { SHOpenFolderAndSelectItems(dir_item as _, Some(&highlight), 0) }.or_else(|err| {
+    let result = unsafe { SHOpenFolderAndSelectItems(dir_item as _, Some(&highlight), 0) }.or_else(|err| {
         if err.code().0 == ERROR_FILE_NOT_FOUND.0 as i32 {
             // On some systems, the above call mysteriously fails with "file not
             // found" even though the file is there.  In these cases, ShellExecute()
@@ -1601,7 +1604,9 @@ fn open_target_in_explorer(target: &Path) -> Result<()> {
         } else {
             Err(anyhow::anyhow!("Can not open target path: {}", err))
         }
-    })
+    });
+    unsafe { ILFree(Some(file_item as *const _)); ILFree(Some(dir_item as *const _)) };
+    result
 }
 
 fn file_open_dialog(
@@ -1940,6 +1945,27 @@ unsafe fn username_and_password(credential: &CREDENTIALW) -> Result<(String, Vec
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn shell_paths_are_windows_paths() {
+        use std::path::Path;
+        assert_eq!(super::shell_path(&Path::new(r"C:\lib\a b").join("云 端/clip.mp4")), Path::new(r"C:\lib\a b\云 端\clip.mp4"));
+        assert_eq!(super::shell_path(Path::new(r"\\?\C:\lib\x.md")), Path::new(r"C:\lib\x.md"));
+        assert_eq!(super::shell_path(Path::new(r"\\?\UNC\nas\share\x.md")), Path::new(r"\\nas\share\x.md"));
+        assert_eq!(super::shell_path(Path::new(r"D:\笔记\（全角）.md")), Path::new(r"D:\笔记\（全角）.md"));
+    }
+
+    /// Opens Explorer windows: run by hand on a desktop session.
+    #[test]
+    #[ignore]
+    fn reveals_from_a_background_thread() {
+        let base = std::env::temp_dir().join("quiet reveal 测试");
+        std::fs::create_dir_all(base.join("a b/云 端")).unwrap();
+        std::fs::write(base.join("a b/云 端/clip.mp4"), b"x").unwrap();
+        for p in [base.join(r"a b\云 端\clip.mp4"), base.join("a b/云 端/clip.mp4"), base.join("a b/nope.mp4")] {
+            let r = std::thread::spawn(move || super::open_target_in_explorer(&p).map_err(|e| format!("{e:#}"))).join().unwrap();
+            assert_eq!(r, Ok(()));
+        }
+    }
     use std::ffi::{OsStr, OsString};
 
     use crate::{read_from_clipboard, write_to_clipboard};
