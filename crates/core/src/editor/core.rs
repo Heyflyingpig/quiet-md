@@ -318,12 +318,28 @@ pub enum SectionPlace {
 }
 
 pub fn word_at(s: &str, offset: usize) -> Range<usize> {
-    for (i, w) in s.split_word_bound_indices() {
-        if offset >= i && offset < i + w.len() {
-            return i..i + w.len();
+    let Some(r) = s.split_word_bound_indices().find(|(i, w)| offset >= *i && offset < i + w.len()).map(|(i, w)| i..i + w.len()) else { return offset..offset };
+    // Chinese and Japanese run on without spaces, and UAX #29 makes each ideograph a word: ICU's
+    // dictionary segmenter finds the words in the run round it, as the systems' own text does
+    // (CFStringTokenizer, BreakIterator). Not on the web, which would carry its dictionaries.
+    #[cfg(not(target_arch = "wasm32"))]
+    if s[r.clone()].chars().next().is_some_and(cjk) {
+        let start = s[..r.start].char_indices().rev().take_while(|(_, c)| cjk(*c)).last().map_or(r.start, |(i, _)| i);
+        let end = s[r.end..].char_indices().find(|(_, c)| !cjk(*c)).map_or(s.len(), |(i, _)| r.end + i);
+        let at = offset - start;
+        let mut prev = 0;
+        for b in icu_segmenter::WordSegmenter::new_dictionary(Default::default()).segment_str(&s[start..end]) {
+            if b > at { return start + prev..start + b }
+            prev = b;
         }
     }
-    offset..offset
+    r
+}
+
+/// Han, kana: the scripts written without spaces between words.
+#[cfg(not(target_arch = "wasm32"))]
+fn cjk(c: char) -> bool {
+    matches!(c, '\u{3040}'..='\u{30FF}' | '\u{31F0}'..='\u{31FF}' | '\u{3400}'..='\u{4DBF}' | '\u{4E00}'..='\u{9FFF}' | '\u{F900}'..='\u{FAFF}' | '\u{FF66}'..='\u{FF9F}' | '\u{20000}'..='\u{3134F}')
 }
 
 // ------------------------------------------------------------------ core
@@ -4496,6 +4512,21 @@ mod tests {
 
     fn xml(c: &Core) -> String {
         crate::docxml::serialize(&c.doc)
+    }
+
+    #[test]
+    fn word_at_finds_chinese_and_japanese_words() {
+        let w = |s: &str, at: &str| { let r = word_at(s, s.find(at).unwrap()); s[r].to_string() };
+        assert_eq!(w("这是一段普通文字", "普"), "普通");
+        assert_eq!(w("这是一段普通文字", "字"), "文字");
+        assert_eq!(w("段落 hello world 这是一段普通文字", "hello"), "hello");
+        assert_eq!(w("中文和English混排", "Eng"), "English");
+        assert_eq!(w("中文和English混排", "中"), "中文");
+        assert_eq!(w("我们今天去图书馆", "今"), "今天");
+        assert_eq!(w("安卓里面文本选取确实有较大问题", "选"), "选取");
+        assert_eq!(w("选区跟着滚动", "滚"), "滚动");
+        assert_eq!(w("日本語を勉強します", "勉"), "勉強");
+        assert_eq!(w("文字。下一句", "。"), "。");
     }
 
     fn id(c: &Core, n: usize) -> BlockId {

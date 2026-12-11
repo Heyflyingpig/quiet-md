@@ -4,6 +4,20 @@
 <dict>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
+	<!-- the languages Quiet speaks (settings::Lang): UIKit's own words in it (the edit menu's Paste) follow the system's -->
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>en</string>
+		<string>zh-Hans</string>
+		<string>zh-Hant</string>
+		<string>ja</string>
+		<string>ko</string>
+		<string>fr</string>
+		<string>es</string>
+		<string>ar</string>
+		<string>tr</string>
+		<string>vi</string>
+	</array>
 	<key>CFBundleExecutable</key>
 	<string>quiet_md</string>
 	<key>CFBundleIdentifier</key>
