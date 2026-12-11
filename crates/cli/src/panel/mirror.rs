@@ -521,14 +521,16 @@ mod tests {
         out
     }
 
-    /// What changed on disk after `since`, as a client that changed nothing sees it, waiting for the watcher.
+    /// What changed on disk after `since`, as a client that changed nothing sees it, waiting for the watcher
+    /// (up to 10 s: `changes` answers at once when anything is new, and FSEvents may bring the rest later).
     fn seen_after(m: &Mirror, since: u64, want: impl Fn(&[(u8, String)]) -> bool) -> (Vec<(u8, String)>, u64) {
         let mut all = vec![];
-        for _ in 0..100 {
+        for _ in 0..200 {
             m.rescan();
             let (b, n) = m.changes("x", since, Duration::from_millis(50));
             all = paths(&b);
             if want(&all) { return (all, n) }
+            std::thread::sleep(Duration::from_millis(50));
         }
         panic!("not seen: {all:?}")
     }
