@@ -1137,8 +1137,10 @@ pub fn sync_in(run: &Run, link: &Link, folder: &dyn Folder, assume: bool, paused
     if !run.home.is_encrypted(&link.library) && run.home.device_keys().is_some() && run.home.e2ee_mode(&run.api()) == "default" {
         let l = run.api().libraries()?.into_iter().find(|l| l.id == link.library).ok_or_else(|| Error::NotFound("the folder's library is gone from the cloud".into()))?;
         // Keys for it mean it was encrypted, whatever the list says (a service passing an encrypted
-        // library off as plaintext to a device joining it, cloud-sec-review).
-        let keyed = l.encrypted() || super::e2ee::account::KeyService::library_keys(&run.api(), &link.library).is_ok_and(|k| !k.is_empty());
+        // library off as plaintext to a device joining it, cloud-sec-review), unless its head is
+        // still plaintext and this device never saw it sealed: a migration cut short after making
+        // the key, finished now with that key.
+        let keyed = l.encrypted() || (super::e2ee::account::KeyService::library_keys(&run.api(), &link.library).is_ok_and(|k| !k.is_empty()) && !cut_short(run, &l));
         if keyed { run.home.update(|c| c.encrypted.insert(link.library.clone()))?; }
         else { encrypt_folder(run, link, &l.name, &|d, t| progress(Phase::Encrypting, d, t, None))?; }
     }
@@ -1149,6 +1151,14 @@ pub fn sync_in(run: &Run, link: &Link, folder: &dyn Folder, assume: bool, paused
         run.home.update(|c| c.encrypted.insert(link.library.clone()))?;
         r = sync_inner(run, link, folder, assume, paused, &told);
     }
+    // Marked encrypted on a cut-short migration's key (before 0.2.8's fix), the library still plaintext:
+    // the migration finished, then synced again.
+    if r.is_err() && run.home.is_encrypted(&link.library)
+        && let Some(l) = run.api().libraries().ok().and_then(|ls| ls.into_iter().find(|l| l.id == link.library)) && !l.encrypted() && cut_short(run, &l) {
+        run.home.update(|c| c.encrypted.remove(&link.library))?;
+        encrypt_folder(run, link, &l.name, &|d, t| progress(Phase::Encrypting, d, t, None))?;
+        r = sync_inner(run, link, folder, assume, paused, &told);
+    }
     // A device added (or the keys rotated) since this one read the device list: read it again, once.
     if let Err(Error::Other(m)) = &r && (m.contains(super::e2ee::vault::UNKNOWN_SIGNER) || m.contains("no key for epoch")) && run.home.refresh_keys(&run.api()).is_ok() {
         r = sync_inner(run, link, folder, assume, paused, &told);
@@ -1157,6 +1167,16 @@ pub fn sync_in(run: &Run, link: &Link, folder: &dyn Folder, assume: bool, paused
         Err(_) if paused() => { let (done, total) = at.get(); Ok((Done::Paused { done, total }, Outcome::default())) }
         r => { if r.is_ok() { settle_reversed(run, link, folder) } r }
     }
+}
+
+/// Library `l` (listed plaintext, with keys) is a migration cut short (its key made, nothing
+/// switched): its head reads as plaintext, and this device never saw a commit of it sealed (no
+/// floor), so a service can't pass an encrypted library it has seen off as plaintext again.
+fn cut_short(run: &Run, l: &Library) -> bool {
+    if run.home.floor(&l.id).is_some() { return false }
+    let s = Session { base: run.home.base.clone(), token: run.token.clone(), device_id: run.device.id.clone(), device_name: run.device.name.clone(), app: run.app.clone() };
+    let plain = QuietCloud::new(run.http.clone(), s, &l.id);
+    plain.head_seq().ok().and_then(|h| h.commit).is_some_and(|h| plain.commit_obj(&h).is_ok())
 }
 
 /// Whether `e` says the library is end-to-end encrypted (read without keys, or a plaintext push refused).

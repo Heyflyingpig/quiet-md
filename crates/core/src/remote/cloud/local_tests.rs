@@ -1696,6 +1696,53 @@ fn an_encrypted_library_passed_off_as_plaintext_stays_encrypted() {
     assert_eq!(a.api().libraries().unwrap().into_iter().find(|l| l.id == lib.id).unwrap().head, commits, "not encrypted over again");
 }
 
+/// A migration cut short after it made the library's key (the app quit, the network gone): the
+/// next sync finishes it, though the library has keys and the service still lists it plaintext —
+/// its head is plaintext, so it isn't an encrypted library passed off as one (the 0.2.8 launch: a
+/// Windows device stuck with its folder not syncing).
+#[test]
+fn a_migration_cut_short_is_finished_by_the_next_sync() {
+    let cloud = Arc::new(FakeCloud::new());
+    let a = Pc::new(&cloud, "CutMac");
+    a.write("a.md", "迁移前-3c1d");
+    let lib = a.on(None).library;
+    assert!(synced(&a.state()));
+    cloud.set_e2ee("default");
+    let a = Pc { home: Home::at(&a.home.data, BASE), ..a };
+    a.home.ensure_keys(&a.api(), &Device { id: a.id.clone(), name: a.name.clone() }).unwrap();
+    // Cut short: the key made, nothing copied, the service's list still plaintext.
+    { let u = a.home.unlocked(&a.api()).unwrap().unwrap(); u.lock().unwrap().new_library(&a.api(), &lib).unwrap(); }
+    a.write("a.md", "迁移后-8e2f");
+    let r = sync_folder(&a.run(), &a.link(), &|| false, &|_, _, _, _| {});
+    assert!(synced(&folder_state(&SyncState::Off, &r)), "{r:?}");
+    assert!(a.api().libraries().unwrap().into_iter().find(|l| l.id == lib).unwrap().encrypted(), "finished");
+    assert!(a.home.is_encrypted(&lib));
+    let stored = cloud.stored();
+    assert!(!stored.windows("迁移后-8e2f".len()).any(|w| w == "迁移后-8e2f".as_bytes()), "the edit went up encrypted");
+}
+
+/// A device stuck before the fix (it took a cut-short migration's key for an encrypted library and
+/// marked it so): its next sync finds the head plaintext, finishes the migration, and syncs.
+#[test]
+fn a_device_stuck_on_a_cut_short_migration_is_put_right() {
+    let cloud = Arc::new(FakeCloud::new());
+    let a = Pc::new(&cloud, "StuckMac");
+    a.write("a.md", "迁移前-4b7a");
+    let lib = a.on(None).library;
+    assert!(synced(&a.state()));
+    cloud.set_e2ee("default");
+    let a = Pc { home: Home::at(&a.home.data, BASE), ..a };
+    a.home.ensure_keys(&a.api(), &Device { id: a.id.clone(), name: a.name.clone() }).unwrap();
+    { let u = a.home.unlocked(&a.api()).unwrap().unwrap(); u.lock().unwrap().new_library(&a.api(), &lib).unwrap(); }
+    a.home.update(|c| c.encrypted.insert(lib.clone())).unwrap();
+    a.write("a.md", "迁移后-6d0e");
+    let r = sync_folder(&a.run(), &a.link(), &|| false, &|_, _, _, _| {});
+    assert!(synced(&folder_state(&SyncState::Off, &r)), "{r:?}");
+    assert!(a.api().libraries().unwrap().into_iter().find(|l| l.id == lib).unwrap().encrypted());
+    let stored = cloud.stored();
+    assert!(!stored.windows("迁移后-6d0e".len()).any(|w| w == "迁移后-6d0e".as_bytes()), "the edit went up encrypted");
+}
+
 /// Keys kept without the log entry they were checked against (a reinstall that kept the Keychain):
 /// not trusted to unlock (finding 4); the device is let in again like a new one.
 #[test]
