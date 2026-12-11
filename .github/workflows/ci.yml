@@ -324,6 +324,10 @@ jobs:
     if: needs.gate.outputs.full == 'true'
     runs-on: ubuntu-22.04
     timeout-minutes: 60
+    # actions: read for the web-panel job's artifact, fetched while this run goes on
+    permissions:
+      contents: read
+      actions: read
     # The AppImage shipped with a release comes from this job: build Google sign-in's desktop secret in (signin.rs).
     env:
       QUIET_GOOGLE_DESKTOP_SECRET: ${{ secrets.QUIET_GOOGLE_DESKTOP_SECRET }}
@@ -379,18 +383,24 @@ jobs:
         if: steps.filter.outputs.skip != 'true'
         run: scripts/package-linux.sh
 
-      # The web build for Quiet in an agent's side panel, packaged in the AppImage and the .deb (usr/share/quiet/web):
-      # wasm-bindgen-cli of Cargo.lock's version and binaryen's wasm-opt, as web/build.sh wants them.
-      - name: Web build for the agent panel
+      # The web build for Quiet in an agent's side panel (the web-panel job, built meanwhile), packaged in the
+      # AppImage and the .deb (usr/share/quiet/web).
+      - name: Fetch the web build for the agent panel
         if: steps.filter.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          sudo apt-get install -y zsh
-          v=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/version = "\(.*\)"/\1/p')
-          cargo install --locked wasm-bindgen-cli --version "$v" --root "$HOME/.local/wasm-bindgen-$v"
-          curl --fail --location --retry 3 --proto '=https' -o "$RUNNER_TEMP/binaryen.tgz" https://github.com/WebAssembly/binaryen/releases/download/version_133/binaryen-version_133-x86_64-linux.tar.gz
-          echo "2dc9c7813f5375db93d96ead4b78222fcc3e2677bbb832297af4797782a37489  $RUNNER_TEMP/binaryen.tgz" | sha256sum -c -
-          tar -xzf "$RUNNER_TEMP/binaryen.tgz" -C "$RUNNER_TEMP"
-          PATH="$RUNNER_TEMP/binaryen-version_133/bin:$PATH" zsh web/build.sh "$RUNNER_TEMP/web-panel"
+          api=repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID
+          for i in $(seq 1 120); do
+            id=$(gh api "$api/artifacts" --jq '.artifacts[] | select(.name == "web-panel") | .id' || true)
+            [ -n "$id" ] && break
+            gh api "$api/jobs" --jq '.jobs[] | select(.name == "Web build (agent panel)") | .conclusion' | grep -qE 'failure|cancelled' && { echo "the web-panel job failed" >&2; exit 1; }
+            sleep 15
+          done
+          [ -n "$id" ] || { echo "no web build after 30 minutes" >&2; exit 1; }
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$RUNNER_TEMP/web-panel.zip"
+          mkdir -p "$RUNNER_TEMP/web-panel" && unzip -q "$RUNNER_TEMP/web-panel.zip" -d "$RUNNER_TEMP/web-panel"
+          test -f "$RUNNER_TEMP/web-panel/quiet_md_bg.wasm"
           echo "QUIET_WEB_BUILD=$RUNNER_TEMP/web-panel" >> "$GITHUB_ENV"
 
       - name: Build and inspect AppImage
@@ -418,6 +428,42 @@ jobs:
         with:
           name: linux-x86_64-deb
           path: dist/linux/*.deb*
+          if-no-files-found: error
+          retention-days: 14
+
+  # The web build for Quiet in an agent's side panel (web/build.sh), beside the Linux job so its time
+  # doesn't add to that one's: the AppImage and the .deb take it from here. wasm-bindgen-cli of
+  # Cargo.lock's version and binaryen's wasm-opt, as web/build.sh wants them.
+  web-panel:
+    name: Web build (agent panel)
+    needs: gate
+    if: needs.gate.outputs.full == 'true'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-on-failure: true
+
+      - name: Build
+        run: |
+          sudo apt-get update && sudo apt-get install -y zsh
+          rustup target add wasm32-unknown-unknown
+          v=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/version = "\(.*\)"/\1/p')
+          cargo install --locked wasm-bindgen-cli --version "$v" --root "$HOME/.local/wasm-bindgen-$v"
+          curl --fail --location --retry 3 --proto '=https' -o "$RUNNER_TEMP/binaryen.tgz" https://github.com/WebAssembly/binaryen/releases/download/version_133/binaryen-version_133-x86_64-linux.tar.gz
+          echo "2dc9c7813f5375db93d96ead4b78222fcc3e2677bbb832297af4797782a37489  $RUNNER_TEMP/binaryen.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/binaryen.tgz" -C "$RUNNER_TEMP"
+          PATH="$RUNNER_TEMP/binaryen-version_133/bin:$PATH" zsh web/build.sh "$RUNNER_TEMP/web-panel"
+          rm -rf "$RUNNER_TEMP/web-panel/libraries" "$RUNNER_TEMP/web-panel/index.html"
+
+      - name: Upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: web-panel
+          path: ${{ runner.temp }}/web-panel
           if-no-files-found: error
           retention-days: 14
 
