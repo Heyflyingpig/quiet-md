@@ -21,13 +21,20 @@ else start();
 // The editor's two builds (web/build-cloud.sh): WebGPU only, 0.45 MB smaller, where the browser gives an
 // adapter (as gpui's own probe asks), else the one that can draw with WebGL2. A browser whose WebGPU
 // then won't start (gpui_web calls quietWebGpuFailed) takes the WebGL2 one from then on, loading again.
-const GL = "quiet-webgl";
 function editor() {
+  // Here, not at the top level: start() runs above, before a top-level const is set.
+  const GL = "quiet-webgl";
   const gl = { js: A["quiet_md.js"], wasm: A["quiet_md_bg.wasm"], size: A.wasmSize, name: "gl" };
   const webgpu = { js: A["quiet_md_webgpu.js"], wasm: A["quiet_md_webgpu_bg.wasm"], size: A.webgpuSize, name: "webgpu" };
   let failed = false;
   try { failed = !!localStorage.getItem(GL); } catch { /* storage refused: WebGPU's failure loads again each time */ }
-  window.quietWebGpuFailed = () => { try { localStorage.setItem(GL, "1"); location.reload(); } catch { /* left as it is */ } };
+  // Once: a second reload would cancel the first.
+  let reloading = false;
+  window.quietWebGpuFailed = () => {
+    if (reloading) return;
+    reloading = true;
+    try { localStorage.setItem(GL, "1"); location.reload(); } catch { /* left as it is */ }
+  };
   if (failed || !navigator.gpu) return Promise.resolve(gl);
   return navigator.gpu.requestAdapter().then((a) => (a ? webgpu : gl), () => gl);
 }
