@@ -511,6 +511,8 @@ pub struct Workspace {
     pub create_nav: crate::folders::CreateNav,
     /// The account row's menu (web client, iOS), open: the row's bounds when it was pressed (`hang` places the menu).
     pub account_menu: Option<Bounds<Pixels>>,
+    /// The sidebar header's 排序 menu, open: the button's bounds when it was pressed (`hang` places the menu).
+    pub sort_menu: Option<Bounds<Pixels>>,
     /// A breadcrumb's "…" open: the crumbs it folds, where its menu hangs.
     pub crumb_menu: Option<(Vec<crate::folders::Crumb>, Point<Pixels>, Anchor)>,
     pub folder_drag: crate::sidebar_drag::SidebarDrag,
@@ -881,6 +883,7 @@ impl Workspace {
             create_menu: None,
             create_nav: Default::default(),
             account_menu: None,
+            sort_menu: None,
             crumb_menu: None,
             folder_drag: Default::default(),
             tree_writes: Default::default(),

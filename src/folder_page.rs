@@ -623,7 +623,8 @@ impl Default for FolderPage {
             // Manual: the sidebar's order (`Meta::place`), so both lists read the same.
             sort: PageSort::Manual,
             sort_dir: SortDir::Desc,
-            folders_first: false,
+            // 文件夹优先 by default, as Windows lists them; `load_page_view` reads what was saved.
+            folders_first: true,
             overrides: Default::default(),
             saved_sorts: Default::default(),
             sort_sub: false,
@@ -756,11 +757,8 @@ pub(crate) struct Order {
 
 impl Order {
     pub(crate) fn cmp(&self, a: &Entry, b: &Entry) -> std::cmp::Ordering {
-        // 多个顶层文件夹: their rows keep folders.json's order; only what is in a top-level folder is sorted.
-        let row = |e: &Entry| crate::shared_store::top_of_row(&e.id).is_some();
-        if row(a) || row(b) {
-            return row(b).cmp(&row(a)).then_with(|| (a.meta.place(), &a.id).cmp(&(b.meta.place(), &b.id)));
-        }
+        // 手动排序: every row keeps the hand order on disk, top-level folders' rows included
+        // (`folders.json`'s order, which a drag rewrites).
         if self.field == PageSort::Manual {
             return (a.meta.place(), &a.id).cmp(&(b.meta.place(), &b.id));
         }
@@ -1033,7 +1031,7 @@ impl Workspace {
     /// Pick a sort field. Picking the current one flips 升序 / 降序; picking
     /// 手动排序 freezes the order shown right now, so later edits cannot
     /// reshuffle it.
-    fn sort_by(&mut self, field: PageSort, cx: &mut Context<Self>) {
+    pub(crate) fn sort_by(&mut self, field: PageSort, cx: &mut Context<Self>) {
         if field == PageSort::Manual {
             if self.folder_page.sort != PageSort::Manual && !self.prepare_manual_order(true, cx) { return; }
             self.folder_page.sort = PageSort::Manual;
@@ -1235,7 +1233,7 @@ impl Workspace {
         self.folder_page.grid = !s.page_list;
         self.folder_page.phone_list = s.page_phone_list;
         self.folder_page.hidden_cols = COLS.into_iter().filter(|c| s.page_hidden_cols.iter().any(|k| k == c.key())).collect();
-        self.folder_page.folders_first = s.page_folders_first;
+        self.folder_page.folders_first = s.page_folders_first.unwrap_or(true);
         // Never set: 手动排序, the sidebar's own order; one picked stays as it was saved.
         self.folder_page.sort = s.page_sort.as_deref().map(PageSort::of).unwrap_or(PageSort::Manual);
         release_visits(None);
@@ -1249,7 +1247,7 @@ impl Workspace {
 
     pub(crate) fn save_page_view(&mut self) {
         let mut s = self.store.settings();
-        s.page_folders_first = self.folder_page.folders_first;
+        s.page_folders_first = Some(self.folder_page.folders_first);
         s.page_phone_list = self.folder_page.phone_list;
         s.page_hidden_cols = self.folder_page.hidden_cols.iter().map(|c| c.key().to_string()).collect();
         (s.page_list, s.page_sort) = (!self.folder_page.grid, Some(self.folder_page.sort.key().to_string()));
@@ -1709,20 +1707,33 @@ mod sort_tests {
     }
 
     #[test]
-    fn top_rows_keep_their_order() {
-        // 多个顶层文件夹: the rows stay in folders.json's order (`top_order`) whatever the sort.
-        let row = |key: &str, title: &str, at: u64| {
-            let mut e = page(&crate::shared_store::top_row(key), title, 0, 0, 0, true);
+    fn top_rows_sort_with_the_rest_of_the_root() {
+        // 多个顶层文件夹: their rows are rows of the root like any other and sort by the order
+        // picked; 手动排序 alone keeps folders.json's order (`top_order`). Their times come from
+        // what is in them (`with_top_rows`; a_top_row_carries_the_times_of_what_is_in_it), here 0.
+        let row = |key: &str, title: &str, at: u64, modified: u64| {
+            let mut e = page(&crate::shared_store::top_row(key), title, modified, 0, 0, true);
             (e.meta.parent, e.meta.top_order) = (None, Some(at));
             e
         };
-        let mut v = vec![row("b", "Alpha", 2), row("a", "Zulu", 1), page("x", "Middle", 5, 5, 0, false)];
-        for field in [PageSort::Title, PageSort::Kind, PageSort::Modified, PageSort::Manual] {
-            for dir in [SortDir::Asc, SortDir::Desc] {
-                sort_entries(&mut v, Order { field, dir, folders_first: false });
-                assert_eq!(ids(&v), ["top:a", "top:b", "x"]);
-            }
-        }
+        let mut v = vec![row("b", "Alpha", 2, 0), row("a", "Zulu", 1, 0), page("x", "Middle", 5, 5, 0, false)];
+        // 手动排序: nothing placed by hand comes first, then folders.json's order.
+        sort_entries(&mut v, Order { field: PageSort::Manual, dir: SortDir::Asc, folders_first: false });
+        assert_eq!(ids(&v), ["x", "top:a", "top:b"]);
+        // 标题: the rows' names order them among the loose document.
+        sort_entries(&mut v, Order { field: PageSort::Title, dir: SortDir::Asc, folders_first: false });
+        assert_eq!(ids(&v), ["top:b", "x", "top:a"], "Alpha, Middle, Zulu");
+        sort_entries(&mut v, Order { field: PageSort::Title, dir: SortDir::Desc, folders_first: false });
+        assert_eq!(ids(&v), ["top:a", "x", "top:b"]);
+        // 最近修改时间, no row carrying one yet: all three tie, folders.json's order.
+        sort_entries(&mut v, Order { field: PageSort::Modified, dir: SortDir::Desc, folders_first: false });
+        assert_eq!(ids(&v), ["x", "top:a", "top:b"]);
+        // 最近修改时间, with times in them: each row sorts among the others by the time it carries.
+        for (id, t) in [("top:b", 30), ("top:a", 9)] { v.iter_mut().find(|e| e.id == id).unwrap().meta.modified = t; }
+        sort_entries(&mut v, Order { field: PageSort::Modified, dir: SortDir::Desc, folders_first: false });
+        assert_eq!(ids(&v), ["top:b", "top:a", "x"], "30, 9, 5");
+        sort_entries(&mut v, Order { field: PageSort::Modified, dir: SortDir::Asc, folders_first: false });
+        assert_eq!(ids(&v), ["x", "top:a", "top:b"], "5, 9, 30");
     }
 
     /// An entry with a real parent (the `page` helper puts everyone in `p`).
@@ -1750,6 +1761,8 @@ mod sort_tests {
         let mut fp = FolderPage::default();
         fp.sort = PageSort::Title;
         fp.sort_dir = SortDir::Desc;
+        // These read the orders themselves, so they leave 文件夹优先 off whatever the default is.
+        fp.folders_first = false;
         fp.set_override("a", Some(SortSpec { field: PageSort::Created, dir: SortDir::Asc }));
         fp.set_override("b", Some(SortSpec { field: PageSort::Kind, dir: SortDir::Desc }));
         (entries, fp)

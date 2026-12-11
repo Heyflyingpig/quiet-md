@@ -418,7 +418,16 @@ impl SharedStore {
         }
         // a top-level folder gone from the disk has no row (`check_presence`)
         for (i, (key, name, _, _)) in self.shown_tops().into_iter().enumerate() {
-            let meta = Meta { folder: Some(name.clone()), top_order: Some(i as u64 + 1), ..Default::default() };
+            // The row sorts by time like any other, so it carries the times of what is in it: the
+            // newest for the two "最近" fields, and for 创建时间 the oldest — that is when the
+            // folder came to hold anything, and it is what its 创建时间 cell shows
+            // (`folder_page::Col::Created`), which a document made since must not move. An empty
+            // folder has no time of its own and keeps 0.
+            let inside = entries.iter().filter(|e| e.top == key);
+            let modified = inside.clone().map(|e| e.meta.modified).max().unwrap_or(0);
+            let opened = inside.clone().map(|e| e.meta.opened).max().unwrap_or(0);
+            let created = inside.map(|e| e.meta.created).filter(|c| *c > 0).min().unwrap_or(0);
+            let meta = Meta { folder: Some(name.clone()), top_order: Some(i as u64 + 1), modified, created, opened, ..Default::default() };
             entries.push(Entry { id: top_row(&key), meta, title: name, icon: None, body: Default::default(), props: None, reminders: vec![], links: vec![], note: None, top: key, tags: vec![], aliases: vec![] });
         }
         entries
@@ -906,5 +915,31 @@ mod tests {
         let again = s.list();
         assert_eq!(again.iter().find(|e| e.top == ka && e.meta.rel == "notes.md").unwrap().id, open);
         assert_eq!(again.iter().find(|e| e.top == kb && e.meta.rel == "notes.md").unwrap().id, other);
+    }
+
+    /// A top-level folder's row sorts by time like any other row (`folder_page::Order::cmp`), so it
+    /// carries the times of what is in it: the newest 修改 / 访问, and the oldest 创建 — which is
+    /// when the folder came to hold anything, and the 创建时间 its own cell shows. An empty folder
+    /// has no time of its own and keeps 0.
+    #[test]
+    fn a_top_row_carries_the_times_of_what_is_in_it() {
+        let dir = |n: &str| { let d = std::env::temp_dir().join(format!("quiet-shared-{n}-{}", uuid::Uuid::new_v4())); fdl_core::vfs::create_dir_all(&d).unwrap(); d };
+        let mut tops = TopFolders::transient();
+        let (ka, kb, kc) = (tops.add(&dir("times-a")).unwrap(), tops.add(&dir("times-b")).unwrap(), tops.add(&dir("times-c")).unwrap());
+        let s = SharedStore::with_top_folders(tops);
+        let entry = |key: &str, id: &str, created: u64, modified: u64, opened: u64| Entry {
+            id: id.into(), meta: Meta { created, modified, opened, ..Default::default() }, title: id.into(), icon: None,
+            body: "".into(), props: None, reminders: vec![], links: vec![], note: None, top: key.into(), tags: vec![], aliases: vec![],
+        };
+        let rows = s.with_top_rows(vec![
+            entry(&ka, "a1", 30, 100, 0), entry(&ka, "a2", 10, 200, 50), entry(&ka, "a3", 0, 0, 0),
+            entry(&kb, "b1", 70, 20, 5),
+        ]);
+        let row = |k: &str| rows.iter().find(|e| e.id == top_row(k)).unwrap();
+        let times = |k: &str| { let m = &row(k).meta; (m.created, m.modified, m.opened) };
+        assert_eq!(times(&ka), (10, 200, 50), "the oldest created, the newest of the other two");
+        assert_eq!(times(&kb), (70, 20, 5));
+        assert_eq!(times(&kc), (0, 0, 0), "an empty folder has no time of its own");
+        assert_eq!((row(&ka).meta.top_order, row(&kc).meta.top_order), (Some(1), Some(3)), "folders.json's order");
     }
 }
