@@ -30,12 +30,6 @@ pub enum Ask {
     Separate { key: String, name: String },
     /// 取消同步 folder `key` (named `name`): its files stay here, the cloud's copy stays there.
     Unsync { key: String, name: String },
-    /// 同步 on folder `key` (named `name`, not syncing) when the cloud has a folder of its name it isn't (`lib`, `files`
-    /// files, changed `updated`): 合并 (the button), 分开 or 用云端的 (`trash.rs`'s footer), never two of a name unasked.
-    Namesake { key: String, name: String, lib: String, files: u64, updated: u64 },
-    /// 合并到 the cloud's `lib` (named `lib_name`): folder `key` (named `name`), syncing with another or not, from now on
-    /// with that one, the two put together.
-    MergeInto { key: String, name: String, lib: String, lib_name: String },
     /// Take device `id` (named `name`) off the ones that can open the end-to-end encrypted folders.
     RemoveDevice { id: String, name: String },
     /// 导出恢复码, asked first: each export makes a new code, and the one exported before stops working.
@@ -103,18 +97,6 @@ impl Ask {
                 crate::localized_format!("和云端的「{}」分开？", "Separate from “{}” in the cloud?", name),
                 tr("这个文件夹会作为新文件夹重新上传，云端原来那个不变。之前合到一起的文件两边都留着，多余的可以自己删掉。", "This folder goes up to the cloud again as a new folder, and the one there stays as it is. Files put together before stay on both sides; delete any you don’t need.").to_string(),
                 tr("分开", "Separate"), false),
-            Ask::Namesake { name, files, updated, .. } => (
-                crate::localized_format!("云端已有「{}」，要合并吗？", "“{}” is already in the cloud. Merge them?", name),
-                crate::localized_count!(*files as usize, "云端的「{}」来自另一台设备，有 {} 个文件，{}更新。合并：两边的文件放在一起，同一个文件两边内容不同的两份都保留；合并前会先给这台电脑上的文件夹存一份，可以撤销。分开：作为两个文件夹各自同步。用云端的：这台电脑上的「{}」移到废纸篓，换成云端那个。",
-                    "“{}” in the cloud comes from another device: {} file, changed {}. Merge puts the files of both together, keeping both copies of a file that differs; the folder on this computer is saved first, so you can undo it. Keep Apart syncs them as two folders. Use the Cloud’s moves “{}” on this computer to the Trash and downloads the cloud’s instead.",
-                    "“{}” in the cloud comes from another device: {} files, changed {}. Merge puts the files of both together, keeping both copies of a file that differs; the folder on this computer is saved first, so you can undo it. Keep Apart syncs them as two folders. Use the Cloud’s moves “{}” on this computer to the Trash and downloads the cloud’s instead.",
-                    name, files, super::ago(*updated), name),
-                tr("合并", "Merge"), false),
-            Ask::MergeInto { name, lib_name, .. } => (
-                crate::localized_format!("把「{}」合并到云端的「{}」？", "Merge “{}” into “{}” in the cloud?", name, lib_name),
-                crate::localized_format!("这个文件夹以后和云端的「{}」同步，两边的文件放在一起，同一个文件两边内容不同的两份都保留。合并前会先给它存一份，可以撤销。它原来同步的云端文件夹不变，不需要的话可以在「云端还有…个文件夹」里删掉。",
-                    "From now on this folder syncs with “{}” in the cloud, the files of both put together and both copies kept of a file that differs. It’s saved first, so you can undo this. The cloud folder it synced with before stays as it is; remove it under the cloud’s other folders if you don’t need it.", lib_name),
-                tr("合并", "Merge"), false),
             Ask::Unsync { name, .. } if crate::cloud::web_client() => (
                 crate::localized_format!("取消同步「{}」？", "Stop syncing “{}”?", name),
                 tr("这个浏览器里的副本会移除；云端的文件夹不受影响，以后可以再打开。", "The copy in this browser is removed; the folder in the cloud stays as it is, and you can open it again later.").to_string(),
@@ -135,7 +117,6 @@ impl Ask {
             Ask::Remove { lib, .. } => Cloud::remove_library(&lib, cx),
             Ask::Separate { key, .. } => Cloud::separate(&key, cx),
             Ask::Unsync { key, .. } => Cloud::set_folder(&key, false, cx),
-            Ask::Namesake { key, lib, .. } | Ask::MergeInto { key, lib, .. } => Cloud::merge(&key, &lib, cx),
             Ask::RemoveDevice { id, .. } => Cloud::e2ee(crate::cloud::E2eeAct::Remove(id), cx),
             Ask::NewRecovery => Cloud::export_recovery(cx),
             Ask::PasswordOff => {

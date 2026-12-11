@@ -326,16 +326,6 @@ impl Cloud {
         if cx.global::<Cloud>().fake { return }
         real!(cx, backend::separate(key, cx));
     }
-    /// 合并: folder `key` and cloud folder `library` put together, a snapshot of the folder first (撤销 in the toast after).
-    pub fn merge(key: &str, library: &str, cx: &mut App) {
-        if cx.global::<Cloud>().fake { return }
-        real!(cx, backend::merge(key, library, cx));
-    }
-    /// 用云端的: folder `key` put away (the Trash), the cloud's `library` downloaded in its place.
-    pub fn take_cloud(key: &str, library: &str, cx: &mut App) {
-        if cx.global::<Cloud>().fake { return }
-        real!(cx, backend::take_cloud(key, library, cx));
-    }
     /// Syncs now (one folder, or all).
     pub fn sync_now(key: Option<&str>, cx: &mut App) { real!(cx, backend::sync_now(key, cx)); }
     /// Pauses or resumes a first upload or download.
@@ -512,12 +502,6 @@ fn fake_status(state: &str) -> CloudStatus {
         "signed-out" => CloudStatus::default(),
         "closed-beta" => CloudStatus { sign_in_error: Some(fdl_core::remote::cloud::api::CLOSED_BETA.into()), ..Default::default() },
         "signing-in" => CloudStatus { account: AccountState::SigningIn, ..Default::default() },
-        // each device its own 「Quiet.md」: this one's not syncing yet, the other's in the cloud (同步 asks to merge)
-        "namesake" => CloudStatus { account, usage, folders: vec![
-            folder("k1", "Quiet.md", SyncState::Off, false),
-            folder("k2", "Notes", SyncState::Synced { at: now - 120_000 }, true),
-        ], elsewhere: vec![Library { id: "lib-m".into(), name: "Quiet.md".into(), format: 6, head: None, created: now - 86_400_000 * 6, updated: now - 1_800_000, bytes: 860 << 20, files: 1203, ..Default::default() }],
-            ..Default::default() },
         "syncing" => CloudStatus { account, usage, folders: vec![
             folder("k1", "Quiet.md", SyncState::Syncing { phase: Phase::FirstUpload, done: 312, total: 2048, bytes: None }, true),
             folder("k2", "Notes", SyncState::Synced { at: now - 120_000 }, true),

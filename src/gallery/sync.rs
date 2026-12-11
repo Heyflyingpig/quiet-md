@@ -11,7 +11,7 @@ use fdl_core::remote::cloud::status::*;
 
 type Cx<'a> = Context<'a, Gallery>;
 
-const STATES: [(&str, &str); 22] = [("namesake", "云端有同名文件夹"), ("signed-out", "未登录"), ("closed-beta", "不在测试名单"), ("signing-in", "登录中"), ("synced", "已同步"), ("syncing", "同步中"), ("attention", "需要处理"), ("offline", "离线"), ("full", "空间满"), ("expired", "登录过期"), ("e2ee", "新设备请求"), ("e2ee-allowing", "核对数字"), ("e2ee-qr", "显示二维码"), ("e2ee-waiting", "本机等待允许"), ("e2ee-browser", "网页等待允许"), ("e2ee-first", "网页先开应用"), ("e2ee-several", "多个请求"),
+const STATES: [(&str, &str); 21] = [("signed-out", "未登录"), ("closed-beta", "不在测试名单"), ("signing-in", "登录中"), ("synced", "已同步"), ("syncing", "同步中"), ("attention", "需要处理"), ("offline", "离线"), ("full", "空间满"), ("expired", "登录过期"), ("e2ee", "新设备请求"), ("e2ee-allowing", "核对数字"), ("e2ee-qr", "显示二维码"), ("e2ee-waiting", "本机等待允许"), ("e2ee-browser", "网页等待允许"), ("e2ee-first", "网页先开应用"), ("e2ee-several", "多个请求"),
     ("own-setup", "自己的服务器"), ("own-token", "等令牌"), ("own-deploying", "部署中"), ("own-connected", "已连接"), ("own-link", "添加设备")];
 
 fn sample(state: &str) -> CloudStatus {
@@ -100,7 +100,7 @@ pub fn sync(g: &mut Gallery, _w: &mut Window, cx: &mut Cx) -> Div {
         let mut c = Card::new(id).w(px(640.));
         for (i, f) in list.iter().enumerate() { // in another sync service already: iCloud on, Dropbox off
             let drive = match f.key.as_str() { "a" => Some("icloud"), "i" => Some("dropbox"), _ => None };
-            c = c.child(page::folder_row(f, true, &on, None, drive, false, i == 0, &[])); if i + 1 < n { c = c.child(Separator::new()); } }
+            c = c.child(page::folder_row(f, true, &on, None, drive, false, i == 0)); if i + 1 < n { c = c.child(Separator::new()); } }
         c
     };
     let attention: Vec<FolderSync> = reasons.into_iter().enumerate().map(|(i, r)| folder(&format!("r{i}"), "Quiet Notes", SyncState::Attention(r))).collect();

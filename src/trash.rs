@@ -827,7 +827,7 @@ impl Workspace {
             .on_action(cx.listener(move |w, _: &ConfirmOk, window, cx| if crate::design::focus::on_button(window) { cx.propagate() } else if danger { w.dismiss_confirm(cx) } else { w.confirm_ok(window, cx) }))
             .on_action(cx.listener(|w, _: &ConfirmCancel, _, cx| w.dismiss_confirm(cx)))
             .w(px({
-                let w: f32 = if matches!(c, Confirm::SaveFailed | Confirm::Migrate(_) | Confirm::ClearBrowser(_) | Confirm::LibraryFailed { .. } | Confirm::Space(crate::cloud::ui::space::Ask::Namesake { .. })) { 520. } else { 400. };
+                let w: f32 = if matches!(c, Confirm::SaveFailed | Confirm::Migrate(_) | Confirm::ClearBrowser(_) | Confirm::LibraryFailed { .. }) { 520. } else { 400. };
                 // A phone keeps 16pt clear on each side.
                 let vw = f32::from(window.viewport_size().width);
                 if theme::compact(vw) { w.min(vw - 32.) } else { w }
@@ -876,20 +876,6 @@ impl Workspace {
                         d.child(Button::outline("confirm-reveal").label(crate::local_folders::show_in_files()).on_click(cx.listener(move |w, _, _, cx| {
                             w.confirm = None;
                             if crate::devtools::scripted() { eprintln!("devtools: reveal {}", p.display()) } else { cx.reveal_path(&p) }
-                            cx.notify();
-                        })))
-                    })
-                    // a folder named as one the cloud has: 分开 and 用云端的 beside 合并
-                    .when_some(match c { Confirm::Space(crate::cloud::ui::space::Ask::Namesake { key, lib, .. }) => Some((key.clone(), lib.clone())), _ => None }, |d, (key, lib)| {
-                        let k = key.clone();
-                        d.child(Button::outline("confirm-take-cloud").label(crate::settings::tr("用云端的", "Use the Cloud’s")).on_click(cx.listener(move |w, _, _, cx| {
-                            w.confirm = None;
-                            crate::cloud::Cloud::take_cloud(&k, &lib, cx);
-                            cx.notify();
-                        })))
-                        .child(Button::outline("confirm-apart").label(crate::settings::tr("分开", "Keep Apart")).on_click(cx.listener(move |w, _, _, cx| {
-                            w.confirm = None;
-                            crate::cloud::Cloud::join(&key, "", cx);
                             cx.notify();
                         })))
                     })
