@@ -170,19 +170,19 @@ impl Workspace {
     }
 
     /// 显示 (Finder's and Notion's view options): 视图 and 排序 in one menu.
-    /// `phone`: a phone's page, whose view is its own (`FolderPage::phone_list`): 宫格 or 列表, no 瀑布流.
+    /// `phone`: a phone's page, which shows the folder's view as 宫格 or 列表 (`phone_list`).
     pub(crate) fn view_menu(&self, phone: bool, cx: &mut Context<Self>) -> Popover {
         use crate::masonry::PageView;
         let shut = self.sort_sub_shut(crate::folder_page::view_sort_sub(), cx);
         let folder = self.folder_current.clone().unwrap_or_default();
-        let current = if phone { if self.folder_page.phone_list { PageView::List } else { PageView::Grid } }
+        let current = if phone { if self.phone_list() { PageView::List } else { PageView::Grid } }
             else { self.page_view(&folder, &self.level_entries(Some(&folder)), cx).unwrap_or(PageView::Masonry) };
         // 瀑布流's settings change the page behind the open menu; picking another view closes it
         let view = |id: &'static str, label: &'static str, v: PageView| {
             let f = folder.clone();
             MenuItem::new(id).icon(v.icon()).label(label).checked(current == v)
                 .on_click(cx.listener(move |w, _, _, cx| {
-                    if phone { w.folder_page.phone_list = v == PageView::List; w.save_page_view(); } else { w.set_page_view(&f, v); }
+                    w.set_page_view(&f, v);
                     if v != PageView::Masonry { w.folder_page.view_menu = false; }
                     cx.notify();
                 }))

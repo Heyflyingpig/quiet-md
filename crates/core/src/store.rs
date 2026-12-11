@@ -315,7 +315,8 @@ pub struct Settings {
     /// Folder pages: list instead of grid, and the sort order ("visited" …); `home_*` on disk.
     #[serde(default, rename = "home_list", skip_serializing_if = "std::ops::Not::not")]
     pub page_list: bool,
-    /// A phone shows folder pages as cards whatever `page_list` says; this asks for its list.
+    /// Before 0.2.11 a phone kept its own 宫格/列表; read once into `page_list` (a phone's list
+    /// counts when the wide layout never asked for one) and written back false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub page_phone_list: bool,
     /// The list's time columns turned off (显示 › 列: "modified", "created", "visited"); 标题 always shows.

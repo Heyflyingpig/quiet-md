@@ -282,6 +282,17 @@ impl Workspace {
         Some(if pics >= least && pics as f32 >= share * (pics + docs) as f32 { PageView::Masonry } else { fallback })
     }
 
+    /// A phone's page as a list: the open folder's one view (the wide layout's too) as near as a
+    /// phone shows it, 表格 as 列表 and 瀑布流 as 宫格; unset, the 宫格 or 列表 picked last anywhere.
+    /// Picking on a phone sets that folder's view to what it shows (`set_page_view`).
+    pub(crate) fn phone_list(&self) -> bool {
+        let folder = self.folder_current.as_deref().unwrap_or_default();
+        match self.folder_page.masonry.look(folder).view.as_deref().and_then(PageView::of) {
+            Some(v) => matches!(v, PageView::List | PageView::Table),
+            None => !self.folder_page.grid,
+        }
+    }
+
     /// The view picked in 显示 for folder page `folder`; 宫格 and 列表 are also what folders
     /// never set open in.
     pub(crate) fn set_page_view(&mut self, folder: &str, v: PageView) {

@@ -564,8 +564,8 @@ impl Workspace {
         let Some(origin) = self.folder_page.folders.bounds.borrow().get(id).copied() else { return };
         let grab = (((at.x - origin.left()) / origin.size.width).clamp(0., 1.), ((at.y - origin.top()) / origin.size.height).clamp(0., 1.));
         let r = [f32::from(origin.left()), f32::from(origin.top()), f32::from(origin.size.width), f32::from(origin.size.height)];
-        // a phone's page keeps its own view (`phone.rs`)
-        let list = if self.phone_paged() { self.folder_page.phone_list } else { !self.folder_page.grid };
+        // a phone's page shows the folder's view as near as it can (`phone_list`)
+        let list = if self.phone_paged() { self.phone_list() } else { !self.folder_page.grid };
         let chip = list || self.entries.iter().any(|e| e.id == id && e.meta.folder.is_some() && e.note.is_none());
         let slots: Vec<_> = if self.manual_page_sort() {
             let placed = self.folder_page.folders.slots.borrow();

@@ -577,7 +577,7 @@ impl Workspace {
         }
         let n = entries.len();
         self.phone.paged = true;
-        let (rows, rows_h) = if self.folder_page.phone_list {
+        let (rows, rows_h) = if self.phone_list() {
             let mut rows = div().relative().flex_none().child(self.phone_gestures(cx));
             for (i, e) in entries.iter().enumerate() { rows = rows.child(self.phone_row(e, i + 1 == n, cx)); }
             (rows, n as f32 * row_h())
@@ -632,7 +632,7 @@ impl Workspace {
     fn phone_bar_buttons(&self, folder: &str, cx: &mut Context<Self>) -> Vec<AnyElement> {
         use crate::folder_page::header::TB_MORE;
         let view_open = self.folder_page.view_menu;
-        let display = crate::design::Button::ghost("page-view").icon(if self.folder_page.phone_list { "view-list" } else { "view-grid" }).relative().selected(view_open)
+        let display = crate::design::Button::ghost("page-view").icon(if self.phone_list() { "view-list" } else { "view-grid" }).relative().selected(view_open)
             .child(self.folder_page.track("page-view"))
             .on_mouse_down(MouseButton::Left, cx.listener(move |w, _, _, cx| { cx.stop_propagation(); w.folder_page.view_menu = !view_open; cx.notify(); }));
         let search = crate::design::Button::ghost("tb-search").icon("search")
