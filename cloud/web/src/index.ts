@@ -94,7 +94,7 @@ async function route(req: Request, env: Env): Promise<Response> {
   if (p === "/sign-in" || p === "/login") return redirect(`/${url.search}`);
   if (p === "/robots.txt") return new Response("User-agent: *\nDisallow: /settings/\nDisallow: /auth/\n", { headers: { "Content-Type": "text/plain" } });
 
-  if (p === "/auth/google" && m === "GET") return googleStart(url, env);
+  if (p === "/auth/google" && m === "GET") return inApp(req) ? inAppPage(req, url) : googleStart(url, env);
   if (p === "/auth/google/callback" && m === "GET") return googleCallback(req, url, env);
   if (p === "/auth/apple" && m === "GET") return appleStart(url, env);
   if (p === "/auth/apple/finish" && m === "GET") return appleFinish(req, env);
@@ -182,6 +182,36 @@ function deviceName(req: Request): string {
 // ---- Signing in ----
 
 const configured = (env: Env) => !!(env.GOOGLE_WEB_CLIENT_ID && env.GOOGLE_WEB_CLIENT_SECRET);
+
+/**
+ * A browser inside another app (WeChat, QQ, Feishu, DingTalk, Weibo, Douyin, Facebook, Instagram,
+ * LINE, an Android WebView, or an iOS one, which doesn't call itself Safari): Google won't sign in
+ * there (403 disallowed_useragent), and some never reach accounts.google.com at all.
+ */
+export function inApp(req: Request): boolean {
+  const ua = req.headers.get("User-Agent") ?? "";
+  if (/MicroMessenger|\bQQ\/|Lark\/|Feishu|DingTalk|AliApp|Weibo|aweme|BytedanceWebview|NewsArticle|xhsdiscover|FBAN|FBAV|Instagram|\bLine\/|; wv\)/i.test(ua)) return true;
+  return /iPhone|iPad|iPod/.test(ua) && !/Safari\//.test(ua);
+}
+
+/** In such a browser, instead of Google's refusal: open the page in the phone's browser (the link to copy), or sign in with an emailed code. */
+function inAppPage(req: Request, url: URL): Response {
+  const zh = /^zh/i.test(req.headers.get("Accept-Language") ?? "");
+  const t = (c: string, e: string) => zh ? c : e;
+  const next = safeNext(url.searchParams.get("next"));
+  const link = `${url.origin}${next}`, nonce = random();
+  return page({ title: t("请在浏览器中打开 · Quiet", "Open in your browser · Quiet"), narrow: true, noindex: true }, `
+    <h1>${t("请在 Safari 或 Chrome 中打开", "Open this page in Safari or Chrome")}</h1>
+    <p class="lede">${t("Google 不允许在 App 内置的浏览器里登录。点右上角的「…」，选「在浏览器中打开」；或者复制链接，粘贴到 Safari 或 Chrome。", "Google doesn't allow signing in inside an app's built-in browser. Tap ··· at the top right and choose Open in Browser, or copy the link into Safari or Chrome.")}</p>
+    <div class="card">
+      <p><input id="link" type="text" value="${h(link)}" readonly aria-label="${t("链接", "Link")}" onclick="this.select()"></p>
+      <p><button class="btn primary big" type="button" id="copy">${t("复制链接", "Copy link")}</button></p>
+    </div>
+    <p class="muted center">${t("也可以不用 Google：", "Or without Google: ")}<a href="/auth/email?${new URLSearchParams({ next })}">${t("用邮箱验证码登录", "sign in with an emailed code")}</a></p>
+    <script nonce="${nonce}">document.getElementById("copy").onclick=async function(){var i=document.getElementById("link");try{await navigator.clipboard.writeText(i.value)}catch(e){i.select();document.execCommand("copy")}this.textContent=${JSON.stringify(t("已复制", "Copied"))}}</script>`,
+    // Pages run no script; this one runs its copy button's (the nonce, made for this answer).
+    { "Cache-Control": "no-store", "Content-Security-Policy": `${SECURITY["Content-Security-Policy"]}; script-src 'nonce-${nonce}'` });
+}
 
 async function googleStart(url: URL, env: Env): Promise<Response> {
   if (!configured(env)) return redirect("/?error=not_configured");

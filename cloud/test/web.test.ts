@@ -327,3 +327,30 @@ describe("web: signing in with email", () => {
     expect(d.headers.get("Location")).toBe("/auth/email?next=%2F%3Fsettings%3Dsync&email=only-mail%40example.com");
   });
 });
+
+describe("signing in from a browser inside another app", () => {
+  const WECHAT = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 MicroMessenger/8.0.50(0x18003237) NetType/WIFI Language/zh_CN";
+  const SAFARI = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1";
+  const FEISHU_ANDROID = "Mozilla/5.0 (Linux; Android 14; Pixel 8 Build/AP1A; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/126.0 Mobile Safari/537.36 Lark/7.20.0";
+  const open = (ua: string, lang = "zh-CN,zh;q=0.9") => web.fetch(new Request(`${SITE}/auth/google?next=%2F`, { headers: { "User-Agent": ua, "Accept-Language": lang }, redirect: "manual" }), webEnv({ GOOGLE_WEB_CLIENT_ID: "id", GOOGLE_WEB_CLIENT_SECRET: "secret" } as Partial<WebEnv>));
+
+  it("says to open the page in a browser, with the link to copy and the emailed code, instead of Google's refusal", async () => {
+    for (const ua of [WECHAT, FEISHU_ANDROID]) {
+      const r = await open(ua);
+      expect(r.status).toBe(200);
+      const body = await r.text();
+      expect(body).toContain("请在 Safari 或 Chrome 中打开");
+      expect(body).toContain(`value="${SITE}/"`);
+      expect(body).toContain('href="/auth/email?next=%2F"');
+      const nonce = /<script nonce="([^"]+)">/.exec(body)?.[1];
+      expect(r.headers.get("Content-Security-Policy")).toContain(`script-src 'nonce-${nonce}'`);
+    }
+    expect(await (await open(WECHAT, "en-US")).text()).toContain("Open this page in Safari or Chrome");
+  });
+
+  it("goes straight to Google from the phone's own browser", async () => {
+    const r = await open(SAFARI);
+    expect(r.status).toBe(302);
+    expect(r.headers.get("Location")).toMatch(/^https:\/\/accounts\.google\.com\//);
+  });
+});

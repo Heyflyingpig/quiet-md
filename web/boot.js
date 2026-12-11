@@ -153,7 +153,12 @@ function skeleton() {
       const text = el("span", "who"); text.append(el("span", "name", who));
       if (u.name && u.email && u.name !== u.email) text.append(el("span", "email", u.email));
       foot.append(av, text, el("span", "ud"));
-    } else if (shell.signin) foot.append(el("span", "person"), el("span", "name", String(shell.signin)));
+    } else if (shell.signin) {
+      // Tappable before the editor is up (a phone can take many seconds to load it): where the
+      // editor's 登录 goes (src/cloud/web.rs `sign_in`).
+      foot.append(el("span", "person"), el("span", "name", String(shell.signin)));
+      foot.classList.add("go"); foot.onclick = () => { location.href = "/auth/google?next=%2F"; };
+    }
     else foot.append(el("span", "avatar blank"), el("span", "bar"));
     side.append(foot);
   }
