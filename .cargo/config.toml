@@ -1,0 +1,6 @@
+# The web builds (the client, its sync worker, the parts: web/build.sh, web/build-cloud.sh) use WebAssembly
+# SIMD: every browser that runs Quiet has it (Chrome 91, Firefox 89, Safari 16.4), web/boot.js says so to
+# one that doesn't. The 128-bit kernels take the place of fearless_simd's scalar fallback (画板's vello_cpu),
+# 140 KB less Brotli and faster. Set here, not in the scripts, so every wasm build shares one cache.
+[target.wasm32-unknown-unknown]
+rustflags = ["-C", "target-feature=+simd128"]

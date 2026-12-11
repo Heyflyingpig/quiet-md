@@ -23,7 +23,7 @@ profile=${FAST:+release}; profile=${profile:-web}
 cargo build --profile $profile --target wasm32-unknown-unknown -p quiet_web_sync --lib
 "$wb" --target web --no-typescript --out-name quiet_sync --out-dir "$raw" "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/$profile/quiet_web_sync.wasm"
 if [ -z "$FAST" ] && command -v wasm-opt > /dev/null; then
-  wasm-opt -Oz --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals --enable-reference-types \
+  wasm-opt -Oz --enable-bulk-memory --enable-simd --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals --enable-reference-types \
     "$raw/quiet_sync_bg.wasm" -o "$raw/quiet_sync_bg.wasm.opt" && mv "$raw/quiet_sync_bg.wasm.opt" "$raw/quiet_sync_bg.wasm"
 fi
 out="$raw/site"

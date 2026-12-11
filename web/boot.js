@@ -13,7 +13,9 @@ const A = window.QUIET_ASSETS;
 // The parts fetched when first needed (src/web_parts.rs): KaTeX, Mermaid.
 window.quietPart = (name) => import(A.parts[name].js).then(async (m) => { await m.default({ module_or_path: A.parts[name].wasm }); return m; });
 const status = (t) => { document.getElementById("status").textContent = t; };
-if (!("Worker" in window) || !navigator.storage?.getDirectory) status("This browser can't run Quiet. Please use a recent Chrome, Edge, Firefox or Safari.");
+// WebAssembly SIMD (.cargo/config.toml): a function returning a v128, as wasm-feature-detect checks it.
+const simd = () => { try { return WebAssembly.validate(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 123, 3, 2, 1, 0, 10, 10, 1, 8, 0, 65, 0, 253, 15, 253, 98, 11])); } catch { return false; } };
+if (!("Worker" in window) || !navigator.storage?.getDirectory || !simd()) status("This browser can't run Quiet. Please use a recent Chrome, Edge, Firefox or Safari.");
 else start();
 
 function start() {
