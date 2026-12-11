@@ -106,14 +106,28 @@ fn register_lazy(root: &std::path::Path, base: &str) {
 type Late = futures::future::Shared<futures::future::LocalBoxFuture<'static, Result<(), String>>>;
 thread_local! { static LATE: std::cell::RefCell<Option<Late>> = const { std::cell::RefCell::new(None) }; }
 
-/// `assets-late.bin` (build.rs `LATE`: boards' and math's fonts, cover pictures, the guides),
-/// fetched once and taken in (`assets::set_late`): after the first frame, or before it when
-/// a first visit opens on the guides.
+/// `assets-late.bin` (build.rs `LATE`: boards' and math's fonts, cover pictures, the guides' pictures),
+/// fetched once and taken in (`assets::set_late`), after the first frame.
 fn late_assets() -> Late {
     use futures::FutureExt as _;
     LATE.with(|l| l.borrow_mut().get_or_insert_with(|| async {
         let url = asset_url("assets-late.bin");
         if crate::assets::set_late(fetch(&url).await?) { Ok(()) } else { Err(format!("{url}: malformed")) }
+    }.boxed_local().shared()).clone())
+}
+
+/// Whether `assets-late.bin` came (fetched now if nothing asked for it yet).
+pub(crate) async fn late_ready() -> bool { late_assets().await.is_ok() }
+
+/// `guides.bin` (build.rs `guides_bundle`): the guides' words, all a first visit waits for before it
+/// opens on them; their pictures come in assets-late.bin after the first frame.
+/// Under way from the start: a returning visit has it from the service worker.
+fn guides() -> Late {
+    use futures::FutureExt as _;
+    thread_local! { static GUIDES: std::cell::RefCell<Option<Late>> = const { std::cell::RefCell::new(None) }; }
+    GUIDES.with(|l| l.borrow_mut().get_or_insert_with(|| async {
+        let url = asset_url("guides.bin");
+        if crate::assets::set_guides(fetch(&url).await?) { Ok(()) } else { Err(format!("{url}: malformed")) }
     }.boxed_local().shared()).clone())
 }
 
@@ -225,9 +239,9 @@ fn cloud_main() {
     // 偏好设置 and the window as this browser last had them, before anything reads them.
     crate::web_state::restore();
     wasm_bindgen_futures::spawn_local(async {
-        // Under way meanwhile: a first visit opens on the guides, which are in it.
-        let late = late_assets();
-        wasm_bindgen_futures::spawn_local({ let late = late.clone(); async move { let _ = late.await; } });
+        // A first visit opens on the guides: their words are under way meanwhile.
+        let guides = guides();
+        wasm_bindgen_futures::spawn_local({ let guides = guides.clone(); async move { let _ = guides.await; } });
         // The language in use's strings (src/l10n.rs) too: the first frame is in it.
         let (booted, fonts, _) = futures::join!(crate::cloud::web::boot(), futures::future::join_all(FONTS.iter().map(|f| fetch_font(f))), crate::l10n::load(settings::prefs().lang()));
         let (empty, signed_in) = match booted {
@@ -239,7 +253,7 @@ fn cloud_main() {
         // Nothing here yet and signed out: the guides, as a folder of this browser, so the app
         // opens on something to read and try (signed in, the account's folders are the start).
         if !signed_in && (empty || crate::cloud::web::guides_partial()) {
-            if let Err(e) = late.await { log::warn!("{e}") }
+            if let Err(e) = guides.await { log::warn!("{e}") }
             if let Err(e) = crate::cloud::web::seed_guides(settings::prefs().lang() == settings::Lang::Zh) { log::warn!("guides: {e}") }
         }
         let fonts: Vec<Cow<'static, [u8]>> = fonts.into_iter().flatten().map(Cow::Owned).collect();
@@ -432,10 +446,14 @@ fn run(fonts: Vec<Cow<'static, [u8]>>) {
             let fonts: Vec<Cow<'static, [u8]>> = futures::future::join_all(LATER_FONTS.iter().map(|f| fetch_font(f))).await.into_iter().flatten().map(Cow::Owned).collect();
             cx.update(|cx| { add_fonts(fonts, cx); cx.refresh_windows(); });
         }).detach();
-        // Boards' and math's fonts, cover pictures (build.rs `LATE`): after the first frame too.
-        cx.spawn(async |cx| match late_assets().await {
-            Ok(()) => cx.update(|cx| { editor::math::load_fonts(cx); board::fonts::load(cx); cx.refresh_windows(); }),
-            Err(e) => log::warn!("{e}"),
+        // Boards' and math's fonts, cover pictures (build.rs `LATE`): after the first frame too; the
+        // guides' words first (导入最新的开始指南 takes them), already here when a first visit opened on them.
+        cx.spawn(async |cx| {
+            let _ = guides().await;
+            match late_assets().await {
+                Ok(()) => cx.update(|cx| { editor::math::load_fonts(cx); board::fonts::load(cx); cx.refresh_windows(); }),
+                Err(e) => log::warn!("{e}"),
+            }
         }).detach();
     });
 }

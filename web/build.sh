@@ -33,6 +33,8 @@ for part in katex mermaid; do
 done
 # What the first screen doesn't draw (build.rs LATE), fetched after it.
 cp "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/$profile/assets-late.bin" "$out/"
+# The guides' words, all a first visit waits for (their pictures are in assets-late.bin).
+cp "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/$profile/guides.bin" "$out/"
 # The interface's other languages, one file each, fetched for the language in use (src/l10n.rs).
 cp "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/$profile/"l10n-*.bin "$out/"
 mkdir -p "$out/fonts" "$out/libraries"

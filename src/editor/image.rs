@@ -1109,6 +1109,8 @@ impl R<'_> {
         let source = ui.resolve(src);
         let natural = match &source {
             Src::Local(p) => ui.dims(p),
+            // the web client's picture not here yet, at the size it will have (`vfs::lazy_size`)
+            Src::Pending => image_path(src).and_then(|p| fdl_core::vfs::lazy_size(&p)),
             _ => None,
         };
         let g = geometry(*width, *height, *crop, *share, env.row, natural, container);

@@ -191,6 +191,13 @@ pub fn pending(path: &Path) -> bool {
     #[cfg(not(target_family = "wasm"))] { let _ = path; false }
 }
 
+/// A lazy file's pixel size, when whoever added it knew it (`mem::add_lazy_sized`): a picture is
+/// laid out at it before it comes. None natively.
+pub fn lazy_size(path: &Path) -> Option<(f32, f32)> {
+    #[cfg(target_family = "wasm")] { mem::lazy_size(path) }
+    #[cfg(not(target_family = "wasm"))] { let _ = path; None }
+}
+
 /// Whether `path` is a lazy file not fetched yet (web build), without starting
 /// the fetch: a file that will be there once something shows it. Always false
 /// on the desktop.
@@ -362,6 +369,13 @@ mod mem {
 
     /// `path` will be fetched from `url` on first use, by the fetcher.
     pub fn add_lazy(path: &Path, url: String) { LAZY.lock().unwrap().insert(norm(path), Lazy::Remote(url)); }
+    static SIZES: LazyLock<Mutex<BTreeMap<PathBuf, (f32, f32)>>> = LazyLock::new(Default::default);
+    /// `add_lazy`, with the picture's pixel size known beforehand (`lazy_size`).
+    pub fn add_lazy_sized(path: &Path, url: String, size: Option<(f32, f32)>) {
+        if let Some(s) = size { SIZES.lock().unwrap().insert(norm(path), s); }
+        add_lazy(path, url);
+    }
+    pub(super) fn lazy_size(p: &Path) -> Option<(f32, f32)> { let p = norm(p); if !LAZY.lock().unwrap().contains_key(&p) { return None } SIZES.lock().unwrap().get(&p).copied() }
     /// Fetches a lazy file, then calls `finish_lazy` with what came (or didn't).
     pub fn set_fetcher(f: fn(PathBuf, String)) { *FETCHER.lock().unwrap() = Some(f); }
     pub(super) fn pending(p: &Path) -> bool {

@@ -38,6 +38,7 @@ wasm = (raw / "quiet_md_bg.wasm").read_bytes()
 put("quiet_md_bg.wasm", wasm, packed=True)
 put("quiet_md.js", (raw / "quiet_md.js").read_bytes())
 put("assets-late.bin", (raw / "assets-late.bin").read_bytes(), packed=True)
+put("guides.bin", (raw / "guides.bin").read_bytes(), packed=True)
 # The parts fetched when first needed (src/web_parts.rs), not by the service worker either.
 PARTS = ("katex", "mermaid")
 parts = {p: {"wasm": put(f"quiet_{p}_bg.wasm", (raw / f"quiet_{p}_bg.wasm").read_bytes(), packed=True), "js": put(f"quiet_{p}.js", (raw / f"quiet_{p}.js").read_bytes())} for p in PARTS}
@@ -49,7 +50,7 @@ assert langs, "no l10n-*.bin"
 for f in sorted((raw / "fonts").iterdir()): put(f"fonts/{f.name}", f.read_bytes(), packed=f.suffix == ".ttf")
 put("cloud.css", (web / "cloud.css").read_bytes())
 # The boot script, told where everything is.
-manifest = {k: v for k, v in urls.items() if k in ("sync-worker.js", "quiet_md.js", "quiet_md_bg.wasm", "assets-late.bin") or k.startswith("fonts/") or k.startswith("l10n-")}
+manifest = {k: v for k, v in urls.items() if k in ("sync-worker.js", "quiet_md.js", "quiet_md_bg.wasm", "assets-late.bin", "guides.bin") or k.startswith("fonts/") or k.startswith("l10n-")}
 manifest["wasmSize"] = len(wasm)
 manifest["parts"] = parts
 b = text(web / "boot.js")

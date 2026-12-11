@@ -49,7 +49,8 @@ fn main() {
     // cover pictures, the large app icon) come after it, in assets-late.bin beside the page
     // (src/assets.rs; web/build.sh copies it from beside the binary).
     let late: &[&str] = if web { LATE } else { &[] };
-    // …and so do the guides, which core embeds everywhere else (crates/core/build.rs).
+    // …and so do the guides' pictures, which core embeds everywhere else (crates/core/build.rs);
+    // their words come in guides.bin, all a first visit waits for (`guides`).
     let guides: Vec<(String, String)> = if web { [("shared-mock/library", "guides/"), ("shared-mock/library-zh", "guides-zh/")].iter().flat_map(|(dir, prefix)| {
         let root = Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap()).join(dir);
         println!("cargo:rerun-if-changed={}", root.display());
@@ -57,7 +58,11 @@ fn main() {
         collect(&root, &root, &mut files);
         files.into_iter().map(move |(rel, abs)| (format!("{prefix}{rel}"), abs))
     }).collect() } else { vec![] };
-    embed("assets", "assets.rs", &skip, late, guides);
+    // Only pictures wait: attachments (a table's SQLite, a PDF, notes) are small and read as soon as shown.
+    let picture = |rel: &str| rel.starts_with("guides/.assets/") && [".jpg", ".jpeg", ".png", ".gif", ".webp"].iter().any(|e| rel.to_ascii_lowercase().ends_with(e));
+    let (pictures, words): (Vec<_>, Vec<_>) = guides.into_iter().partition(|(rel, _)| picture(rel));
+    if web { guides_bundle(words, &pictures); }
+    embed("assets", "assets.rs", &skip, late, pictures);
     println!("cargo:rerun-if-changed=src/l10n");
     if web { languages(&[("zh-TW", zh_tw::STRINGS), ("ja", ja::STRINGS), ("ko", ko::STRINGS), ("fr", fr::STRINGS), ("es", es::STRINGS), ("ar", ar::STRINGS), ("tr", tr::STRINGS), ("vi", vi::STRINGS)]); }
     // rc.exe comes with the MSVC toolchain; the windows-gnu target is only type-checked (CI's quick job), never shipped.
@@ -148,6 +153,42 @@ fn embed(source: &str, output: &str, skip: &[&str], late: &[&str], extra_late: V
     out.push_str("];\n");
     let dest = Path::new(&std::env::var("OUT_DIR").unwrap()).join(output);
     std::fs::write(dest, out).unwrap();
+}
+
+/// `guides.bin` beside the binary (web/build.sh copies it): the guides' words, as assets-late.bin is laid
+/// out, and `guides/.late`, a line per picture that comes in assets-late.bin, `<path>\t<width>\t<height>`
+/// (sizes empty for one not a PNG or JPEG), so a guide shows each at its size before it is here.
+fn guides_bundle(words: Vec<(String, String)>, pictures: &[(String, String)]) {
+    let Some(dir) = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap()).ancestors().nth(3).map(Path::to_path_buf) else { return };
+    let mut late = String::new();
+    for (rel, abs) in pictures {
+        let (w, h) = pixel_size(&std::fs::read(abs).unwrap()).map_or((String::new(), String::new()), |(w, h)| (w.to_string(), h.to_string()));
+        writeln!(late, "{}\t{w}\t{h}", rel.trim_start_matches("guides/")).unwrap();
+    }
+    let mut files: Vec<(String, Vec<u8>)> = words.into_iter().map(|(rel, abs)| (rel, std::fs::read(abs).unwrap())).collect();
+    files.push(("guides/.late".into(), late.into_bytes()));
+    files.sort();
+    let mut b = vec![];
+    for (rel, bytes) in files { b.extend((rel.len() as u32).to_le_bytes()); b.extend(rel.as_bytes()); b.extend((bytes.len() as u32).to_le_bytes()); b.extend(bytes); }
+    std::fs::write(dir.join("guides.bin"), b).unwrap();
+}
+
+/// A PNG's or a baseline/progressive JPEG's pixel size, from its header.
+fn pixel_size(b: &[u8]) -> Option<(u32, u32)> {
+    let be16 = |i: usize| b.get(i..i + 2).map(|x| u16::from_be_bytes([x[0], x[1]]) as u32);
+    if b.starts_with(b"\x89PNG") { let be32 = |i: usize| b.get(i..i + 4).map(|x| u32::from_be_bytes(x.try_into().unwrap())); return Some((be32(16)?, be32(20)?)) }
+    if !b.starts_with(&[0xFF, 0xD8]) { return None }
+    let mut i = 2;
+    while i + 4 <= b.len() {
+        if b[i] != 0xFF { return None }
+        let marker = b[i + 1];
+        if marker == 0xFF { i += 1; continue }
+        let len = be16(i + 2)? as usize;
+        // SOF0–SOF15 but DHT (C4), JPG (C8) and DAC (CC): height, then width
+        if (0xC0..=0xCF).contains(&marker) && !matches!(marker, 0xC4 | 0xC8 | 0xCC) { return Some((be16(i + 7)?, be16(i + 5)?)) }
+        i += 2 + len;
+    }
+    None
 }
 
 /// `l10n-<code>.bin` beside the binary (web/build.sh copies them), as src/l10n.rs reads them.
