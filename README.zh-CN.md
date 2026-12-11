@@ -47,7 +47,7 @@
 
 ## 为什么是 Quiet
 
-**📁 笔记就是普通文件。** 没有账号，没有云端，默认不联网（以下除外：可选的更新检查；应用和命令行工具 `quiet` 每天发送一次匿名使用次数，只有计数，例如应用打开了几次，可在「设置 › 网络与隐私 › 匿名使用统计」关闭；白板第一次用到中日韩手写字体、或者你选择可下载的文档字体时，会下载对应的字体文件）。侧栏里的每个文件夹都是磁盘上真实的文件夹，每篇笔记都是一个以标题命名的文件：Markdown 是 `.md`，富文本文档是 `.xml`。用 iCloud、Git 或任何同步工具都行；哪天不用 Quiet 了，文件也还在原地。
+**📁 笔记就是普通文件。** 没有账号，没有云端，默认不联网（以下除外：可选的更新检查；应用和命令行工具 `quiet` 每天发送一次匿名使用次数，只有计数（例如应用打开了几次），外加版本号、操作系统、CPU 架构和一个随机 id，没动过这个开关时默认开还是关跟着「自动检查更新」走，可在「设置 › 网络与隐私 › 匿名使用统计」关闭；白板第一次用到中日韩手写字体、或者你选择可下载的文档字体时，会下载对应的字体文件）。侧栏里的每个文件夹都是磁盘上真实的文件夹，每篇笔记都是一个以标题命名的文件：Markdown 是 `.md`，富文本文档是 `.xml`。用 iCloud、Git 或任何同步工具都行；哪天不用 Quiet 了，文件也还在原地。
 
 **⚡ 原生，而且快。** 整个界面由 Rust 和 [GPUI](https://www.gpui.rs/) 直接用 GPU 绘制，不是 Electron，也不是网页套壳。在一篇 100 万字的笔记里打字，每帧约 5 ms；120 Hz 屏幕给每帧的时间是 8.3 ms。
 
@@ -122,12 +122,16 @@
 |---|---|---|
 | **macOS**（Apple Silicon） | [quiet-md-macos-arm64.dmg](https://download.quiet.md/latest/quiet-md-macos-arm64.dmg) | macOS 13 及以上 |
 | **Windows**（x64） | [quiet-md-windows-x64-setup.exe](https://download.quiet.md/latest/quiet-md-windows-x64-setup.exe) | Windows 10 1809 及以上 |
+| **Windows**（x64，便携版） | [quiet-md-windows-x64-portable.zip](https://download.quiet.md/latest/quiet-md-windows-x64-portable.zip) | Windows 10 1809 及以上 |
 | **Linux**（x86_64，实验性） | [quiet-md-x86_64.AppImage](https://download.quiet.md/latest/quiet-md-x86_64.AppImage) | glibc 2.35 及以上（Ubuntu 22.04 及更新） |
+| **Linux**（x86_64，实验性） | [quiet-md_amd64.deb](https://download.quiet.md/latest/quiet-md_amd64.deb) | Debian/Ubuntu x86_64 |
 | **macOS**（Intel） | [quiet-md-macos-x86_64.dmg](https://download.quiet.md/latest/quiet-md-macos-x86_64.dmg) | macOS 13 及以上 |
 
 - **macOS**：打开 `.dmg`，把 Quiet 拖到旁边的「应用程序」快捷方式上，再从「应用程序」打开。应用和磁盘映像都已签名并通过 Apple 公证。Releases 页面上的 `.zip` 是同一个应用，供应用内更新下载。也可以用 Homebrew 安装：`brew install --cask quiet-md`（同时把 `quiet` 放进 PATH）。
 - **Windows**：运行安装程序，默认只装到当前用户目录，卸载不会删除笔记。如果首次运行出现 SmartScreen 提示，点「更多信息 → 仍要运行」即可。
+- **Windows 便携版**：解压 ZIP 就能用，不用安装。设置、日志、缓存和云同步登录都存在程序旁边的 `data` 文件夹里，整个文件夹可以拷到 U 盘或别的电脑接着用（登录信息也在里面，给别人之前先退出登录）；文档库仍是你选的文件夹。便携版不会自动更新，有新版时下载新的 ZIP 覆盖解压。
 - **Linux**（实验性）：`chmod +x quiet-md-*.AppImage` 后直接运行；没有 FUSE 时加 `--appimage-extract-and-run`。AppImage 从 0.1.10 起支持应用内更新；更早的 Linux 版本需先手动安装本版。目前只在 Omarchy（Wayland）上做过交互测试，详见 [Linux 说明](CONTRIBUTING.md#linux-experimental)。
+- **Linux .deb**（Debian、Ubuntu）：`sudo apt install ./quiet-md_*_amd64.deb`，自带 `quiet` 命令行工具。.deb 版不会在应用内自动更新，装新版 .deb 覆盖即可；想要应用内更新请用 AppImage。
 
 也可以在官网 [quiet.md](https://quiet.md) 下载。所有版本和 SHA-256 校验值见 [GitHub Releases](https://github.com/s1dashu/quiet-md/releases)。
 
@@ -170,13 +174,17 @@
 
 ## 近期更新
 
+- **0.2.8**（12 月 11 日）：用自己的 Cloudflare 账号免费同步；Codex 和 Claude 插件；对齐 Excalidraw 的画板；云同步默认端到端加密；SVG 图片和一键设图片宽度；模板；Linux 的 .deb 包和 Windows 便携版。
+  - **自部署**：不注册 Quiet 账号，也能在电脑、手机和网页之间同步：服务器部署在你自己的 Cloudflare 账号里，免费，点「部署到 Cloudflare」（或 `quiet sync deploy`）大约一分钟就好；加设备扫二维码或粘贴链接，每台设备可以单独移除。
+  - **Codex 和 Claude 插件**：Quiet 开在 Codex 对话旁的侧栏里，改的是同一批文档、数据表和画板，「问 Codex」把选中的内容连同位置放进输入框；Claude Code 插件提供 quiet 和 quiet_run 两个工具（目前支持 macOS 和 Linux）。
+  - **画板**：导出 PNG、SVG，打开和另存 .excalidraw 文件，和 excalidraw.com 互相复制粘贴；新增激光笔、油漆桶、吸管、手绘转形状、网格、画布查找、命令面板和本地素材库；粘贴表格数据生成图表，Mermaid 流程图转成画板元素。
+  - **端到端加密**：云同步默认在设备上加密文件内容、文件和文件夹名、历史版本和设备名（X25519 + ML-KEM-768），不用设密码；新设备点「允许」或扫二维码加入，可以导出恢复码。同一账号的设备请都更新到 0.2.8（0.2.7 也能用）。
+  - **图片**：支持 SVG 图片，一键设成 25% 到 100% 宽度，可以设新图片的默认宽度；一次插入多张自动排成小图库；「图片与附件」列出所有文件和用在哪篇文档，未被引用的一键移出。
+  - **模板**：顶层文件夹里的「模板」文件夹就是模板库，新建 › 从模板新建会填上 {{date}}、{{title}} 等，任何文档都能存为模板。
+  - **表格和数据表**：Obsidian 的 .base 文件打开就是表格，改动写回各篇文档；填充柄复制内容或延续数字序列；数据表的记录出现在笔记的反向引用里。
+  - **搜索和文件夹**：`key:value` 按属性筛选，搜索结果列出每篇文档的标签；卡片缩略图保持可读的最小字号；列表视图的时间列可以逐个关掉；.html 文件打开是只读页面。
+  - **其他**：再点一次评论按钮收起评论栏，点评论数跳到第一条；前往 › 上层文件夹（⌘↑）；把块拖成分栏，大纲里拖标题整节移动；可调行高和段间距；登录时启动；Debian/Ubuntu 的 .deb 包和 Windows 便携版 ZIP；网页版粘贴保留格式；修好手机端的问题和首次启动在「文稿」里建库失败的情况。
 - **0.2.7**（12 月 11 日）：Windows 和 Linux 的系统托盘；各平台统一的 Fluent 3D 表情；自己的名字和头像；按需打开的评论栏，悬停查看评论；更新日志和回滚；从外面打开的 Markdown 文件在标签页里打开。
-  - **系统托盘（Windows、Linux）**：关掉最后一个窗口后 Quiet 留在托盘里，继续同步、检查更新；托盘菜单能打开窗口、新建文档、退出；可以在「设置 › 通用 › 关闭窗口后在系统托盘中继续运行」关掉；再次启动会把已在运行的带到前面。
-  - **Fluent 表情**：最常用的三百多个表情在 Mac、Windows、Linux 上一个样，行宽不变；「设置 › 外观 › 表情样式」可以换回系统表情；文档里存的仍是普通 Unicode。
-  - **你的资料**：「设置 › 通用」最上面设名字和头像，不登录同步也能用，评论、表态和版本历史都用它。
-  - **评论**：「设置 › 编辑 › 评论栏」选「需要时打开」，打开文档时评论栏收起；鼠标停在评论过的文字上就能看到评论，直接回复或解决。
-  - **更新**：「设置 › 更新日志」列出每个版本的更新，能回滚到前两个版本；前台每小时、后台每 6 小时、唤醒后检查更新，下载好后提示重启。
-  - **其他**：从访达、资源管理器打开的 Markdown 文件和文档里的 Markdown 附件，在当前窗口的新标签页里打开；Windows 和 Linux 上最大化关掉的窗口重开仍最大化；分屏落点提示改成灰色；安装包小了约 1 MB；修复版本历史的顺序和文件夹表格；低电量模式下滚动不再卡顿（#655）；Android 12 及以下的手机能正常打开了（#663）。
 - **0.2.6**（12 月 10 日）：文件夹表格视图；属性支持标签、别名和日期选择器；HTML 块和 .mdx 文件原样保留；表格行列直接拖动；视频和图片改进；Mermaid 放大查看；JSON 格式化；默认页宽；修好一批问题。
 - **0.2.5**（12 月 9 日）：「设置 › 同步」更简单，冲突能集中找到和处理，版本历史写明是谁改的，同步更快。
 - **0.2.4**（12 月 9 日）：多标签页和分屏、评论、拼写检查、文档信息行、Markdown 属性、图片瀑布流；同步首次上传和下载快了几倍，可以用邮箱验证码或 Apple 登录，修好一批同步问题。
