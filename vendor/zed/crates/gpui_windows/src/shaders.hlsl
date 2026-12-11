@@ -1016,7 +1016,9 @@ struct PathCurve {
     float2 a;
     float2 b;
     float sign;
-    uint pad;
+    uint pad0;
+    uint pad1;
+    uint pad2;
 };
 
 struct PathTile {
@@ -1029,6 +1031,8 @@ struct PathTile {
     float2 reference;
     float2 curves_top_left;
     float2 curves_bottom_right;
+    uint pad0;
+    uint pad1;
 };
 
 struct PathPaint {

@@ -411,6 +411,7 @@ impl Binner {
                             backdrop: run.backdrop,
                             curves_top_left,
                             curves_bottom_right,
+                            pad: [0; 2],
                         });
                         tiles.len() - 1
                     }
@@ -631,7 +632,7 @@ impl PathCurve {
             a: scale_point(self.a),
             b: scale_point(self.b),
             sign: self.sign,
-            pad: 0,
+            pad: [0; 3],
         }
     }
 

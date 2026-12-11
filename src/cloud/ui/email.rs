@@ -41,7 +41,7 @@ fn error_text(e: &str) -> String {
 impl Workspace {
     /// Opens it (`link`: to add an address to the account); the address field takes the keyboard.
     pub(crate) fn open_email_login(&mut self, link: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let email = cx.new(|cx| { let mut f = TextField::new("name@example.com", cx); f.max_len = Some(254); f.size = 14.; f });
+        let email = cx.new(|cx| { let mut f = TextField::new("name@example.com", cx); f.email = true; f.max_len = Some(254); f.size = 14.; f });
         let code = cx.new(|cx| { let mut f = TextField::new("123456", cx); f.digits = true; f.max_len = Some(6); f.mono = true; f.size = 20.; f.line_height = 28.; f });
         cx.subscribe_in(&email, window, |w, _, ev: &TextFieldEvent, window, cx| match ev {
             TextFieldEvent::Submit => w.email_send(window, cx),

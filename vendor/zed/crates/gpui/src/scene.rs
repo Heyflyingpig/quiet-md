@@ -1066,7 +1066,9 @@ pub struct PathCurve {
     pub a: Point<f32>,
     pub b: Point<f32>,
     pub sign: f32,
-    pub pad: u32, // align to 8 bytes
+    /// To 48 bytes: GPUs without unaligned buffer bindings (GLES on Android 10's emulator) need
+    /// a record that is a multiple of 16 bytes.
+    pub pad: [u32; 3],
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1094,6 +1096,8 @@ pub struct PathTile {
     pub reference: Point<f32>,
     pub curves_top_left: Point<f32>,
     pub curves_bottom_right: Point<f32>,
+    /// To 64 bytes, a multiple of 16 (see [`PathCurve::pad`]).
+    pub pad: [u32; 2],
 }
 
 #[derive(Clone, Debug)]

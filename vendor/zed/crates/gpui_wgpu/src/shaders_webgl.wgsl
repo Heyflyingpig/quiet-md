@@ -207,7 +207,7 @@ fn load_shadow(instance_id: u32) -> Shadow {
 }
 
 fn load_path_tile(instance_id: u32) -> PathTile {
-    var cursor = instance_cursor(instance_id * 14u);
+    var cursor = instance_cursor(instance_id * 16u);
     return PathTile(
         read_word(&cursor),
         read_word(&cursor),
@@ -218,19 +218,23 @@ fn load_path_tile(instance_id: u32) -> PathTile {
         read_vec2_f32(&cursor),
         read_vec2_f32(&cursor),
         read_vec2_f32(&cursor),
+        0u,
+        0u,
     );
 }
 
 // Tiles index this frame's paint and curve arrays, which start at the bases in `globals`.
 fn load_path_curve(index: u32) -> PathCurve {
-    var cursor = instance_cursor((globals.path_curve_base + index) * 10u);
+    var cursor = instance_cursor((globals.path_curve_base + index) * 12u);
     return PathCurve(
         read_vec2_f32(&cursor),
         read_vec2_f32(&cursor),
         read_vec2_f32(&cursor),
         read_vec2_f32(&cursor),
         read_f32(&cursor),
-        read_word(&cursor),
+        0u,
+        0u,
+        0u,
     );
 }
 

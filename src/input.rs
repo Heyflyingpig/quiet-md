@@ -116,6 +116,9 @@ pub struct TextField {
     pub max_len: Option<usize>,
     /// Only digits get in, full-width ones as ASCII (number inputs, a sign-in code).
     pub digits: bool,
+    /// An email address: a phone shows its email keyboard, and the full-width `。．＠` and letters a
+    /// Chinese or Japanese input method may type come in as ASCII.
+    pub email: bool,
     /// A secret (an access token): shown as dots, printable ASCII only, never copied out.
     pub masked: bool,
     /// Tab / Shift+Tab emit events instead of reaching the parent.
@@ -214,6 +217,7 @@ impl TextField {
             shift: Point::default(),
             max_len: None,
             digits: false,
+            email: false,
             masked: false,
             tab_events: false,
             shift_newline: false,
@@ -353,6 +357,9 @@ impl TextField {
         if self.digits {
             // full-width digits (a Chinese or Japanese input method) count as theirs
             s = s.chars().filter_map(|c| match c { '0'..='9' => Some(c), '０'..='９' => char::from_u32(c as u32 - '０' as u32 + '0' as u32), _ => None }).collect();
+        }
+        if self.email {
+            s = s.chars().filter(|c| !c.is_whitespace()).map(|c| match c { '。' | '．' | '｡' => '.', '！'..='～' => char::from_u32(c as u32 - 0xfee0).unwrap_or(c), _ => c }).collect();
         }
         // one byte a character, so a dot (3 bytes) stands at 3× its offset (`shown`)
         if self.masked { s.retain(|c| c.is_ascii_graphic()); }
@@ -730,9 +737,9 @@ fn compose(text: &mut String, sel: &Range<usize>, marked: Option<Range<usize>>, 
 }
 
 impl EntityInputHandler for TextField {
-    // a digits-only field (a sign-in code) asks a phone for its number keyboard
+    // a digits-only field (a sign-in code) asks a phone for its number keyboard, an email field for its email one
     fn text_input_configuration(&mut self, _: &mut Window, _: &mut Context<Self>) -> TextInputConfiguration {
-        TextInputConfiguration { numeric: self.digits, ..Default::default() }
+        TextInputConfiguration { numeric: self.digits, email: self.email, ..Default::default() }
     }
 
     fn text_for_range(

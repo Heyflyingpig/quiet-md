@@ -2635,6 +2635,10 @@ pub struct TextInputConfiguration {
     /// quiet.md: the field takes digits only (a sign-in code): software keyboards show their
     /// number pad (iOS `UIKeyboardType::NumberPad`, Android `TYPE_CLASS_NUMBER`).
     pub numeric: bool,
+    /// quiet.md: the field takes an email address: software keyboards show their email layout
+    /// (iOS `UIKeyboardType::EmailAddress`, Android `TYPE_TEXT_VARIATION_EMAIL_ADDRESS`, where a
+    /// Chinese input method types `.` rather than `。`).
+    pub email: bool,
 }
 
 /// Automatic capitalization applied by software keyboards.

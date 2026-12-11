@@ -1143,6 +1143,8 @@ struct PathTile {
     reference: vec2<f32>,
     curves_top_left: vec2<f32>,
     curves_bottom_right: vec2<f32>,
+    pad0: u32,
+    pad1: u32,
 }
 
 struct PathCurve {
@@ -1151,7 +1153,9 @@ struct PathCurve {
     a: vec2<f32>,
     b: vec2<f32>,
     sign: f32,
-    pad: u32,
+    pad0: u32,
+    pad1: u32,
+    pad2: u32,
 }
 
 struct PathPaint {

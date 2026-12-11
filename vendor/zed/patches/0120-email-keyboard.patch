@@ -1,0 +1,38 @@
+TextInputConfiguration::email: an email field asks for the email keyboard, UIKeyboardType::EmailAddress on iOS; vendor/gpui_android maps it to TYPE_TEXT_VARIATION_EMAIL_ADDRESS, where Gboard's pinyin types . rather than 。. Without it the sign-in address field got the plain text keyboard.
+
+diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
+index 5e5c33b71b8a5df00fc00fa00c78a1720bad5dd6..647082eb31b9f4765b4db96591b7f4d5ffe09215 100644
+--- a/crates/gpui/src/platform.rs
++++ b/crates/gpui/src/platform.rs
+@@ -2635,6 +2635,10 @@ pub struct TextInputConfiguration {
+     /// quiet.md: the field takes digits only (a sign-in code): software keyboards show their
+     /// number pad (iOS `UIKeyboardType::NumberPad`, Android `TYPE_CLASS_NUMBER`).
+     pub numeric: bool,
++    /// quiet.md: the field takes an email address: software keyboards show their email layout
++    /// (iOS `UIKeyboardType::EmailAddress`, Android `TYPE_TEXT_VARIATION_EMAIL_ADDRESS`, where a
++    /// Chinese input method types `.` rather than `。`).
++    pub email: bool,
+ }
+ 
+ /// Automatic capitalization applied by software keyboards.
+diff --git a/crates/gpui_ios/src/ios/text_input.rs b/crates/gpui_ios/src/ios/text_input.rs
+index 65a2ef31b6da7d1f0af3920b5f88a54c66f44b63..5f294d0713606cc840105e49237f2a9eb39898f7 100644
+--- a/crates/gpui_ios/src/ios/text_input.rs
++++ b/crates/gpui_ios/src/ios/text_input.rs
+@@ -262,7 +262,7 @@ define_class!(
+     unsafe impl UITextInputTraits for TextInputView {
+         #[unsafe(method(keyboardType))]
+         // quiet.md: a digits-only field gets the number pad
+-        fn keyboard_type(&self) -> UIKeyboardType { if self.ivars().configuration.borrow().numeric { UIKeyboardType::NumberPad } else { UIKeyboardType::Default } }
++        fn keyboard_type(&self) -> UIKeyboardType { let c = self.ivars().configuration.borrow(); if c.numeric { UIKeyboardType::NumberPad } else if c.email { UIKeyboardType::EmailAddress } else { UIKeyboardType::Default } }
+         #[unsafe(method(autocorrectionType))]
+         fn autocorrection_type(&self) -> UITextAutocorrectionType {
+             if self.ivars().configuration.borrow().autocorrect { UITextAutocorrectionType::Yes } else { UITextAutocorrectionType::No }
+@@ -985,6 +985,7 @@ pub(super) mod tests {
+             suggestions: true,
+             input_action: TextInputAction::Search,
+             numeric: false,
++            email: false,
+         });
+         assert_eq!(view.autocorrectionType(), UITextAutocorrectionType::Yes);
+         assert_eq!(
