@@ -24,8 +24,9 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// (`store::FORMAT` at its tag; 0 when not given) and notes in the reader's language.
 pub struct Release { pub version: &'static str, pub date: &'static str, pub format: u32, pub intro: Vec<&'static str>, pub items: Vec<Item> }
 
-/// A point and the points under it.
-pub struct Item { pub text: &'static str, pub sub: Vec<&'static str> }
+/// A point, the points under it, and the one line the update card shows for it (`card`, written
+/// under the point as `<!-- card: … -->`: hidden on the page and on GitHub).
+pub struct Item { pub text: &'static str, pub sub: Vec<&'static str>, pub card: Option<&'static str> }
 
 /// `assets/releases/<version>.md`: front matter (`version`, `date`, `format`), then `## 中文` and `## English`.
 /// Read line by line, so a checkout with CRLF endings reads the same.
@@ -41,13 +42,19 @@ fn parse(text: &'static str, zh: bool) -> Option<Release> {
     let section = if zh { half("## 中文").or_else(|| half("## English")) } else { half("## English").or_else(|| half("## 中文")) }?;
     let (mut intro, mut items) = (vec![], Vec::<Item>::new());
     for line in section {
-        if let Some(t) = line.strip_prefix("- ") { items.push(Item { text: t.trim(), sub: vec![] }) }
+        if let Some(c) = card_line(line) { if let Some(i) = items.last_mut() { i.card = Some(c) } }
+        else if let Some(t) = line.strip_prefix("- ") { items.push(Item { text: t.trim(), sub: vec![], card: None }) }
         else if let Some(t) = line.trim_start().strip_prefix("- ").filter(|_| line.starts_with(' ')) {
-            match items.last_mut() { Some(i) => i.sub.push(t.trim()), None => items.push(Item { text: t.trim(), sub: vec![] }) }
+            match items.last_mut() { Some(i) => i.sub.push(t.trim()), None => items.push(Item { text: t.trim(), sub: vec![], card: None }) }
         }
         else if !line.trim().is_empty() && items.is_empty() { intro.push(line.trim()) }
     }
     Some(Release { version, date: field("date"), format: field("format").parse().unwrap_or(0), intro, items })
+}
+
+/// `<!-- card: … -->`: a point's line on the update card.
+fn card_line(line: &'static str) -> Option<&'static str> {
+    line.trim().strip_prefix("<!--")?.strip_suffix("-->")?.trim().strip_prefix("card:").map(str::trim).filter(|c| !c.is_empty())
 }
 
 /// Every release up to this one, newest first: read once per language (the page drew every frame
@@ -246,9 +253,10 @@ mod tests {
 
     #[test]
     fn notes_parse_points_and_sub_points() {
-        let t: &'static str = "---\nversion: 9.9.9\ndate: 2026-12-10\n---\n\n## 中文\n\n引言\n\n- **甲**：一\n  - 子\n- 乙\n\n## English\n\nIntro\n\n- **A**: one\n";
+        let t: &'static str = "---\nversion: 9.9.9\ndate: 2026-12-10\n---\n\n## 中文\n\n引言\n\n- **甲**：一\n  <!-- card: 甲的一句 -->\n  - 子\n- 乙\n\n## English\n\nIntro\n\n- **A**: one\n";
         let r = parse(t, true).unwrap();
         assert_eq!((r.version, r.date, r.intro.len(), r.items.len(), r.items[0].sub.len()), ("9.9.9", "2026-12-10", 1, 2, 1));
+        assert_eq!((r.items[0].card, r.items[1].card), (Some("甲的一句"), None));
         let r = parse(t, false).unwrap();
         assert_eq!((r.intro[0], r.items.len()), ("Intro", 1));
         // a Windows checkout with CRLF endings reads the same
@@ -270,5 +278,12 @@ mod tests {
         let here = all_with(false).into_iter().find(|r| r.version == env!("CARGO_PKG_VERSION"));
         let here = here.expect("assets/releases has no notes for this version (scripts/release-notes.py)");
         assert_eq!(here.format, crate::store::FORMAT);
+        // the update card shows each point by its one line: written in both languages (dist/notes-<version>.md)
+        for zh in [true, false] {
+            let here = all_with(zh).into_iter().find(|r| r.version == env!("CARGO_PKG_VERSION")).unwrap();
+            for i in here.items.iter().filter(|i| !crate::changelog::catch_all(i.text)) {
+                assert!(i.card.is_some(), "{} ({}): `{}` has no `<!-- card: … -->` line for the update card", here.version, if zh { "中文" } else { "English" }, i.text);
+            }
+        }
     }
 }

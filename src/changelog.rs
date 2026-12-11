@@ -1,7 +1,7 @@
 //! After an update, a quiet card at the foot of the sidebar lists what this
-//! version changed, once: each point of its notes in 设置 › 更新日志
-//! (`releases`, compiled in from assets/releases, no network) by its bold
-//! lead, and 查看完整更新日志 opening that page. A new library (first launch)
+//! version changed, once: the first points of its notes in 设置 › 更新日志
+//! (`releases`, compiled in from assets/releases, no network), each its bold
+//! lead and one line, and 查看完整更新日志 opening that page. A new library (first launch)
 //! never sees it.
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -20,14 +20,44 @@ static MIGRATED: std::sync::Mutex<Option<(usize, usize)>> = std::sync::Mutex::ne
 /// The library was moved to real folders this launch: say so on the card.
 pub fn migrated(r: &crate::store::MigrationReport) { *MIGRATED.lock().unwrap() = Some((r.docs, r.folders)); }
 
-/// This version's points, in the reader's language: each by its bold lead (`**…**`), else whole.
-fn notes() -> Option<Vec<&'static str>> {
-    // a catch-all heading (其他 / Also) says nothing on its own: the page has its points
-    crate::releases::current().map(|r| r.items.iter().map(|i| lead(i.text)).filter(|l| !matches!(*l, "其他" | "其它" | "Also" | "Other" | "Others")).collect()).filter(|v: &Vec<_>| !v.is_empty())
+/// The card shows at most this many points, the first in the notes (they are written most
+/// felt first: new features and the fixes most asked for); the rest wait on 查看完整更新日志.
+const SHOWN: usize = 6;
+
+/// This version's points, in the reader's language: each its bold lead and one line.
+fn notes() -> Option<Vec<Point>> {
+    crate::releases::current().map(|r| r.items.iter().filter_map(point).take(SHOWN).collect()).filter(|v: &Vec<_>| !v.is_empty())
 }
 
-fn lead(text: &'static str) -> &'static str {
-    text.strip_prefix("**").and_then(|t| t.split_once("**")).map(|(l, _)| l.trim_end_matches([':', '：'])).unwrap_or(text)
+/// A catch-all heading (其他 / Also) says nothing on its own: the page has its points.
+pub(crate) fn catch_all(text: &str) -> bool {
+    matches!(lead(text).map(|(l, _)| l), Some("其他" | "其它" | "Also" | "Other" | "Others"))
+}
+
+/// `**lead**：rest` → (lead, rest), the colon gone from either side.
+fn lead(text: &str) -> Option<(&str, &str)> {
+    let (l, rest) = text.strip_prefix("**")?.split_once("**")?;
+    Some((l.trim_end_matches([':', '：']), rest.trim_start_matches([':', '：']).trim()))
+}
+
+/// A point on the card: its bold lead with its colon (none for a point without one) and one line.
+#[derive(Debug, PartialEq)]
+struct Point { lead: String, line: &'static str }
+
+/// The line is the one written for the card (`<!-- card: … -->`) or, in older notes, the first
+/// clause of what the point says (or of its first sub-point).
+fn point(i: &crate::releases::Item) -> Option<Point> {
+    if catch_all(i.text) { return None }
+    let Some((l, rest)) = lead(i.text) else { return Some(Point { lead: String::new(), line: clause(i.text) }) };
+    let line = i.card.unwrap_or_else(|| clause(if rest.is_empty() { i.sub.first().copied().unwrap_or("") } else { rest }));
+    let zh = i.text.contains('：') || l.chars().any(|c| c > '\u{2e80}');
+    Some(Point { lead: if line.is_empty() { l.into() } else if zh { format!("{l}：") } else { format!("{l}:") }, line })
+}
+
+/// What a point says up to its first pause: a comma, semicolon, colon or full stop.
+fn clause(s: &'static str) -> &'static str {
+    let end = s.char_indices().find(|&(i, c)| matches!(c, '，' | '；' | '：' | '。' | ',' | ';') || (matches!(c, ':' | '.') && s[i + 1..].starts_with(' '))).map_or(s.len(), |(i, _)| i);
+    s[..end].trim_end_matches(['.', '。']).trim()
 }
 
 /// At launch, once preferences and themes are loaded: a library that existed
@@ -56,6 +86,15 @@ pub fn card(on_close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static, on_
     let body = if crate::theme::dark() { crate::design::color::muted_foreground() } else { Theme::text_caption() };
     let line = |text: gpui::StyledText| div().w_full().min_w_0().flex().gap(px(6.)).text_size(px(12.)).line_height(px(18.)).text_color(body)
         .child(div().flex_none().child("·")).child(div().flex_1().min_w_0().child(text));
+    // A note is one line: its lead whole, then its line cut with an ellipsis rather than wrapped. Apart,
+    // as the cut is measured in one face: with the bold lead in the same run it came out short and
+    // the line was clipped mid-character instead.
+    let note = |p: Point| div().w_full().min_w_0().flex().gap(px(6.)).text_size(px(12.)).line_height(px(18.)).text_color(body)
+        .child(div().flex_none().child("·"))
+        .child(div().flex_1().min_w_0().flex()
+            // a word space's worth after the colon (the UI face draws ：narrow, without its own)
+            .when(!p.lead.is_empty(), |d| d.child(div().flex_none().font_weight(FontWeight::SEMIBOLD).mr(px(3.5)).child(p.lead)))
+            .child(div().flex_1().min_w_0().truncate().child(crate::releases::rich(p.line))));
     // Padding, not margin: the scroll area's extent leaves a child's margin
     // out, so scrolled to the end the last line lost its bottom 6pt.
     let mut list = div().pt(px(6.)).w_full().min_w_0().flex().flex_col().gap(px(4.));
@@ -78,7 +117,7 @@ pub fn card(on_close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static, on_
         list = list.child(line(gpui::StyledText::new(text)));
     }
     let more_link = notes.is_some();
-    for text in notes.unwrap_or_default() { list = list.child(line(crate::releases::rich(text))); }
+    for p in notes.unwrap_or_default() { list = list.child(note(p)); }
     // The list's scroll position, kept between frames: the fade below shows while more is under it.
     thread_local! { static SCROLL: ScrollHandle = ScrollHandle::new(); }
     let scroll = SCROLL.with(|h| h.clone());
@@ -103,10 +142,22 @@ pub fn card(on_close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static, on_
 
 #[cfg(test)]
 mod tests {
+    use crate::releases::Item;
+    fn shown(text: &'static str, sub: Vec<&'static str>, card: Option<&'static str>) -> Option<String> {
+        super::point(&Item { text, sub, card }).map(|p| format!("{}|{}", p.lead, p.line))
+    }
+
     #[test]
-    fn a_point_shows_by_its_bold_lead() {
-        assert_eq!(super::lead("**A simpler Settings › Sync**:"), "A simpler Settings › Sync");
-        assert_eq!(super::lead("**冲突能找到、能集中处理**：文件夹显示"), "冲突能找到、能集中处理");
-        assert_eq!(super::lead("plain point"), "plain point");
+    fn a_point_shows_its_lead_and_one_line() {
+        // the line written for the card first
+        assert_eq!(shown("**云同步**：", vec!["大的文档库开启加密不再显示「连不上云端」，也不会从头再来"], Some("大库开启加密不再断开重来")).unwrap(), "云同步：|大库开启加密不再断开重来");
+        // older notes: the first clause of the point, or of its first sub-point
+        assert_eq!(shown("**画板**：图形的尺寸异常时，不再卡住。", vec![], None).unwrap(), "画板：|图形的尺寸异常时");
+        assert_eq!(shown("**云同步**：", vec!["大的文档库开启加密不再显示「连不上云端」，也不会从头再来"], None).unwrap(), "云同步：|大的文档库开启加密不再显示「连不上云端」");
+        assert_eq!(shown("**Cloud sync**:", vec!["Turning on encryption no longer starts over, as it did."], None).unwrap(), "Cloud sync:|Turning on encryption no longer starts over");
+        assert_eq!(shown("**Tables**: the blue \"+\" shows only on the edge. Then more.", vec![], None).unwrap(), "Tables:|the blue \"+\" shows only on the edge");
+        assert_eq!(shown("plain point, more", vec![], None).unwrap(), "|plain point");
+        assert!(shown("**其他**：", vec!["一"], None).is_none());
+        assert!(shown("**Also**:", vec!["one"], None).is_none());
     }
 }
