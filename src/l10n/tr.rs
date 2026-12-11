@@ -80,6 +80,8 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("新建", "Yeni"),
     ("这个文件夹还是空的", "Bu klasör boş"),
     ("移动到", "Taşı"),
+    ("移到最前", "En üste taşı"),
+    ("移到最后", "En alta taşı"),
     ("新建失败：{}", "Belge oluşturulamadı: {}"),
     ("手动排序", "Elle sıralama"),
     ("初始化手动排序", "Elle sıralamayı başlat"),

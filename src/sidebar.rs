@@ -642,6 +642,13 @@ impl Workspace {
                     }
                     w.row_menu = None;
                     // In 批量操作 a click checks the row; Shift-click enters it.
+                    // A checked row pressed in 批量操作 is dragged with the other checked ones (手动排序);
+                    // let go where it was, it is unchecked (`sidebar_click`).
+                    if in_lib && !ev.modifiers.shift && w.batch.as_ref().is_some_and(|b| b.contains(&id)) {
+                        w.folder_drag.batch_press = true;
+                        w.arm_folder_drag(&id, ev.position, cx);
+                        return;
+                    }
                     if in_lib && (w.batch.is_some() || ev.modifiers.shift) && w.in_batch_scope(&id) {
                         w.toggle_check(&id);
                         cx.notify();
@@ -979,6 +986,8 @@ impl Workspace {
                 .child(MenuLabel::new(crate::localized_format!("已选 {n} 项", "Selected: {n}")))
                 .child(item("bm-copy", "copy", crate::settings::text("创建副本")).on_click(cx.listener(|w, _, window, cx| w.batch_copy(window, cx))))
                 .child(item("bm-move", "folder-input", crate::settings::text("移动到")).on_click(cx.listener(|w, _, window, cx| w.batch_move(window, cx))))
+                .child(item("bm-top", "move-top", crate::settings::tr("移到最前", "Move to Top")).on_click(cx.listener(|w, _, _, cx| w.batch_to_end(false, cx))))
+                .child(item("bm-bottom", "move-bottom", crate::settings::tr("移到最后", "Move to Bottom")).on_click(cx.listener(|w, _, _, cx| w.batch_to_end(true, cx))))
                 .child(item("bm-delete", "bin", crate::settings::text("删除")).on_click(cx.listener(|w, _, _, cx| w.ask_batch_delete(cx))));
             return vec![
                 deferred(anchored().anchor(m.corner).position(m.pos).snap_to_window_with_margin(crate::design::menu::margin()).child(menu.fit(crate::design::room(m.pos, m.corner))))

@@ -425,6 +425,54 @@ impl Workspace {
         cx.notify();
     }
 
+    /// 手动排序 for several rows at once (a drag of the checked rows, 移到最前 / 移到最后): `ids` under
+    /// `parent`, before `before` (`None`: last), in the list's order, as one step of the history.
+    /// A folder goes with what it holds and never into itself; top-level folders stay put.
+    pub(crate) fn place_docs(&mut self, ids: &[String], parent: Option<String>, before: Option<String>, label: &'static str, cx: &mut Context<Self>) {
+        use crate::tree_writes::{PendingMove, TreeWrite};
+        let tree = Tree::new(&self.entries);
+        let order: Vec<String> = tree.rows(|_| true).into_iter().map(|(e, _)| e.id.clone()).collect();
+        let mut ids: Vec<String> = tree.outermost(ids).into_iter()
+            .filter(|id| crate::shared_store::top_of_row(id).is_none() && !parent.as_ref().is_some_and(|p| tree.subtree(id).contains(p))).collect();
+        ids.sort_by_key(|id| order.iter().position(|x| x == id).unwrap_or(usize::MAX));
+        let before = before.filter(|b| !ids.contains(b));
+        if ids.is_empty() { return }
+        let file_before = self.entries.to_vec();
+        let mut moves: Vec<PendingMove> = ids.iter().map(|id| PendingMove { id: id.clone(), parent: parent.clone(), before: before.clone(), history: 0, joined: ids.len() > 1 }).collect();
+        // each against the rows as the one before left them
+        for m in &moves { self.apply_tree_move(m); self.sort(); }
+        let history = self.remember_tree_move(file_before, label);
+        for mut m in moves.drain(..) { m.history = history; self.queue_tree_write(TreeWrite::Move(m), cx); }
+        if let Some(p) = &parent { self.expanded.insert(p.clone()); }
+        self.sync_sub_pages(cx);
+        cx.notify();
+    }
+
+    /// 移到最前 / 移到最后 on the checked rows: each to the top or the bottom among its siblings, keeping
+    /// their order. Under an automatic order nothing moves and a toast says why, as a drag's does.
+    pub(crate) fn batch_to_end(&mut self, last: bool, cx: &mut Context<Self>) {
+        if self.folder_page.order().field != crate::folder_page::PageSort::Manual {
+            self.show_toast_with(crate::design::Toast::new(crate::ui::ToastKind::Info, crate::settings::tr("当前按自动顺序排列", "Pages are sorted automatically"))
+                .description(crate::settings::tr("在文件夹页的「显示」里选「手动排序」后可以拖动", "Choose Manual order in a folder's View menu to drag them")), cx);
+            return;
+        }
+        let Some(sel) = self.batch.clone() else { return };
+        let tree = Tree::new(&self.entries);
+        let ids = tree.outermost(&sel);
+        let rows: Vec<(String, Option<String>)> = tree.rows(|_| true).into_iter().map(|(e, _)| (e.id.clone(), e.meta.parent.clone())).collect();
+        let mut parents: Vec<Option<String>> = vec![];
+        for (id, p) in &rows { if ids.contains(id) && !parents.contains(p) { parents.push(p.clone()); } }
+        let label = if last { crate::settings::tr("移到最后", "Move to Bottom") } else { crate::settings::tr("移到最前", "Move to Top") };
+        for parent in parents {
+            let group: Vec<String> = rows.iter().filter(|(id, p)| *p == parent && ids.contains(id)).map(|(id, _)| id.clone()).collect();
+            let before = if last { None } else { rows.iter().find(|(id, p)| *p == parent && !ids.contains(id)).map(|(id, _)| id.clone()) };
+            if !last && before.is_none() { continue }
+            self.place_docs(&group, parent, before, label, cx);
+        }
+        self.row_menu = None;
+        cx.notify();
+    }
+
     /// The top-level folder the pages `ids` are all in; `None` when they are in several.
     pub(crate) fn move_source(&self, ids: &[String]) -> Option<String> { one_top(ids.iter().map(|id| self.store.top_of(id))) }
 

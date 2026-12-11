@@ -76,6 +76,8 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("新建", "Nuevo"),
     ("这个文件夹还是空的", "Esta carpeta está vacía"),
     ("移动到", "Mover a"),
+    ("移到最前", "Mover al principio"),
+    ("移到最后", "Mover al final"),
     ("新建失败：{}", "No se pudo crear: {}"),
     ("手动排序", "Orden manual"),
     ("初始化手动排序", "Inicializar orden manual"),

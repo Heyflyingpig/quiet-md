@@ -80,6 +80,8 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("新建", "Nouveau"),
     ("这个文件夹还是空的", "Ce dossier est vide"),
     ("移动到", "Déplacer vers"),
+    ("移到最前", "Placer en premier"),
+    ("移到最后", "Placer en dernier"),
     ("新建失败：{}", "Impossible de créer le document : {}"),
     ("手动排序", "Ordre manuel"),
     ("初始化手动排序", "Initialiser l’ordre manuel"),

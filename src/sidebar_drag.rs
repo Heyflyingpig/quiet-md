@@ -227,6 +227,8 @@ pub(crate) struct SidebarDrag {
     pub icon_alt: bool,
     /// The press held ⌘ (Ctrl elsewhere): the row opens in a tab of its own, behind (tabs.rs).
     pub tab_press: bool,
+    /// The press was on a checked row in 批量操作: a drag carries all the checked rows, a click unchecks it.
+    pub batch_press: bool,
     /// The tree's rows, and the folders with something in them (they get a chevron).
     rows: std::cell::RefCell<RowCache>,
     /// 置顶's rows, dragged into an order of their own (`pin_drag`).
@@ -547,6 +549,10 @@ impl Workspace {
                 Err(e) => self.show_toast_kind(crate::ui::ToastKind::Error, &e.to_string(), cx),
             }
             self.tops_changed(cx);
+        } else if !cancel && let Some(sel) = self.batch.clone().filter(|b| b.len() > 1 && b.contains(&movement.id)) {
+            // the checked rows go together, in the list's order, before the first sibling there not among them
+            let before = rows.iter().skip(index).filter(|r| r.entry.meta.parent == movement.parent).map(|r| r.entry.id.clone()).find(|id| !sel.contains(id));
+            self.place_docs(&sel, movement.parent.clone(), before, crate::settings::tr("拖拽移动", "Drag move"), cx);
         } else if !cancel {
             if let Some(parent) = &movement.parent { self.expanded.insert(parent.clone()); }
             let file_before = self.entries.to_vec();
@@ -992,6 +998,10 @@ impl Workspace {
     /// (#623); its chevron only folds and unfolds it, and ⌥ on the chevron does the same to every
     /// folder inside. Enter and Space click the row's name; ← and → fold (`tree_keys`).
     pub(crate) fn sidebar_click(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.folder_drag.batch_press) {
+            self.folder_drag.icon_press = false; self.folder_drag.icon_alt = false;
+            if self.batch.is_some() { self.toggle_check(id); cx.notify(); return }
+        }
         let on_icon = std::mem::take(&mut self.folder_drag.icon_press) && self.folder_drag.has_children(id);
         let all = std::mem::take(&mut self.folder_drag.icon_alt);
         if std::mem::take(&mut self.folder_drag.tab_press) && !on_icon { let to = self.note_or(id); self.open_in_new_tab(&to, false, window, cx); return }

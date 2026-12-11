@@ -27,7 +27,10 @@ pub const STRIP_H: f32 = 36.;
 /// (`GetTopCornerRadius`) and flaring 12 at the foot (`GetBottomCornerRadius`), neighbours overlapping
 /// by 18 so 6 is left between two faces for the divider (2 × 16 there, a hairline × 16 here).
 const TAB_MAX_W: f32 = 256.;
-const TAB_MIN_W: f32 = 100.;
+/// As narrow as a tab gets, Chrome's way: its icon and its close button (the title gone below
+/// `TITLE_W`); past that the strip scrolls.
+const TAB_MIN_W: f32 = 80.;
+const TITLE_W: f32 = 112.;
 const PINNED_W: f32 = 56.;
 /// The tab in front: its face is inset `FLARE` from either side of its slot, rounded `TOP_R` at the
 /// top, and flares out at the foot into the page by an inward arc of radius `FLARE` that reaches the
@@ -244,7 +247,9 @@ struct StripScroll {
     over: std::cell::Cell<bool>,
     on_thumb: std::cell::Cell<bool>,
     /// The tab in front and the number of tabs last drawn.
-    seen: std::cell::Cell<(u64, usize)>,
+    seen: std::cell::Cell<(u64, usize, i32)>,
+    /// The strip's width last paint (kept across frames, unlike `Places`).
+    width: std::cell::Cell<f32>,
     /// Frames still to draw after a scroll into view was asked for (it settles on the next layout).
     settle: std::cell::Cell<u8>,
 }
@@ -278,6 +283,8 @@ impl Layout {
     pub fn leaves(&self) -> Vec<u64> { let mut v = vec![]; self.root.leaves(&mut v); v }
     /// The pane in the top-left corner.
     fn top_left(&self) -> u64 { let mut n = &self.root; loop { match n { Node::Leaf(p) => return *p, Node::Split { a, .. } => n = a } } }
+    /// The pane in the top-right corner, under the window's caption buttons.
+    fn top_right(&self) -> u64 { let mut n = &self.root; loop { match n { Node::Leaf(p) => return *p, Node::Split { axis, a, b, .. } => n = if *axis == Axis::Row { b } else { a } } } }
     /// Each pane's width when the panes share `total`.
     fn widths(&self, total: f32) -> std::collections::HashMap<u64, f32> {
         fn walk(n: &Node, w: f32, out: &mut std::collections::HashMap<u64, f32>) {
@@ -393,6 +400,7 @@ impl Workspace {
     /// would open goes to a new tab beside it (Obsidian's way).
     pub(crate) fn open_here(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.tabs_on() && self.tabs.front_pinned() && self.target_now().is_some_and(|t| t != id) {
+            if let Some(t) = self.tab_showing(id) { self.activate_tab(t, window, cx); return true }
             self.new_tab(Some(id.to_string()), true, window, cx);
             return true;
         }
@@ -414,9 +422,11 @@ impl Workspace {
         }
     }
 
-    /// ⌘-click, a middle click, 在新标签页中打开: a new tab after the one in front, brought forward or not.
+    /// ⌘-click, a middle click, 在新标签页中打开: a new tab after the one in front, brought forward or
+    /// not; a page a tab already shows brings that tab forward instead (Chrome's 切换到这个标签页).
     pub(crate) fn open_in_new_tab(&mut self, id: &str, front: bool, window: &mut Window, cx: &mut Context<Self>) {
         if !self.tabs_on() { self.open(id, window, cx); return }
+        if let Some(t) = self.tab_showing(id) { self.activate_tab(t, window, cx); return }
         self.new_tab(Some(id.to_string()), front, window, cx);
     }
 
@@ -821,6 +831,9 @@ impl Workspace {
     /// The tabs shrink together to `TAB_MIN_W` and past that scroll sideways (Chrome's), under an
     /// overlay scrollbar along the strip's foot.
     pub(crate) fn render_strip(&self, pane: u64, corner: bool, cx: &mut Context<Self>) -> AnyElement {
+        // under the caption buttons (Windows, Linux) the strip keeps their room: the tabs and "+" end before them
+        let right = if self.tabs.top_right() == pane { crate::ui::WINDOW_CONTROLS_W.max(8.) } else { 8. };
+        let left = if corner { theme::traffic_lights_w() + 28. } else { 0. };
         let Some(p) = self.tabs.pane_ix(pane).map(|i| &self.tabs.panes[i]) else { return div().into_any_element() };
         let focused = pane == self.tabs.focus;
         let page = if p.tabs.get(p.active).is_some_and(|t| t.state.is_none() && self.view == View::Doc) { crate::editor_theme::Theme::bg_body() } else { Theme::bg_body() };
@@ -828,12 +841,22 @@ impl Workspace {
         let sc = self.tabs.strip_of(pane);
         // a new tab, or another brought forward: scrolled fully into view
         let front = p.tabs.get(p.active).map_or(0, |t| t.id);
-        if sc.seen.get() != (front, p.tabs.len()) {
-            sc.seen.set((front, p.tabs.len()));
+        // (or the strip resized, a narrower window scrolling it away)
+        let strip_w = sc.width.get() as i32;
+        if sc.seen.get() != (front, p.tabs.len(), strip_w) {
+            sc.seen.set((front, p.tabs.len(), strip_w));
             sc.handle.scroll_to_item(p.active);
             sc.settle.set(2);
         }
         let hovered = self.tabs.hovered;
+        // how wide the unpinned tabs come out in last frame's strip (less "+" and the insets): narrow
+        // ones show their icon and close button only
+        let pinned_n = p.pinned();
+        let loose = p.tabs.len() - pinned_n;
+        let titled = loose == 0 || sc.width.get() == 0. || {
+            let room = sc.width.get() - left - right - 34. - pinned_n as f32 * PINNED_W + OVERLAP * p.tabs.len().saturating_sub(1) as f32;
+            room / loose as f32 >= TITLE_W
+        };
         let tabs = p.tabs.iter().enumerate().map(|(i, t)| {
             let (title, glyph) = self.face_of(t);
             let active = i == p.active;
@@ -874,8 +897,10 @@ impl Workspace {
                     .text_color(if active { Theme::text() } else { Theme::text_caption() })
                     .when(active && !focused, |d| d.opacity(0.85))
                     .child(glyph.el())
+                    .when(!pinned && titled, |d| d
+                        .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(ui_text(title.clone()))))
+                    .when(!pinned && !titled, |d| d.justify_between())
                     .when(!pinned, |d| d
-                        .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(ui_text(title.clone())))
                         .child(div().flex_none().size(px(20.)).flex().items_center().justify_center().rounded(px(4.))
                             .id(("tab-x", id))
                             .when(!active, |d| d.invisible().group_hover("tab", |s| s.visible()))
@@ -937,14 +962,19 @@ impl Workspace {
             ;
         div()
             .id(("strip", pane))
-            .child({ let rec = self.tabs.places.clone(); canvas(move |b, _, _| { rec.borrow_mut().strips.insert(pane, b); }, |_, _, _, _| {}).absolute().inset_0() })
+            .child({ let (rec, sc) = (self.tabs.places.clone(), sc.clone()); canvas(move |b, window, _| {
+                rec.borrow_mut().strips.insert(pane, b);
+                // a new width: one more frame, which scrolls the tab in front back into view and drops
+                // or brings back the titles
+                if sc.width.replace(f32::from(b.size.width)) != f32::from(b.size.width) { window.request_animation_frame(); }
+            }, |_, _, _, _| {}).absolute().inset_0() })
             .relative()
             .h(px(STRIP_H))
             .flex_none()
             .flex()
             .items_end()
             .gap(px(2.))
-            .pr(px(8.))
+            .pr(px(right))
             .pt(px(STRIP_TOP))
             .pl(px(if corner { theme::traffic_lights_w() } else { 0. }))
             // a step under the page, which the tab in front joins
@@ -1115,12 +1145,16 @@ impl Workspace {
                 }
                 // the first in front of `before`; each after it comes in behind the one before (a new tab
                 // goes right after the one in front)
+                // one a tab already shows: that tab, moved there
                 (DocAt::Strip(before), None) => {
-                    let t = self.new_tab(Some(id), true, window, cx);
+                    let t = match self.tab_showing(&id) { Some(t) => { self.activate_tab(t, window, cx); t } None => self.new_tab(Some(id), true, window, cx) };
                     self.move_tab(t, d.pane, before, window, cx);
                     placed = Some(t);
                 }
-                _ => { placed = Some(self.new_tab(Some(id), true, window, cx)); }
+                _ => match self.tab_showing(&id) {
+                    Some(t) => { self.activate_tab(t, window, cx); placed = Some(t); }
+                    None => placed = Some(self.new_tab(Some(id), true, window, cx)),
+                },
             }
         }
         self.tabs.doc_drop = None;

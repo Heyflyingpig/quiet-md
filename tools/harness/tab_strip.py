@@ -164,7 +164,7 @@ print("ok: ⇧ + wheel and a sideways swipe scroll")
 
 # 3. the new tab, opened with the tabs scrolled to the start, is whole in view
 runs = [r for r in white_runs(shots["new-visible"], k, 32) if r[0] > 0]
-assert any(b - a >= (100 - 24 - 2) * k for a, b in runs), f"the new tab is not whole in view: {runs}"
+assert any(b - a >= (80 - 24 - 2) * k for a, b in runs), f"the new tab is not whole in view: {runs}"
 assert ImageChops.difference(band(shots["start"]), band(shots["new-visible"])).getbbox(), "the strip did not scroll to the new tab"
 print("ok: the new tab is brought into view")
 

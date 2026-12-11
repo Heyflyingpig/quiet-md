@@ -274,6 +274,8 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("新建", "Mới"),
     ("这个文件夹还是空的", "Thư mục này vẫn trống"),
     ("移动到", "Di chuyển tới"),
+    ("移到最前", "Chuyển lên đầu"),
+    ("移到最后", "Chuyển xuống cuối"),
     ("新建失败：{}", "Không thể tạo tài liệu: {}"),
     ("今天", "Hôm nay"),
     ("昨天", "Hôm qua"),
