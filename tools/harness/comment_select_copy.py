@@ -8,10 +8,10 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-import tempfile
+from hlib import scratch_dir
 
 here = Path(__file__).resolve().parent
-work = Path(tempfile.mkdtemp(prefix="quiet-comment-select-"))
+work = scratch_dir("quiet-comment-select-")
 source = work / "source"
 source.mkdir(parents=True)
 REPLY = "法务那边我来跟进周四之前给答复"

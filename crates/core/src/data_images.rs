@@ -138,7 +138,7 @@ mod tests {
 
     #[test]
     fn inline_images_become_assets_once() {
-        let root = crate::vfs::temp_dir().join(format!("quiet-b64-{}", uuid::Uuid::new_v4()));
+        let root = crate::vfs::TestDir::new("quiet-b64");
         let bytes = b"\x89PNG\r\n\x1a\npayload";
         let mut blocks = vec![image_block(&png(bytes))];
 
@@ -157,7 +157,7 @@ mod tests {
 
     #[test]
     fn what_is_not_a_picture_stays_inline() {
-        let root = crate::vfs::temp_dir().join(format!("quiet-b64-{}", uuid::Uuid::new_v4()));
+        let root = crate::vfs::TestDir::new("quiet-b64");
         crate::vfs::create_dir_all(root.join("assets")).unwrap();
         let cases = [
             "data:image/svg+xml;base64,PHN2Zz4=".to_string(),
@@ -179,7 +179,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn links_in_the_asset_folder_are_not_written_through() {
-        let tmp = crate::vfs::temp_dir().join(format!("quiet-b64-{}", uuid::Uuid::new_v4()));
+        let tmp = crate::vfs::TestDir::new("quiet-b64");
         let (root, outside) = (tmp.join("lib"), tmp.join("outside"));
         crate::vfs::create_dir_all(&root).unwrap();
         crate::vfs::create_dir_all(&outside).unwrap();
@@ -202,7 +202,7 @@ mod tests {
 
     #[test]
     fn images_inside_a_table_are_absorbed() {
-        let root = crate::vfs::temp_dir().join(format!("quiet-b64-{}", uuid::Uuid::new_v4()));
+        let root = crate::vfs::TestDir::new("quiet-b64");
         crate::vfs::create_dir_all(root.join("assets")).unwrap();
         let mut cell = crate::model::TableCell::empty();
         cell.blocks = vec![image_block(&png(b"\x89PNG\r\n\x1a\nin a cell"))];

@@ -145,6 +145,44 @@ pub fn temp_dir() -> PathBuf {
     #[cfg(target_family = "wasm")] { PathBuf::from("/tmp") }
 }
 
+/// A test's own folder under [`temp_dir`], removed with everything in it when the guard drops (a
+/// failed test's too: unwinding drops it). Derefs to its path. `QUIET_KEEP_TEST_DIRS=1` keeps it and
+/// prints where it is. Tests run all day on a shared machine, so none may leave its folder behind.
+pub struct TestDir { root: PathBuf, path: PathBuf, owned: bool }
+impl TestDir {
+    /// `<temp>/<prefix>-<uuid>`, created.
+    pub fn new(prefix: &str) -> TestDir {
+        let root = temp_dir().join(format!("{prefix}-{}", uuid::Uuid::new_v4().simple()));
+        create_dir_all(&root).expect("test folder");
+        TestDir { path: root.clone(), root, owned: true }
+    }
+    /// `name` inside a fresh [`TestDir::new`], not created: what's put beside it
+    /// (`with_extension`, a sibling) goes when the guard does.
+    pub fn inside(prefix: &str, name: &str) -> TestDir { let mut d = TestDir::new(prefix); d.path = d.root.join(name); d }
+    /// Takes over a folder made elsewhere (removed whole on drop).
+    pub fn adopt(path: impl Into<PathBuf>) -> TestDir { let root = path.into(); TestDir { path: root.clone(), root, owned: true } }
+    /// Another guard's folder (or one inside it), left for that guard to remove.
+    pub fn alias(path: impl Into<PathBuf>) -> TestDir { let root = path.into(); TestDir { path: root.clone(), root, owned: false } }
+    /// The same folder by its resolved path (`/private/var` for `/var`), still removed on drop.
+    #[cfg_attr(target_family = "wasm", allow(unused_mut))]
+    pub fn canonical(mut self) -> TestDir {
+        #[cfg(not(target_family = "wasm"))] if let Ok(p) = std::fs::canonicalize(&self.path) { self.path = p; }
+        self
+    }
+    pub fn path(&self) -> &Path { &self.path }
+}
+impl std::ops::Deref for TestDir { type Target = Path; fn deref(&self) -> &Path { &self.path } }
+impl AsRef<Path> for TestDir { fn as_ref(&self) -> &Path { &self.path } }
+impl AsRef<std::ffi::OsStr> for TestDir { fn as_ref(&self) -> &std::ffi::OsStr { self.path.as_os_str() } }
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        if !self.owned { return }
+        if std::env::var_os("QUIET_KEEP_TEST_DIRS").is_some_and(|v| v == "1") { eprintln!("kept test folder {}", self.root.display()); return }
+        #[cfg(not(target_family = "wasm"))] let _ = std::fs::remove_dir_all(&self.root);  // not `writers`' copy: nobody watches a test's end
+        #[cfg(target_family = "wasm")] let _ = remove_dir_all(&self.root);
+    }
+}
+
 /// `std::process::id()`, which panics in the browser.
 pub fn process_id() -> u32 {
     #[cfg(not(target_family = "wasm"))] { std::process::id() }

@@ -15,12 +15,12 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 
 from PIL import Image, ImageChops
+from hlib import scratch_dir
 
 here = Path(__file__).resolve().parent
-work = Path(tempfile.mkdtemp(prefix="quiet-attachment-tab-"))
+work = scratch_dir("quiet-attachment-tab-")
 doc_id = "aaaaaaaa-0000-0000-0000-000000000001"
 W, H = 1200, 850
 # The Markdown card (its name and size, its eye), the PDF's preview under it, the line above them.

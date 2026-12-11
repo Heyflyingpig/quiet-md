@@ -30,12 +30,12 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-import tempfile
 import time
+from hlib import scratch_dir
 
 here = Path(__file__).resolve().parent
 repo = here.parent.parent
-work = Path(tempfile.mkdtemp(prefix="quiet-folder-sort-"))
+work = scratch_dir("quiet-folder-sort-")
 PREFS = lambda look="light": json.dumps({"appearance": look, "english": True, "language": "en", "seen_version": "9.9.9", "auto_update": False, "quick_hotkey": False})
 PROBE = "row __rows__\n"
 # Beta, Alpha and Sub opened: all three expanded, whatever the last run left open.

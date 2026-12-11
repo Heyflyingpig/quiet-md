@@ -18,11 +18,11 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 from PIL import Image, ImageChops
+from hlib import scratch_dir
 
 here = Path(__file__).resolve().parent
-work = Path(tempfile.mkdtemp(prefix="quiet-cjk-baseline-"))
+work = scratch_dir("quiet-cjk-baseline-")
 doc_id = "aaaaaaaa-0000-0000-0000-000000000001"
 CASES = [("craft-p", "craft", "", "<p>Hxgk Hxgk</p>"), ("craft-h1", "craft", "", "<h1>Hxgk Hxgk</h1>"),
          ("feishu-times", "feishu", "Times New Roman", "<p>Hxgk Hxgk</p>")]

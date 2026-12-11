@@ -3,10 +3,14 @@
 use super::*;
 use fdl_core::remote::cloud::FakeCloud;
 
-fn temp(what: &str) -> PathBuf {
-    let p = std::env::temp_dir().join(format!("quiet-cloud-rt-{what}-{}", uuid::Uuid::new_v4().simple()));
-    std::fs::create_dir_all(&p).unwrap();
-    p.canonicalize().unwrap()
+/// Removed when it drops: bind it (`&temp(..)` in a call would go at the end of that statement).
+fn temp(what: &str) -> fdl_core::vfs::TestDir { fdl_core::vfs::TestDir::new(&format!("quiet-cloud-rt-{what}")).canonical() }
+
+/// After the folder's threads were told to stop: waits (answering flushes) until they're gone, at most
+/// ten seconds, so none writes into a test folder that is being removed.
+fn wind_down(rx: Receiver<Event>) {
+    let end = Instant::now() + Duration::from_secs(10);
+    while let Ok(e) = rx.recv_timeout(end.saturating_duration_since(Instant::now())) { if let Event::Flush(ack) = e { let _ = ack.send(()); } }
 }
 
 /// Events until `want` says yes (Flush answered on the way), at most `secs`.
@@ -27,7 +31,8 @@ fn synced(k: &str, s: &SyncState) -> bool { k == "k" && matches!(s, SyncState::S
 #[test]
 fn a_folder_syncs_at_start_after_edits_and_when_asked() {
     let cloud = Arc::new(FakeCloud::new());
-    let home = Home::at(&temp("home"), "https://api.fake.test");
+    let home_dir = temp("home");
+    let home = Home::at(&home_dir, "https://api.fake.test");
     local::sign_in(&home, cloud.clone(), "fake:a@example.com", "macos").unwrap();
     let root = temp("folder");
     std::fs::write(root.join("a.md"), "one").unwrap();
@@ -38,11 +43,12 @@ fn a_folder_syncs_at_start_after_edits_and_when_asked() {
     let w = Worker::start(ctx, link.clone());
     assert!(until(&rx, 20, synced), "synced at start");
     // Another computer on the same account.
-    let other = Home::at(&temp("other"), "https://api.fake.test");
+    let other_dir = temp("other");
+    let other = Home::at(&other_dir, "https://api.fake.test");
     local::sign_in(&other, cloud.clone(), "fake:a@example.com", "macos").unwrap();
     let elsewhere = temp("elsewhere");
     let run = Run { home: &other, http: cloud.clone(), token: other.token().unwrap(), user: other.load().user.unwrap().id, device: Device { id: "e".into(), name: "PC".into() }, stop: None, app: "t".into() };
-    let theirs = Link { path: elsewhere.clone(), ..link.clone() };
+    let theirs = Link { path: elsewhere.to_path_buf(), ..link.clone() };
     local::sync_folder(&run, &theirs, &|| false, &|_, _, _, _| {}).unwrap();
     assert_eq!(std::fs::read_to_string(elsewhere.join("a.md")).unwrap(), "one");
     // An edit here: the watcher wakes the thread, which waits for the files to settle.
@@ -68,6 +74,7 @@ fn a_folder_syncs_at_start_after_edits_and_when_asked() {
     let _ = w.tx.send(Cmd::Now);
     assert!(until(&rx, 20, |_, s| *s == SyncState::Attention(fdl_core::remote::cloud::status::Reason::SignIn)));
     drop(w);
+    wind_down(rx);
 }
 
 /// The service, with the account's folders failing the first `fail` times they are asked for.
@@ -90,13 +97,15 @@ impl Http for NoFolders {
 fn the_accounts_folders_show_after_signing_in_even_when_the_first_look_misses_them() {
     let cloud = Arc::new(FakeCloud::new());
     // A folder of the account's, from the first computer.
-    let first = Home::at(&temp("first"), "https://api.fake.test");
+    let first_dir = temp("first");
+    let first = Home::at(&first_dir, "https://api.fake.test");
     local::sign_in(&first, cloud.clone(), "fake:a@example.com", "macos").unwrap();
     let root = temp("notes");
     std::fs::write(root.join("a.md"), "one").unwrap();
     let lib = local::turn_on(&first, &first.api(cloud.clone(), "macos"), "k", &root, "Notes", None).unwrap().library;
     // The second signs in; its first look at the account loses the folders on the way.
-    let home = Home::at(&temp("second"), "https://api.fake.test");
+    let home_dir = temp("second");
+    let home = Home::at(&home_dir, "https://api.fake.test");
     let http = Arc::new(NoFolders { cloud: cloud.clone(), fail: std::sync::Mutex::new(2) });
     local::sign_in(&home, http.clone(), "fake:a@example.com", "macos").unwrap();
     let (mut rt, rx) = Runtime::with(home.clone(), http);
@@ -140,10 +149,12 @@ impl Http for Slow {
 #[test]
 fn a_folder_stopped_in_the_middle_of_a_run_is_not_paused() {
     let cloud = Arc::new(FakeCloud::new());
-    let home = Home::at(&temp("home"), "https://api.fake.test");
+    let home_dir = temp("home");
+    let home = Home::at(&home_dir, "https://api.fake.test");
     local::sign_in(&home, cloud.clone(), "fake:a@example.com", "macos").unwrap();
     // The account's folder, from another computer; it comes down here, slowly.
-    let first = Home::at(&temp("first"), "https://api.fake.test");
+    let first_dir = temp("first");
+    let first = Home::at(&first_dir, "https://api.fake.test");
     local::sign_in(&first, cloud.clone(), "fake:a@example.com", "macos").unwrap();
     let theirs = temp("theirs");
     for i in 0..400 { std::fs::write(theirs.join(format!("{i}.md")), format!("page {i}")).unwrap(); }
@@ -162,7 +173,7 @@ fn a_folder_stopped_in_the_middle_of_a_run_is_not_paused() {
     drop(w);
     // The run gives up at its next request.
     std::thread::sleep(Duration::from_secs(2));
-    drop(rx);
+    wind_down(rx);
     assert!(!home.load().link("k").unwrap().paused);
 }
 
@@ -171,7 +182,8 @@ fn a_folder_stopped_in_the_middle_of_a_run_is_not_paused() {
 #[test]
 fn a_save_in_quiet_is_pushed_at_once() {
     let cloud = Arc::new(FakeCloud::new());
-    let home = Home::at(&temp("home"), "https://api.fake.test");
+    let home_dir = temp("home");
+    let home = Home::at(&home_dir, "https://api.fake.test");
     local::sign_in(&home, cloud.clone(), "fake:a@example.com", "macos").unwrap();
     let root = temp("folder");
     std::fs::write(root.join("a.md"), "one").unwrap();
@@ -201,4 +213,6 @@ fn a_save_in_quiet_is_pushed_at_once() {
     rt.workers["k"].others.store(true, Ordering::SeqCst);
     assert!(rt.watched(&file) && !rt.watched(&root.join(".quiet/x.json")) && !rt.watched(&temp("elsewhere").join("c.md")));
     rt.stop_all();
+    drop(rt);
+    wind_down(rx);
 }

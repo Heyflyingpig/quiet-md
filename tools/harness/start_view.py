@@ -11,10 +11,10 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
+from hlib import scratch_dir
 
 here = Path(__file__).resolve().parent
-work = Path(tempfile.mkdtemp(prefix="quiet-start-view-"))
+work = scratch_dir("quiet-start-view-")
 source = work / "source"
 (source / "docs").mkdir(parents=True)
 

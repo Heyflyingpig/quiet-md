@@ -48,7 +48,7 @@ fn a_documents_board_keeps_its_canvas() {
 /// export drops it); one that can't be read stays as it was.
 #[test]
 fn pictures_go_inline() {
-    let dir = std::env::temp_dir().join(format!("fdl-board-inline-{}", std::process::id()));
+    let dir = fdl_core::vfs::TestDir::new("fdl-board-inline");
     std::fs::create_dir_all(dir.join(".assets")).unwrap();
     std::fs::write(dir.join(".assets/p.png"), b"\x89PNGfake").unwrap();
     let mut b = Board::default();

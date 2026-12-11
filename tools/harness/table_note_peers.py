@@ -16,10 +16,10 @@ from pathlib import Path
 import sqlite3
 import subprocess
 import sys
-import tempfile
+from hlib import scratch_dir
 
 here = Path(__file__).resolve().parent
-work = Path(tempfile.mkdtemp(prefix="quiet-table-note-peers-"))
+work = scratch_dir("quiet-table-note-peers-")
 source = work / "source"
 (source / "docs").mkdir(parents=True)
 (source / "index.json").write_text("{}")

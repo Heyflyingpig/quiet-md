@@ -274,7 +274,7 @@ mod tests {
     #[test]
     fn only_the_guides_as_seeded_are_pristine() {
         for chinese in [false, true] {
-            let root = fdl_core::vfs::temp_dir().join(format!("qmd-pristine-{}", uuid::Uuid::new_v4()));
+            let root = fdl_core::vfs::TestDir::new("qmd-pristine");
             super::initialize(&root, chinese).unwrap();
             assert!(super::pristine(&root), "seeded");
             // The app's caches don't count.
@@ -299,7 +299,7 @@ mod tests {
             assert!(!super::pristine(&root), "trash");
             fdl_core::vfs::remove_dir_all(&root).unwrap();
         }
-        let empty = fdl_core::vfs::temp_dir().join(format!("qmd-pristine-{}", uuid::Uuid::new_v4()));
+        let empty = fdl_core::vfs::TestDir::new("qmd-pristine");
         fdl_core::vfs::create_dir_all(&empty).unwrap();
         assert!(!super::pristine(&empty), "an empty folder isn't the guides");
         fdl_core::vfs::remove_dir_all(&empty).unwrap();
@@ -307,7 +307,7 @@ mod tests {
 
     #[test]
     fn existing_library_is_never_reseeded() {
-        let root = fdl_core::vfs::temp_dir().join(format!("qmd-guides-{}", uuid::Uuid::new_v4()));
+        let root = fdl_core::vfs::TestDir::new("qmd-guides");
         super::initialize(&root, false).unwrap();
         let all = docs(&root);
         let first = all[0].clone();
@@ -349,14 +349,14 @@ mod tests {
     }
 
     fn seeded_library_opens(chinese: bool) {
-        let root = fdl_core::vfs::temp_dir().join(format!("qmd-guides-open-{}", uuid::Uuid::new_v4()));
+        let root = fdl_core::vfs::TestDir::new("qmd-guides-open");
         super::seed(&root, chinese).unwrap();
         let quiet = root.join(crate::store::INTERNAL);
         let me = crate::store::device().id;
         assert_eq!(fdl_core::vfs::read_dir(quiet.join("meta")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect::<Vec<_>>(), std::slice::from_ref(&me));
         let shared = || (tree(&quiet.join("meta")), fdl_core::vfs::read(quiet.join("format.json")).unwrap());
         let before = shared();
-        let mut store = crate::store::Store::open_at(root.clone()).unwrap();
+        let mut store = crate::store::Store::open_at(root.to_path_buf()).unwrap();
         let list = store.list();
         assert!(store.warnings.is_empty(), "{:?}", store.warnings);
         // This computer's caches (`.quiet/local/`) aside.
@@ -468,8 +468,8 @@ mod tests {
     /// Copies launched together on a new library: one seeds it, none fails.
     #[test]
     fn simultaneous_first_launches() {
-        let root = fdl_core::vfs::temp_dir().join(format!("fdl-guides-{}", uuid::Uuid::new_v4()));
-        let runs: Vec<_> = (0..4).map(|_| { let root = root.clone(); std::thread::spawn(move || super::initialize(&root, false)) }).collect();
+        let root = fdl_core::vfs::TestDir::new("fdl-guides");
+        let runs: Vec<_> = (0..4).map(|_| { let root = root.to_path_buf(); std::thread::spawn(move || super::initialize(&root, false)) }).collect();
         for r in runs { r.join().unwrap().unwrap(); }
         let count = super::FILES.iter().filter(|(n, _)| super::is_doc(n)).count();
         assert!(count > 0);

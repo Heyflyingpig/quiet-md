@@ -17,10 +17,10 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
-import tempfile
+from hlib import scratch_dir
 
 here = Path(__file__).resolve().parent
-work = Path(tempfile.mkdtemp(prefix="quiet-insert-tiles-"))
+work = scratch_dir("quiet-insert-tiles-")
 W, H = 1300, 850
 PREFS = {"english": False, "language": "zh", "seen_version": "9.9.9", "auto_update": False, "quick_hotkey": False}
 # At 1300 wide: "first line" at y 186, the empty line under it at 220, its "+" at 360,220.

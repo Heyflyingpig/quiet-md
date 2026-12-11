@@ -309,8 +309,7 @@ mod with_curl {
             got
         });
         // Its own temporary folder: other test processes use the system's at the same time.
-        let temp = crate::vfs::temp_dir().join(format!("quiet-curl-test-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir(&temp).unwrap();
+        let temp = crate::vfs::TestDir::new("quiet-curl-test");
         let http = CurlHttp::plain_in(&temp);
         let r = http.send(Request {
             method: "PATCH".into(),

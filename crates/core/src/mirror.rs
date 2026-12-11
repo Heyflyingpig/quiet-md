@@ -150,7 +150,7 @@ mod tests {
 
     #[test]
     fn mirrors_appends_and_starts_over_only_when_forced() {
-        let base = crate::vfs::temp_dir().join(format!("quiet-mirror-{}", uuid::Uuid::new_v4().simple()));
+        let base = crate::vfs::TestDir::new("quiet-mirror");
         let Some(http) = Backend::new(&base.join("srv")) else { eprintln!("no git: skipped"); return };
         std::fs::create_dir_all(base.join("srv")).unwrap();
         git(&base.join("srv"), &["init", "-q", "--bare", "m.git"]);

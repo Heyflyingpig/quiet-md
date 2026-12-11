@@ -114,7 +114,7 @@ mod tests {
 
     #[test]
     fn scans_pictures_and_their_sizes() {
-        let dir = std::env::temp_dir().join(format!("quiet-masonry-scan-{}", std::process::id()));
+        let dir = fdl_core::vfs::TestDir::new("quiet-masonry-scan");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("sub")).unwrap();
         std::fs::create_dir_all(dir.join(".hidden")).unwrap();

@@ -10,12 +10,12 @@ build. Only a scratch library is used.
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 
 from PIL import Image
+from hlib import scratch_dir
 
 here = Path(__file__).resolve().parent
-work = Path(tempfile.mkdtemp(prefix="quiet-ctx-submenu-"))
+work = scratch_dir("quiet-ctx-submenu-")
 source = work / "source"
 (source / "Inbox").mkdir(parents=True)
 (source / "Inbox" / "Start.md").write_text("# Start\n\n第一段文字，右键这里。\n\n第二段\n\n第三段\n")

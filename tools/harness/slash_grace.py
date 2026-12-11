@@ -12,12 +12,12 @@ build. Only a scratch library is used.
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 
 from PIL import Image
+from hlib import scratch_dir
 
 here = Path(__file__).resolve().parent
-work = Path(tempfile.mkdtemp(prefix="quiet-slash-grace-"))
+work = scratch_dir("quiet-slash-grace-")
 source = work / "source"
 (source / "Inbox").mkdir(parents=True)
 # A page, not Markdown: 分栏 and 高亮块 are only offered where they can be written.

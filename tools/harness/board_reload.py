@@ -8,10 +8,10 @@ import json
 import os
 import subprocess
 import sys
-import tempfile
+from hlib import scratch_dir
 
 here = Path(__file__).resolve().parent
-root = Path(tempfile.mkdtemp(prefix="quiet-board-reload-"))
+root = scratch_dir("quiet-board-reload-")
 source = root / "source"
 (source / "docs").mkdir(parents=True)
 uid = "aaaaaaaa-0000-0000-0000-000000000001"

@@ -3239,7 +3239,7 @@ mod tests {
     fn svg_pictures_come_in_as_sharp_pngs() {
         use base64::Engine;
         let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="60" viewBox="0 0 120 60"><rect width="120" height="60" fill="#3b82f6"/><circle cx="30" cy="30" r="20" fill="#fff"/></svg>"##;
-        let dir = std::env::temp_dir().join(format!("quiet-svg-{}", uuid::Uuid::new_v4()));
+        let dir = fdl_core::vfs::TestDir::new("quiet-svg");
         let assets = dir.join(".assets");
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("logo.svg");
@@ -3294,7 +3294,7 @@ mod tests {
         let sep = if cfg!(windows) { "\\" } else { "/" };
         assert_eq!(super::shown_path(&root.join(".assets").join("a.png"), root), format!(".assets{sep}a.png"));
         assert_eq!(super::shown_path(Path::new("/elsewhere/a.png"), root), crate::copy_path::shown(Path::new("/elsewhere/a.png")));
-        let dir = std::env::temp_dir().join(format!("img-nearest-{}", std::process::id()));
+        let dir = fdl_core::vfs::TestDir::new("img-nearest");
         std::fs::create_dir_all(dir.join("media")).unwrap();
         assert_eq!(super::nearest_dir(&dir.join("media").join("gone").join("x.png")), Some(dir.join("media")));
         std::fs::remove_dir_all(&dir).ok();
@@ -3308,7 +3308,7 @@ mod tests {
         let jpeg = base64::engine::general_purpose::STANDARD.decode("/9j/4AAQSkZJRgABAQAAAQABAAD/4QAiRXhpZgAATU0AKgAAAAgAAQESAAMAAAABAAYAAAAAAAD/2wBDAAIBAQEBAQIBAQECAgICAgQDAgICAgUEBAMEBgUGBgYFBgYGBwkIBgcJBwYGCAsICQoKCgoKBggLDAsKDAkKCgr/2wBDAQICAgICAgUDAwUKBwYHCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgr/wAARCAAEAAgDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwD4D+Bf/MU/7Yf+1KKKKn6SX/J6c1/7gf8AqNRP7x8AP+TR5b/3G/8AUiqf/9k=").unwrap();
         assert_eq!(super::orientation_of(&jpeg), image::metadata::Orientation::Rotate90);
         assert_eq!(super::orientation_of(b"\x89PNG\r\n\x1a\n"), image::metadata::Orientation::NoTransforms);
-        let dir = std::env::temp_dir().join(format!("exif-turn-{}", std::process::id()));
+        let dir = fdl_core::vfs::TestDir::new("exif-turn");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("portrait.jpg");
         std::fs::write(&path, &jpeg).unwrap();
@@ -3353,7 +3353,7 @@ mod tests {
     fn downloads_go_out_with_a_browser_user_agent() {
         use fdl_core::vfs::PathExt as _;
         use std::io::{Read, Write};
-        let dir = std::env::temp_dir().join(format!("qmd-img-dl-{}", fdl_core::vfs::process_id()));
+        let dir = fdl_core::vfs::TestDir::new("qmd-img-dl");
         std::fs::create_dir_all(&dir).unwrap();
         let body = std::fs::read(photo(&dir, 8, 8)).unwrap();
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -3386,7 +3386,7 @@ mod tests {
     /// the hollow copy keeps id and size.
     #[test]
     fn pictures_decode_at_their_shown_size() {
-        let dir = fdl_core::vfs::temp_dir().join(format!("qmd-pic-{}", fdl_core::vfs::process_id()));
+        let dir = fdl_core::vfs::TestDir::new("qmd-pic");
         fdl_core::vfs::create_dir_all(&dir).unwrap();
         let p = photo(&dir, 4032, 3024);
         for (c, long) in [(2048, 2016), (512, 504), (384, 384)] {
@@ -3410,7 +3410,7 @@ mod tests {
     /// left to `image`.
     #[test]
     fn pngs_shrink_while_streaming() {
-        let dir = fdl_core::vfs::temp_dir().join(format!("qmd-png-{}", fdl_core::vfs::process_id()));
+        let dir = fdl_core::vfs::TestDir::new("qmd-png");
         fdl_core::vfs::create_dir_all(&dir).unwrap();
         let px = |x: u32, y: u32| image::Rgba([(x * 255 / 2999) as u8, (y * 255 / 1199) as u8, ((x + y) % 256) as u8, (255 - y * 255 / 1199) as u8]);
         let rgba = image::RgbaImage::from_fn(3000, 1200, px);
@@ -3439,7 +3439,7 @@ mod tests {
 
     #[test]
     fn local_image_path_takes_only_existing_image_files() {
-        let dir = std::env::temp_dir().join(format!("fdl-imgpath-{}", uuid::Uuid::new_v4()));
+        let dir = fdl_core::vfs::TestDir::new("fdl-imgpath");
         std::fs::create_dir_all(&dir).unwrap();
         let png = dir.join("shot.png");
         std::fs::write(&png, b"not decoded, only named").unwrap();
@@ -3490,7 +3490,7 @@ mod tests {
         #[cfg(unix)]
         assert_eq!(local_file("file:///tmp/a%20b.png"), Some(std::path::PathBuf::from("/tmp/a b.png")));
         // Obsidian's `?lastModify=…`: off when only the name without it is a file.
-        let dir = std::env::temp_dir().join(format!("quiet-query-{}", uuid::Uuid::new_v4()));
+        let dir = fdl_core::vfs::TestDir::new("quiet-query");
         std::fs::create_dir_all(&dir).unwrap();
         let pic = dir.join("fig 1.png");
         std::fs::write(&pic, b"png").unwrap();

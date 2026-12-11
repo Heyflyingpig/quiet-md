@@ -2349,7 +2349,7 @@ mod tests {
 
     #[test]
     fn inline_attachments_export_links_and_copies_including_tables() {
-        let root = crate::vfs::temp_dir().join(format!("quiet-export-{}", uuid::Uuid::new_v4()));
+        let root = crate::vfs::TestDir::new("quiet-export");
         crate::vfs::create_dir_all(root.join("assets")).unwrap();
         crate::vfs::write(root.join("assets/report (1).pdf"), b"pdf").unwrap();
         let file = FileBlock { src_kind: "path".into(), src: "assets/report (1).pdf".into(), name: "Report [1]".into(), view: FileView::Card };
@@ -2463,7 +2463,7 @@ mod tests {
     /// it is written back byte for byte, resized it keeps the `|width` form.
     #[test]
     fn obsidian_picture_queries_and_widths() {
-        let root = crate::vfs::temp_dir().join(format!("fdl-query-{}", uuid::Uuid::new_v4()));
+        let root = crate::vfs::TestDir::new("fdl-query");
         let dir = root.join("matplotlib讲义/images");
         crate::vfs::create_dir_all(&dir).unwrap();
         crate::vfs::write(dir.join("fig1_charts.png"), b"png").unwrap();
@@ -3538,7 +3538,7 @@ mod tests {
     /// in the vault's attachment folder, or by a name only one file has.
     #[test]
     fn wiki_embeds_become_pictures_when_the_file_is_there() {
-        let root = crate::vfs::temp_dir().join(format!("fdl-embed-{}", uuid::Uuid::new_v4()));
+        let root = crate::vfs::TestDir::new("fdl-embed");
         let notes = root.join("notes");
         for d in ["notes", ".obsidian", "files", "deep/er"] { crate::vfs::create_dir_all(root.join(d)).unwrap(); }
         crate::vfs::write(root.join(".obsidian/app.json"), r#"{"attachmentFolderPath":"files"}"#).unwrap();
@@ -3565,7 +3565,7 @@ mod tests {
     /// Obsidian; two equally short stay the text they were.
     #[test]
     fn wiki_embeds_take_the_shortest_path_of_a_shared_name() {
-        let root = crate::vfs::temp_dir().join(format!("fdl-shortest-{}", uuid::Uuid::new_v4()));
+        let root = crate::vfs::TestDir::new("fdl-shortest");
         let notes = root.join("notes");
         for d in ["notes", ".obsidian", "a/b/c", "d", "e"] { crate::vfs::create_dir_all(root.join(d)).unwrap(); }
         for f in ["a/b/c/pic.png", "d/pic.png", "d/tie.png", "e/tie.png"] { crate::vfs::write(root.join(f), b"png").unwrap(); }
@@ -3581,7 +3581,7 @@ mod tests {
     /// a block beside them changed. Another picture in one's place is `![](…)`.
     #[test]
     fn wiki_embeds_round_trip_in_place() {
-        let root = crate::vfs::temp_dir().join(format!("fdl-embed-rt-{}", uuid::Uuid::new_v4()));
+        let root = crate::vfs::TestDir::new("fdl-embed-rt");
         let notes = root.join("notes");
         for d in ["notes", ".obsidian", "files"] { crate::vfs::create_dir_all(root.join(d)).unwrap(); }
         crate::vfs::write(root.join(".obsidian/app.json"), r#"{"attachmentFolderPath":"files"}"#).unwrap();
@@ -3636,7 +3636,7 @@ mod tests {
     /// on any platform with `/`. A local file (`base`) the same way.
     #[test]
     fn in_place_pictures_are_relative_to_the_file() {
-        let root = crate::vfs::temp_dir().join(format!("fdl-relative-{}", uuid::Uuid::new_v4()));
+        let root = crate::vfs::TestDir::new("fdl-relative");
         let notes = root.join("notes");
         for d in ["notes/pics", "files", "far/away"] { crate::vfs::create_dir_all(root.join(d)).unwrap(); }
         for f in ["notes/pics/a.png", "files/b.png", "far/away/c.png"] { crate::vfs::write(root.join(f), b"png").unwrap(); }
@@ -3663,7 +3663,7 @@ mod tests {
     /// any system, from the file's folder (a library note) or `base` (an import), each is the file.
     #[test]
     fn windows_separators_in_a_picture_reach_the_file() {
-        let root = crate::vfs::temp_dir().join(format!("fdl-backslash-{}", uuid::Uuid::new_v4()));
+        let root = crate::vfs::TestDir::new("fdl-backslash");
         crate::vfs::create_dir_all(root.join("pics/sub")).unwrap();
         for f in ["pics/a.png", "pics/sub/b c.png"] { crate::vfs::write(root.join(f), b"png").unwrap(); }
         let text = "![](pics\\a.png)\n\n![](pics\\sub/b%20c.png)\n\n![](.\\pics\\a.png)\n";
@@ -3682,7 +3682,7 @@ mod tests {
     /// library's own folders are still not the vault's.
     #[test]
     fn wiki_embeds_reach_pictures_in_a_hidden_attachment_folder() {
-        let root = crate::vfs::temp_dir().join(format!("fdl-hidden-{}", uuid::Uuid::new_v4()));
+        let root = crate::vfs::TestDir::new("fdl-hidden");
         let notes = root.join("notes");
         for d in ["notes", ".obsidian", ".attachments/sub", "normal", ".cache", ".backups", ".quiet", ".git"] {
             crate::vfs::create_dir_all(root.join(d)).unwrap();
@@ -3795,7 +3795,7 @@ mod tests {
     /// path picks among same names; a missing page is nothing.
     #[test]
     fn wiki_links_resolve_like_obsidian() {
-        let v = crate::vfs::temp_dir().join(format!("fdl-wiki-{}", uuid::Uuid::new_v4()));
+        let v = crate::vfs::TestDir::new("fdl-wiki");
         for f in ["Top.md", "notes/Page.md", "notes/deep/Page.md", "other/Same.md", "notes/Same.md", "x/y/Same.md", "a/b/Only Here.md",
             "Note v1.2.md", "files/report.pdf", "Ratio：Odds.md", ".trash/Gone.md", "notes/Here.md", ".attachments/hidden.pdf"] {
             let p = v.join(f);
@@ -3834,12 +3834,12 @@ mod tests {
     /// vault's top folder in the library, else the page's folder.
     #[test]
     fn attachments_follow_the_vaults_settings() {
-        let v = crate::vfs::temp_dir().join(format!("fdl-attach-{}", uuid::Uuid::new_v4()));
+        let v = crate::vfs::TestDir::new("fdl-attach");
         let dir = v.join("notes");
         for d in [".obsidian", "notes", "a", "b"] { crate::vfs::create_dir_all(v.join(d)).unwrap(); }
         let set = |json: &str| { crate::vfs::write(v.join(".obsidian/app.json"), json).unwrap(); Attach::of(&v) };
         // Where: the top (unset, `/`), beside the file (`./`), under it (`./x`), a folder in the vault.
-        for (json, at) in [("{}", v.clone()), (r#"{"attachmentFolderPath":"/"}"#, v.clone()), (r#"{"attachmentFolderPath":"./"}"#, dir.clone()),
+        for (json, at) in [("{}", v.to_path_buf()), (r#"{"attachmentFolderPath":"/"}"#, v.to_path_buf()), (r#"{"attachmentFolderPath":"./"}"#, dir.clone()),
             (r#"{"attachmentFolderPath":"./img"}"#, dir.join("img")), (r#"{"attachmentFolderPath":"files/pics/"}"#, v.join("files/pics"))] {
             assert_eq!(set(json).folder(&dir), at, "{json}");
         }
@@ -3859,7 +3859,7 @@ mod tests {
 
     #[test]
     fn new_documents_are_markdown_where_markdown_lives() {
-        let t = crate::vfs::temp_dir().join(format!("fdl-md-default-{}", uuid::Uuid::new_v4()));
+        let t = crate::vfs::TestDir::new("fdl-md-default");
         for d in ["vault/.obsidian", "vault/sub", "mixed", "docs", "empty"] { crate::vfs::create_dir_all(t.join(d)).unwrap(); }
         for f in ["mixed/a.md", "mixed/b.md", "mixed/c.xml", "docs/a.xml", "docs/b.md", "docs/c.xml"] { crate::vfs::write(t.join(f), "x").unwrap(); }
         assert!(markdown_by_default(&t.join("vault")) && markdown_by_default(&t.join("vault/sub")) && markdown_by_default(&t.join("mixed")));
@@ -3869,7 +3869,7 @@ mod tests {
 
     #[test]
     fn wiki_vault_is_the_nearest_sensible_root() {
-        let t = crate::vfs::temp_dir().join(format!("fdl-vault-{}", uuid::Uuid::new_v4()));
+        let t = crate::vfs::TestDir::new("fdl-vault");
         for d in ["obs/.obsidian", "obs/sub", "lib/Vault/notes", "mnt/a", "loose"] { crate::vfs::create_dir_all(t.join(d)).unwrap(); }
         let lib = t.join("lib");
         let mounts = [t.join("mnt")];

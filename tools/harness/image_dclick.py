@@ -16,12 +16,12 @@ import os
 import shutil
 import subprocess
 import sys
-import tempfile
 
 from PIL import Image, ImageDraw
+from hlib import scratch_dir
 
 here = Path(__file__).resolve().parent
-work = Path(tempfile.mkdtemp(prefix="quiet-image-dclick-"))
+work = scratch_dir("quiet-image-dclick-")
 source = work / "source"
 (source / ".assets").mkdir(parents=True)
 pic = Image.new("RGB", (600, 300), (70, 130, 200))

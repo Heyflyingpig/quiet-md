@@ -15,12 +15,12 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
-import tempfile
 
 from PIL import Image
+from hlib import scratch_dir
 
 here = Path(__file__).resolve().parent
-work = Path(tempfile.mkdtemp(prefix="quiet-window-corners-"))
+work = scratch_dir("quiet-window-corners-")
 W, H = 1300, 850
 src = work / "src"
 (src / ".quiet").mkdir(parents=True)

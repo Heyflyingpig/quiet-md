@@ -14,13 +14,13 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 
 from PIL import Image
+from hlib import scratch_dir
 
 here = Path(__file__).resolve().parent
-work = Path(tempfile.mkdtemp(prefix="quiet-create-menu-"))
+work = scratch_dir("quiet-create-menu-")
 source = work / "source"
 (source / "Inbox").mkdir(parents=True)
 (source / "Inbox" / "Start.md").write_text("# Start\n\nstart\n")

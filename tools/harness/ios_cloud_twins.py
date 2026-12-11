@@ -24,9 +24,9 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 import uuid
+from hlib import scratch_dir
 
 here = Path(__file__).resolve().parent
 repo = here.parent.parent
@@ -67,7 +67,7 @@ def bundle(work):
 
 
 def case(name, dev):
-    work = Path(tempfile.mkdtemp(prefix=f"quiet-ios-twins-{name}-")).resolve()
+    work = scratch_dir(f"quiet-ios-twins-{name}-").resolve()
     email = f"ios-twins-{uuid.uuid4().hex[:10]}@test.quiet.md"
     common = {"PATH": "/usr/bin:/bin", "QUIET_CLOUD_API": API, "QUIET_CLOUD_TEST_SECRET": secret, "QUIET_CLOUD_TEST_EMAIL": email}
     if "TMPDIR" in os.environ: common["TMPDIR"] = os.environ["TMPDIR"]

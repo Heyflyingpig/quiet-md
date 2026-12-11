@@ -267,7 +267,7 @@ mod tests {
 
     #[test]
     fn samples_round_trip_through_the_file() {
-        let dir = std::env::temp_dir().join(format!("quiet-md-table-sample-{}", std::process::id()));
+        let dir = crate::vfs::TestDir::new("quiet-md-table-sample");
         let _ = std::fs::remove_dir_all(&dir);
         for (name, base) in [("demo.sqlite", demo(NOW)), ("large.sqlite", large(1000))] {
             let path = dir.join(name);

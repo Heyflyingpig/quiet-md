@@ -124,8 +124,8 @@ mod tests {
 
     #[test]
     fn finds_the_documents_that_name_a_file() {
-        let d = std::env::temp_dir().join(format!("fdl-test-asset-users-{}", uuid::Uuid::new_v4()));
-        let r = d.as_path();
+        let d = crate::vfs::TestDir::new("fdl-test-asset-users");
+        let r = d.path();
         std::fs::create_dir_all(r.join(".assets/files/abc123")).unwrap();
         std::fs::create_dir_all(r.join("方案")).unwrap();
         std::fs::create_dir_all(r.join(".quiet/trash")).unwrap();
@@ -143,7 +143,7 @@ mod tests {
     /// #586: the pictures and attachments, newest first, as the sweep names them; not a 数据表 or what SQLite or the system keeps.
     #[test]
     fn a_folder_lists_its_pictures_and_attachments() {
-        let root = std::env::temp_dir().join(format!("quiet-assets-{}", std::process::id()));
+        let root = crate::vfs::TestDir::new("quiet-assets");
         let assets = crate::store::Store::assets_in(&root);
         std::fs::create_dir_all(assets.join("files/abc123")).unwrap();
         for (n, b) in [("a.png", 3), ("t.sqlite", 1), ("t.sqlite-wal", 1), (".DS_Store", 1), ("files/abc123/report.pdf", 5), ("files/abc123/.hidden", 1)] {

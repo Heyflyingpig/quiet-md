@@ -19,15 +19,15 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-import tempfile
 import uuid
+from hlib import scratch_dir
 
 here = Path(__file__).resolve().parent
 repo = here.parent.parent
 secret = os.environ.get("QUIET_CLOUD_TEST_SECRET")
 if not secret: sys.exit("QUIET_CLOUD_TEST_SECRET is needed (staging's test sign-in)")
 API = os.environ.get("QUIET_CLOUD_API", "https://staging.api.quiet.md")
-work = Path(tempfile.mkdtemp(prefix="quiet-cloud-rename-"))
+work = scratch_dir("quiet-cloud-rename-")
 PREFS = json.dumps({"appearance": "light", "english": True, "language": "en", "seen_version": "9.9.9", "auto_update": False, "quick_hotkey": False})
 app = os.environ.get("FDL_BIN") or str(repo / "target" / "release" / "quiet_md")
 cli = str(Path(app).with_name("quiet"))

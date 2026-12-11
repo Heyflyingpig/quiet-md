@@ -128,12 +128,12 @@ impl Bases {
 mod tests {
     use super::*;
 
-    fn tmp() -> PathBuf {
-        let d = crate::vfs::temp_dir().join(format!("quiet-md-base-{}", uuid::Uuid::new_v4()));
+    fn tmp() -> crate::vfs::TestDir {
+        let d = crate::vfs::TestDir::new("quiet-md-base");
         crate::vfs::create_dir_all(&d).unwrap();
         d
     }
-    fn done(d: PathBuf) { let _ = crate::vfs::remove_dir_all(d); }
+    fn done(d: crate::vfs::TestDir) { drop(d) }
     fn nblobs(d: &Path) -> usize { crate::vfs::read_dir(d.join("bases")).map_or(0, |r| r.count()) }
 
     #[test]

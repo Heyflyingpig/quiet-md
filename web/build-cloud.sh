@@ -14,7 +14,7 @@ here=${0:A:h}; repo=${here:h}
 final=${1:-$repo/cloud/web/public}
 mkdir -p "$final"; final=${final:A}
 # Built beside it and swapped in at the end (a running `wrangler dev` reloads on every change).
-raw=$(mktemp -d "${TMPDIR:-/tmp}/quiet-web-client.XXXXXX")
+raw=$(mktemp -d "${TMPDIR:-/tmp}/quiet-web-client.XXXXXX"); trap 'rm -rf "$raw"' EXIT
 "$here/build.sh" "$raw"
 ver=$(grep -A1 '^name = "wasm-bindgen"$' "$repo/Cargo.lock" | sed -n 's/version = "\(.*\)"/\1/p')
 wb=${WASM_BINDGEN:-$HOME/.local/wasm-bindgen-$ver/bin/wasm-bindgen}

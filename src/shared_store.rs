@@ -763,15 +763,13 @@ mod tests {
     use crate::model::{Block, BlockKind, RichText};
 
     /// Outer holding Inner, both top-level folders, each with a page of its own and one shared (`inner/<name>`).
-    fn nested(name: &str, body: &str) -> (SharedStore, PathBuf) {
-        let o = std::env::temp_dir().join(format!("quiet-shared-{}", uuid::Uuid::new_v4()));
-        fdl_core::vfs::create_dir_all(&o).unwrap();
-        let o = o.fs_canonicalize().unwrap();
+    fn nested(name: &str, body: &str) -> (fdl_core::vfs::TestDir, SharedStore) {
+        let o = fdl_core::vfs::TestDir::new("quiet-shared").canonical();
         fdl_core::vfs::create_dir_all(o.join("inner")).unwrap();
         fdl_core::vfs::write(o.join("inner").join(name), body).unwrap();
         let mut tops = TopFolders::transient();
         tops.add(&o).unwrap(); tops.add(&o.join("inner")).unwrap();
-        (SharedStore::with_top_folders(tops), o)
+        (o, SharedStore::with_top_folders(tops))
     }
 
     fn ids(s: &mut SharedStore, rel_end: &str) -> (String, String) {
@@ -785,7 +783,7 @@ mod tests {
     /// The same page through both, edited in turn as the windows do (the editors show one
     /// document, `sync_document`; each save then follows through `saved`): every edit on disk.
     fn alternate(name: &str, body: &str) {
-        let (mut s, o) = nested(name, body);
+        let (o, mut s) = nested(name, body);
         let (outer, inner) = ids(&mut s, name);
         assert!(s.same_file(&outer, &inner) && s.twin_ids(&outer) == [inner.clone()] && s.twin_ids(&inner) == [outer.clone()]);
         let mut d = s.load_for_edit(&outer, false).unwrap();
@@ -817,7 +815,7 @@ mod tests {
 
     #[test]
     fn a_file_opens_on_its_own_without_any_folder() {
-        let dir = std::env::temp_dir().join(format!("quiet-loose-{}", uuid::Uuid::new_v4()));
+        let dir = fdl_core::vfs::TestDir::new("quiet-loose");
         fdl_core::vfs::create_dir_all(dir.join("lib")).unwrap();
         let file = dir.join("note.md");
         fdl_core::vfs::write(&file, "# Note\n\nfirst\n").unwrap();
@@ -857,7 +855,7 @@ mod tests {
     /// it merges the two rather than writing over it.
     #[test]
     fn without_following_the_save_the_other_merges() {
-        let (mut s, _) = nested("Note.xml", "<title>Note</title>\n<p>first</p>\n");
+        let (_o, mut s) = nested("Note.xml", "<title>Note</title>\n<p>first</p>\n");
         let (outer, inner) = ids(&mut s, "Note.xml");
         let mut d = s.load_for_edit(&outer, false).unwrap();
         s.load_for_edit(&inner, false).unwrap();
@@ -875,7 +873,7 @@ mod tests {
     /// reaches its own file alone, whichever library would keep the id by itself.
     #[test]
     fn an_id_two_folders_hand_out_keeps_its_rows_and_writes_apart() {
-        let dir = |n: &str| { let d = std::env::temp_dir().join(format!("quiet-shared-{n}-{}", uuid::Uuid::new_v4())); fdl_core::vfs::create_dir_all(&d).unwrap(); d };
+        let dir = |n: &str| { let d = fdl_core::vfs::TestDir::new(&format!("quiet-shared-{n}")); fdl_core::vfs::create_dir_all(&d).unwrap(); d };
         let (a, b) = (dir("same-a"), dir("same-b"));
         let mut tops = TopFolders::transient();
         let (ka, kb) = (tops.add(&a).unwrap(), tops.add(&b).unwrap());
@@ -923,7 +921,7 @@ mod tests {
     /// has no time of its own and keeps 0.
     #[test]
     fn a_top_row_carries_the_times_of_what_is_in_it() {
-        let dir = |n: &str| { let d = std::env::temp_dir().join(format!("quiet-shared-{n}-{}", uuid::Uuid::new_v4())); fdl_core::vfs::create_dir_all(&d).unwrap(); d };
+        let dir = |n: &str| { let d = fdl_core::vfs::TestDir::new(&format!("quiet-shared-{n}")); fdl_core::vfs::create_dir_all(&d).unwrap(); d };
         let mut tops = TopFolders::transient();
         let (ka, kb, kc) = (tops.add(&dir("times-a")).unwrap(), tops.add(&dir("times-b")).unwrap(), tops.add(&dir("times-c")).unwrap());
         let s = SharedStore::with_top_folders(tops);

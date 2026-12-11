@@ -16,11 +16,11 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
-import tempfile
+from hlib import scratch_dir
 
 here = Path(__file__).resolve().parent
 repo = here.parent.parent
-work = Path(tempfile.mkdtemp(prefix="quiet-import-open-"))
+work = scratch_dir("quiet-import-open-")
 source = work / "source"
 # A folder to import into: 主页's "+" only opens folders, a folder's "+" brings things in.
 (source / "Inbox").mkdir(parents=True)

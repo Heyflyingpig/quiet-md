@@ -133,10 +133,10 @@ mod tests {
 
     fn bundle(chinese: bool) -> Vec<(&'static str, Cow<'static, [u8]>)> { crate::guides::files(chinese).into_iter().map(|(n, b)| (n, Cow::Borrowed(b))).collect() }
 
-    fn library() -> PathBuf {
-        let root = crate::vfs::temp_dir().join(format!("qmd-guide-import-{}", uuid::Uuid::new_v4()));
+    fn library() -> crate::vfs::TestDir {
+        let root = crate::vfs::TestDir::new("qmd-guide-import");
         crate::vfs::create_dir_all(&root).unwrap();
-        Store::open_at(root.clone()).unwrap();
+        Store::open_at(root.to_path_buf()).unwrap();
         root
     }
 
@@ -147,12 +147,12 @@ mod tests {
     fn imported_guides_link_within_their_folder() {
         for chinese in [false, true] {
             let root = library();
-            let mut s = Store::open_at(root.clone()).unwrap();
+            let mut s = Store::open_at(root.to_path_buf()).unwrap();
             let (mine, _) = s.create().unwrap();
             let name = crate::guides::folder_name(chinese);
             let a = s.import_guides(&bundle(chinese), name).unwrap();
             let b = s.import_guides(&bundle(chinese), name).unwrap();
-            let mut s = Store::open_at(root.clone()).unwrap();
+            let mut s = Store::open_at(root.to_path_buf()).unwrap();
             let list = s.list();
             assert!(s.warnings.is_empty(), "{:?}", s.warnings);
             assert!(list.iter().any(|e| e.id == mine));
@@ -225,10 +225,10 @@ mod tests {
         let old = root.join(".assets/guides/home.jpg");
         crate::vfs::create_dir_all(old.parent().unwrap()).unwrap();
         crate::vfs::write(&old, b"an older picture").unwrap();
-        let mut s = Store::open_at(root.clone()).unwrap();
+        let mut s = Store::open_at(root.to_path_buf()).unwrap();
         let a = s.import_guides(&bundle(false), "Quiet Guide").unwrap();
         assert_eq!(crate::vfs::read(&old).unwrap(), b"an older picture");
-        let mut s = Store::open_at(root.clone()).unwrap();
+        let mut s = Store::open_at(root.to_path_buf()).unwrap();
         let list = s.list();
         check_folder(&mut s, &list, &a, false, "guides-2");
         let all = |dir: &Path| { let mut v = vec![]; fn walk(d: &Path, v: &mut Vec<PathBuf>) { for e in crate::vfs::read_dir(d).unwrap().flatten() { let p = e.path(); if p.fs_is_dir() { walk(&p, v) } else { v.push(p) } } } walk(dir, &mut v); v };
@@ -244,7 +244,7 @@ mod tests {
     #[test]
     fn an_import_undoes_and_redoes() {
         let root = library();
-        let mut s = Store::open_at(root.clone()).unwrap();
+        let mut s = Store::open_at(root.to_path_buf()).unwrap();
         let journal = s.track_file_changes();
         let a = s.import_guides(&bundle(false), "Quiet Guide").unwrap();
         let changes = journal.take();

@@ -9,14 +9,13 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 import xml.etree.ElementTree as ET
 
-from hlib import doc_file, docs
+from hlib import doc_file, docs, scratch_dir
 from PIL import Image, ImageChops
 
 here = Path(__file__).resolve().parent
-work = Path(tempfile.mkdtemp(prefix="quiet-scroll-intent-"))
+work = scratch_dir("quiet-scroll-intent-")
 doc_id = "aaaaaaaa-0000-0000-0000-000000000001"
 marker = "CARET_MARKER"
 

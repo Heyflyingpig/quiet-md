@@ -22,10 +22,10 @@ import shutil
 import sqlite3
 import subprocess
 import sys
-import tempfile
+from hlib import scratch_dir
 
 here = Path(__file__).resolve().parent
-work = Path(tempfile.mkdtemp(prefix="quiet-table-undo-"))
+work = scratch_dir("quiet-table-undo-")
 source = work / "source"
 source.mkdir(parents=True)
 (source / ".quiet").mkdir()

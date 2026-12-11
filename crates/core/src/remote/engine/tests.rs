@@ -64,13 +64,9 @@ fn titles_of_the_documents() {
 // ------------------------------------------------------------ two devices
 
 /// A device: its library folder and the folder its sync state lives in.
-struct Device { name: &'static str, root: PathBuf, state: PathBuf }
+struct Device { name: &'static str, root: vfs::TestDir, state: vfs::TestDir }
 
-fn temp(what: &str) -> PathBuf {
-    let p = vfs::temp_dir().join(format!("quiet-sync-{what}-{}", uuid::Uuid::new_v4()));
-    vfs::create_dir_all(&p).unwrap();
-    p
-}
+fn temp(what: &str) -> vfs::TestDir { vfs::TestDir::new(&format!("quiet-sync-{what}")) }
 
 fn copy_name(name: &str, path: &str) -> String {
     match path.rsplit_once('.') { Some((s, e)) => format!("{s}（冲突 · {name}）.{e}"), None => format!("{path}（冲突 · {name}）") }
@@ -78,7 +74,7 @@ fn copy_name(name: &str, path: &str) -> String {
 
 impl Device {
     fn new(name: &'static str) -> Self { Device { name, root: temp(name), state: temp(&format!("{name}-state")) } }
-    fn folder(&self) -> Dir { Dir(self.root.clone()) }
+    fn folder(&self) -> Dir { Dir(self.root.to_path_buf()) }
     fn write(&self, p: &str, s: &str) { self.folder().write(p, s.as_bytes()).unwrap() }
     fn read(&self, p: &str) -> Option<String> { vfs::read(self.root.join(p)).ok().map(|b| String::from_utf8(b).unwrap()) }
     fn remove(&self, p: &str) { self.folder().remove(p).unwrap() }

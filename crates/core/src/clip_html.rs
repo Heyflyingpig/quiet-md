@@ -338,7 +338,7 @@ mod tests {
     #[test]
     /// 豆包 / WorkBuddy: a copy of pictures alone also hands the first picture over; with text, none.
     fn picture_only_copies_hand_the_picture_over() {
-        let dir = std::env::temp_dir().join(format!("clip-pic-{}", std::process::id()));
+        let dir = crate::vfs::TestDir::new("clip-pic");
         std::fs::create_dir_all(dir.join(".assets")).unwrap();
         std::fs::write(dir.join(".assets/a.png"), b"\x89PNG\r\n\x1a\nrest").unwrap();
         let img = |src: &str| Block::new(BlockKind::Image { src_kind: "src".into(), src: src.into(), width: None, height: None, caption: None, crop: None, share: None }, Default::default());
@@ -352,7 +352,7 @@ mod tests {
 
     #[test]
     fn library_images_inline_as_data() {
-        let d = crate::vfs::temp_dir().join(format!("fdl-clip-{}", uuid::Uuid::new_v4()));
+        let d = crate::vfs::TestDir::new("fdl-clip");
         std::fs::create_dir_all(d.join(".assets")).unwrap();
         std::fs::write(d.join(".assets/a.png"), b"\x89PNG\r\n\x1a\nrest").unwrap();
         std::fs::write(d.join(".assets/b.svg"), b"<svg/>").unwrap();

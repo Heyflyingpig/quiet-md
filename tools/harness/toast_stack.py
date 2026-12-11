@@ -19,11 +19,11 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 from PIL import Image, ImageChops
+from hlib import scratch_dir
 
 here = Path(__file__).resolve().parent
-work = Path(tempfile.mkdtemp(prefix="quiet-toast-stack-"))
+work = scratch_dir("quiet-toast-stack-")
 W, H = 1400, 900
 PAGE = "click 31 318\nwait 500\n"          # 提示 in the panel's list
 LOOK = {"light": "click 1237 26\nwait 300\n", "dark": "click 1283 26\nwait 300\n"}

@@ -25,16 +25,16 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 
 from PIL import Image, ImageDraw, ImageFont
+from hlib import scratch_dir
 
 here = Path(__file__).resolve().parent
 repo = here.parent.parent
 catalog = json.loads((repo / "packaging/fonts.json").read_text())["fonts"]
-work = Path(os.environ.get("DOC_FONTS_OUT") or tempfile.mkdtemp(prefix="quiet-doc-fonts-"))
+work = Path(os.environ.get("DOC_FONTS_OUT") or scratch_dir("quiet-doc-fonts-"))
 work.mkdir(parents=True, exist_ok=True)
 stage = Path(os.environ.get("FONT_STAGE", "/tmp/quiet-md-fonts"))
 hits = []

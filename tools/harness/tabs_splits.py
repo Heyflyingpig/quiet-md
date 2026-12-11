@@ -13,10 +13,10 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
+from hlib import scratch_dir
 
 here = Path(__file__).resolve().parent
-work = Path(tempfile.mkdtemp(prefix="quiet-tabs-"))
+work = scratch_dir("quiet-tabs-")
 W, H = 1400, 850
 
 A, B, C = ("aaaaaaaa-0000-0000-0000-000000000001",

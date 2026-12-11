@@ -77,7 +77,7 @@ fn quiets_own_saves_affect_only_noted_files() {
 #[test]
 #[ignore]
 fn writers_flush_cost() {
-    let dir = crate::vfs::temp_dir().join(format!("quiet-writers-cost-{}", uuid::Uuid::new_v4()));
+    let dir = crate::vfs::TestDir::new("quiet-writers-cost");
     std::fs::create_dir_all(&dir).unwrap();
     let lib = format!("cost-{}", uuid::Uuid::new_v4().simple());
     let mut n = Notes::new();
@@ -99,7 +99,7 @@ fn writers_flush_cost() {
     for _ in 0..20 { let a: Notes = serde_json::from_slice(&std::fs::read(file(&lib)).unwrap()).unwrap(); let b = a.clone(); assert_eq!(a, b); }
     let old = t.elapsed() / 20;
     eprintln!("save with {MAX} notes: {with:?} (write alone {bare:?}); reading them each time took {old:?}");
-    ROOTS.lock().unwrap().retain(|r| r.dir != dir);
+    ROOTS.lock().unwrap().retain(|r| r.dir != *dir);
     let _ = std::fs::remove_file(file(&lib));
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -110,8 +110,8 @@ fn doc(title: &str, text: &str) -> Document { Document { title: RichText::plain(
 /// under its name; Quiet's own save takes the note away.
 #[test]
 fn a_librarys_writes_are_noted_by_who_made_them() {
-    let dir = crate::vfs::temp_dir().join(format!("quiet-writers-{}", uuid::Uuid::new_v4()));
-    let mut s = Store::open_at(dir.clone()).unwrap();
+    let dir = crate::vfs::TestDir::new("quiet-writers");
+    let mut s = Store::open_at(dir.to_path_buf()).unwrap();
     let lib = s.library_id();
     let agent = || Actor::new(ActorKind::Cli, "Claude Code");
     let a = as_actor(agent(), || s.create_from(&doc("周报", "一"))).unwrap();

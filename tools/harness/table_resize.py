@@ -8,14 +8,13 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 import xml.etree.ElementTree as ET
 
-from hlib import doc_file, docs
+from hlib import doc_file, docs, scratch_dir
 from PIL import Image, ImageChops
 
 here = Path(__file__).resolve().parent
-work = Path(tempfile.mkdtemp(prefix="quiet-table-resize-"))
+work = scratch_dir("quiet-table-resize-")
 source = work / "source"
 (source / "docs").mkdir(parents=True)
 doc_id = "aaaaaaaa-0000-0000-0000-000000000001"

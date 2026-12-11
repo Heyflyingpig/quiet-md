@@ -136,7 +136,7 @@ mod tests {
 
     #[test]
     fn the_table_reads_back_and_ignores_what_it_does_not_know() {
-        let dir = std::env::temp_dir().join(format!("quiet-fileids-{}", uuid::Uuid::new_v4()));
+        let dir = crate::vfs::TestDir::new("quiet-fileids");
         let p = file(&dir, "dev1");
         let mut files = BTreeMap::new();
         files.insert("a".to_string(), Seen { path: "x/a.md".into(), id: id(5, Some(9), 2) });

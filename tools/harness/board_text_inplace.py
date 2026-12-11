@@ -19,14 +19,14 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
-import tempfile
 from PIL import Image, ImageChops
+from hlib import scratch_dir
 
 here = Path(__file__).resolve().parent
 repo = here.parent.parent
 font = repo / "assets/fonts/excalidraw/Xiaolai-Regular.ttf.zlib"
 name = next(e for e in json.loads((repo / "packaging/fonts.json").read_text())["fonts"] if e["id"] == "xiaolai")["files"][0]["name"]
-work = Path(os.environ.get("BOARD_TEXT_OUT") or tempfile.mkdtemp(prefix="quiet-board-text-"))
+work = Path(os.environ.get("BOARD_TEXT_OUT") or scratch_dir("quiet-board-text-"))
 work.mkdir(parents=True, exist_ok=True)
 
 # Board coordinates (`origin board`): the properties panel's Nunito and sharp

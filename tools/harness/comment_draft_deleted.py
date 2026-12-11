@@ -8,10 +8,10 @@ card's quote panicked. The run must end on its own `quit`, with no PANIC in the 
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
+from hlib import scratch_dir
 
 here = Path(__file__).resolve().parent
-work = Path(tempfile.mkdtemp(prefix="quiet-comment-draft-"))
+work = scratch_dir("quiet-comment-draft-")
 source = work / "source"
 (source / "Inbox").mkdir(parents=True)
 (source / "Inbox" / "草稿.xml").write_text("<title>草稿</title>\n<p>第一段里有一句要评论的话，后面还有更多的字。</p>\n<p>第二段。</p>\n")

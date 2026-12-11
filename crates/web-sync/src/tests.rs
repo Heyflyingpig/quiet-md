@@ -8,13 +8,8 @@ use fdl_core::remote::{Request, Response};
 
 const BASE: &str = "https://app.fake.test";
 
-fn temp(what: &str) -> PathBuf {
-    let p = vfs::temp_dir().join(format!("quiet-web-sync-{what}-{}", uuid()));
-    vfs::create_dir_all(&p).unwrap();
-    p
-}
-fn uuid() -> String { format!("{:x}", now()) + &format!("{:p}", &BASE as *const _).replace("0x", "") + &std::process::id().to_string() + &COUNT.fetch_add(1, std::sync::atomic::Ordering::SeqCst).to_string() }
-static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Removed when it drops: bind it (`&temp(..)` in a call would go at the end of that statement).
+fn temp(what: &str) -> vfs::TestDir { vfs::TestDir::new(&format!("quiet-web-sync-{what}")) }
 
 /// The browser: the session cookie goes with every request (as a token, to the fake).
 struct Cookie { cloud: Arc<FakeCloud>, token: String }
@@ -28,25 +23,28 @@ impl Http for Cookie {
 
 fn doc(paras: &[&str]) -> String { format!("<title>Note</title>\n{}", paras.iter().map(|p| format!("<p>{p}</p>\n")).collect::<String>()) }
 
-struct Setup { cloud: Arc<FakeCloud>, web: Worker, desk: Home, desk_root: PathBuf, lib: Library }
+struct Setup { cloud: Arc<FakeCloud>, web: Worker, desk: Home, desk_root: vfs::TestDir, lib: Library, _dirs: [vfs::TestDir; 3] }
 
 /// A desktop with a library of one note, and the browser with it open and synced.
 fn setup() -> Setup {
     let cloud = Arc::new(FakeCloud::new());
-    let desk = Home::at(&temp("desk-home"), BASE);
+    let desk_home = temp("desk-home");
+    let desk = Home::at(&desk_home, BASE);
     sign_in(&desk, cloud.clone(), "fake:a@example.com", "macos").unwrap();
     let desk_root = temp("desk");
-    Dir(desk_root.clone()).write("note.xml", doc(&["one", "two", "three"]).as_bytes()).unwrap();
+    Dir(desk_root.to_path_buf()).write("note.xml", doc(&["one", "two", "three"]).as_bytes()).unwrap();
     let link = turn_on(&desk, &desk.api(cloud.clone(), "macos"), "k", &desk_root, "Notes", None).unwrap();
     desk_sync(&cloud, &desk, &link);
     let token = cloud.sign_in("a@example.com");
-    let mut web = Worker::new(&temp("web-data"), &temp("web-root"), BASE, Arc::new(Cookie { cloud: cloud.clone(), token }), "Chrome on macOS").unwrap();
+    let (web_data, web_root) = (temp("web-data"), temp("web-root"));
+
+    let mut web = Worker::new(&web_data, &web_root, BASE, Arc::new(Cookie { cloud: cloud.clone(), token }), "Chrome on macOS").unwrap();
     let (_, _, libs) = web.boot().unwrap();
     let lib = libs.into_iter().find(|l| l.name == "Notes").unwrap();
     web.open(&lib).unwrap();
     let s = web.sync(&lib.id, false, None, &|_| {});
     assert!(matches!(s.state, SyncState::Synced { .. }), "{s:?}");
-    Setup { cloud, web, desk, desk_root, lib }
+    Setup { cloud, web, desk, desk_root, lib, _dirs: [desk_home, web_data, web_root] }
 }
 
 fn desk_sync(cloud: &Arc<FakeCloud>, desk: &Home, link: &Link) {
@@ -179,7 +177,9 @@ fn libraries_open_under_their_own_names_and_close() {
 #[test]
 fn a_session_that_ran_out_says_so() {
     let cloud = Arc::new(FakeCloud::new());
-    let mut web = Worker::new(&temp("lapsed-data"), &temp("lapsed-root"), BASE, Arc::new(Cookie { cloud, token: "qs_gone".into() }), "Chrome").unwrap();
+    let (lapsed_data, lapsed_root) = (temp("lapsed-data"), temp("lapsed-root"));
+
+    let mut web = Worker::new(&lapsed_data, &lapsed_root, BASE, Arc::new(Cookie { cloud, token: "qs_gone".into() }), "Chrome").unwrap();
     assert!(matches!(web.boot(), Err(Error::Auth(_))));
 }
 
@@ -241,12 +241,13 @@ fn a_stored_zip_has_the_names_and_checksums() {
 #[test]
 fn a_first_download_comes_in_steps_and_a_reload_goes_on_from_there() {
     let cloud = Arc::new(FakeCloud::new());
-    let desk = Home::at(&temp("desk-home"), BASE);
+    let desk_home = temp("desk-home");
+    let desk = Home::at(&desk_home, BASE);
     sign_in(&desk, cloud.clone(), "fake:a@example.com", "macos").unwrap();
     let desk_root = temp("desk");
     // 450 pictures of 64 KB: three batches of the first download (200 files a batch).
-    for i in 0..450 { Dir(desk_root.clone()).write(&format!(".assets/p{i:03}.png"), &vec![i as u8; 64 << 10]).unwrap(); }
-    Dir(desk_root.clone()).write("note.xml", doc(&["one"]).as_bytes()).unwrap();
+    for i in 0..450 { Dir(desk_root.to_path_buf()).write(&format!(".assets/p{i:03}.png"), &vec![i as u8; 64 << 10]).unwrap(); }
+    Dir(desk_root.to_path_buf()).write("note.xml", doc(&["one"]).as_bytes()).unwrap();
     let link = turn_on(&desk, &desk.api(cloud.clone(), "macos"), "k", &desk_root, "Pictures", None).unwrap();
     desk_sync(&cloud, &desk, &link);
     let (data, root) = (temp("web-data"), temp("web-root"));
@@ -294,15 +295,18 @@ fn a_first_download_comes_in_steps_and_a_reload_goes_on_from_there() {
 #[test]
 fn a_library_is_listed_once_its_marker_is_here() {
     let cloud = Arc::new(FakeCloud::new());
-    let desk = Home::at(&temp("desk-home"), BASE);
+    let desk_home = temp("desk-home");
+    let desk = Home::at(&desk_home, BASE);
     sign_in(&desk, cloud.clone(), "fake:m@example.com", "macos").unwrap();
     let desk_root = temp("desk");
-    Dir(desk_root.clone()).write(".quiet/format.json", b"{\"format\":6,\"id\":\"the-library\"}").unwrap();
-    Dir(desk_root.clone()).write("note.xml", doc(&["one"]).as_bytes()).unwrap();
+    Dir(desk_root.to_path_buf()).write(".quiet/format.json", b"{\"format\":6,\"id\":\"the-library\"}").unwrap();
+    Dir(desk_root.to_path_buf()).write("note.xml", doc(&["one"]).as_bytes()).unwrap();
     let link = turn_on(&desk, &desk.api(cloud.clone(), "macos"), "k", &desk_root, "Notes", None).unwrap();
     desk_sync(&cloud, &desk, &link);
     let token = cloud.sign_in("m@example.com");
-    let mut web = Worker::new(&temp("web-data"), &temp("web-root"), BASE, Arc::new(Cookie { cloud: cloud.clone(), token }), "Chrome on macOS").unwrap();
+    let (web_data, web_root) = (temp("web-data"), temp("web-root"));
+
+    let mut web = Worker::new(&web_data, &web_root, BASE, Arc::new(Cookie { cloud: cloud.clone(), token }), "Chrome on macOS").unwrap();
     let (_, _, libs) = web.boot().unwrap();
     let lib = libs.into_iter().find(|l| l.name == "Notes").unwrap();
     let o = web.open(&lib).unwrap();
@@ -378,7 +382,8 @@ fn a_server_of_ones_own_pairs_and_syncs_with_a_token() {
     assert!(connect(&data, http.clone(), &format!("{OWN}/pair#not-the-key-0000000000")).is_err());
     assert_eq!(connect(&data, http.clone(), &format!("{OWN}/pair#{KEY}")).unwrap(), OWN);
     assert_eq!(server_base(&data, BASE), OWN);
-    let mut web = Worker::new(&data, &temp("own-root"), OWN, http.clone(), "Chrome on macOS").unwrap();
+    let own_root = temp("own-root");
+    let mut web = Worker::new(&data, &own_root, OWN, http.clone(), "Chrome on macOS").unwrap();
     assert!(web.home.token().is_some(), "kept beside the copies");
     web.boot().unwrap();
     let lib = web.api().create("Notes").unwrap();
@@ -387,7 +392,8 @@ fn a_server_of_ones_own_pairs_and_syncs_with_a_token() {
     let s = web.sync(&lib.id, true, None, &|_| {});
     assert!(matches!(s.state, SyncState::Synced { .. }), "{s:?}");
     // A computer connected with the same key sees it.
-    let desk = Home::at(&temp("own-desk"), OWN);
+    let desk_dir = temp("own-desk");
+    let desk = Home::at(&desk_dir, OWN);
     local::connect_in(&desk, cloud.clone(), &local::Connection::parse(&format!("{OWN}/pair#{KEY}")).unwrap(), "macos").unwrap();
     let run = Run { home: &desk, http: cloud.clone(), token: desk.token().unwrap(), user: desk.load().user.unwrap().id, device: Device { id: "mac".into(), name: "Mac".into() }, stop: None, app: local::app_header("test") };
     let dest = temp("own-desk-files");
@@ -403,16 +409,19 @@ fn a_server_of_ones_own_pairs_and_syncs_with_a_token() {
 #[test]
 fn a_first_download_fetched_ahead_takes_it_and_asks_for_none_itself() {
     let cloud = Arc::new(FakeCloud::new());
-    let desk = Home::at(&temp("desk-home"), BASE);
+    let desk_home = temp("desk-home");
+    let desk = Home::at(&desk_home, BASE);
     sign_in(&desk, cloud.clone(), "fake:a@example.com", "macos").unwrap();
     let desk_root = temp("desk");
     let pic = |i: usize| { let mut v = vec![i as u8; 64 << 10]; v[1] = (i >> 8) as u8; v };
-    for i in 0..400 { Dir(desk_root.clone()).write(&format!(".assets/p{i:03}.png"), &pic(i)).unwrap(); }
-    Dir(desk_root.clone()).write("note.xml", doc(&["one"]).as_bytes()).unwrap();
+    for i in 0..400 { Dir(desk_root.to_path_buf()).write(&format!(".assets/p{i:03}.png"), &pic(i)).unwrap(); }
+    Dir(desk_root.to_path_buf()).write("note.xml", doc(&["one"]).as_bytes()).unwrap();
     let link = turn_on(&desk, &desk.api(cloud.clone(), "macos"), "k", &desk_root, "Pictures", None).unwrap();
     desk_sync(&cloud, &desk, &link);
     let browser = Cookie { cloud: cloud.clone(), token: cloud.sign_in("a@example.com") };
-    let mut web = Worker::new(&temp("web-data"), &temp("web-root"), BASE, Arc::new(Cookie { cloud: cloud.clone(), token: cloud.sign_in("a@example.com") }), "Chrome on macOS").unwrap();
+    let (web_data, web_root) = (temp("web-data"), temp("web-root"));
+
+    let mut web = Worker::new(&web_data, &web_root, BASE, Arc::new(Cookie { cloud: cloud.clone(), token: cloud.sign_in("a@example.com") }), "Chrome on macOS").unwrap();
     let (_, _, libs) = web.boot().unwrap();
     let lib = libs.into_iter().find(|l| l.name == "Pictures").unwrap();
     let path = web.open(&lib).unwrap().path;
@@ -478,7 +487,7 @@ fn a_folder_renamed_here_or_elsewhere_syncs_on_under_its_new_name() {
     desk_sync(&s.cloud, &s.desk, &link);
     assert!(vfs::read_to_string(s.desk_root.join("note.xml")).unwrap().contains("<p>web</p>"));
     // And back: the computer's edit reaches the folder at its new place.
-    Dir(s.desk_root.clone()).write("note.xml", doc(&["one", "two", "three", "web", "mac"]).as_bytes()).unwrap();
+    Dir(s.desk_root.to_path_buf()).write("note.xml", doc(&["one", "two", "three", "web", "mac"]).as_bytes()).unwrap();
     desk_sync(&s.cloud, &s.desk, &link);
     s.web.sync(&id, false, None, &|_| {});
     assert!(vfs::read_to_string(to.join("note.xml")).unwrap().contains("<p>mac</p>"));
@@ -506,7 +515,9 @@ fn opt_in_with_no_keys_anywhere_says_nothing() {
     let cloud = Arc::new(FakeCloud::new());
     cloud.set_e2ee("opt-in");
     let token = cloud.sign_in("o@example.com");
-    let mut web = Worker::new(&temp("optin-data"), &temp("optin-root"), BASE, Arc::new(Cookie { cloud: cloud.clone(), token }), "Chrome on macOS").unwrap();
+    let (optin_data, optin_root) = (temp("optin-data"), temp("optin-root"));
+
+    let mut web = Worker::new(&optin_data, &optin_root, BASE, Arc::new(Cookie { cloud: cloud.clone(), token }), "Chrome on macOS").unwrap();
     web.boot().unwrap();
     assert_eq!(web.keys().unwrap(), Unlock::Off);
 }
@@ -518,13 +529,15 @@ fn opt_in_with_no_keys_anywhere_says_nothing() {
 fn a_browser_lets_itself_in_with_the_recovery_code() {
     let cloud = Arc::new(FakeCloud::new());
     cloud.set_e2ee("default");
-    let desk = Home::at(&temp("rk-desk-home"), BASE);
+    let desk_dir = temp("rk-desk-home");
+    let desk = Home::at(&desk_dir, BASE);
     sign_in(&desk, cloud.clone(), "fake:r@example.com", "macos").unwrap();
     let dapi = desk.api(cloud.clone(), "macos");
     assert_eq!(desk.ensure_keys(&dapi, &Device { id: "mac".into(), name: "Mac".into() }).unwrap(), Keys::Ready);
     let words = desk.new_recovery_code(&dapi).unwrap();
     let token = cloud.sign_in("r@example.com");
-    let mut web = Worker::new(&temp("rk-web-data"), &temp("rk-web-root"), BASE, Arc::new(Cookie { cloud: cloud.clone(), token }), "Chrome on macOS").unwrap();
+    let (rk_data, rk_root) = (temp("rk-web-data"), temp("rk-web-root"));
+    let mut web = Worker::new(&rk_data, &rk_root, BASE, Arc::new(Cookie { cloud: cloud.clone(), token }), "Chrome on macOS").unwrap();
     web.boot().unwrap();
     assert!(matches!(web.keys().unwrap(), Unlock::Asking { .. }));
     // Words of another key: said as the apps say it, still asking.
@@ -542,17 +555,20 @@ fn a_browser_let_in_opens_the_encrypted_folders() {
     use fdl_core::remote::cloud::e2ee::account::{self as acc, PairUi};
     let cloud = Arc::new(FakeCloud::new());
     cloud.set_e2ee("default");
-    let desk = Home::at(&temp("desk-home"), BASE);
+    let desk_home = temp("desk-home");
+    let desk = Home::at(&desk_home, BASE);
     sign_in(&desk, cloud.clone(), "fake:e@example.com", "macos").unwrap();
     let dapi = desk.api(cloud.clone(), "macos");
     let token = cloud.sign_in("e@example.com");
-    let mut web = Worker::new(&temp("web-data"), &temp("web-root"), BASE, Arc::new(Cookie { cloud: cloud.clone(), token }), "Chrome on macOS").unwrap();
+    let (web_data, web_root) = (temp("web-data"), temp("web-root"));
+
+    let mut web = Worker::new(&web_data, &web_root, BASE, Arc::new(Cookie { cloud: cloud.clone(), token }), "Chrome on macOS").unwrap();
     web.boot().unwrap();
     assert_eq!(web.keys().unwrap(), Unlock::NeedsApp, "a browser is never the account's first device with keys");
     assert!(web.home.device_keys().is_none());
     assert_eq!(desk.ensure_keys(&dapi, &Device { id: "mac".into(), name: "Mac".into() }).unwrap(), Keys::Ready);
     let desk_root = temp("desk");
-    Dir(desk_root.clone()).write("note.xml", doc(&["只在这里-77d1"]).as_bytes()).unwrap();
+    Dir(desk_root.to_path_buf()).write("note.xml", doc(&["只在这里-77d1"]).as_bytes()).unwrap();
     let link = turn_on(&desk, &dapi, "k", &desk_root, "机密", None).unwrap();
     desk_sync(&cloud, &desk, &link);
     assert!(desk.is_encrypted(&link.library));
@@ -596,7 +612,7 @@ fn a_browser_let_in_opens_the_encrypted_folders() {
     // Removed on the Mac: what is written after can't be read here, the keys go, and it asks again.
     desk.refresh_keys(&dapi).unwrap();
     { let u = desk.unlocked(&dapi).unwrap().unwrap(); let mut u = u.lock().unwrap(); let id = u.members.devices.keys().find(|d| *d != "mac").unwrap().clone(); u.revoke(&dapi, &id).unwrap(); desk.note_trusted(&u); }
-    Dir(desk_root.clone()).write("after.xml", doc(&["移除之后-5c2e"]).as_bytes()).unwrap();
+    Dir(desk_root.to_path_buf()).write("after.xml", doc(&["移除之后-5c2e"]).as_bytes()).unwrap();
     desk_sync(&cloud, &desk, &link);
     let s = web.sync(&lib.id, false, None, &|_| {});
     assert!(!matches!(s.state, SyncState::Synced { .. }), "{s:?}");

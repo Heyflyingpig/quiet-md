@@ -13,10 +13,10 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
+from hlib import scratch_dir
 
 here = Path(__file__).resolve().parent
-work = Path(tempfile.mkdtemp(prefix="quiet-comment-peek-"))
+work = scratch_dir("quiet-comment-peek-")
 DOC = """<title>计划</title>
 <p>进度落后两周，需要<span comment-ids="cpeek0000001">协调法务</span>尽快回复，否则十二月的发布要推迟。</p>
 <p>第二段没有评论。</p>

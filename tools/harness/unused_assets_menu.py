@@ -12,13 +12,13 @@ import os
 import shutil
 import subprocess
 import sys
-import tempfile
+from hlib import scratch_dir
 
 here = Path(__file__).resolve().parent
 # the folder's ⋯ in 设置 › 同步 at 1440×900, by state: below the sign-in card, or the account's cards
 states = {"signed-out": (1025, 570), "synced": (1025, 695)}
 for state, (x, y) in states.items():
-    work = Path(tempfile.mkdtemp(prefix=f"quiet-unused-{state}-"))
+    work = scratch_dir(f"quiet-unused-{state}-")
     source = work / "source"
     shutil.copytree(here / "lib_clean", source)
     (source / "assets" / "unused.png").write_bytes(b"\x89PNG" + b"0" * 5000)

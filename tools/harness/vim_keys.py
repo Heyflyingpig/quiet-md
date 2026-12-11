@@ -17,13 +17,12 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-import tempfile
 
 here = Path(__file__).resolve().parent
 sys.path.insert(0, str(here))
-from hlib import doc_file  # noqa: E402
+from hlib import doc_file, scratch_dir  # noqa: E402
 
-work = Path(tempfile.mkdtemp(prefix="quiet-vim-"))
+work = scratch_dir("quiet-vim-")
 doc_id = "aaaaaaaa-0000-0000-0000-000000000001"
 BODY = """<p>alpha one</p>
 <table><tbody><tr><td><p>a1</p></td><td><p>b1</p></td></tr><tr><td><p>a2</p></td><td><p>b2</p></td></tr></tbody></table>

@@ -11,11 +11,11 @@ import os
 import shutil
 import subprocess
 import sys
-import tempfile
 from PIL import Image, ImageDraw
+from hlib import scratch_dir
 
 here = Path(__file__).resolve().parent
-work = Path(tempfile.mkdtemp(prefix="quiet-profile-"))
+work = scratch_dir("quiet-profile-")
 source = work / "source"
 (source / ".quiet").mkdir(parents=True)
 (source / ".quiet" / "preferences.json").write_text(json.dumps({"comment_author": "韩梅梅", "language": "zh", "appearance": os.environ.get("APPEARANCE", "")}))

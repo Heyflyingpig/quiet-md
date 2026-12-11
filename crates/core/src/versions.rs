@@ -275,8 +275,8 @@ pub fn purge(quiet_dir: &Path, id: &str) {
 mod tests {
     use super::*;
 
-    fn lib() -> PathBuf {
-        let d = crate::vfs::temp_dir().join(format!("quiet-versions-{}", uuid::Uuid::new_v4()));
+    fn lib() -> crate::vfs::TestDir {
+        let d = crate::vfs::TestDir::new("quiet-versions");
         crate::vfs::create_dir_all(&d).unwrap();
         d
     }

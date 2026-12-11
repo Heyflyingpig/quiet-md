@@ -9,10 +9,10 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-import tempfile
+from hlib import scratch_dir
 
 here = Path(__file__).resolve().parent
-work = Path(tempfile.mkdtemp(prefix="quiet-sidebar-kept-"))
+work = scratch_dir("quiet-sidebar-kept-")
 source = work / "source"
 (source / "Inbox").mkdir(parents=True)
 (source / "Inbox" / "Start.xml").write_text("<title>Start</title>\n<p>x</p>\n")

@@ -5,7 +5,6 @@ use crate::remote::engine::{self, Dir, Folder, KeepBoth, Options, State};
 use crate::remote::{Error, SyncRemote, blob_sha};
 use crate::vfs;
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 const SHARED: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../cloud/shared");
@@ -359,7 +358,7 @@ fn the_service_holds_its_rules() {
 
 // ------------------------------------------------------------ two devices through the engine
 
-struct Dev { root: PathBuf, state: PathBuf, remote: QuietCloud }
+struct Dev { root: vfs::TestDir, state: vfs::TestDir, remote: QuietCloud }
 
 /// The live feed brings a head with its changes (`?caps=changes`): the pull it
 /// sets off makes no request; a stale or other library's one is left alone.
@@ -397,17 +396,13 @@ fn a_head_fed_with_its_changes_pulls_without_a_request() {
     assert_eq!(paths(&cloud.requests()[n..]), [format!("/v1/libraries/{lib}/changes")]);
 }
 
-fn temp(what: &str) -> PathBuf {
-    let p = vfs::temp_dir().join(format!("quiet-cloud-{what}-{}", uuid::Uuid::new_v4()));
-    vfs::create_dir_all(&p).unwrap();
-    p
-}
+fn temp(what: &str) -> vfs::TestDir { vfs::TestDir::new(&format!("quiet-cloud-{what}")) }
 
 impl Dev {
     fn new(cloud: &Arc<FakeCloud>, token: &str, lib: &str, name: &str) -> Dev { Dev { root: temp(name), state: temp(&format!("{name}-state")), remote: device(cloud, token, lib, name) } }
-    fn write(&self, p: &str, s: &str) { Dir(self.root.clone()).write(p, s.as_bytes()).unwrap() }
+    fn write(&self, p: &str, s: &str) { Dir(self.root.to_path_buf()).write(p, s.as_bytes()).unwrap() }
     fn files(&self) -> BTreeMap<String, String> {
-        let f = Dir(self.root.clone());
+        let f = Dir(self.root.to_path_buf());
         f.list().unwrap().into_iter().filter(|l| engine::marked_folder(&l.path).is_none()).map(|l| (l.path.clone(), String::from_utf8(f.read(&l.path).unwrap()).unwrap())).collect()
     }
     /// A sync as the app makes it after an edit: the head taken to be where it was.
@@ -428,7 +423,7 @@ impl Dev {
         let mut o = Options::new(&copy, &msg);
         o.merger = &KeepBoth;
         o.first = engine::First::Merge;
-        engine::sync(&Dir(self.root.clone()), &self.remote, &self.state, &o)
+        engine::sync(&Dir(self.root.to_path_buf()), &self.remote, &self.state, &o)
     }
 }
 
@@ -478,10 +473,10 @@ fn another_device_moving_first_is_merged_and_retried() {
     a.write("from-a.md", "a");
     // B's sync lands while A is about to move the head.
     let (c2, t2, l2) = (cloud.clone(), token.clone(), lib.clone());
-    let b_root = b.root.clone();
-    let b_state = b.state.clone();
+    let b_root = b.root.to_path_buf();
+    let b_state = b.state.to_path_buf();
     cloud.before_next_move(move || {
-        let b = Dev { root: b_root, state: b_state, remote: device(&c2, &t2, &l2, "PC") };
+        let b = Dev { root: vfs::TestDir::alias(b_root), state: vfs::TestDir::alias(b_state), remote: device(&c2, &t2, &l2, "PC") };
         b.sync().unwrap();
     });
     let out = a.sync().unwrap();
@@ -597,7 +592,7 @@ fn conflicts_become_records() {
         let record = |f: &engine::Found| conflict::save(&data, key, &conflict::Conflict { reverse: f.reverse, ..conflict::from_found(f.path, f.merged, f.theirs, f.places, "Mac", 1) }).map(|_| ());
         let mut o = Options::new(&copy, &msg);
         o.record_conflict = Some(&record);
-        engine::sync(&Dir(d.root.clone()), &d.remote, &d.state, &o).unwrap()
+        engine::sync(&Dir(d.root.to_path_buf()), &d.remote, &d.state, &o).unwrap()
     };
     a.write("周报.xml", &xml(&["one", "two", "three"]));
     sync(&a);
@@ -821,7 +816,7 @@ fn a_commit_whose_answer_was_lost_is_not_pulled_back_as_theirs() {
             o.own = Some("chrome");
             if big { o.on_sent = Some(&sent) }
             a.remote.prime_head(State::load(&a.state).unwrap().commit);
-            engine::sync(&Dir(a.root.clone()), &a.remote, &a.state, &o)
+            engine::sync(&Dir(a.root.to_path_buf()), &a.remote, &a.state, &o)
         };
         let shard = ".quiet/meta/chrome/0e.json";
         a.write("段落.xml", &xml(&["一", "二"]));
@@ -1037,7 +1032,7 @@ fn a_removed_devices_last_commit_from_before_stays() {
     // Removed now: A has epoch 2 and B is off its list.
     let removed = [(hex(&sa), true), (hex(&sb), false)];
     let va = Arc::new(e2ee::vault::Vault::new(&lib, &[(1, [7; 32]), (2, [8; 32])], sa.clone()).unwrap().with_signer_keys(&removed));
-    let a = Dev { root: a0.root.clone(), state: a0.state.clone(), remote: device(&cloud, &token, &lib, "Mac").with_vault(va) };
+    let a = Dev { root: vfs::TestDir::alias(a0.root.to_path_buf()), state: vfs::TestDir::alias(a0.state.to_path_buf()), remote: device(&cloud, &token, &lib, "Mac").with_vault(va) };
     a.sync().unwrap();
     assert_eq!(a.files()["y.md"], "B, before it was removed");
     a.write("x.md", "2");

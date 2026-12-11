@@ -13,10 +13,10 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
+from hlib import scratch_dir
 
 here = Path(__file__).resolve().parent
-work = Path(tempfile.mkdtemp(prefix="quiet-comment-states-"))
+work = scratch_dir("quiet-comment-states-")
 COMMENTS = """<comments>
   <comment id="cstate000001" quote="协调法务">
     <reply id="rstate000001" author="李雷" at="2026-12-05T19:14:45.760Z">法务那边我来跟进，周四之前给答复。</reply>

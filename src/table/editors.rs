@@ -334,7 +334,7 @@ mod tests {
     /// An attachment opens only as a file of the library.
     #[test]
     fn attachments_open_only_inside_the_library() {
-        let tmp = std::env::temp_dir().join(format!("quiet-attach-{}", uuid::Uuid::new_v4()));
+        let tmp = fdl_core::vfs::TestDir::new("quiet-attach");
         let (lib, outside) = (tmp.join("lib"), tmp.join("outside"));
         std::fs::create_dir_all(lib.join(".assets")).unwrap();
         std::fs::create_dir_all(&outside).unwrap();
@@ -355,7 +355,7 @@ mod tests {
     /// An attachment that would run something is shown in the Finder, not opened.
     #[test]
     fn attachments_that_run_something_are_only_shown() {
-        let tmp = std::env::temp_dir().join(format!("quiet-attach-{}", uuid::Uuid::new_v4()));
+        let tmp = fdl_core::vfs::TestDir::new("quiet-attach");
         let assets = tmp.join(".assets");
         std::fs::create_dir_all(assets.join("工具.app/Contents")).unwrap();
         for f in ["报告.pdf", "图.PNG", "run.command", "安装.pkg", "x.sh", "a.terminal", "流程.workflow", "setup.exe", "go.bat", "go.cmd", "p.ps1", "i.msi", "k.lnk", "a.desktop", "b.AppImage", "noext"] {

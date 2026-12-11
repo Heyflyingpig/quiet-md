@@ -13,14 +13,14 @@ import json, os, subprocess, sys, tempfile, threading, time
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
-from hlib import doc_file
+from hlib import doc_file, scratch_dir
 from PIL import Image, ImageChops, ImageOps
 
 here = Path(__file__).resolve().parent
 repo = here.parent.parent
 BIN = os.environ.get("FDL_BIN") or str(repo / "target/release/quiet_md")
 REF = os.environ.get("FDL_REF_BIN")
-work = Path(tempfile.mkdtemp(prefix="quiet-gpui-patches-"))
+work = scratch_dir("quiet-gpui-patches-")
 doc_id = "aaaaaaaa-0000-0000-0000-000000000001"
 # Device pixels per pt in the captures: the screen's backing scale (2 on a Retina display, 1 on others),
 # read from the first run's 1280pt-wide `scale` shot.

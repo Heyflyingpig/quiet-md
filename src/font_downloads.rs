@@ -446,7 +446,7 @@ mod tests {
 
     #[test]
     fn the_cache_is_used_while_it_verifies() {
-        let dir = std::env::temp_dir().join(format!("quiet-md-font-test-{}", std::process::id()));
+        let dir = fdl_core::vfs::TestDir::new("quiet-md-font-test");
         std::fs::create_dir_all(&dir).unwrap();
         let (f, path) = (xiaolai(), dir.join(&xiaolai().name));
         std::fs::write(&path, xiaolai_file()).unwrap();
@@ -480,7 +480,7 @@ mod tests {
     #[cfg(unix)]
     fn downloads_verify_before_they_are_kept() {
         use std::io::{Read, Write};
-        let dir = std::env::temp_dir().join(format!("quiet-md-font-dl-{}", std::process::id()));
+        let dir = fdl_core::vfs::TestDir::new("quiet-md-font-dl");
         std::fs::create_dir_all(&dir).unwrap();
         let serve = |body: Vec<u8>| {
             let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

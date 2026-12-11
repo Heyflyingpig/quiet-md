@@ -539,7 +539,7 @@ mod tests {
     /// with files in it, a removed one; nothing in a folder a library never goes into.
     #[test]
     fn watched_changes_reach_clients() {
-        let d = std::env::temp_dir().join(format!("quiet-mirror-test-{}", uuid::Uuid::new_v4().simple()));
+        let d = fdl_core::vfs::TestDir::new("quiet-mirror-test");
         let top = d.join("top");
         fs::create_dir_all(top.join("old")).unwrap();
         fs::write(top.join("a.md"), "a").unwrap();

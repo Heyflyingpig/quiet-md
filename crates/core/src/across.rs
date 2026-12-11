@@ -409,10 +409,10 @@ mod tests {
     use crate::model::{Block, BlockKind, InlineDocLink, InlineKind, Marks, RichText};
 
     /// A library in a fresh temporary folder, removed on drop.
-    struct Lib(PathBuf);
+    struct Lib(crate::vfs::TestDir);
     impl Lib {
-        fn new(name: &str) -> Self { Lib(crate::vfs::temp_dir().join(format!("fdl-across-{name}-{}", uuid::Uuid::new_v4()))) }
-        fn open(&self) -> Store { Store::open_at(self.0.clone()).unwrap() }
+        fn new(name: &str) -> Self { Lib(crate::vfs::TestDir::new(&format!("fdl-across-{name}"))) }
+        fn open(&self) -> Store { Store::open_at(self.0.to_path_buf()).unwrap() }
         fn read(&self, rel: &str) -> String { crate::vfs::read_to_string(self.0.join(rel)).unwrap() }
     }
     impl Drop for Lib {

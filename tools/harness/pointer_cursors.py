@@ -20,11 +20,11 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 from PIL import Image
+from hlib import scratch_dir
 
 here = Path(__file__).resolve().parent
-work = Path(tempfile.mkdtemp(prefix="quiet-pointers-"))
+work = scratch_dir("quiet-pointers-")
 W, H = 1300, 850
 STEP = 4
 binary = os.environ.get("FDL_BIN") or str(here.parent.parent / "target" / "release" / "quiet_md")

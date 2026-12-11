@@ -1,10 +1,10 @@
 use super::*;
 use crate::remote::cloud::object::{encode_tree, object_sha};
 
-struct Dir(PathBuf);
+struct Dir(crate::vfs::TestDir);
 impl Dir {
     fn new(name: &str) -> Dir {
-        let d = std::env::temp_dir().join(format!("quiet-objects-{name}-{}", uuid::Uuid::new_v4()));
+        let d = crate::vfs::TestDir::new(&format!("quiet-objects-{name}"));
         std::fs::create_dir_all(d.join(".quiet")).unwrap();
         Dir(d)
     }

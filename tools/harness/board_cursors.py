@@ -18,10 +18,10 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
+from hlib import scratch_dir
 
 here = Path(__file__).resolve().parent
-work = Path(os.environ.get("BOARD_CURSORS_OUT") or tempfile.mkdtemp(prefix="quiet-board-cursors-"))
+work = Path(os.environ.get("BOARD_CURSORS_OUT") or scratch_dir("quiet-board-cursors-"))
 work.mkdir(parents=True, exist_ok=True)
 CANVAS, TOOLBAR = (520, 420), (520, 30)
 # (step, what the window must ask for there)

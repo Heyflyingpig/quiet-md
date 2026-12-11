@@ -16,13 +16,14 @@ usage: python3 shared-mock/guides/tables.py path/to/quiet
 They are binary files: build.py copies them as they are. The attachment a
 book carries is a file of the guides' assets (assets/reading/).
 """
-import json, shutil, sqlite3, subprocess, sys, tempfile
+import atexit, json, shutil, sqlite3, subprocess, sys, tempfile
 from pathlib import Path
 
 here = Path(__file__).resolve().parent
 assert len(sys.argv) == 2, __doc__
 quiet = sys.argv[1]
 lib = tempfile.mkdtemp()
+atexit.register(shutil.rmtree, lib, True)
 subprocess.run([quiet, "ls"], env={"QUIET_MD_HOME": lib, "PATH": "/usr/bin:/bin"}, check=True, capture_output=True)  # makes it a library
 def q(*args, rows=None):
     subprocess.run([quiet, "--library", lib, *args], input=json.dumps(rows, ensure_ascii=False) if rows else None, text=True, check=True, capture_output=True)

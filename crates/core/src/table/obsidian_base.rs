@@ -409,7 +409,7 @@ views:
 
     #[test]
     fn a_base_s_views_go_on_its_folder_s_table() {
-        let d = std::env::temp_dir().join(format!("quiet-base-{}", std::process::id()));
+        let d = crate::vfs::TestDir::new("quiet-base");
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         std::fs::write(d.join("三体.md"), "---\nauthor: 刘慈欣\nrating: 5\nstatus: reading\nsummary: 好\ntags:\n  - book\n---\n").unwrap();
@@ -436,7 +436,7 @@ views:
     /// table keeps them, and read back on the folder they show what Obsidian does.
     #[test]
     fn a_base_opens_on_its_vault_s_folder() {
-        let d = std::env::temp_dir().join(format!("quiet-base-open-{}", std::process::id()));
+        let d = crate::vfs::TestDir::new("quiet-base-open");
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(d.join(".obsidian")).unwrap();
         std::fs::create_dir_all(d.join("Books")).unwrap();
@@ -446,7 +446,7 @@ views:
         let base = d.join("Bases/书.base");
         std::fs::write(&base, BOOKS.replace("Reading/Books", "Books")).unwrap();
         assert!(is_base_name("书.base") && is_base_name("x.BASE") && !is_base_name(".base") && !is_base_name("base"));
-        assert_eq!(vault_of(&base), d);
+        assert_eq!(vault_of(&base), d.path());
         let (dir, views, skipped) = views_for(&base).unwrap();
         assert_eq!(dir, d.join("Books"));
         // the formula, the limit, and the condition on a property no page has: listed, never guessed

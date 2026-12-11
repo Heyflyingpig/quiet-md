@@ -16,11 +16,11 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
-import tempfile
+from hlib import scratch_dir
 
 here = Path(__file__).resolve().parent
 binary = os.environ.get("FDL_BIN") or str(here.parent.parent / "target" / "release" / "quiet_md")
-work = Path(tempfile.mkdtemp(prefix="quiet-open-files-"))
+work = scratch_dir("quiet-open-files-")
 ids = ["aaaaaaaa-0000-0000-0000-000000000001", "aaaaaaaa-0000-0000-0000-000000000002"]
 lib = work / "lib"
 (lib / "docs").mkdir(parents=True)

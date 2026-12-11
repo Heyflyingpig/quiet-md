@@ -8,12 +8,12 @@ scratch library is used.
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 
 from PIL import Image
+from hlib import scratch_dir
 
 here = Path(__file__).resolve().parent
-work = Path(tempfile.mkdtemp(prefix="quiet-dialog-title-"))
+work = scratch_dir("quiet-dialog-title-")
 title = "A very long document name that keeps going and going to see whether the confirmation dialog wraps it properly 一个非常非常长的中文文档名称用来测试删除确认框"
 source = work / "source"
 (source / "Inbox").mkdir(parents=True)

@@ -1311,7 +1311,7 @@ FuE4L1zQnqL1nA/5xffpEtZyK2ca882Q1joA5X11poZ1xezdAlEMfn/36MJc5C60clQFec4vQf66MoxP
     fn a_package_that_does_not_match_is_fetched_again_past_caches() {
         let key = minisign_verify::PublicKey::from_base64(TEST_KEY).unwrap();
         let name = "quiet-md-0.2.0-macos-arm64.zip";
-        let dir = fdl_core::vfs::temp_dir().join(format!("quiet-update-test-{}", uuid::Uuid::new_v4()));
+        let dir = fdl_core::vfs::TestDir::new("quiet-update-test");
         std::fs::create_dir_all(&dir).unwrap();
         let part = dir.join(format!("{name}.part"));
         // A stale copy first (a cache's), then the real one.
@@ -1334,8 +1334,8 @@ FuE4L1zQnqL1nA/5xffpEtZyK2ca882Q1joA5X11poZ1xezdAlEMfn/36MJc5C60clQFec4vQf66MoxP
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    fn temp() -> std::path::PathBuf {
-        let dir = fdl_core::vfs::temp_dir().join(format!("quiet-update-test-{}", uuid::Uuid::new_v4()));
+    fn temp() -> fdl_core::vfs::TestDir {
+        let dir = fdl_core::vfs::TestDir::new("quiet-update-test");
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -1430,7 +1430,7 @@ FuE4L1zQnqL1nA/5xffpEtZyK2ca882Q1joA5X11poZ1xezdAlEMfn/36MJc5C60clQFec4vQf66MoxP
 
     #[test]
     fn going_back_drops_the_later_packages() {
-        let root = std::env::temp_dir().join(format!("quiet-drop-newer-{}", std::process::id()));
+        let root = fdl_core::vfs::TestDir::new("quiet-drop-newer");
         for v in ["0.2.4", "0.2.5", "0.2.6", "notes"] { std::fs::create_dir_all(root.join(v)).unwrap(); }
         drop_newer(&root, "0.2.4");
         let mut left: Vec<String> = std::fs::read_dir(&root).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
@@ -1564,7 +1564,7 @@ mod linux_tests {
     #[test]
     fn appimage_swap_waits_preserves_arguments_and_recovers() {
         for case in ["success", "failed-launch", "concurrent", "missing-stage"] {
-            let root = fdl_core::vfs::temp_dir().join(format!("quiet update 中文 {}", uuid::Uuid::new_v4()));
+            let root = fdl_core::vfs::TestDir::new("quiet update 中文");
             let stage = root.join("stage with spaces");
             std::fs::create_dir_all(&stage).unwrap();
             let app = root.join("quiet $name.AppImage");

@@ -34,8 +34,8 @@ fn files(dir: &Path) -> BTreeMap<String, Vec<u8>> {
     out
 }
 
-fn vault(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("fdl-compat-obsidian-{name}-{}", std::process::id()));
+fn vault(name: &str) -> fdl_core::vfs::TestDir {
+    let dir = fdl_core::vfs::TestDir::new(&format!("fdl-compat-obsidian-{name}"));
     let _ = std::fs::remove_dir_all(&dir);
     copy(&Path::new(FIXTURE).join("vault"), &dir);
     dir
@@ -52,7 +52,7 @@ fn pages(s: &mut Store) -> Vec<(String, PathBuf)> {
 fn opening_and_saving_unchanged_pages_changes_no_byte() {
     let dir = vault("untouched");
     let before = files(&dir);
-    let mut s = Store::open_at(dir.clone()).unwrap();
+    let mut s = Store::open_at(dir.to_path_buf()).unwrap();
     let pages = pages(&mut s);
     assert_eq!(pages.len(), 9, "{pages:?}");
     for (id, _) in &pages {
@@ -88,7 +88,7 @@ fn type_everywhere(bs: &mut [Block]) {
 fn an_edit_to_every_block_changes_only_what_the_matrix_lists() {
     let dir = vault("edited");
     let before = files(&dir);
-    let mut s = Store::open_at(dir.clone()).unwrap();
+    let mut s = Store::open_at(dir.to_path_buf()).unwrap();
     for (id, _) in pages(&mut s) {
         let mut doc = s.load_for_edit(&id, false).unwrap();
         type_everywhere(&mut doc.blocks);

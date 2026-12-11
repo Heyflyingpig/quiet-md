@@ -13,12 +13,12 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 
 from PIL import Image, ImageDraw
+from hlib import scratch_dir
 
 here = Path(__file__).resolve().parent
-work = Path(tempfile.mkdtemp(prefix="quiet-image-presets-"))
+work = scratch_dir("quiet-image-presets-")
 src = work / "source"
 (src / ".assets").mkdir(parents=True)
 (src / ".quiet").mkdir()

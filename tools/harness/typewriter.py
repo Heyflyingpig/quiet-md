@@ -19,10 +19,10 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-import tempfile
+from hlib import scratch_dir
 
 here = Path(__file__).resolve().parent
-work = Path(tempfile.mkdtemp(prefix="quiet-typewriter-"))
+work = scratch_dir("quiet-typewriter-")
 doc_id = "aaaaaaaa-0000-0000-0000-000000000001"
 W, H = 1200, 850
 LINE = 30  # a body line is about 26px; the middle may be off by up to half of one

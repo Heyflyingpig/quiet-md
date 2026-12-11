@@ -14,11 +14,11 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 from PIL import Image, ImageChops
+from hlib import scratch_dir
 
 here = Path(__file__).resolve().parent
-work = Path(tempfile.mkdtemp(prefix="quiet-toast-pause-"))
+work = scratch_dir("quiet-toast-pause-")
 W, H = 1300, 850
 # The toast: 356 wide, centred, 32 below the window's top.
 BOX = (W // 2 - 178, 32, W // 2 + 178, 84)

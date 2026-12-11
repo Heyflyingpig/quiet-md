@@ -10,12 +10,12 @@ build. Only a scratch library is used.
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 
 from PIL import Image
+from hlib import scratch_dir
 
 here = Path(__file__).resolve().parent
-work = Path(tempfile.mkdtemp(prefix="quiet-code-lang-"))
+work = scratch_dir("quiet-code-lang-")
 source = work / "source"
 (source / "Inbox").mkdir(parents=True)
 (source / "Inbox" / "Start.md").write_text("# Start\n\n段落\n\n```go\npackage main\n\nfunc main() {\n}\n```\n\n结尾\n")

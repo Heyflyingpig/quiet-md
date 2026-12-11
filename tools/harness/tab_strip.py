@@ -16,12 +16,12 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
-import tempfile
 
 from PIL import Image, ImageChops
+from hlib import scratch_dir
 
 here = Path(__file__).resolve().parent
-work = Path(tempfile.mkdtemp(prefix="quiet-tabstrip-"))
+work = scratch_dir("quiet-tabstrip-")
 W, H = 1200, 760
 STRIP_H = 36
 X = 700  # a point over the strip's tabs (right of the sidebar)

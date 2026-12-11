@@ -9,8 +9,8 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 import xml.etree.ElementTree as ET
+from hlib import scratch_dir
 
 
 HERE = Path(__file__).resolve().parent
@@ -81,7 +81,7 @@ def xml(lib, title):
 
 
 def main():
-    work = Path(tempfile.mkdtemp(prefix="quiet-json-format-"))
+    work = scratch_dir("quiet-json-format-")
     print(f"Artifacts: {work}", flush=True)
     source = work / "source"
     source.mkdir()

@@ -17,13 +17,13 @@ import random
 import re
 import subprocess
 import sys
-import tempfile
 import threading
 import time
+from hlib import scratch_dir
 
 here = Path(__file__).resolve().parent
 cases = (os.environ.get("BIG_OPEN_CASES") or "type,switch,window,external,quit").split(",")
-root = Path(tempfile.mkdtemp(prefix="quiet-big-open-"))
+root = scratch_dir("quiet-big-open-")
 
 R = random.Random(40)
 WORDS = "alpha beta gamma delta river garden window paper table answer light water morning evening".split()

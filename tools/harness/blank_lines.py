@@ -15,13 +15,13 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 from PIL import Image, ImageChops
+from hlib import scratch_dir
 
 here = Path(__file__).resolve().parent
-work = Path(os.environ.get("BLANK_LINES_OUT") or tempfile.mkdtemp(prefix="quiet-blank-lines-"))
+work = Path(os.environ.get("BLANK_LINES_OUT") or scratch_dir("quiet-blank-lines-"))
 work.mkdir(parents=True, exist_ok=True)
 
 DOCS = {"Notes MD": ".md", "Notes XML": ".xml"}

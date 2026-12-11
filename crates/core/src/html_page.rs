@@ -50,7 +50,7 @@ mod tests {
 
     #[test]
     fn an_html_file_reads_as_a_page_that_reaches_nothing() {
-        let d = std::env::temp_dir().join(format!("quiet-html-page-{}", std::process::id()));
+        let d = crate::vfs::TestDir::new("quiet-html-page");
         std::fs::create_dir_all(d.join("img")).unwrap();
         std::fs::write(d.join("img/a b.png"), b"png").unwrap();
         let src = "<!doctype html><html><head><title> 设计 &amp; 说明 </title><style>p{color:red}</style><script>alert(1)</script></head>\

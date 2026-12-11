@@ -10,14 +10,11 @@ use std::collections::BTreeMap;
 
 const BASE: &str = "https://api.fake.test";
 
-fn temp(what: &str) -> PathBuf {
-    let p = vfs::temp_dir().join(format!("quiet-cloud-local-{what}-{}", uuid::Uuid::new_v4()));
-    vfs::create_dir_all(&p).unwrap();
-    p
-}
+/// Removed when it drops: bind it (`&temp(..)` in a call would go at the end of that statement).
+fn temp(what: &str) -> vfs::TestDir { vfs::TestDir::new(&format!("quiet-cloud-local-{what}")) }
 
 /// One computer: its home, its folder, signed in to the fake service.
-struct Pc { home: Home, cloud: Arc<FakeCloud>, root: PathBuf, name: String, id: String }
+struct Pc { home: Home, cloud: Arc<FakeCloud>, root: vfs::TestDir, name: String, id: String, _home: vfs::TestDir }
 
 impl Pc {
     fn new(cloud: &Arc<FakeCloud>, name: &str) -> Pc {
@@ -25,7 +22,8 @@ impl Pc {
     }
     /// Another app on the same computer (its name, a device id of its own: a preview beside the installed app).
     fn with_id(cloud: &Arc<FakeCloud>, name: &str, id: &str) -> Pc {
-        let pc = Pc { home: Home::at(&temp(&format!("{name}-home")), BASE), cloud: cloud.clone(), root: temp(name), name: name.into(), id: id.into() };
+        let hd = temp(&format!("{name}-home"));
+        let pc = Pc { home: Home::at(&hd, BASE), _home: hd, cloud: cloud.clone(), root: temp(name), name: name.into(), id: id.into() };
         sign_in(&pc.home, cloud.clone(), "fake:a@example.com", "macos").unwrap();
         pc
     }
@@ -44,13 +42,13 @@ impl Pc {
     fn sync(&self) -> Result<(Done, Outcome)> { sync_folder(&self.run(), &self.link(), &|| false, &|_, _, _, _| {}) }
     fn edit(&self) -> Result<(Done, Outcome)> { sync_edit(&self.run(), &self.link(), &|| false, &|_, _, _, _| {}) }
     fn state(&self) -> SyncState { folder_state(&SyncState::Off, &self.sync()) }
-    fn write(&self, p: &str, s: &str) { Dir(self.root.clone()).write(p, s.as_bytes()).unwrap() }
+    fn write(&self, p: &str, s: &str) { Dir(self.root.to_path_buf()).write(p, s.as_bytes()).unwrap() }
     fn files_raw(&self) -> BTreeMap<String, Vec<u8>> {
-        let f = Dir(self.root.clone());
+        let f = Dir(self.root.to_path_buf());
         f.list().unwrap().into_iter().filter(|l| engine::marked_folder(&l.path).is_none()).map(|l| (l.path.clone(), f.read(&l.path).unwrap())).collect()
     }
     fn files(&self) -> BTreeMap<String, String> {
-        let f = Dir(self.root.clone());
+        let f = Dir(self.root.to_path_buf());
         f.list().unwrap().into_iter().filter(|l| engine::marked_folder(&l.path).is_none()).map(|l| (l.path.clone(), String::from_utf8(f.read(&l.path).unwrap()).unwrap())).collect()
     }
 }
@@ -78,7 +76,8 @@ fn signing_in_and_out_keeps_the_session_here() {
 #[test]
 fn signing_in_with_apple_keeps_the_session_here() {
     let cloud = Arc::new(FakeCloud::new());
-    let home = Home::at(&temp("apple-home"), BASE);
+    let home_dir = temp("apple-home");
+    let home = Home::at(&home_dir, BASE);
     let a = Apple { identity_token: "fake:a@example.com".into(), authorization_code: "c".into(), nonce: String::new(), name: Some("A".into()) };
     assert!(sign_in_apple(&home, cloud.clone(), &a, "ios").is_err());
     assert!(home.token().is_none());
@@ -196,7 +195,7 @@ fn both_changing_much_offline_leaves_a_record_not_a_copy() {
     // paragraph lost, has nothing left to say once A has the file with it, and goes too.
     let (f, c) = conflict::load(&b.home.data, "k", "周报.xml").remove(0);
     let both = conflict::apply(b.files()["周报.xml"].as_bytes(), &c, conflict::Pick::Both).unwrap();
-    Dir(b.root.clone()).write("周报.xml", &both).unwrap();
+    Dir(b.root.to_path_buf()).write("周报.xml", &both).unwrap();
     conflict::resolve(&f).unwrap();
     b.sync().unwrap();
     a.sync().unwrap();
@@ -480,13 +479,13 @@ fn a_slow_link_gets_smaller_requests_and_finishes() {
     let cloud = Arc::new(FakeCloud::new());
     let (a, b) = (Pc::new(&cloud, "Mac"), Pc::new(&cloud, "iPhone"));
     let pic = |i: usize| { let mut v = vec![i as u8; 40 * 1024]; v[0] = 0x89; v[1] = (i >> 8) as u8; v };
-    let f = Dir(a.root.clone());
+    let f = Dir(a.root.to_path_buf());
     for i in 0..120 { f.write(&format!(".assets/p{i:03}.png"), &pic(i)).unwrap() }
     for i in 0..10 { a.write(&format!("文档{i:02}.md"), &format!("第 {i} 篇")) }
     let lib = a.on(None).library;
     assert!(synced(&a.state()), "{:?}", a.state());
     b.write(".quiet/format.json", "{}");
-    b.home.update(|c| c.folders.push(Link { key: "k".into(), path: b.root.clone(), library: lib.clone(), merge: true, paused: false, apart: false })).unwrap();
+    b.home.update(|c| c.folders.push(Link { key: "k".into(), path: b.root.to_path_buf(), library: lib.clone(), merge: true, paused: false, apart: false })).unwrap();
     let slow = Arc::new(Flaky { cloud: cloud.clone(), cut: HashSet::new(), asked: Default::default(), slow: 3 });
     let r = sync_folder(&Run { http: slow.clone(), ..b.run() }, &b.link(), &|| false, &|_, _, _, _| {});
     assert!(synced(&folder_state(&SyncState::Off, &r)), "{r:?}");
@@ -503,7 +502,7 @@ fn a_first_download_comes_a_batch_at_a_time_and_goes_on_after_a_cut() {
     let n = crate::remote::engine::BATCH_COUNT + 50;
     let pic = |i: usize| { let mut v = vec![i as u8; 40 * 1024]; v[0] = 0x89; v[1] = (i >> 8) as u8; v };
     let big: Vec<u8> = (0..40 * 1024 * 1024u32).map(|i| (i % 251) as u8).collect();
-    let f = Dir(a.root.clone());
+    let f = Dir(a.root.to_path_buf());
     for i in 0..n { f.write(&format!(".assets/p{i:03}.png"), &pic(i)).unwrap() }
     for i in 0..30 { a.write(&format!("文档{i:02}.md"), &format!("第 {i} 篇")) }
     f.write(".assets/录像.mov", &big).unwrap();
@@ -512,7 +511,7 @@ fn a_first_download_comes_a_batch_at_a_time_and_goes_on_after_a_cut() {
 
     // The phone joins as the app does (into a folder Quiet made, put together on the first sync).
     b.write(".quiet/format.json", "{}");
-    b.home.update(|c| c.folders.push(Link { key: "k".into(), path: b.root.clone(), library: lib.clone(), merge: true, paused: false, apart: false })).unwrap();
+    b.home.update(|c| c.folders.push(Link { key: "k".into(), path: b.root.to_path_buf(), library: lib.clone(), merge: true, paused: false, apart: false })).unwrap();
     // The network goes when the second batch of pictures is asked for.
     let cut = (n - 50..n).map(|i| crate::remote::blob_sha(&pic(i))).collect();
     let flaky = Arc::new(Flaky { cloud: cloud.clone(), cut, asked: Default::default(), slow: usize::MAX });
@@ -552,7 +551,7 @@ fn an_export_writes_large_files_in_pieces() {
     let cloud = Arc::new(FakeCloud::new());
     let a = Pc::new(&cloud, "Mac");
     let big: Vec<u8> = (0..36 * 1024 * 1024u32).map(|i| (i % 253) as u8).collect();
-    Dir(a.root.clone()).write(".assets/大.mov", &big).unwrap();
+    Dir(a.root.to_path_buf()).write(".assets/大.mov", &big).unwrap();
     a.write("a.md", "a");
     let lib = a.on(None).library;
     let r = a.sync().unwrap();
@@ -587,16 +586,16 @@ fn a_batch_cut_off_before_it_settled_comes_again_and_only_it() {
     // Pictures: two batches.
     let n = crate::remote::engine::BATCH_COUNT + 50;
     let pic = |i: usize| { let mut v = vec![i as u8; 40 * 1024]; v[0] = 0x89; v[1] = (i >> 8) as u8; v };
-    let f = Dir(a.root.clone());
+    let f = Dir(a.root.to_path_buf());
     for i in 0..n { f.write(&format!(".assets/p{i:03}.png"), &pic(i)).unwrap() }
     let lib = a.on(None).library;
     assert!(synced(&a.state()), "{:?}", a.state());
     b.write(".quiet/format.json", "{}");
-    b.home.update(|c| c.folders.push(Link { key: "k".into(), path: b.root.clone(), library: lib.clone(), merge: true, paused: false, apart: false })).unwrap();
+    b.home.update(|c| c.folders.push(Link { key: "k".into(), path: b.root.to_path_buf(), library: lib.clone(), merge: true, paused: false, apart: false })).unwrap();
     let flaky = Arc::new(Flaky { cloud: cloud.clone(), cut: HashSet::new(), asked: Default::default(), slow: usize::MAX });
     let run = Run { http: flaky.clone(), ..b.run() };
     // The first batch settles; the second is written, and the power goes before it settles.
-    let cut = Cut { dir: Dir(b.root.clone()), n: 2, calls: Default::default() };
+    let cut = Cut { dir: Dir(b.root.to_path_buf()), n: 2, calls: Default::default() };
     assert!(sync_in(&run, &b.link(), &cut, false, &|| false, &|_, _, _, _| {}).is_err());
     // The batch being written, and what the ones before it (settled) asked for.
     let writing = State::load(&b.home.state_dir("k")).unwrap().writing;
@@ -610,7 +609,7 @@ fn a_batch_cut_off_before_it_settled_comes_again_and_only_it() {
     vfs::write(b.root.join(&torn), b"\x89half").unwrap();
 
     flaky.asked.lock().unwrap().clear();
-    let r = sync_in(&run, &b.link(), &Dir(b.root.clone()), false, &|| false, &|_, _, _, _| {});
+    let r = sync_in(&run, &b.link(), &Dir(b.root.to_path_buf()), false, &|| false, &|_, _, _, _| {});
     assert!(synced(&folder_state(&SyncState::Off, &r)), "{r:?}");
     let again: HashSet<String> = flaky.asked.lock().unwrap().iter().flatten().cloned().collect();
     // That batch comes again, whole; the one that settled doesn't.
@@ -662,10 +661,10 @@ fn signed_out_and_in_again_on_joins_the_folders_library() {
 fn a_folder_inside_a_library_takes_its_borrowed_pictures_along() {
     let cloud = Arc::new(FakeCloud::new());
     let (mut a, b) = (Pc::new(&cloud, "Mac"), Pc::new(&cloud, "PC"));
-    let outer = a.root.clone();
+    let outer = a.root.to_path_buf();
     Dir(outer.clone()).write(".quiet/format.json", b"{\"format\":6}").unwrap();
     for f in [".assets/a b.png", ".assets/unused.png", ".assets/files/u1/说明.pdf"] { Dir(outer.clone()).write(f, f.as_bytes()).unwrap() }
-    a.root = outer.join("Han Meimei");
+    let _outer = std::mem::replace(&mut a.root, vfs::TestDir::alias(outer.join("Han Meimei")));
     a.write(".quiet/format.json", "{\"format\":6}");
     a.write("Signals & Clocks/Clock.md", "![](/Users/x/Documents/Quiet.md/.assets/a%20b.png)\n\n[说明](../../.assets/files/u1/说明.pdf)\n");
     let here = a.files();
@@ -709,7 +708,7 @@ fn a_folder_inside_a_library_takes_its_borrowed_pictures_along() {
 #[test]
 fn a_folder_of_its_own_borrows_nothing() {
     let root = temp("own");
-    Dir(root.clone()).write("n.md", b"![](/Users/x/Quiet.md/.assets/p.png)").unwrap();
+    Dir(root.to_path_buf()).write("n.md", b"![](/Users/x/Quiet.md/.assets/p.png)").unwrap();
     assert!(crate::store::Store::borrowed_assets_at(&root).unwrap().is_empty());
     assert!(!root.join(".assets").exists());
 }
@@ -747,7 +746,8 @@ fn a_device_connects_with_the_key_and_another_with_a_pairing_code() {
     assert_eq!(user.plan, "self");
     assert!(a.token().is_some());
     // A wrong key is refused and keeps nothing.
-    let b = Home::at(&temp("self-b"), BASE);
+    let b_dir = temp("self-b");
+    let b = Home::at(&b_dir, BASE);
     let wrong = Connection { base: BASE.into(), secret: "qk_not_it_0000000000000000".into() };
     assert!(matches!(connect_in(&b, cloud.clone(), &wrong, "macos"), Err(Error::Auth(_))));
     assert!(b.token().is_none());
@@ -756,7 +756,8 @@ fn a_device_connects_with_the_key_and_another_with_a_pairing_code() {
     let pc = Connection::parse(&code.link).unwrap();
     assert_eq!(pc.secret, code.code);
     connect_in(&b, cloud.clone(), &Connection { base: BASE.into(), secret: code.code.clone() }, "ios").unwrap();
-    let c3 = Home::at(&temp("self-c"), BASE);
+    let c3_dir = temp("self-c");
+    let c3 = Home::at(&c3_dir, BASE);
     assert!(connect_in(&c3, cloud.clone(), &Connection { base: BASE.into(), secret: code.code }, "ios").is_err());
     // A new key: the old link stops working, connected devices stay.
     let k = a.api(cloud.clone(), "macos").rotate_key().unwrap();
@@ -765,7 +766,8 @@ fn a_device_connects_with_the_key_and_another_with_a_pairing_code() {
     assert!(b.api(cloud.clone(), "ios").me().is_ok());
     // Quiet's own service isn't one to connect to with a key.
     let official = Arc::new(FakeCloud::new());
-    assert!(connect_in(&Home::at(&temp("self-d"), BASE), official, &c, "macos").is_err());
+    let d_dir = temp("self-d");
+    assert!(connect_in(&Home::at(&d_dir, BASE), official, &c, "macos").is_err());
 }
 
 #[test]
@@ -773,7 +775,8 @@ fn two_devices_sync_through_a_server_of_their_own() {
     let cloud = Arc::new(FakeCloud::self_hosted("qk_the_server_key_000000000000"));
     let c = Connection { base: BASE.into(), secret: "qk_the_server_key_000000000000".into() };
     let pc = |name: &str| {
-        let p = Pc { home: Home::at(&temp(&format!("{name}-home")), BASE), cloud: cloud.clone(), root: temp(name), name: name.into(), id: format!("id-{name}") };
+        let hd = temp(&format!("{name}-home"));
+        let p = Pc { home: Home::at(&hd, BASE), _home: hd, cloud: cloud.clone(), root: temp(name), name: name.into(), id: format!("id-{name}") };
         connect_in(&p.home, cloud.clone(), &c, "macos").unwrap();
         p
     };
@@ -896,13 +899,13 @@ fn pause_takes_hold_in_the_middle_of_a_download_and_nothing_made_meanwhile_is_lo
     let cloud = Arc::new(FakeCloud::new());
     let (a, b) = (Pc::new(&cloud, "Mac"), Pc::new(&cloud, "iPhone"));
     let pic = |i: usize| { let mut v = vec![i as u8; 100 * 1024]; v[0] = 0x89; v[1] = (i >> 8) as u8; v };
-    let f = Dir(a.root.clone());
+    let f = Dir(a.root.to_path_buf());
     for i in 0..200 { f.write(&format!(".assets/p{i:03}.png"), &pic(i)).unwrap() }
     a.write("周报.md", "a");
     let lib = a.on(None).library;
     assert!(synced(&a.state()));
     b.write(".quiet/format.json", "{}");
-    b.home.update(|c| c.folders.push(Link { key: "k".into(), path: b.root.clone(), library: lib.clone(), merge: true, paused: false, apart: false })).unwrap();
+    b.home.update(|c| c.folders.push(Link { key: "k".into(), path: b.root.to_path_buf(), library: lib.clone(), merge: true, paused: false, apart: false })).unwrap();
     let http = Pausing::new(&cloud, "/v1/objects/batch", 1);
     let stop = http.stop.clone();
     let r = sync_folder(&Run { http: http.clone(), stop: Some(stop.clone()), ..b.run() }, &b.link(), &|| stop.load(SeqCst), &|_, _, _, _| {});
@@ -988,7 +991,7 @@ fn devices_converge_through_a_bad_network() {
                 2 | 3 if !names.is_empty() => { let n = &names[rng.below(names.len())]; p.write(n, &format!("改 {seed} {step} {i}")) }
                 4 if !names.is_empty() => { let n = &names[rng.below(names.len())]; let _ = vfs::remove_file(p.root.join(n)); }
                 5 if !names.is_empty() => { let n = &names[rng.below(names.len())]; let _ = vfs::rename(p.root.join(n), p.root.join(format!("移{step}-{n}"))); }
-                6 => Dir(p.root.clone()).write(&format!(".assets/图{step}.png"), &[0x89, step as u8, i as u8, rng.below(256) as u8]).unwrap(),
+                6 => Dir(p.root.to_path_buf()).write(&format!(".assets/图{step}.png"), &[0x89, step as u8, i as u8, rng.below(256) as u8]).unwrap(),
                 _ => { let _ = sync(i); }
             }
         }
@@ -1006,7 +1009,8 @@ fn devices_converge_through_a_bad_network() {
 #[test]
 fn signing_in_with_an_email_code_keeps_the_session_here() {
     let cloud = Arc::new(FakeCloud::new());
-    let home = Home::at(&temp("email-home"), BASE);
+    let home_dir = temp("email-home");
+    let home = Home::at(&home_dir, BASE);
     let sent = home.api(cloud.clone(), "macos").email_start("e@example.com").unwrap();
     assert_eq!((sent.resend_after, sent.expires_in), (60, 600));
     assert!(matches!(sign_in_email(&home, cloud.clone(), "e@example.com", "000000", "macos"), Err(Error::Auth(m)) if m == api::EMAIL_CODE_WRONG));
@@ -1031,8 +1035,8 @@ fn a_vaults_attachments_folder_comes_along_and_its_notes_show_the_pictures() {
     a.write(".obsidian/workspace.json", "{}");
     a.write(".obsidian/plugins/p/main.js", "x");
     a.write("Notes/Page.md", "# Page\n\n![](../attachments/a%20b.png)\n\n![[shot.png]]\n");
-    Dir(a.root.clone()).write("attachments/a b.png", &png).unwrap();
-    Dir(a.root.clone()).write("attachments/shot.png", &png[..6]).unwrap();
+    Dir(a.root.to_path_buf()).write("attachments/a b.png", &png).unwrap();
+    Dir(a.root.to_path_buf()).write("attachments/shot.png", &png[..6]).unwrap();
     a.write("attachments/paper.pdf", "%PDF-1.4");
     a.write("Notes/old.markdown", "old");
     a.write("node_modules/x/logo.png", "no");
@@ -1047,7 +1051,7 @@ fn a_vaults_attachments_folder_comes_along_and_its_notes_show_the_pictures() {
     for p in ["attachments/paper.pdf", "Notes/old.markdown", ".obsidian/app.json", "Notes/Page.md"] { assert!(got.contains_key(p), "{p}: {:?}", got.keys()) }
     for p in [".obsidian/workspace.json", ".obsidian/plugins/p/main.js", "node_modules/x/logo.png", "tools/run.sh"] { assert!(!got.contains_key(p), "{p}") }
     // The note on B: both pictures are files there.
-    let mut s = crate::store::Store::open_at(b.root.clone()).unwrap();
+    let mut s = crate::store::Store::open_at(b.root.to_path_buf()).unwrap();
     let page = s.list().into_iter().find(|e| e.meta.rel == "Notes/Page.md").expect("listed").id;
     let srcs = s.load(&page).unwrap().asset_sources();
     assert_eq!(srcs.len(), 2, "{srcs:?}");
@@ -1189,12 +1193,12 @@ fn a_first_download_asks_several_requests_at_a_time() {
     let cloud = Arc::new(FakeCloud::new());
     let (a, b) = (Pc::new(&cloud, "Mac"), Pc::new(&cloud, "iPhone"));
     let pic = |i: usize| { let mut v = vec![i as u8; 100 * 1024]; v[0] = 0x89; v[1] = (i >> 8) as u8; v };
-    let f = Dir(a.root.clone());
+    let f = Dir(a.root.to_path_buf());
     for i in 0..300 { f.write(&format!(".assets/p{i:03}.png"), &pic(i)).unwrap() }
     let lib = a.on(None).library;
     assert!(synced(&a.state()));
     b.write(".quiet/format.json", "{}");
-    b.home.update(|c| c.folders.push(Link { key: "k".into(), path: b.root.clone(), library: lib.clone(), merge: true, paused: false, apart: false })).unwrap();
+    b.home.update(|c| c.folders.push(Link { key: "k".into(), path: b.root.to_path_buf(), library: lib.clone(), merge: true, paused: false, apart: false })).unwrap();
     let crowd = Crowd::new(&cloud, "/v1/objects/batch", 0);
     let r = sync_folder(&Run { http: crowd.clone(), ..b.run() }, &b.link(), &|| false, &|_, _, _, _| {});
     assert!(synced(&folder_state(&SyncState::Off, &r)), "{r:?}");
@@ -1224,12 +1228,12 @@ fn a_first_download_fetches_the_next_batch_meanwhile_and_asks_for_nothing_twice(
         let cloud = Arc::new(FakeCloud::new());
         let (a, b) = (Pc::new(&cloud, "Mac"), Pc::new(&cloud, "iPhone"));
         let n = crate::remote::engine::BATCH_COUNT * 2 + 40;
-        let f = Dir(a.root.clone());
+        let f = Dir(a.root.to_path_buf());
         for i in 0..n { f.write(&format!("n{i:04}.md"), format!("第 {i} 篇").as_bytes()).unwrap() }
         let lib = a.on(None).library;
         assert!(synced(&a.state()));
         b.write(".quiet/format.json", "{}");
-        b.home.update(|c| c.folders.push(Link { key: "k".into(), path: b.root.clone(), library: lib.clone(), merge: true, paused: false, apart: false })).unwrap();
+        b.home.update(|c| c.folders.push(Link { key: "k".into(), path: b.root.to_path_buf(), library: lib.clone(), merge: true, paused: false, apart: false })).unwrap();
         let asked = Arc::new(Asked { cloud: cloud.clone(), shas: Default::default(), drop, n: Default::default() });
         let r = sync_folder(&Run { http: asked.clone(), ..b.run() }, &b.link(), &|| false, &|_, _, _, _| {});
         assert!(synced(&folder_state(&SyncState::Off, &r)), "drop {drop}: {r:?}");
@@ -1340,7 +1344,7 @@ fn a_folder_of_the_same_name_is_recognized_or_uploaded_apart() {
 #[test]
 fn folders_alike_by_most_of_their_files() {
     let t = temp("alike");
-    let f = Dir(t.clone());
+    let f = Dir(t.to_path_buf());
     for i in 0..10 { f.write(&format!("{i}.md"), format!("n{i}").as_bytes()).unwrap() }
     let own = f.list().unwrap();
     let own: Vec<&Local> = own.iter().collect();
@@ -1366,7 +1370,7 @@ fn folders_here_pair_with_the_clouds_copies() {
     a.sync().unwrap();
     let free = a.api().libraries().unwrap();
     let free: Vec<&Library> = free.iter().collect();
-    let ask = |pc: &Pc| pair(&pc.api(), &[("k".into(), pc.root.clone(), "Notes".into())], &free).remove("k");
+    let ask = |pc: &Pc| pair(&pc.api(), &[("k".into(), pc.root.to_path_buf(), "Notes".into())], &free).remove("k");
     let same = Pc::new(&cloud, "Preview");
     same.write(".quiet/format.json", r#"{"format":6,"id":"f-1"}"#);
     same.write("only-here.md", "x");
@@ -1378,7 +1382,7 @@ fn folders_here_pair_with_the_clouds_copies() {
     for i in 0..5 { other.write(&format!("o{i}.md"), "x") }
     assert_eq!(ask(&other), None);
     // two folders here that both look like it: the one with its marker gets it, the other none
-    let two = pair(&a.api(), &[("copy".into(), copy.root.clone(), "Notes".into()), ("same".into(), same.root.clone(), "Notes".into())], &free);
+    let two = pair(&a.api(), &[("copy".into(), copy.root.to_path_buf(), "Notes".into()), ("same".into(), same.root.to_path_buf(), "Notes".into())], &free);
     assert_eq!((two.get("same"), two.get("copy")), (Some(&lib), None));
 }
 
@@ -1490,7 +1494,8 @@ fn keys_come_with_nothing_asked() {
     let cloud = Arc::new(FakeCloud::new());
     cloud.set_e2ee("default");
     let at = |name: &str, base: &str| {
-        let pc = Pc { home: Home::at(&temp(&format!("{name}-home")), base), cloud: cloud.clone(), root: temp(name), name: name.into(), id: format!("id-{name}") };
+        let hd = temp(&format!("{name}-home"));
+        let pc = Pc { home: Home::at(&hd, base), _home: hd, cloud: cloud.clone(), root: temp(name), name: name.into(), id: format!("id-{name}") };
         sign_in(&pc.home, cloud.clone(), "fake:a@example.com", "macos").unwrap();
         pc
     };
@@ -1555,7 +1560,8 @@ fn a_request_asked_step_by_step() {
     let cloud = Arc::new(FakeCloud::new());
     cloud.set_e2ee("default");
     let at = |name: &str| {
-        let pc = Pc { home: Home::at(&temp(&format!("{name}-home")), &format!("https://step-{name}.fake.test")), cloud: cloud.clone(), root: temp(name), name: name.into(), id: format!("id-{name}") };
+        let hd = temp(&format!("{name}-home"));
+        let pc = Pc { home: Home::at(&hd, &format!("https://step-{name}.fake.test")), _home: hd, cloud: cloud.clone(), root: temp(name), name: name.into(), id: format!("id-{name}") };
         sign_in(&pc.home, cloud.clone(), "fake:s@example.com", "macos").unwrap();
         pc
     };
@@ -1817,7 +1823,8 @@ fn keys_without_their_anchor_dont_unlock() {
     cloud.set_e2ee("default");
     // A service address of its own: the escrow (one for every test, once one sets it) holds no copy from another test's account.
     const AT: &str = "https://anchor.fake.test";
-    let a = Pc { home: Home::at(&temp("Anchor-home"), AT), cloud: cloud.clone(), root: temp("Anchor"), name: "Mac".into(), id: "id-Anchor".into() };
+    let hd = temp("Anchor-home");
+    let a = Pc { home: Home::at(&hd, AT), _home: hd, cloud: cloud.clone(), root: temp("Anchor"), name: "Mac".into(), id: "id-Anchor".into() };
     sign_in(&a.home, cloud.clone(), "fake:a@example.com", "macos").unwrap();
     let dev = Device { id: a.id.clone(), name: a.name.clone() };
     assert_eq!(a.home.ensure_keys(&a.api(), &dev).unwrap(), Keys::Ready);

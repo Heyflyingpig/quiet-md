@@ -394,7 +394,7 @@ mod tests {
     /// knows to list once more; without one the writer's rows stand.
     #[test]
     fn listing_meanwhile_reads_nothing_and_is_noticed() {
-        let dir = fdl_core::vfs::temp_dir().join(format!("qmd-loading-{}", uuid::Uuid::new_v4()));
+        let dir = fdl_core::vfs::TestDir::new("qmd-loading");
         std::fs::create_dir_all(&dir).unwrap();
         for i in 0..5 { std::fs::write(dir.join(format!("n{i}.md")), format!("# 第 {i} 篇\n\n正文")).unwrap(); }
         let outside = dir.with_extension("outside");
@@ -402,7 +402,7 @@ mod tests {
         let ext = outside.join("外部.md");
         std::fs::write(&ext, "# 外部\n").unwrap();
         let active = Store::active_dir();
-        let entry = fdl_core::top_folders::TopFolderEntry { key: "k".into(), path: dir.clone(), bookmark: None, added: 0 };
+        let entry = fdl_core::top_folders::TopFolderEntry { key: "k".into(), path: dir.to_path_buf(), bookmark: None, added: 0 };
         let mut store = crate::shared_store::SharedStore::with_top_folders(fdl_core::top_folders::TopFolders::open(vec![entry], true));
         let mut writer = store.top_writer("k").unwrap();
         store.begin_loading();

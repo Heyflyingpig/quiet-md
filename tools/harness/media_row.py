@@ -15,12 +15,12 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 
 from PIL import Image, ImageDraw
+from hlib import scratch_dir
 
 here = Path(__file__).resolve().parent
-work = Path(tempfile.mkdtemp(prefix="quiet-media-row-"))
+work = scratch_dir("quiet-media-row-")
 src, drop = work / "source", work / "drop"
 (src / ".assets").mkdir(parents=True)
 (src / ".quiet").mkdir()

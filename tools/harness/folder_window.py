@@ -18,10 +18,10 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
+from hlib import scratch_dir
 
 here = Path(__file__).resolve().parent
-work = Path(tempfile.mkdtemp(prefix="quiet-folder-window-"))
+work = scratch_dir("quiet-folder-window-")
 
 
 def run(name, script, lang="en", look="light"):

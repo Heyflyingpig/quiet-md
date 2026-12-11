@@ -13,10 +13,10 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
+from hlib import scratch_dir
 
 here = Path(__file__).resolve().parent
-work = Path(tempfile.mkdtemp(prefix="quiet-mermaid-"))
+work = scratch_dir("quiet-mermaid-")
 doc_id = "aaaaaaaa-0000-0000-0000-00000000aaaa"
 
 DIAGRAMS = [

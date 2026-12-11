@@ -11,14 +11,14 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 import threading
 import xml.etree.ElementTree as ET
 
 from PIL import Image
+from hlib import scratch_dir
 
 here = Path(__file__).resolve().parent
-work = Path(tempfile.mkdtemp(prefix="quiet-paste-remote-"))
+work = scratch_dir("quiet-paste-remote-")
 serve = work / "serve"
 serve.mkdir()
 pixels = Image.new("RGBA", (48, 24), (200, 60, 40, 255))

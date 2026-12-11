@@ -334,7 +334,7 @@ mod tests {
 
     #[test]
     fn a_folder_is_looked_at_before_it_is_added() {
-        let d = crate::vfs::temp_dir().join(format!("fdl-survey-{}", uuid::Uuid::new_v4()));
+        let d = crate::vfs::TestDir::new("fdl-survey");
         let w = |rel: &str| { let p = d.join(rel); crate::vfs::create_dir_all(p.parent().unwrap()).unwrap(); crate::vfs::write(p, "x").unwrap(); };
         w("notes/a.md");
         w("notes/b/c.md");

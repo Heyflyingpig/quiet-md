@@ -3,24 +3,20 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::atomic::{AtomicU32, Ordering};
+use fdl_core::vfs::TestDir;
 
 use fdl_core::model::{Document, RichText};
 use fdl_core::store::Store;
 use serde_json::Value;
 
-static N: AtomicU32 = AtomicU32::new(0);
 
-fn temp(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("quiet-parity-{tag}-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
-    let _ = std::fs::remove_dir_all(&dir);
-    dir
-}
+/// `tag` (not made yet) in a folder of its own, removed with what's beside it when it drops.
+fn temp(tag: &str) -> TestDir { TestDir::inside(&format!("quiet-parity-{tag}"), tag) }
 
 /// A fresh library holding `docs` (title, Markdown body).
-fn library(docs: &[(&str, &str)]) -> PathBuf {
+fn library(docs: &[(&str, &str)]) -> TestDir {
     let dir = temp("lib");
-    let mut store = Store::open_at(dir.clone()).unwrap();
+    let mut store = Store::open_at(dir.to_path_buf()).unwrap();
     for (title, md) in docs {
         let blocks = fdl_core::paste::markdown_to_blocks(md, fdl_core::paste::Off { file: true, ..Default::default() });
         store.create_from(&Document { title: RichText::plain(*title), blocks, ..Default::default() }).unwrap();
@@ -59,13 +55,14 @@ fn paths(lib: &Path, args: &[&str]) -> Vec<String> {
 }
 
 /// Top-level folders named as given, in that order, and their `folders.json`.
-fn top_folders(names: &[&str]) -> (Vec<PathBuf>, PathBuf) {
+fn top_folders(names: &[&str]) -> (Vec<PathBuf>, PathBuf, TestDir) {
     let base = temp("tops");
+    std::fs::create_dir_all(&base).unwrap();
     let dirs: Vec<PathBuf> = names.iter().map(|n| { let d = base.join(n); Store::open_at(d.clone()).unwrap(); d }).collect();
     let list = serde_json::json!({ "v": 1, "folders": dirs.iter().enumerate().map(|(i, d)| serde_json::json!({ "key": format!("k{i}"), "path": d })).collect::<Vec<_>>() });
     let file = base.join("folders.json");
     std::fs::write(&file, list.to_string()).unwrap();
-    (dirs, file)
+    (dirs, file, base)
 }
 
 fn tops(file: &Path, args: &[&str]) -> Output {
@@ -132,7 +129,7 @@ fn items_are_placed_among_their_siblings() {
 /// Into another top-level folder: the file goes over with its id, mentions of it keep working.
 #[test]
 fn moving_across_top_level_folders() {
-    let (dirs, file) = top_folders(&["Work", "Home"]);
+    let (dirs, file, _base) = top_folders(&["Work", "Home"]);
     tops_ok(&file, &["new", "Target", "--in", "Work"]);
     tops_ok(&file, &["new", "Source", "--in", "Work", "--md", "see [[Target]]"]);
     tops_ok(&file, &["mkdir", "Box", "--in", "Home"]);
@@ -167,7 +164,7 @@ fn child_pages() {
 /// The sidebar's top-level folders: renamed on disk, put in order.
 #[test]
 fn top_level_folders_rename_and_order() {
-    let (dirs, file) = top_folders(&["Alpha", "Beta"]);
+    let (dirs, file, _base) = top_folders(&["Alpha", "Beta"]);
     let out = tops_ok(&file, &["folders", "rename", "Alpha", "Gamma"]);
     assert!(out.contains("renamed Alpha → Gamma") && dirs[0].with_file_name("Gamma").is_dir() && !dirs[0].exists(), "{out}");
     tops_ok(&file, &["folders", "order", "Beta"]);

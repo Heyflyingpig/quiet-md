@@ -302,8 +302,8 @@ mod tests {
         assert_eq!(crate::writers::person("Quiet-Person:  \n"), None);
     }
 
-    fn folder(files: &[(&str, &str)]) -> PathBuf {
-        let d = crate::vfs::temp_dir().join(format!("quiet-hist-{}", uuid::Uuid::new_v4().simple()));
+    fn folder(files: &[(&str, &str)]) -> crate::vfs::TestDir {
+        let d = crate::vfs::TestDir::new("quiet-hist");
         for (p, b) in files { let f = d.join(p); std::fs::create_dir_all(f.parent().unwrap()).unwrap(); std::fs::write(f, b).unwrap(); }
         std::fs::create_dir_all(&d).unwrap();
         d
@@ -315,7 +315,8 @@ mod tests {
         m.add("a1", "", &[("x.md", "1")]);
         m.add("b2", "Codex", &[("x.md", "2"), ("y.md", "y")]);
         m.add("b3", "", &[("x.md", "2"), ("y.md", "y2")]);
-        let h = Hist::open(Box::new(m), folder(&[])).unwrap();
+        let root = folder(&[]);
+        let h = Hist::open(Box::new(m), root.to_path_buf()).unwrap();
         assert_eq!((h.find("@0").unwrap(), h.find("@2").unwrap(), h.find("a1a1").unwrap()), (2, 0, 0));
         assert_eq!(h.find("b").err().and_then(|e| e.downcast_ref::<Problem>().map(|p| p.code)), Some("not_found"));
         assert_eq!(h.find("b2b2").unwrap(), 1);
@@ -339,7 +340,7 @@ mod tests {
         m.add("a1", "", &[("p.xml", &p1), ("n.txt", "a")]);
         m.add("b2", "Codex", &[("p.xml", &p2), ("n.txt", "codex"), ("new.md", "made")]);
         let root = folder(&[("p.xml", &p3), ("n.txt", "mine since"), ("new.md", "made")]);
-        let h = Hist::open(Box::new(m), root.clone()).unwrap();
+        let h = Hist::open(Box::new(m), root.to_path_buf()).unwrap();
         let r = h.revert(&Undo::Batch("round1".into()), &|_| true, &|_| false).unwrap();
         assert_eq!((r.first, r.last), (1, 1));
         assert_eq!(r.put, ["new.md", "p.xml"]);
@@ -359,7 +360,7 @@ mod tests {
         m.add("a1", "", &[("d/x.md", "x1"), ("d/gone.md", "g")]);
         m.add("b2", "", &[("d/x.md", "x2")]);
         let root = folder(&[("d/x.md", "x2"), ("d/since.md", "s")]);
-        let h = Hist::open(Box::new(m), root.clone()).unwrap();
+        let h = Hist::open(Box::new(m), root.to_path_buf()).unwrap();
         let keep = |p: &str| under(p, "d");
         let r = h.restore(0, &keep, false).unwrap();
         assert_eq!((r.back.clone(), r.gone.clone()), (vec!["d/gone.md".to_string(), "d/x.md".into()], vec![]));

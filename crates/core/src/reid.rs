@@ -27,7 +27,7 @@ mod tests {
     /// A page that takes a new id keeps its pin, its place, its 最近打开 and its 版本历史.
     #[test]
     fn a_new_id_keeps_what_the_index_and_the_history_say() {
-        let root = crate::vfs::temp_dir().join(format!("fdl-reid-{}", uuid::Uuid::new_v4()));
+        let root = crate::vfs::TestDir::new("fdl-reid");
         crate::vfs::create_dir_all(&root).unwrap();
         let mut s = Store::open_top_folder(&root).unwrap();
         let folder = s.create_folder("夹", None).unwrap();

@@ -119,11 +119,7 @@ pub(crate) fn set_told(local: &Path, cloud: &Path, differs: &[String]) {
 mod tests {
     use super::*;
 
-    fn temp(what: &str) -> PathBuf {
-        let p = vfs::temp_dir().join(format!("qmd-twins-{what}-{}", uuid::Uuid::new_v4()));
-        vfs::create_dir_all(&p).unwrap();
-        p
-    }
+    fn temp(what: &str) -> vfs::TestDir { vfs::TestDir::new(&format!("qmd-twins-{what}")) }
     fn w(root: &Path, rel: &str, b: &[u8]) { let p = root.join(rel); vfs::create_dir_all(p.parent().unwrap()).unwrap(); vfs::write(p, b).unwrap(); }
 
     #[test]
