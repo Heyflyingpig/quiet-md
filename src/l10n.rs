@@ -14,21 +14,33 @@ macro_rules! localized_count {
         if $n == 1 { $crate::localized_format!($zh, $one $(, $arg)*) } else { $crate::localized_format!($zh, $other $(, $arg)*) }
     };
 }
-use std::{collections::HashMap, sync::LazyLock};
+use std::collections::HashMap;
+#[cfg(not(target_family = "wasm"))]
+use std::sync::LazyLock;
 
+#[cfg(not(target_family = "wasm"))]
 mod fr;
+#[cfg(not(target_family = "wasm"))]
 mod ar;
+#[cfg(not(target_family = "wasm"))]
 mod es;
+#[cfg(not(target_family = "wasm"))]
 mod ja;
+#[cfg(not(target_family = "wasm"))]
 mod ko;
+#[cfg(not(target_family = "wasm"))]
 mod tr;
+#[cfg(not(target_family = "wasm"))]
 mod zh_tw;
+#[cfg(not(target_family = "wasm"))]
 mod vi;
 
+#[cfg(not(target_family = "wasm"))]
 fn strings(lang: Lang) -> &'static [(&'static str, &'static str)] {
     match lang { Lang::ZhTw => zh_tw::STRINGS, Lang::Ja => ja::STRINGS, Lang::Ko => ko::STRINGS, Lang::Fr => fr::STRINGS, Lang::Es => es::STRINGS, Lang::Ar => ar::STRINGS, Lang::Tr => tr::STRINGS, Lang::Vi => vi::STRINGS, Lang::Zh | Lang::En => &[] }
 }
 
+#[cfg(not(target_family = "wasm"))]
 pub fn get(lang: Lang, zh: &str) -> Option<&'static str> {
     type Table = LazyLock<HashMap<&'static str, &'static str>>;
     static ZH_TW: Table = LazyLock::new(|| zh_tw::STRINGS.iter().copied().collect());
@@ -41,6 +53,68 @@ pub fn get(lang: Lang, zh: &str) -> Option<&'static str> {
     static VI: Table = LazyLock::new(|| vi::STRINGS.iter().copied().collect());
     match lang { Lang::ZhTw => &ZH_TW, Lang::Ja => &JA, Lang::Ko => &KO, Lang::Fr => &FR, Lang::Es => &ES, Lang::Ar => &AR, Lang::Tr => &TR, Lang::Vi => &VI, Lang::Zh | Lang::En => return None }.get(zh).copied()
 }
+
+/// Whether `lang`'s strings are here: always, but on the web, once its file came (`load`).
+#[cfg(target_family = "wasm")]
+pub fn ready(lang: Lang) -> bool { matches!(lang, Lang::Zh | Lang::En) || web::table(lang).is_some() }
+#[cfg(not(target_family = "wasm"))]
+pub fn ready(_: Lang) -> bool { true }
+/// Brings `lang`'s strings (on the web, its file; nothing elsewhere). False if they couldn't come.
+pub async fn load(lang: Lang) -> bool {
+    #[cfg(target_family = "wasm")]
+    if !ready(lang) { return web::load(lang).await }
+    ready(lang)
+}
+
+/// On the web each language is a file of its own beside the page (build.rs writes `l10n-<code>.bin`:
+/// `[u32 key length][key][u32 length][translation]…`, little-endian), fetched for the language in use
+/// before the window opens, or when Settings switches to it; the other eight stay out of the wasm.
+#[cfg(target_family = "wasm")]
+mod web {
+    use super::*;
+    pub struct Table { pub list: Vec<(&'static str, &'static str)>, pub map: HashMap<&'static str, &'static str> }
+    thread_local! { static TABLES: std::cell::RefCell<Vec<(Lang, &'static Table)>> = const { std::cell::RefCell::new(Vec::new()) }; }
+    pub fn table(lang: Lang) -> Option<&'static Table> { TABLES.with(|t| t.borrow().iter().find(|(l, _)| *l == lang).map(|(_, t)| *t)) }
+    type Loading = futures::future::Shared<futures::future::LocalBoxFuture<'static, bool>>;
+    thread_local! { static LOADING: std::cell::RefCell<Vec<(Lang, Loading)>> = const { std::cell::RefCell::new(Vec::new()) }; }
+    /// One fetch per language however many ask meanwhile; asked for again after one that failed.
+    pub async fn load(lang: Lang) -> bool {
+        use futures::FutureExt as _;
+        let f = LOADING.with(|l| {
+            let mut l = l.borrow_mut();
+            if let Some((_, f)) = l.iter().find(|(x, _)| *x == lang) { return f.clone() }
+            let f = fetch(lang).boxed_local().shared();
+            l.push((lang, f.clone()));
+            f
+        });
+        let ok = f.await;
+        if !ok { LOADING.with(|l| l.borrow_mut().retain(|(x, _)| *x != lang)) }
+        ok
+    }
+    async fn fetch(lang: Lang) -> bool {
+        let name = format!("l10n-{}.bin", lang.code());
+        let bytes = match crate::web::fetch(&crate::web::asset_url(&name)).await { Ok(b) => b, Err(e) => { log::warn!("{e}"); return false } };
+        let Some(list) = parse(Box::leak(bytes.into_boxed_slice())) else { log::warn!("{name}: malformed"); return false };
+        let map = list.iter().copied().collect();
+        TABLES.with(|t| t.borrow_mut().push((lang, Box::leak(Box::new(Table { list, map })))));
+        true
+    }
+    fn parse(b: &'static [u8]) -> Option<Vec<(&'static str, &'static str)>> {
+        let (mut out, mut i) = (vec![], 0);
+        let next = |i: &mut usize| -> Option<&'static str> {
+            let n = u32::from_le_bytes(b.get(*i..*i + 4)?.try_into().ok()?) as usize;
+            let s = std::str::from_utf8(b.get(*i + 4..*i + 4 + n)?).ok()?;
+            *i += 4 + n;
+            Some(s)
+        };
+        while i < b.len() { let k = next(&mut i)?; out.push((k, next(&mut i)?)); }
+        Some(out)
+    }
+}
+#[cfg(target_family = "wasm")]
+fn strings(lang: Lang) -> &'static [(&'static str, &'static str)] { web::table(lang).map_or(&[], |t| t.list.as_slice()) }
+#[cfg(target_family = "wasm")]
+pub fn get(lang: Lang, zh: &str) -> Option<&'static str> { web::table(lang)?.map.get(zh).copied() }
 
 /// `text` was formatted from the Chinese `template`: read its values back
 /// out and put them into `lang`'s version of the template. A translation

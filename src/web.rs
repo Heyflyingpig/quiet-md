@@ -22,12 +22,12 @@ const LATER_FONTS: &[&str] = &["Inter-Italic.ttf", "Inter-MediumItalic.ttf", "In
 /// Where a file the build puts beside the page is: the web client's are renamed by content
 /// (web/build-cloud.sh lists them in `window.QUIET_ASSETS`, from its boot script), the
 /// demo's keep their names.
-fn asset_url(name: &str) -> String {
+pub(crate) fn asset_url(name: &str) -> String {
     web_sys::window().and_then(|w| js_sys::Reflect::get(&w, &"QUIET_ASSETS".into()).ok()).filter(|m| m.is_object())
         .and_then(|m| js_sys::Reflect::get(&m, &name.into()).ok()).and_then(|v| v.as_string()).unwrap_or_else(|| name.to_string())
 }
 
-async fn fetch(url: &str) -> Result<Vec<u8>, String> {
+pub(crate) async fn fetch(url: &str) -> Result<Vec<u8>, String> {
     let window = web_sys::window().ok_or("no window")?;
     let resp: web_sys::Response = JsFuture::from(window.fetch_with_str(url)).await
         .map_err(|e| format!("{url}: {e:?}"))?.dyn_into().map_err(|_| format!("{url}: not a response"))?;
@@ -194,7 +194,7 @@ pub fn main() {
     // In an agent's panel: the user's own library, from the local server (web_panel.rs).
     if let Some((origin, token)) = crate::web_panel::config() {
         wasm_bindgen_futures::spawn_local(async move {
-            let (library, fonts) = futures::join!(crate::web_panel::boot(origin, token), futures::future::join_all(FONTS.iter().map(|f| fetch_font(f))));
+            let (library, fonts, _) = futures::join!(crate::web_panel::boot(origin, token), futures::future::join_all(FONTS.iter().map(|f| fetch_font(f))), crate::l10n::load(settings::prefs().lang()));
             match library {
                 Ok(n) => log::info!("{n} files mirrored"),
                 Err(e) => { status(&e); log::error!("{e}"); return }
@@ -207,7 +207,7 @@ pub fn main() {
     wasm_bindgen_futures::spawn_local(async {
         let root = store::Store::active_dir();
         let url = library_url();
-        let (library, fonts) = futures::join!(fetch(&url), futures::future::join_all(FONTS.iter().map(|f| fetch_font(f))));
+        let (library, fonts, _) = futures::join!(fetch(&url), futures::future::join_all(FONTS.iter().map(|f| fetch_font(f))), crate::l10n::load(settings::prefs().lang()));
         match library.and_then(|b| unpack(&b, &root)) {
             Ok(n) => log::info!("{n} files from {url}"),
             Err(e) => { status(&e); log::error!("{e}"); return }
@@ -228,7 +228,8 @@ fn cloud_main() {
         // Under way meanwhile: a first visit opens on the guides, which are in it.
         let late = late_assets();
         wasm_bindgen_futures::spawn_local({ let late = late.clone(); async move { let _ = late.await; } });
-        let (booted, fonts) = futures::join!(crate::cloud::web::boot(), futures::future::join_all(FONTS.iter().map(|f| fetch_font(f))));
+        // The language in use's strings (src/l10n.rs) too: the first frame is in it.
+        let (booted, fonts, _) = futures::join!(crate::cloud::web::boot(), futures::future::join_all(FONTS.iter().map(|f| fetch_font(f))), crate::l10n::load(settings::prefs().lang()));
         let (empty, signed_in) = match booted {
             Ok(b) => (b.folders == 0, b.signed_in),
             Err(e) => { skeleton_off(); status(&e); log::error!("{e}"); return }

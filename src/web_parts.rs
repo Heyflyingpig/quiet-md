@@ -58,11 +58,17 @@ fn start(name: &'static str) -> Option<js_sys::Promise> {
             // offline, say: asked for again by the next page that needs it
             Err(e) => { log::warn!("{name}: {e:?}"); set(name, None); return }
         }
-        GENERATION.set(GENERATION.get() + 1);
-        let app = APP.with(|a| a.borrow().clone());
-        if let Some(app) = app { app.update(|cx| cx.refresh_windows()); }
+        refresh();
     });
     Some(promise)
+}
+
+/// Something drawn differently has come (a part, a language's strings): every window draws again,
+/// rows included (`generation` is in their seed).
+pub fn refresh() {
+    GENERATION.set(GENERATION.get() + 1);
+    let app = APP.with(|a| a.borrow().clone());
+    if let Some(app) = app { app.update(|cx| cx.refresh_windows()); }
 }
 
 /// The part's exports, waiting for it to come in (`None`: it couldn't be fetched).

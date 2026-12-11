@@ -4,6 +4,33 @@
 use std::fmt::Write;
 use std::path::Path;
 
+// The interface's other languages (src/l10n/): compiled in everywhere but the web, where each is a
+// file of its own beside the page, fetched for the language in use (src/l10n.rs `load`).
+#[allow(dead_code)]
+#[path = "src/l10n/zh_tw.rs"]
+mod zh_tw;
+#[allow(dead_code)]
+#[path = "src/l10n/ja.rs"]
+mod ja;
+#[allow(dead_code)]
+#[path = "src/l10n/ko.rs"]
+mod ko;
+#[allow(dead_code)]
+#[path = "src/l10n/fr.rs"]
+mod fr;
+#[allow(dead_code)]
+#[path = "src/l10n/es.rs"]
+mod es;
+#[allow(dead_code)]
+#[path = "src/l10n/ar.rs"]
+mod ar;
+#[allow(dead_code)]
+#[path = "src/l10n/tr.rs"]
+mod tr;
+#[allow(dead_code)]
+#[path = "src/l10n/vi.rs"]
+mod vi;
+
 fn main() {
     // `cfg(mobile)`: a phone or tablet build (iOS, Android), for what both have in common.
     println!("cargo::rustc-check-cfg=cfg(mobile)");
@@ -31,6 +58,8 @@ fn main() {
         files.into_iter().map(move |(rel, abs)| (format!("{prefix}{rel}"), abs))
     }).collect() } else { vec![] };
     embed("assets", "assets.rs", &skip, late, guides);
+    println!("cargo:rerun-if-changed=src/l10n");
+    if web { languages(&[("zh-TW", zh_tw::STRINGS), ("ja", ja::STRINGS), ("ko", ko::STRINGS), ("fr", fr::STRINGS), ("es", es::STRINGS), ("ar", ar::STRINGS), ("tr", tr::STRINGS), ("vi", vi::STRINGS)]); }
     // rc.exe comes with the MSVC toolchain; the windows-gnu target is only type-checked (CI's quick job), never shipped.
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") { windows_resources(); }
 }
@@ -82,7 +111,9 @@ END
 /// from it; the app reads app-icon-352.png), the Windows icon (linked as a resource below and
 /// used by the installer), themes (`include_str!` in src/themes.rs) and notes.
 /// What the web build loads after its first screen (prefixes ending in `/`, or whole paths).
-const LATE: &[&str] = &["fonts/excalidraw/", "fonts/katex/", "covers/", "branding/app-icon-352.png"];
+/// Boards' own icons come with boards' fonts (an icon not here yet draws once it is: GPUI's atlas keeps
+/// no misses); 设置 › 更新日志 reads the notes at each frame, so it fills in as they come.
+const LATE: &[&str] = &["fonts/excalidraw/", "fonts/katex/", "covers/", "branding/app-icon-352.png", "icons/excalidraw/", "releases/", "icons/LICENSE-lucide", "editor-icons/LICENSE-lucide"];
 
 const SKIP: &[&str] = &["branding/hamster-source.png", "branding/quiet-q/", "branding/app-icon-dev.png", "branding/app-icon.png", "branding/app-icon.ico", "themes/"];
 
@@ -117,6 +148,16 @@ fn embed(source: &str, output: &str, skip: &[&str], late: &[&str], extra_late: V
     out.push_str("];\n");
     let dest = Path::new(&std::env::var("OUT_DIR").unwrap()).join(output);
     std::fs::write(dest, out).unwrap();
+}
+
+/// `l10n-<code>.bin` beside the binary (web/build.sh copies them), as src/l10n.rs reads them.
+fn languages(tables: &[(&str, &[(&str, &str)])]) {
+    let Some(dir) = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap()).ancestors().nth(3).map(Path::to_path_buf) else { return };
+    for (code, strings) in tables {
+        let mut b = vec![];
+        for s in strings.iter().flat_map(|(k, v)| [k, v]) { b.extend((s.len() as u32).to_le_bytes()); b.extend(s.as_bytes()); }
+        std::fs::write(dir.join(format!("l10n-{code}.bin")), b).unwrap();
+    }
 }
 
 fn collect(root: &Path, dir: &Path, out: &mut Vec<(String, String)>) {

@@ -426,6 +426,13 @@ static THEMES_DIR: std::sync::Mutex<std::path::PathBuf> = std::sync::Mutex::new(
 fn apply(p: Preferences) {
     FEISHU.store(p.feishu, Ordering::Relaxed);
     LANG.store(p.lang() as u8, Ordering::Relaxed);
+    // On the web a language's strings are a file of their own, here before the window opens and
+    // before Settings switches (`pick_lang`); should one come up otherwise, it draws again once it's here.
+    #[cfg(target_family = "wasm")]
+    if !crate::l10n::ready(p.lang()) {
+        let l = p.lang();
+        wasm_bindgen_futures::spawn_local(async move { if crate::l10n::load(l).await && lang() == l { apply(prefs()); crate::web_parts::refresh(); } });
+    }
     // The Home Screen's long-press items, in this language (`home_shortcuts`; nothing off a phone).
     crate::home_shortcuts::install();
     crate::model::set_untitled(translate(crate::model::UNTITLED, p.lang()));
@@ -1659,7 +1666,7 @@ impl Workspace {
             let g = SharedString::from(format!("lang-opt-{}", l.code()));
             MenuItem::new(g).label(l.name()).selected(l == focused).checked(l == current)
                 .on_hover(cx.listener(move |w, hovered: &bool, _, cx| if *hovered && w.lang_menu != Some(l) { w.lang_menu = Some(l); cx.notify(); }))
-                .on_click(cx.listener(move |w, _, _, cx| { w.lang_menu = None; w.set_pref(|p| p.set_lang(l), cx) }))
+                .on_click(cx.listener(move |w, _, _, cx| w.pick_lang(l, cx)))
         });
         if phone(window) {
             let rows = rows.into_iter().map(|r| r.into_any_element()).collect();
@@ -1684,7 +1691,7 @@ impl Workspace {
             "escape" => self.lang_menu = None,
             "up" => self.lang_menu = Some(Lang::ALL[at.saturating_sub(1)]),
             "down" => self.lang_menu = Some(Lang::ALL[(at + 1).min(Lang::ALL.len() - 1)]),
-            "enter" | "space" => { self.lang_menu = None; self.set_pref(|p| p.set_lang(Lang::ALL[at]), cx); return true }
+            "enter" | "space" => { self.pick_lang(Lang::ALL[at], cx); return true }
             _ => return false,
         }
         cx.notify();
@@ -1722,6 +1729,15 @@ impl Workspace {
             cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
             let _ = this.update(cx, |w, cx| if DOC_SIZE_GEN.with(|g| g.get()) == turn { w.set_pref(|p| p.doc_size = pref, cx) });
         }).detach();
+    }
+
+    /// 设置 › 语言: on the web the language's strings come first (`l10n::load`), so the window
+    /// switches once, straight to it, rather than to English meanwhile; the menu closes at once.
+    fn pick_lang(&mut self, l: Lang, cx: &mut Context<Self>) {
+        self.lang_menu = None;
+        if crate::l10n::ready(l) { return self.set_pref(|p| p.set_lang(l), cx) }
+        cx.notify();
+        cx.spawn(async move |w, cx| { if crate::l10n::load(l).await { let _ = w.update(cx, |w, cx| w.set_pref(|p| p.set_lang(l), cx)); } }).detach();
     }
 
     pub(crate) fn set_pref(&mut self, f: impl FnOnce(&mut Preferences), cx: &mut Context<Self>) {
