@@ -86,12 +86,19 @@ pub fn note(e: &E2ee) -> (Option<AnyElement>, String) {
     if e.waiting { (Some(lock), tr("等待允许", "Waiting to be allowed").into()) } else { (Some(lock), tr("已开启", "On").into()) }
 }
 
+/// Why a browser waits for the account's first app: its folders already encrypted, or (synced in the clear so far,
+/// they go on syncing) the next ones will be once an app has made the keys.
+fn needs_app_text(e: &E2ee) -> &'static str {
+    if e.encrypted.is_empty() { tr("这个账号开启了端到端加密，但还没有设备生成密钥。现在的文件夹照常同步；在电脑或手机上打开 Quiet 之后，就能在那里允许这个浏览器。", "End-to-end encryption is on for this account, but no device has made the keys yet. Your folders keep syncing as they are. Once you open Quiet on a computer or phone, you can allow this browser from there.") }
+    else { tr("这个账号的文件夹是端到端加密的。在电脑或手机上登录 Quiet 之后，就能在那里允许这个浏览器。", "This account’s folders are end-to-end encrypted. Once you sign in to Quiet on a computer or phone, you can allow this browser from there.") }
+}
+
 /// The main area's note while this device (a browser above all) waits to be let in and no folder is open: what
 /// to do and, with 打开同步设置, where; None when it doesn't wait.
 pub fn waiting_note(e: &E2ee) -> Option<Notice> {
     if !e.on || !e.waiting { return None }
     if e.needs_app {
-        return Some(Notice::new(tr("这个账号的文件夹是端到端加密的。在电脑或手机上登录 Quiet 之后，就能在那里允许这个浏览器。", "This account’s folders are end-to-end encrypted. Once you sign in to Quiet on a computer or phone, you can allow this browser from there."))
+        return Some(Notice::new(needs_app_text(e))
             .title(tr("先在电脑或手机上打开 Quiet", "Open Quiet on a computer or phone first")))
     }
     Some(match &e.pairing {
@@ -146,7 +153,7 @@ pub fn alerts(e: &E2ee, on: &OnAct) -> Vec<AnyElement> {
         (Some(Pairing::Stopped(why)), true) => out.push(Notice::new(why.clone()).title(join_title())
             .action(sm("sync-e2ee-retry", tr("再试一次", "Try Again")).on_click(act(on, E2eeAct::Retry))).action(recover_link(on)).into_any_element()),
         // the account's first device is an app, never a browser (cloud-e2ee.md §9.3)
-        (_, true) if e.needs_app => out.push(Notice::new(tr("这个账号的文件夹是端到端加密的。在电脑或手机上登录 Quiet 之后，就能在那里允许这个浏览器。", "This account’s folders are end-to-end encrypted. Once you sign in to Quiet on a computer or phone, you can allow this browser from there."))
+        (_, true) if e.needs_app => out.push(Notice::new(needs_app_text(e))
             .title(tr("先在电脑或手机上打开 Quiet", "Open Quiet on a computer or phone first")).into_any_element()),
         // the browser (the one that says which request is its own): 允许 on a signed-in device, or a phone scans it
         (_, true) if e.request.is_some() => {

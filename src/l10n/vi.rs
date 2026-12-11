@@ -2451,6 +2451,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("也可以用已登录 Quiet 的手机扫这个码。", "Bạn cũng có thể quét mã này bằng điện thoại đã đăng nhập Quiet."),
     ("先在电脑或手机上打开 Quiet", "Trước tiên hãy mở Quiet trên máy tính hoặc điện thoại"),
     ("这个账号的文件夹是端到端加密的。在电脑或手机上登录 Quiet 之后，就能在那里允许这个浏览器。", "Các thư mục của tài khoản này được mã hóa đầu cuối. Sau khi đăng nhập Quiet trên máy tính hoặc điện thoại, bạn có thể cho phép trình duyệt này từ đó."),
+    ("这个账号开启了端到端加密，但还没有设备生成密钥。现在的文件夹照常同步；在电脑或手机上打开 Quiet 之后，就能在那里允许这个浏览器。", "Tài khoản này đã bật mã hóa đầu cuối, nhưng chưa có thiết bị nào tạo khóa. Các thư mục hiện tại vẫn đồng bộ như bình thường. Sau khi mở Quiet trên máy tính hoặc điện thoại, bạn có thể cho phép trình duyệt này từ đó."),
     ("1 分钟前", "1 phút trước"),
     ("{}发起。如果不是你刚在新设备上发起的，请不要允许。允许前会核对两边显示的四位数。", "Đã yêu cầu {}. Nếu bạn không vừa yêu cầu trên một thiết bị mới, đừng cho phép. Trước khi cho phép, bạn sẽ đối chiếu bốn chữ số trên cả hai."),
     ("两次输入的不一样。", "Hai lần nhập không khớp."),

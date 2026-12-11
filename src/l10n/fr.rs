@@ -2458,6 +2458,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("也可以用已登录 Quiet 的手机扫这个码。", "Vous pouvez aussi scanner ce code avec un téléphone connecté à Quiet."),
     ("先在电脑或手机上打开 Quiet", "Ouvrez d’abord Quiet sur un ordinateur ou un téléphone"),
     ("这个账号的文件夹是端到端加密的。在电脑或手机上登录 Quiet 之后，就能在那里允许这个浏览器。", "Les dossiers de ce compte sont chiffrés de bout en bout. Une fois connecté à Quiet sur un ordinateur ou un téléphone, vous pourrez autoriser ce navigateur depuis celui-ci."),
+    ("这个账号开启了端到端加密，但还没有设备生成密钥。现在的文件夹照常同步；在电脑或手机上打开 Quiet 之后，就能在那里允许这个浏览器。", "Le chiffrement de bout en bout est activé pour ce compte, mais aucun appareil n’a encore créé les clés. Vos dossiers continuent de se synchroniser tels quels. Une fois Quiet ouvert sur un ordinateur ou un téléphone, vous pourrez autoriser ce navigateur depuis celui-ci."),
     ("1 分钟前", "il y a 1 min"),
     ("{}发起。如果不是你刚在新设备上发起的，请不要允许。允许前会核对两边显示的四位数。", "Demandé {}. Si vous ne venez pas de le demander sur un nouvel appareil, ne l’autorisez pas. Avant de l’autoriser, vous comparerez quatre chiffres sur les deux."),
     ("两次输入的不一样。", "Les deux ne correspondent pas."),
