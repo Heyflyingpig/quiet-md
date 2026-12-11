@@ -8,8 +8,15 @@
 #   EXPORT=1 packaging/ios/archive.sh        # then the .ipa in dist/ios-<version>/
 #   UPLOAD=1 EXPORT=1 packaging/ios/archive.sh   # and straight to App Store Connect
 #
+# The export signs in with an App Store Connect API key when ASC_KEY_ID and ASC_ISSUER are set (the
+# .p8, base64, from the keychain item quiet-asc-api-key, written to a private temporary folder for
+# the export only): Xcode's own account sign-in lapses ("Failed to Use Accounts", 0.2.8).
+#
 # The build number is the commit count of HEAD (always grows on one branch); BUILD=<n> overrides.
 set -e
+# The .ipa is made with /usr/bin/rsync, whose other end is the first rsync on PATH: Homebrew's
+# (3.x) refuses its -E and the export fails with "Copy failed" (0.2.10).
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin:$PATH
 here=${0:a:h}
 cd $here/../..
 command -v xcodegen >/dev/null || { echo "xcodegen is missing: brew install xcodegen" >&2; exit 1 }
@@ -32,6 +39,12 @@ if [[ ${EXPORT:-0} == 1 ]]; then
   opts=$out/ExportOptions.plist
   cp $here/ExportOptions.plist $opts
   [[ ${UPLOAD:-0} == 1 ]] && /usr/libexec/PlistBuddy -c "Add :destination string upload" $opts
-  xcodebuild -exportArchive -archivePath $archive -exportOptionsPlist $opts -exportPath $out -allowProvisioningUpdates
+  auth=()
+  if [[ -n $ASC_KEY_ID && -n $ASC_ISSUER ]]; then
+    keys=$(mktemp -d); chmod 700 $keys; trap 'rm -rf $keys' EXIT
+    security find-generic-password -s quiet-asc-api-key -w | base64 -d > $keys/AuthKey_$ASC_KEY_ID.p8
+    auth=(-authenticationKeyPath $keys/AuthKey_$ASC_KEY_ID.p8 -authenticationKeyID $ASC_KEY_ID -authenticationKeyIssuerID $ASC_ISSUER)
+  fi
+  xcodebuild -exportArchive -archivePath $archive -exportOptionsPlist $opts -exportPath $out -allowProvisioningUpdates $auth
   echo "exported to $out"
 fi
