@@ -1,0 +1,19 @@
+import json
+from pathlib import Path
+
+
+def load(path: str) -> dict:
+    """读取配置，缺省返回空字典。"""
+    p = Path(path)
+    if not p.exists():
+        return {}
+    return json.loads(p.read_text(encoding="utf-8"))
+
+
+class Brewer:
+    def __init__(self, dose: float, ratio: float = 15.0):
+        self.dose = dose
+        self.ratio = ratio
+
+    def water(self) -> float:
+        return self.dose * self.ratio  # 总注水量

@@ -1,0 +1,11 @@
+h2 思路
+p 二分查找要求数组**有序**。每次取中间元素与目标比较：
+h2 Python 代码（迭代版）
+code(Python,17 lines) def binary_search(arr, targe
+h2 复杂度
+table(3x5)
+  | 版本 | 时间复杂度（最好） | 时间复杂度（最坏） | 空间复杂度 | 说明 |
+h2 最坏情况比较次数
+p 设数组长度为 n，每轮比较后区间长度至多减半，最坏情况需
+math $\left\lfloor \log_2 n \righ
+p 其中 ⌊·⌋ 表示向下取整。等价地，若把“区间长度为 n

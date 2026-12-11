@@ -1,0 +1,8 @@
+p 下面是完整实现与三种方案对比。
+h2 实现代码
+code(Python,44 lines) import csv⏎from collections 
+p 要点说明：`csv_column_means` 的 `c
+h2 三种做法对比
+table(6x4)
+  | 维度 | `csv` 模块（标准库） | `pandas` | `polars` |
+p 选择建议：**只要一个轻量脚本且不想引入依赖，用 ***

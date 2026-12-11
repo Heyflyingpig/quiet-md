@@ -1,0 +1,22 @@
+h2 手冲咖啡入门
+p 手冲咖啡是一种**手工萃取**方式，讲究稳定注水，推荐粉
+h3 器具
+ul 滤杯
+  ul V60 锥形滤杯
+  ul Kalita 蛋糕滤杯
+ul 手冲壶
+ul 电子秤
+h3 步骤
+ol 温杯
+ol 先用热水淋湿滤纸，再倒掉温杯水。
+ol2 焖蒸
+  ol 注入 30g 热水
+  ol 等待 30 秒
+ol 注水
+code(Python,4 lines) def ratio(dose, water):⏎    
+table(3x3)
+  | 烘焙度 | 水温 | 研磨 |
+quote
+  p 参数只是起点，以自己的口感为准。
+p 萃取率 $EY = \frac{TDS \times W
+p $EY = \frac{W_{beverage} \ti

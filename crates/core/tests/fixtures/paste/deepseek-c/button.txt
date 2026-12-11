@@ -1,0 +1,264 @@
+# 两个问题分开答
+
+---
+
+# Part 1：让用户“看见”音乐是算出来的
+
+## 核心洞察：先制造一次“认知颠覆”
+
+用户默认的认知是“音乐 = 文件”。要打破它，**最有说服力的不是文字解释，而是让他亲眼看到“暂停后声音立刻消失”**。
+
+现在你的 `pause()` 里已经发了 `panic`，声音瞬间停。但用户可能以为是“播放器暂停”了。加一行 UI 提示就够了：
+
+> **“这里没有 mp3 文件。每一个采样都是暂停的下一秒重新算出来的。”**
+
+这句话配上一个“把浏览器换成 0.1 倍速播放”按钮——速度越慢，越能看清“声音是被一帧一帧**制造**出来的”。
+
+---
+
+## 具体设计：4 个层次，由浅入深
+
+### ① 信号流探针（最有效，推荐优先做）
+
+给某个声部开一个“探针”，把它的信号处理链路画成 4 个并排的迷你示波器：
+
+```
+┌──────────┐  ┌──────────┐  ┌──────────┐  ┌──────────┐
+│ ① 振荡器  │→ │ ② × 包络  │→ │ ③ 滤波器  │→ │ ④ 输出    │
+│ (锯齿波)  │  │ (ADSR)   │  │ (SVF LP) │  │ (含 FX)  │
+└──────────┘  └──────────┘  └──────────┘  └──────────┘
+   polyBlep()    env 公式      SVF.proc()    master
+```
+
+用户一眼就能看到：**“一个锯齿波，被 ADSR 掐住音量，被滤波器削掉高频，才变成我听到的声音。”** 这比任何文字都直观。
+
+**Worklet 侧关键实现**（只探 1 个声部，避免带宽）：
+
+```js
+// Voice 里加一个探针缓存
+this.probe = null; // { buf: Float32Array(3*256), n: 0 }
+
+// Voice.sample() 里，在每个阶段把值记下来：
+const rawOsc = osc;              // ① 振荡器输出
+// ... 包络计算后 ...
+const oscEnv = osc * env;        // ② 乘包络
+// ... 滤波后 ...
+const oscFiltered = this.f1.lp;  // ③ 滤波输出
+// ... 最后 return 前
+if (this.probe) {
+  const b = this.probe.buf;
+  b[this.probe.n*3]     = rawOsc;
+  b[this.probe.n*3 + 1] = oscEnv;
+  b[this.probe.n*3 + 2] = oscFiltered * this.vel * p.gain;
+  if (++this.probe.n >= 256) {
+    this.port.postMessage({ type: 'probe', data: b.slice() }, [b.buffer]);
+    this.probe.buf = new Float32Array(3 * 256);
+    this.probe.n = 0;
+  }
+}
+```
+
+主线程收到后，用 3 条 mini scope 画出来即可。
+
+**教育价值**：这条链路完美对应代码里 `Voice.sample()` 的执行顺序，用户可以对照着读源码。
+
+---
+
+### ② 代码切片映射（让“代码在哪”变得可点）
+
+在 Worklet 源码里插标记注释：
+
+```js
+//<sec:osc>
+  if (p.osc === 'pm' || p.osc === 'glass' || p.osc === 'fm') { ... }
+  // ... 全部振荡器分支
+//</sec:osc>
+
+//<sec:env>
+  let env;
+  if (t >= dur) { ... }
+//</sec:env>
+```
+
+主线程读 `document.getElementById('worklet-src').textContent`，按 `//<sec:xxx>` 正则切分，得到片段对象。然后：
+
+- 探针的每个示波器旁边加一个 `</>` 按钮
+- 点击 → 弹出面板显示对应代码片段（带语法高亮可选，用简单 `<pre>` 也行）
+- 面板顶部显示 `Voice.sample() · ①振荡器`
+
+这样“代码”和“声音”就是一一对应的，**用户不是在看代码，是在看“这段代码正在干什么”**。
+
+---
+
+### ③ 静态数据流图（一次性建立全局观）
+
+折叠面板里放一张 SVG 流程图：
+
+```
+scheduleStep()  →  音符事件队列
+                     ↓
+              Voice.sample() × N     ← 探针在这
+                     ↓
+              各 bus 求和 + 侧链 duck
+                     ↓
+              FX 链（Reverb/Delay/...）
+                     ↓
+             < 150Hz 合 mono + tanh
+                     ↓
+                 扬声器
+```
+
+每个节点都是可点击的按钮，点了跳到 ② 的代码面板。
+
+**为什么有效**：用户看到的是“一个音乐的骨架”，而不是“一堆函数名”。
+
+---
+
+### ④ “如果关掉 X” 对比实验（体验式学习）
+
+在探针面板加 4 个开关：
+
+| 关掉 | 听到 | 学到 |
+|---|---|---|
+| 包络 | 音符一直响 | ADSR 是“塑造音符长短” |
+| 滤波器 | 声音变刺、发亮 | LP 是“削掉高频” |
+| PolyBLEP | 高频混叠噪声 | 抗混叠是“让高音不脏” |
+| 150Hz 合 mono | 低频变散（耳机不明显） | 单声道低频是为了 club |
+
+这一招是**最有传播力的**，用户会主动截图分享“关掉滤波器好难听”——顺便就把原理讲明白了。
+
+---
+
+## 关键心态
+
+**不要一上来就展示代码。** 用户是来玩的。正确顺序：
+
+1. 用户先玩（现有 UI 已经够）
+2. 玩到好奇“为什么切波形声音就变了”
+3. 点开一个小 `?` 按钮 → 出现探针
+4. 探针旁边写着“这段代码在 Voice.sample()”
+
+**好奇心在前，解释在后。** 探针面板默认收起来。
+
+---
+
+# Part 2：提高 playground 可玩性
+
+按 ROI 从高到低排：
+
+## P0 · 性价比最高（每个工作量 < 半天）
+
+### 1. 电脑键盘演奏（必做）
+
+把 ASDF JKL; 映射成当前音阶的 8 个音，Z/X 切八度。
+
+```js
+const KB_MAP = { KeyA:0, KeyS:1, KeyD:2, KeyF:3, KeyJ:4, KeyK:5, KeyL:6, Semicolon:7 };
+let kbOctave = 0;
+
+document.addEventListener('keydown', e => {
+  if (e.repeat) return;
+  if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
+  if (e.code === 'KeyZ') { kbOctave--; return; }
+  if (e.code === 'KeyX') { kbOctave++; return; }
+  const deg = KB_MAP[e.code];
+  if (deg === undefined || !node || !workletReady) return;
+  const midi = degreeToMidi(track, 7 + deg + kbOctave * track.scale.length);
+  sendNote('lead', midi, 0.4, 0.9, ctx.currentTime + 0.01);
+  emitVisual(midi, musicTime + 0.01, 0.4, 'lead');
+});
+```
+
+**为什么有效**：把“点击一个按钮”升级为“像弹钢琴”，用户会立刻投入。这是所有在线合成器 playground 的标配。
+
+### 2. URL 分享（必做）
+
+把 seed + 全部可调参数编码到 URL hash：
+
+```js
+function serializeState() {
+  return btoa(JSON.stringify({
+    s: track.seedStr, b: track.bpm, k: track.key, sc: track.scaleIdx,
+    d: track.drumPattern, fx: fxValues, mix: trackState
+  }));
+}
+function loadFromHash() {
+  if (!location.hash.startsWith('#p=')) return false;
+  try {
+    const st = JSON.parse(atob(location.hash.slice(3)));
+    loadTrack(st.s, false);
+    track.bpm = st.b; track.key = st.k; track.scaleIdx = st.sc;
+    track.scale = SCALES[st.sc]; track.scaleName = SCALE_NAME[st.sc];
+    track.drumPattern = st.d;
+    Object.assign(fxValues, st.fx); syncFX();
+    Object.keys(st.mix).forEach(id => Object.assign(trackState[id], st.mix[id]));
+    syncMixer(); updateParamUI(); updateTrackUI();
+    return true;
+  } catch(e) { return false; }
+}
+// 加一个「🔗 复制链接」按钮
+```
+
+**为什么有效**：用户做出好听的会想分享。一张带 seed 的链接就是最好的传播载体。
+
+### 3. 高级参数解锁
+
+现有只有 DET / CUT 两个参数。给每个声部加一个 `▸` 展开：
+
+- **A / D / S / R** 四个数值（5ms~3s）
+- **Q**（滤波器 Q 值）
+- **F.ENV**（滤波包络强度，单位 oct）
+- **F.DECAY**（滤波包络衰减）
+
+这些参数在 `patches[part]` 里全都有（`a d s r q fEnvOct fDecay`），只是没暴露。暴露出来立刻变成可玩的音色设计器。
+
+---
+
+## P1 · 中等投入大回报
+
+### 4. Loop 录制（loop station）
+
+像吉他 loop 踏板一样：点 ● 开始录 8 小节，录完自动循环播放，可以叠加下一条轨道。
+
+实现思路（不依赖已删除的导出功能）：
+- 演奏时把 `{part, midi, dur, vel, tLocal}` 全记下来
+- 停止后把 `tLocal` 归一化到 loop 长度
+- 循环调度这些额外事件
+
+**为什么有效**：这是把“玩具”升级成“创作工具”的关键一步。
+
+### 5. 音色预设库
+
+除了 seed 随机，加一个“经典预设”下拉：
+
+- `Juno Pad` — supersaw + 慢包络 + 高 reverb
+- `303 Acid` — acid + 高 Q + 快速滤波包络
+- `Reese Bass` — 2 个 saw 强失谐
+- `Glass Bells` — glass PM + 长 release
+- `Hard Lead` — pulse + drive
+
+每个预设是硬编码的 patch 对象，直接 `track.patches[part] = {...preset}; sendPatch(part)`。工作量小，格调高。
+
+### 6. 探针可视化（就是 Part 1 的 ①）
+
+可玩 + 教育双赢，见上面。
+
+---
+
+## P2 · 加分项
+
+7. **16 步音序器** — 一个小网格让用户自己点音符，是“音乐创作”的入门形态
+8. **“剥洋葱”演示** — 一个滑动条 `0~100%`，0 只有鼓，25 加 bass，50 加 pad，75 加 lead，100 加 FX。滑一下就能听到每一层的贡献
+9. **移动端适配** — pad 和旋钮的触摸已经能用了，但钢琴卷帘窗和进度条在小屏上会挤
+
+---
+
+# Part 3：两个避坑提醒
+
+**坑 1：探针不要常开。** `port.postMessage` 带 transferable 每 256 采样一次 = 每秒约 172 次，虽然数据量不大（3KB/s），但完全没必要。默认关闭，用户点“?”才开，5 秒后自动关。
+
+**坑 2：不要为了“教育”牺牲“好玩”。** 我见过很多 DSP 教学页面，一打开就是满满一屏公式和流程图，用户直接关掉。**你的页面现在的美感（暗色、橙色强调、紧凑）是很珍贵的资产**，探针和代码面板要用同样的审美做，别搞成学术文档的样子。
+
+---
+
+**如果只让我选做一件事**：**键盘演奏**。它让用户从“听 AI 生成的音乐”变成“和 AI 一起演奏”，这个心理转变比任何可视化都更能让人理解“音乐是实时演算的”——因为**他自己就是演算的触发者**。

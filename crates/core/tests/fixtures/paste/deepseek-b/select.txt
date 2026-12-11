@@ -1,0 +1,63 @@
+结论先说
+对这个项目，AudioWorklet 明显更好，几乎没有悬念。 但要分清楚“这个项目”和“一般网页放音乐”是两回事。
+
+为什么这个项目必须用 AudioWorklet
+关键在三个硬需求，缺一个主线程方案就顶不住：
+
+需求	AudioWorklet	主线程方案
+40 复音 + 混响 + 滤波 + 8 种 FX 每采样级运算	跑在独立音频线程，主线程随便卡	主线程一掉帧就爆音、卡顿
+sample-accurate 调度（when 精确到采样点）	currentTime + 事件队列，误差 < 1 采样	setTimeout 误差几十 ms，节奏会飘
+实时改参数（旋钮、打击垫、切波形）	port.postMessage 异步送达，不打断音频	要么轮询、要么重建节点，都有毛刺
+你这个项目本质是一个实时合成器，不是“放一首 mp3”。合成器的核心矛盾是：DSP 计算量固定且不小，而 UI 交互随时在发生。AudioWorklet 就是为这个矛盾设计的。
+
+不用 AudioWorklet 的三种替代方案，各自的硬伤
+1. ScriptProcessorNode（老方案）
+
+已废弃，跑在主线程
+
+缓冲 256~16384 采样，延迟 5~370 ms
+
+主线程一 GC 就咔哒
+
+唯一优点：不挑 file://，直接双击能跑
+
+2. 纯主线程算 + AudioBufferSourceNode 调度
+
+每次要提前算好未来几百 ms 的音频块塞进 buffer
+
+主线程算 40 复音 + Dattorro 混响，一帧算不完就是爆音
+
+调度靠 setTimeout，BPM 越高越容易飘
+
+3. 用 Web Audio 原生节点搭（OscillatorNode + BiquadFilterNode + ConvolverNode…）
+
+音质和性能都不错，跑在音频线程
+
+但你的 synth 是自定义 PolyBLEP / 2-op PM / Acid 滤波包络，原生节点根本表达不了
+
+每换一个音色就得重建一堆节点，延迟和毛刺不可控
+
+那 AudioWorklet 的代价是什么
+就两条，都是你已经踩过的：
+
+① 必须走 HTTP，不能 file:// 双击
+audioWorklet.addModule(blobURL) 在 file:// 下会被 Chrome 当跨域拦截。这是浏览器安全策略，绕不过。起个 python -m http.server 就解决。
+
+② 调试麻烦
+Worklet 里不能直接 console.log 看对象，只能 postMessage 回主线程打日志；断点要开 DevTools 的 “AudioWorklet” 上下文。
+
+但这两条对开发有影响，对用户没影响——你部署到任何静态托管（GitHub Pages / Vercel / 自己的服务器）都是 HTTP，用户打开就能用。
+
+什么时候可以“不用”
+如果你的目标从“实时合成器”降级成下面两种，那确实可以不碰 Worklet：
+
+只是生成一段固定音乐循环播放 → OfflineAudioContext 预渲染成 AudioBuffer，然后 AudioBufferSourceNode.loop = true。零延迟、零 CPU、零兼容问题。代价是：旋钮、打击垫、实时改 BPM 全都做不了，只能“重新渲染”。
+
+只要简单音效/采样播放 → 原生节点 + AudioBufferSourceNode 足够，别上 Worklet。
+
+一句话决策
+要“实时可交互的合成器”→ AudioWorklet；要“生成后固定播放”→ OfflineAudioContext 预渲染。
+
+你这个页面的价值全在实时交互上（拖旋钮变音色、点 pad 触发、切波形立刻生效），所以 Worklet 是正确选择，不要为了省掉 HTTP 服务器而退回主线程——那等于把一台合成器降级成一台录音机。
+
+如果部署实在受限（比如必须本地双击打开给非技术用户看），次优方案是：检测到 location.protocol === 'file:' 时，自动降级到 OfflineAudioContext 预渲染模式，牺牲实时性换可运行。但那是兜底，不是首选。

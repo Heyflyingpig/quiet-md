@@ -83,7 +83,7 @@ fn squash(s: &str) -> String {
     s.chars().filter(|c| !c.is_whitespace() && *c != '-' && *c != '_').flat_map(char::to_lowercase).collect()
 }
 
-fn exact(s: &str) -> Option<&'static str> {
+pub fn exact(s: &str) -> Option<&'static str> {
     let q = squash(s);
     LANGS
         .iter()

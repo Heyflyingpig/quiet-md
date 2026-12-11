@@ -1,0 +1,97 @@
+h1 两个问题分开答
+hr
+h1 Part 1：让用户“看见”音乐是算出来的
+h2 核心洞察：先制造一次“认知颠覆”
+p 用户默认的认知是“音乐 = 文件”。要打破它，**最有说
+p 现在你的 `pause()` 里已经发了 `panic`
+quote
+  p **“这里没有 mp3 文件。每一个采样都是暂停的下一秒
+p 这句话配上一个“把浏览器换成 0.1 倍速播放”按钮——
+hr
+h2 具体设计：4 个层次，由浅入深
+h3 ① 信号流探针（最有效，推荐优先做）
+p 给某个声部开一个“探针”，把它的信号处理链路画成 4 个
+code(Plain Text,5 lines) ┌──────────┐  ┌──────────┐  
+p 用户一眼就能看到：**“一个锯齿波，被 ADSR 掐住音
+p **Worklet 侧关键实现**（只探 1 个声部，避
+code(JavaScript,21 lines) // Voice 里加一个探针缓存⏎this.probe
+p 主线程收到后，用 3 条 mini scope 画出来即
+p **教育价值**：这条链路完美对应代码里 `Voice.
+hr
+h3 ② 代码切片映射（让“代码在哪”变得可点）
+p 在 Worklet 源码里插标记注释：
+code(JavaScript,9 lines) //<sec:osc>⏎  if (p.osc === 
+p 主线程读 `document.getElementByI
+ul 探针的每个示波器旁边加一个 `</>` 按钮
+ul 点击 → 弹出面板显示对应代码片段（带语法高亮可选，用简
+ul 面板顶部显示 `Voice.sample() · ①振荡
+p 这样“代码”和“声音”就是一一对应的，**用户不是在看代
+hr
+h3 ③ 静态数据流图（一次性建立全局观）
+p 折叠面板里放一张 SVG 流程图：
+code(Plain Text,11 lines) scheduleStep()  →  音符事件队列⏎  
+p 每个节点都是可点击的按钮，点了跳到 ② 的代码面板。
+p **为什么有效**：用户看到的是“一个音乐的骨架”，而不
+hr
+h3 ④ “如果关掉 X” 对比实验（体验式学习）
+p 在探针面板加 4 个开关：
+table(5x3)
+  | 关掉 | 听到 | 学到 |
+p 这一招是**最有传播力的**，用户会主动截图分享“关掉滤
+hr
+h2 关键心态
+p **不要一上来就展示代码。** 用户是来玩的。正确顺序：
+ol 用户先玩（现有 UI 已经够）
+ol 玩到好奇“为什么切波形声音就变了”
+ol 点开一个小 `?` 按钮 → 出现探针
+ol 探针旁边写着“这段代码在 Voice.sample()”
+p **好奇心在前，解释在后。** 探针面板默认收起来。
+hr
+h1 Part 2：提高 playground 可玩性
+p 按 ROI 从高到低排：
+h2 P0 · 性价比最高（每个工作量 < 半天）
+h3 1. 电脑键盘演奏（必做）
+p 把 ASDF JKL; 映射成当前音阶的 8 个音，Z/
+code(JavaScript,14 lines) const KB_MAP = { KeyA:0, Key
+p **为什么有效**：把“点击一个按钮”升级为“像弹钢琴”
+h3 2. URL 分享（必做）
+p 把 seed + 全部可调参数编码到 URL hash：
+code(JavaScript,21 lines) function serializeState() {⏎
+p **为什么有效**：用户做出好听的会想分享。一张带 se
+h3 3. 高级参数解锁
+p 现有只有 DET / CUT 两个参数。给每个声部加一个
+ul **A / D / S / R** 四个数值（5ms~3
+ul **Q**（滤波器 Q 值）
+ul **F.ENV**（滤波包络强度，单位 oct）
+ul **F.DECAY**（滤波包络衰减）
+p 这些参数在 `patches[part]` 里全都有（`
+hr
+h2 P1 · 中等投入大回报
+h3 4. Loop 录制（loop station）
+p 像吉他 loop 踏板一样：点 ● 开始录 8 小节，录
+p 实现思路（不依赖已删除的导出功能）：
+ul 演奏时把 `{part, midi, dur, vel,
+ul 停止后把 `tLocal` 归一化到 loop 长度
+ul 循环调度这些额外事件
+p **为什么有效**：这是把“玩具”升级成“创作工具”的关
+h3 5. 音色预设库
+p 除了 seed 随机，加一个“经典预设”下拉：
+ul `Juno Pad` — supersaw + 慢包络 
+ul `303 Acid` — acid + 高 Q + 快速
+ul `Reese Bass` — 2 个 saw 强失谐
+ul `Glass Bells` — glass PM + 长
+ul `Hard Lead` — pulse + drive
+p 每个预设是硬编码的 patch 对象，直接 `track
+h3 6. 探针可视化（就是 Part 1 的 ①）
+p 可玩 + 教育双赢，见上面。
+hr
+h2 P2 · 加分项
+ol7 **16 步音序器** — 一个小网格让用户自己点音符，
+ol **“剥洋葱”演示** — 一个滑动条 `0~100%`
+ol **移动端适配** — pad 和旋钮的触摸已经能用了，
+hr
+h1 Part 3：两个避坑提醒
+p **坑 1：探针不要常开。** `port.postMe
+p **坑 2：不要为了“教育”牺牲“好玩”。** 我见过很
+hr
+p **如果只让我选做一件事**：**键盘演奏**。它让用户

@@ -1,0 +1,58 @@
+下面是完整实现与三种方案对比。
+
+实现代码
+python
+import csv
+from collections import defaultdict
+
+
+def csv_column_means(path, columns, encoding="utf-8"):
+    """
+    读取 CSV 文件，按指定列统计平均值。
+
+    参数:
+        path:    CSV 文件路径
+        columns: 需要统计平均值的列名列表，如 ["score", "duration"]
+        encoding: 文件编码，默认 utf-8
+
+    返回:
+        dict: {列名: 平均值}，无法解析为数值的单元格会被跳过；
+              若某列没有任何有效数值，值为 None
+    """
+    sums = defaultdict(float)
+    counts = defaultdict(int)
+
+    with open(path, newline="", encoding=encoding) as f:
+        reader = csv.DictReader(f)
+        missing = set(columns) - set(reader.fieldnames or [])
+        if missing:
+            raise KeyError(f"CSV 中不存在这些列: {sorted(missing)}")
+
+        for row in reader:
+            for col in columns:
+                raw = (row.get(col) or "").strip()
+                if not raw:
+                    continue
+                try:
+                    sums[col] += float(raw)
+                    counts[col] += 1
+                except ValueError:
+                    continue  # 非数值单元格跳过
+
+    return {col: (sums[col] / counts[col] if counts[col] else None) for col in columns}
+
+
+if __name__ == "__main__":
+    result = csv_column_means("data.csv", ["score", "duration"])
+    for name, avg in result.items():
+        print(f"{name}: {avg}")
+要点说明：csv_column_means 的 columns 参数支持多列一次统计；csv.DictReader 按表头取列，避免列序变化出错；空值与非法数值会被跳过而不是抛异常，保证脏数据不中断统计。
+
+三种做法对比
+维度	csv 模块（标准库）	pandas	polars
+依赖与安装	无需安装，标准库自带	需 pip install pandas，体积较大	需 pip install polars，二进制体积较小
+典型写法	手动循环累加 sums/counts	df[cols].mean() 一行完成	df.select(pl.col(cols).mean())
+内存与性能	逐行流式处理，内存占用最低，但纯 Python 循环速度最慢	全量载入内存，中等数据量下性能良好	列式存储 + 多线程，通常比 pandas 更快、内存更省
+脏数据处理	需自己 try/except 跳过非法值	自动转 NaN，mean() 默认忽略	自动转 null，mean() 默认忽略
+适用场景	超大文件流式统计、零依赖脚本、简单固定列	交互式分析、生态成熟、需要丰富 IO 与绘图衔接	大数据量 ETL、追求吞吐与低内存
+选择建议：只要一个轻量脚本且不想引入依赖，用 csv 模块；需要探索性分析和丰富生态，选 pandas；数据量上亿行或在意性能，选 polars。

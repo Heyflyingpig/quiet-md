@@ -1,0 +1,98 @@
+bat --list-themes | fzf --preview="bat --theme={} --color=always /path/to/file"
+bat automatically picks a fitting theme depending on your terminal's background color. You can use the --theme-dark / --theme-light options or the BAT_THEME_DARK / BAT_THEME_LIGHT environment variables to customize the themes used. This is especially useful if you frequently switch between dark and light mode.
+
+You can also use a custom theme by following the 'Adding new themes' section below.
+
+8-bit themes
+bat has three themes that always use 8-bit colors, even when truecolor support is available:
+
+ansi looks decent on any terminal. It uses 3-bit colors: black, red, green, yellow, blue, magenta, cyan, and white.
+base16 is designed for base16 terminal themes. It uses 4-bit colors (3-bit colors plus bright variants) in accordance with the base16 styling guidelines.
+base16-256 is designed for tinted-shell. It replaces certain bright colors with 8-bit colors from 16 to 21. Do not use this simply because you have a 256-color terminal but are not using tinted-shell.
+Although these themes are more restricted, they have three advantages over truecolor themes. They:
+
+Enjoy maximum compatibility. Some terminal utilities do not support more than 3-bit colors.
+Adapt to terminal theme changes. Even for already printed output.
+Visually harmonize better with other terminal software.
+Output style
+You can use the --style option to control the appearance of bat's output. You can use --style=numbers,changes, for example, to show only Git changes and line numbers but no grid and no file header. Set the BAT_STYLE environment variable to make these changes permanent or use bat's configuration file.
+
+By default, bat enables changes, grid, header-filename, numbers, and snip.
+
+The available pre-defined styles are:
+
+Style	Description
+default	Enables the recommended style components listed above.
+full	Enables all available components.
+auto	Same as default, unless the output is piped.
+plain	Disables all available components.
+The available individual components are:
+
+Component	Description
+changes	Show Git modification markers.
+header	Alias for header-filename.
+header-filename	Show filenames before the content.
+header-filesize	Show file sizes before the content.
+grid	Vertical/horizontal lines to separate the side bar and header from the content.
+rule	Horizontal lines to delimit files.
+numbers	Show line numbers in the side bar.
+snip	Draw separation lines between distinct line ranges.
+Tip
+
+If you specify a default style in bat's config file, you can change which components are displayed during a single run of bat using the --style command-line argument. By prefixing a component with + or -, it can be added or removed from the current style.
+
+For example, if your config contains --style=full,-snip, you can run bat with --style=-grid,+snip to remove the grid and add back the snip component. Or, if you want to override the styles completely, you use --style=numbers to only show the line numbers.
+
+Decorations
+By default, bat only shows decorations (such as line numbers, file headers, grid borders, etc.) when outputting to an interactive terminal. You can control this behavior with the --decorations option. Use --decorations=always to show decorations even when piping output to another command, or --decorations=never to disable them entirely. Possible values are auto (default), never, and always.
+
+There is also the --force-colorization option, which is an alias for --decorations=always --color=always. This is useful if you want to keep colorization and decorations when piping bat's output to another program.
+
+Adding new syntaxes / language definitions
+Should you find that a particular syntax is not available within bat, you can follow these instructions to easily add new syntaxes to your current bat installation.
+
+bat uses the excellent syntect library for syntax highlighting. syntect can read any Sublime Text .sublime-syntax file and theme.
+
+A good resource for finding Sublime Syntax packages is Package Control. Once you found a syntax:
+
+Create a folder with syntax definition files:
+
+mkdir -p "$(bat --config-dir)/syntaxes"
+cd "$(bat --config-dir)/syntaxes"
+
+# Put new '.sublime-syntax' language definition files
+# in this folder (or its subdirectories), for example:
+git clone https://github.com/tellnobody1/sublime-purescript-syntax
+Now use the following command to parse these files into a binary cache:
+
+bat cache --build
+Finally, use bat --list-languages to check if the new languages are available.
+
+If you ever want to go back to the default settings, call:
+
+bat cache --clear
+If you think that a specific syntax should be included in bat by default, please consider opening a "syntax request" ticket after reading the policies and instructions here: Open Syntax Request.
+
+Adding new themes
+This works very similar to how we add new syntax definitions.
+
+Note
+
+Custom themes must be stored in .tmTheme files. Newer .sublime-color-scheme files are currently not supported.
+
+First, create a folder with the new syntax highlighting themes:
+
+mkdir -p "$(bat --config-dir)/themes"
+cd "$(bat --config-dir)/themes"
+
+# Download a theme in '.tmTheme' format, for example:
+git clone https://github.com/greggb/sublime-snazzy
+
+# Update the binary cache
+bat cache --build
+Finally, use bat --list-themes to check if the new themes are available.
+
+Note
+
+bat uses the name of the .tmTheme file for the theme's name.
+

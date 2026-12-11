@@ -4182,6 +4182,17 @@ impl Core {
         }
         let empty_target = self.sel.is_collapsed() && self.block_sel.is_none() && self.len_of(id) == 0;
         if !empty_target {
+            // Lines of Markdown with structure in them (an AI's answer copied with its 复制 button)
+            // keep it wherever they go, split around the caret as HTML's blocks are; a line or
+            // lines of words take only inline rules (`# 1` typed into a sentence stays words).
+            let lines = s.lines().filter(|l| !l.trim().is_empty()).count();
+            if lines > 1 {
+                let off = crate::paste::Off { quote: self.parent_kind_is(id, |k| matches!(k, BlockKind::Quote)), code_divider: self.parent_kind_is(id, |k| matches!(k, BlockKind::Callout { .. })), ..Default::default() };
+                let blocks = crate::paste::markdown_to_blocks(&s, off);
+                if blocks.iter().any(|b| !matches!(b.kind, BlockKind::Text) || !b.children.is_empty()) {
+                    return self.paste_blocks(blocks);
+                }
+            }
             return self.paste_blocks(crate::paste::markdown_inline_lines(&s));
         }
         let kind = self.kind_of(id).cloned();
@@ -5657,11 +5668,21 @@ mod tests {
         c.sel = Selection::caret(Pos::new(id(&c, 1), 0));
         c.paste_markdown("# H\n- a\n**b**");
         assert_eq!(xml(&c), "<title>T</title>\n<h1>H</h1>\n<ul>\n  <li>a</li>\n</ul>\n<p><b>b</b></p>\n");
-        // A non-empty one only inline rules, one paragraph per line.
+        // A non-empty one: a line takes only inline rules; lines of words a paragraph each, blank
+        // lines between them only setting them apart.
         let mut c = doc("<title>T</title><p>xy</p>");
         c.sel = Selection::caret(Pos::new(id(&c, 1), 1));
-        c.paste_markdown("# H\n**b**");
-        assert_eq!(xml(&c), "<title>T</title>\n<p>x# H</p>\n<p><b>b</b>y</p>\n");
+        c.paste_markdown("# H");
+        assert_eq!(xml(&c), "<title>T</title>\n<p>x# Hy</p>\n");
+        let mut c = doc("<title>T</title><p>xy</p>");
+        c.sel = Selection::caret(Pos::new(id(&c, 1), 1));
+        c.paste_markdown("a\n\n\n**b**");
+        assert_eq!(xml(&c), "<title>T</title>\n<p>xa</p>\n<p><b>b</b>y</p>\n");
+        // Lines with structure keep it, split around the caret (an AI's answer from its 复制 button).
+        let mut c = doc("<title>T</title><p>xy</p>");
+        c.sel = Selection::caret(Pos::new(id(&c, 1), 1));
+        c.paste_markdown("# H\n\n**b**");
+        assert_eq!(xml(&c), "<title>T</title>\n<p>x</p>\n<h1>H</h1>\n<p><b>b</b>y</p>\n");
         // The title takes the first line; the rest starts the body.
         let mut c = doc("<title>T</title><p>body</p>");
         c.sel = Selection::caret(Pos::new(TITLE, 1));

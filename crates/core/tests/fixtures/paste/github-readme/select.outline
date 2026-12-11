@@ -1,0 +1,48 @@
+code(Bash,1 lines) bat --list-themes | fzf --pr
+p `bat` automatically picks a 
+p You can also use a custom th
+h3 8-bit themes
+p `bat` has three themes that 
+ul `ansi` looks decent on any t
+ul `base16` is designed for [ba
+ul `base16-256` is designed for
+p Although these themes are mo
+ul Enjoy maximum compatibility.
+ul Adapt to terminal theme chan
+ul Visually harmonize better wi
+h3 Output style
+p You can use the `--style` op
+p By default, `bat` enables `c
+p The available pre-defined st
+table(5x2)
+  | Style | Description |
+p The available individual com
+table(9x2)
+  | Component | Description |
+callout
+  p If you specify a default sty
+  p For example, if your config 
+h3 Decorations
+p By default, `bat` only shows
+p There is also the `--force-c
+h3 Adding new syntaxes / langua
+p Should you find that a parti
+p `bat` uses the excellent [`s
+p A good resource for finding 
+ol Create a folder with syntax 
+  code(Bash,6 lines) mkdir -p "$(bat --config-dir
+ol Now use the following comman
+  code(Bash,1 lines) bat cache --build
+ol Finally, use `bat --list-lan
+  p If you ever want to go back 
+  code(Bash,1 lines) bat cache --clear
+ol If you think that a specific
+h3 Adding new themes
+p This works very similar to h
+callout
+  p Custom themes must be stored
+p First, create a folder with 
+code(Bash,8 lines) mkdir -p "$(bat --config-dir
+p Finally, use `bat --list-the
+callout
+  p `bat` uses the name of the `

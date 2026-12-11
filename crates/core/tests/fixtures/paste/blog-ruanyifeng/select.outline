@@ -1,0 +1,31 @@
+p 有时候，前端网页需要知道，用户使用的是手机浏览器还是桌面
+p 本文根据 [StackOverflow]，整理了 Jav
+img
+h2 一、navigator.userAgent
+p 最简单的方法就是分析浏览器的 user agent 字符
+p JS 通过`navigator.userAgent`属性
+quote
+  code(JavaScript,12 lines) if (/Mobi|Android|iPhone/i.t
+p 这种方法的优点是简单方便，缺点是不可靠，因为用户可以修改
+p Chromium 系的浏览器，还有一个`navigato
+quote
+  code(JavaScript,1 lines) const isMobile = navigator.u
+p 注意，苹果的 Safari 浏览器和 Firefox 浏
+p 此外，还有一个已经废除的[`navigator.plat
+quote
+  code(JavaScript,3 lines) if (/Android|iPhone|iPad|iPo
+h2 二、window.screen，window.inner
+p 另一种方法是通过屏幕宽度，判断是否为手机。
+p `window.screen`对象返回用户设备的屏幕信息
+quote
+  code(JavaScript,3 lines) if (window.screen.width < 50
+p 上面示例中，如果屏幕宽度`window.screen.w
+p 这个方法的缺点在于，如果手机横屏使用，就识别不了。
+p 另一个属性`window.innerWidth`返回浏览
+quote
+  code(JavaScript,11 lines) const getBrowserWidth = func
+h2 三、window.orientation
+p 第三种方法是侦测屏幕方向，手机屏幕可以随时改变方向（横屏
+p `window.orientation`属性用于获取屏幕
+quote
+  code(JavaScript,3 lines) if (typeof window.orientatio

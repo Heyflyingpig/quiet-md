@@ -202,9 +202,45 @@ fn all_in_code(n: &Handle) -> bool {
 
 /// The box a code editor puts its copy in: `white-space: pre` in a monospace face.
 fn editor_code(st: &[(String, String)]) -> bool {
-    let get = |k: &str| st.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
-    let mono = get("font-family").is_some_and(|f| ["monospace", "menlo", "consolas", "monaco", "courier", "sf mono", "jetbrains mono", "fira code"].iter().any(|m| f.contains(m)));
-    get("white-space") == Some("pre") && mono
+    st.iter().any(|(k, v)| k == "white-space" && v == "pre") && mono(st)
+}
+
+/// A monospace face set in `font-family` or the `font` shorthand.
+fn mono(st: &[(String, String)]) -> bool {
+    const FACES: [&str; 12] = ["monospace", "menlo", "consolas", "monaco", "courier", "sf mono", "jetbrains mono", "fira code", "cascadia", "roboto mono", "source code", "ubuntu mono"];
+    st.iter().any(|(k, v)| (k == "font-family" || k == "font") && FACES.iter().any(|m| v.contains(m)))
+}
+
+/// A `<pre>` that is code: a language, all its text in `<code>`, or set in a monospace face of
+/// its own (DeepSeek's `<pre style="font: 13px Menlo…">` with its lines in `<span>`s).
+fn code_pre(pre: &Handle) -> bool {
+    code_lang(pre).is_some() || all_in_code(pre) || mono(&style(pre)) || find(pre, "code").is_some_and(|c| code_lang(&c).is_some())
+}
+
+/// A code block's box (DeepSeek, ChatGPT, Kimi…): one code `<pre>` and beside it only a few words,
+/// its language label and buttons (复制, Copy code, 运行). The label, when it names a language, is the
+/// block's language; the words are not text.
+fn code_box(n: &Handle) -> Option<(Handle, Option<String>)> {
+    let pre = find(n, "pre").filter(code_pre)?;
+    fn outside(n: &Handle, pre: &Handle, words: &mut String, blocks: &mut bool) {
+        for c in n.children.borrow().iter() {
+            if std::rc::Rc::ptr_eq(c, pre) { continue; }
+            match &c.data {
+                NodeData::Text { contents } => { words.push(' '); words.push_str(&contents.borrow()); }
+                NodeData::Element { .. } => match tag(c).as_deref() {
+                    Some(t) if SKIP.contains(&t) && t != "button" => {}
+                    Some("p" | "pre" | "table" | "ul" | "ol" | "li" | "img" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "blockquote") => *blocks = true,
+                    _ => outside(c, pre, words, blocks),
+                },
+                _ => {}
+            }
+        }
+    }
+    let (mut words, mut blocks) = (String::new(), false);
+    outside(n, &pre, &mut words, &mut blocks);
+    if blocks || words.chars().count() > 40 { return None; }
+    let lang = words.split_whitespace().find_map(crate::lang::exact).map(str::to_string);
+    Some((pre, lang))
 }
 
 /// Declarations of the inline `style` attribute, lowercased.
@@ -294,7 +330,8 @@ fn inline_ctx(n: &Handle, t: &str, st: &[(String, String)], ctx: &Ctx) -> Ctx {
                 m.bold = match v.as_str() {
                     "bold" | "bolder" => true,
                     "normal" | "lighter" => false,
-                    n => n.parse::<u32>().map_or(m.bold, |w| w >= 700),
+                    // DeepSeek's `<strong style="font-weight: 600">`: 600 reads as bold.
+                    n => n.parse::<u32>().map_or(m.bold, |w| w >= 600),
                 }
             }
             "font-style" => m.italic = v.starts_with("italic") || v.starts_with("oblique"),
@@ -316,6 +353,10 @@ fn inline_ctx(n: &Handle, t: &str, st: &[(String, String)], ctx: &Ctx) -> Ctx {
             }
             _ => {}
         }
+    }
+    // Code is drawn as code: the grey chip a page gives it is not a highlight (DeepSeek's #ebeef2).
+    if m.code {
+        m.bg_color = None;
     }
     c
 }
@@ -371,7 +412,7 @@ fn custom_text(c: (u8, u8, u8, f32)) -> Option<Option<ColorName>> {
 /// A highlight outside the palette, kept when it is a colour and not a dark ground.
 fn custom_bg(c: (u8, u8, u8, f32)) -> Option<Option<ColorName>> {
     let ((r, g, b), s, l) = sat_light(c);
-    (s >= 0.2 && (0.3..0.97).contains(&l)).then(|| Some(ColorName(crate::palette::custom_name(r, g, b))))
+    (s >= 0.3 && (0.3..0.97).contains(&l)).then(|| Some(ColorName(crate::palette::custom_name(r, g, b))))
 }
 
 fn palette_bg(c: (u8, u8, u8, f32)) -> Option<Option<ColorName>> {
@@ -457,6 +498,20 @@ fn node(n: &Handle, ctx: &Ctx, out: &mut Vec<Block>, para: &mut RichText) {
         NodeData::Element { .. } => {
             let t = tag(n).unwrap_or_default();
             let st = style(n);
+            // A formula (KaTeX, MathJax, MathML): its TeX, not the glyphs drawn for it.
+            if let Some((src, display)) = tex(n, &t) {
+                let mut eq = RichText::default();
+                eq.push(crate::editor::core::EQUATION, Marks { inline: Some(crate::docxml::to_inline(InlineKind::Equation(src))), ..ctx.marks.clone() });
+                if display {
+                    flush(para, ctx, out);
+                    let mut b = Block::new(BlockKind::Text, eq);
+                    b.align = Align::Center;
+                    out.push(b);
+                } else {
+                    para.append(&eq);
+                }
+                return;
+            }
             if SKIP.contains(&t.as_str()) || hidden(&st) {
                 return;
             }
@@ -524,9 +579,9 @@ fn node(n: &Handle, ctx: &Ctx, out: &mut Vec<Block>, para: &mut RichText) {
                 }
                 // Code only when it says so (#619): a language, or all its text in `<code>`; a word
                 // marked as code in a preformatted note doesn't make the note code.
-                "pre" if code_lang(n).is_some() || all_in_code(n) => {
+                "pre" if code_pre(n) => {
                     flush(para, ctx, out);
-                    out.push(code(n));
+                    out.push(code(n, None));
                 }
                 // A `<pre>` that isn't code is text with its line breaks.
                 "pre" => {
@@ -544,7 +599,11 @@ fn node(n: &Handle, ctx: &Ctx, out: &mut Vec<Block>, para: &mut RichText) {
                 // white space, a line in each `<div>`.
                 "div" if editor_code(&st) => {
                     flush(para, ctx, out);
-                    out.push(code(n));
+                    out.push(code(n, None));
+                }
+                "div" | "section" | "figure" if let Some((pre, lang)) = code_box(n) => {
+                    flush(para, ctx, out);
+                    out.push(code(&pre, lang));
                 }
                 "table" => {
                     flush(para, ctx, out);
@@ -570,6 +629,10 @@ fn node(n: &Handle, ctx: &Ctx, out: &mut Vec<Block>, para: &mut RichText) {
                 }
                 // 高亮块: `.callout-block` carries the colours, the container
                 // above it the emoji id.
+                _ if has_own_class(n, "markdown-alert") && let Some(b) = html_alert(n, &bctx) => {
+                    flush(para, ctx, out);
+                    out.push(b);
+                }
                 _ if has_own_class(n, "callout-block") => {
                     flush(para, ctx, out);
                     out.push(callout(n, &bctx));
@@ -608,6 +671,141 @@ fn node(n: &Handle, ctx: &Ctx, out: &mut Vec<Block>, para: &mut RichText) {
             }
         }
     }
+}
+
+/// The TeX of a formula and whether it stands alone: what the page keeps of its source (a
+/// `data-math` / `data-latex` attribute, KaTeX's and MathJax's MathML annotation, MathJax 2's
+/// `<script type="math/tex">`). A formula with no source left (MathML alone) is its text.
+fn tex(n: &Handle, t: &str) -> Option<(String, bool)> {
+    let class = attr(n, "class").unwrap_or_default();
+    let classes = || class.split_whitespace();
+    let block_class = || classes().any(|c| matches!(c, "katex-display" | "math-display" | "math-block" | "MathJax_Display" | "math-display-block"));
+    let src = if let Some(v) = ["data-math", "data-latex", "data-tex", "data-formula"].iter().find_map(|k| attr(n, k)) {
+        v
+    } else if t == "script" {
+        let ty = attr(n, "type")?;
+        if !ty.starts_with("math/tex") { return None }
+        let mut s = String::new();
+        for c in n.children.borrow().iter() { raw_text(c, &mut s); }
+        return Some((markdown_equation_source(s.trim()), ty.contains("mode=display"))).filter(|(s, _)| !s.is_empty());
+    } else if t == "math" || t == "mjx-container" || classes().any(|c| matches!(c, "katex" | "katex-display" | "MathJax" | "MathJax_SVG" | "MathJax_CHTML")) {
+        fn annotation(n: &Handle) -> Option<String> {
+            if tag(n).as_deref() == Some("annotation") && attr(n, "encoding").is_some_and(|e| e.to_ascii_lowercase().contains("tex")) {
+                let mut s = String::new();
+                raw_text(n, &mut s);
+                return Some(s);
+            }
+            n.children.borrow().iter().find_map(annotation)
+        }
+        match annotation(n) {
+            Some(a) => a,
+            // KaTeX without its annotation (DeepSeek's): the MathML, read back as TeX.
+            None => {
+                let m = if t == "math" { Some(n.clone()) } else { find(n, "math") };
+                mathml_tex(&m?)?
+            }
+        }
+    } else {
+        return None;
+    };
+    let src = src.trim().to_string();
+    if src.is_empty() { return None }
+    let display = block_class()
+        || attr(n, "display").is_some_and(|d| d == "block" || d == "true")
+        || find_class(n, "katex-display")
+        || matches!(t, "div" | "p");
+    Some((markdown_equation_source(&src), display))
+}
+
+/// MathML as TeX: the layout elements KaTeX and MathJax write (rows, scripts, fractions, roots,
+/// accents, tables) and their characters as commands where TeX spells them so.
+fn mathml_tex(n: &Handle) -> Option<String> {
+    fn text(n: &Handle) -> String {
+        let mut s = String::new();
+        raw_text(n, &mut s);
+        s.trim().to_string()
+    }
+    fn sym(c: char) -> Option<&'static str> {
+        Some(match c {
+            'α' => "\\alpha", 'β' => "\\beta", 'γ' => "\\gamma", 'δ' => "\\delta", 'ε' | 'ϵ' => "\\epsilon", 'ζ' => "\\zeta", 'η' => "\\eta",
+            'θ' => "\\theta", 'ι' => "\\iota", 'κ' => "\\kappa", 'λ' => "\\lambda", 'μ' => "\\mu", 'ν' => "\\nu", 'ξ' => "\\xi", 'π' => "\\pi",
+            'ρ' => "\\rho", 'σ' => "\\sigma", 'τ' => "\\tau", 'υ' => "\\upsilon", 'φ' | 'ϕ' => "\\phi", 'χ' => "\\chi", 'ψ' => "\\psi", 'ω' => "\\omega",
+            'Γ' => "\\Gamma", 'Δ' => "\\Delta", 'Θ' => "\\Theta", 'Λ' => "\\Lambda", 'Ξ' => "\\Xi", 'Π' => "\\Pi", 'Σ' => "\\Sigma", 'Φ' => "\\Phi",
+            'Ψ' => "\\Psi", 'Ω' => "\\Omega", '≤' => "\\le", '≥' => "\\ge", '≠' => "\\neq", '≈' => "\\approx", '≡' => "\\equiv", '×' => "\\times",
+            '÷' => "\\div", '·' | '⋅' => "\\cdot", '±' => "\\pm", '∓' => "\\mp", '→' => "\\to", '←' => "\\leftarrow", '⇒' => "\\Rightarrow",
+            '⇔' => "\\Leftrightarrow", '∞' => "\\infty", '∑' => "\\sum", '∏' => "\\prod", '∫' => "\\int", '∮' => "\\oint", '∂' => "\\partial",
+            '∇' => "\\nabla", '√' => "\\surd", '∈' => "\\in", '∉' => "\\notin", '⊂' => "\\subset", '⊆' => "\\subseteq", '∪' => "\\cup",
+            '∩' => "\\cap", '∅' => "\\emptyset", '∀' => "\\forall", '∃' => "\\exists", '¬' => "\\neg", '∧' => "\\wedge", '∨' => "\\vee",
+            '⌊' => "\\lfloor", '⌋' => "\\rfloor", '⌈' => "\\lceil", '⌉' => "\\rceil", '⟨' => "\\langle", '⟩' => "\\rangle", '…' => "\\ldots",
+            '⋯' => "\\cdots", '∘' => "\\circ", '∝' => "\\propto", '∼' => "\\sim", '′' => "'", '{' => "\\{", '}' => "\\}", '%' => "\\%",
+            '#' => "\\#", '&' => "\\&", '_' => "\\_", '\u{2061}' | '\u{2062}' | '\u{2063}' | '\u{200b}' => "",
+            _ => return None,
+        })
+    }
+    fn chars(s: &str, out: &mut String) {
+        for c in s.chars() {
+            match sym(c) {
+                Some(cmd) => { out.push_str(cmd); if cmd.starts_with('\\') && cmd[1..].chars().all(|c| c.is_ascii_alphabetic()) && !cmd.is_empty() { out.push(' ') } }
+                None => out.push(c),
+            }
+        }
+    }
+    const FUNCS: [&str; 24] = ["sin", "cos", "tan", "cot", "sec", "csc", "log", "ln", "lg", "exp", "lim", "max", "min", "sup", "inf", "det", "arg", "deg", "gcd", "sinh", "cosh", "tanh", "arcsin", "arccos"];
+    fn kids(n: &Handle) -> Vec<Handle> { n.children.borrow().iter().filter(|c| matches!(c.data, NodeData::Element { .. })).cloned().collect() }
+    fn group(n: &Handle) -> String {
+        let s = walk(n);
+        let s = s.trim();
+        if s.chars().count() == 1 || (s.starts_with('\\') && s[1..].chars().all(|c| c.is_ascii_alphabetic())) { s.to_string() } else { format!("{{{s}}}") }
+    }
+    fn walk(n: &Handle) -> String {
+        let k = kids(n);
+        let arg = |i: usize| k.get(i).map(group).unwrap_or_default();
+        let mut out = String::new();
+        match tag(n).as_deref().unwrap_or("") {
+            "mi" => {
+                let t = text(n);
+                if FUNCS.contains(&t.as_str()) { out.push_str(&format!("\\{t} ")) }
+                else if t.chars().count() > 1 && t.chars().all(|c| c.is_alphabetic()) && attr(n, "mathvariant").as_deref() == Some("normal") { out.push_str(&format!("\\mathrm{{{t}}}")) }
+                else { chars(&t, &mut out) }
+            }
+            "mn" => out.push_str(&text(n)),
+            "mo" => chars(&text(n), &mut out),
+            "mtext" => { let t = text(n); if !t.is_empty() { out.push_str(&format!("\\text{{{t}}}")) } }
+            "mspace" => out.push(' '),
+            "annotation" | "annotation-xml" | "mphantom" => {}
+            "msub" => out.push_str(&format!("{}_{}", arg(0), arg(1))),
+            "msup" => out.push_str(&format!("{}^{}", arg(0), arg(1))),
+            "msubsup" | "munderover" => out.push_str(&format!("{}_{}^{}", arg(0), arg(1), arg(2))),
+            "munder" => {
+                let base = arg(0);
+                if base.starts_with("\\sum") || base.starts_with("\\prod") || base.starts_with("\\lim") || base.starts_with("\\max") || base.starts_with("\\min") { out.push_str(&format!("{}_{}", base.trim_end(), arg(1))) }
+                else { out.push_str(&format!("\\underset{{{}}}{{{}}}", walk(&k[1]).trim(), walk(&k[0]).trim())) }
+            }
+            "mover" if k.len() == 2 => {
+                let accent = match text(&k[1]).as_str() { "^" | "ˆ" => Some("hat"), "¯" | "‾" | "―" => Some("bar"), "~" | "˜" => Some("tilde"), "→" | "⃗" => Some("vec"), "˙" => Some("dot"), "¨" => Some("ddot"), _ => None };
+                match accent {
+                    Some(a) => out.push_str(&format!("\\{a}{{{}}}", walk(&k[0]).trim())),
+                    None => out.push_str(&format!("\\overset{{{}}}{{{}}}", walk(&k[1]).trim(), walk(&k[0]).trim())),
+                }
+            }
+            "mfrac" => out.push_str(&format!("\\frac{{{}}}{{{}}}", k.first().map(walk).unwrap_or_default().trim(), k.get(1).map(walk).unwrap_or_default().trim())),
+            "msqrt" => out.push_str(&format!("\\sqrt{{{}}}", k.iter().map(walk).collect::<String>().trim())),
+            "mroot" => out.push_str(&format!("\\sqrt[{}]{{{}}}", k.get(1).map(walk).unwrap_or_default().trim(), k.first().map(walk).unwrap_or_default().trim())),
+            "mtable" => {
+                let rows: Vec<String> = k.iter().map(|r| kids(r).iter().map(|c| walk(c).trim().to_string()).collect::<Vec<_>>().join(" & ")).collect();
+                out.push_str(&format!("\\begin{{matrix}} {} \\end{{matrix}}", rows.join(" \\\\ ")));
+            }
+            _ => for c in &k { out.push_str(&walk(c)) },
+        }
+        out
+    }
+    let s = walk(n);
+    let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!s.is_empty()).then_some(s)
+}
+
+fn find_class(n: &Handle, class: &str) -> bool {
+    n.children.borrow().iter().any(|c| has_own_class(c, class) || find_class(c, class))
 }
 
 /// HTML whitespace collapsing: runs become one space, none at line start.
@@ -750,6 +948,11 @@ fn raw_text(n: &Handle, out: &mut String) {
                 for c in n.children.borrow().iter() {
                     raw_text(c, out);
                 }
+                // A block ends its line: a `<br>` after it is an empty line (VS Code's copy, a
+                // line in each `<div>` and a `<br>` for each empty one between them).
+                if block && !out.is_empty() && !out.ends_with('\n') {
+                    out.push('\n');
+                }
             }
             None => {}
         },
@@ -761,12 +964,19 @@ fn raw_text(n: &Handle, out: &mut String) {
     }
 }
 
-fn code(pre: &Handle) -> Block {
+/// `label`: the language its box names (`code_box`), when the code says none.
+fn code(pre: &Handle, label: Option<String>) -> Block {
+    // ChatGPT keeps its label and button inside the `<pre>`, the code in a `<code>` there.
+    let inner = (tag(pre).as_deref() == Some("pre")).then(|| find(pre, "code")).flatten().filter(|c| !std::rc::Rc::ptr_eq(c, pre));
+    let body = inner.as_ref().filter(|_| !all_in_code(pre)).unwrap_or(pre);
     let mut text = String::new();
-    raw_text(pre, &mut text);
+    raw_text(body, &mut text);
     let text = text.replace("\r\n", "\n");
-    let text = text.strip_suffix('\n').unwrap_or(&text).to_string();
-    let lang = code_lang(pre).map_or(crate::lang::from_token(""), |l| crate::lang::resolve(&l).to_string());
+    // Blank lines before and after the code are the page's layout (`<pre><code>⏎…`), not code.
+    let text = text.trim_end_matches(['\n', ' ', '\t']);
+    let text = text[..text.len() - text.trim_start_matches(['\n', ' ', '\t']).len()].rfind('\n').map_or(text, |i| &text[i + 1..]).to_string();
+    let lang = code_lang(pre).or_else(|| inner.as_ref().and_then(code_lang)).or(label);
+    let lang = lang.map_or(crate::lang::from_token(""), |l| crate::lang::resolve(&l).to_string());
     Block::new(BlockKind::Code { lang, caption: None, wrap: false, show_code: false, raw: false }, RichText::plain(text))
 }
 
@@ -1201,7 +1411,11 @@ pub fn markdown_inline_lines(text: &str) -> Vec<Block> {
             out.push(b);
             i += n;
         } else {
-            out.push(Block::new(BlockKind::Text, md_inline(&tabs(lines[i]))));
+            // A blank line only sets paragraphs apart (`md_blocks`); the first stays, where the
+            // caret's paragraph goes on after the paste.
+            if !lines[i].trim().is_empty() || i == 0 {
+                out.push(Block::new(BlockKind::Text, md_inline(&tabs(lines[i]))));
+            }
             i += 1;
         }
     }
@@ -1393,6 +1607,13 @@ fn display_math(lines: &[&str]) -> Option<(Block, usize)> {
     Some((b, end))
 }
 
+/// A line of words going on from the line above, not one starting a block of its own.
+fn lazy_line(l: &str) -> bool {
+    let b = l.trim();
+    !b.is_empty() && list_item(l).is_none() && empty_item(l).is_none() && fence(l).is_none() && !divider(b)
+        && !b.starts_with(['#', '＃', '|', '｜', '$']) && quote_line(b).is_none() && b != crate::markdown::BLANK && todo_prefix(b).is_none()
+}
+
 fn todo_prefix(s: &str) -> Option<(bool, &str)> {
     for (p, done) in [("[ ] ", false), ("[] ", false), ("【】 ", false), ("[x] ", true), ("[X] ", true), ("【x】 ", true)] {
         if let Some(r) = s.strip_prefix(p) {
@@ -1419,12 +1640,12 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
         mark = (out.len(), i);
         if i >= lines.len() { break; }
         let line = lines[i];
-        // Blank lines are empty paragraphs (none before the first block).
+        // Blank lines only end a block, as in CommonMark, however many in a row: an AI's answer has
+        // one between every two blocks and items (a loose list, still one list), and two or three
+        // after a nested list; paragraphs are set apart by their spacing, not by empty ones.
         if line.trim().is_empty() {
-            if !out.is_empty() && !off.file {
-                out.push(Block::text(""));
-            }
-            last_list = false;
+            // (a file's list after one counts again, as written; `1.` / `3)` are two lists there)
+            if off.file { last_list = false; }
             i += 1;
             continue;
         }
@@ -1499,6 +1720,19 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
             // The item's own lines: anything indented past its marker.
             let mut j = i + 1;
             let mut sub: Vec<&str> = vec![];
+            // Pasted, a line of words right under the item (`1. 第一步` then its note, unindented, as
+            // Gemini's 复制 writes it) is the item's (CommonMark's lazy line), not a paragraph
+            // that ends the list and restarts its numbering.
+            let mut lazy: Vec<&str> = vec![];
+            if !off.file {
+                let n = lines[j..].iter().take_while(|l| lazy_line(l) && indent_of(l) <= ind).count();
+                // only where the list goes on after them: words under its last item end it
+                let on = lines.get(j + n).and_then(|l| list_item(l)).is_some_and(|(m, _, _)| std::mem::discriminant(&m) == std::mem::discriminant(&marker));
+                if n > 0 && on {
+                    lazy.extend(lines[j..j + n].iter().map(|l| l.trim()));
+                    j += n;
+                }
+            }
             while j < lines.len() {
                 let l = lines[j];
                 if l.trim().is_empty() {
@@ -1534,7 +1768,9 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
                     }
                 },
             };
-            out.push(Block::new(kind, md_inline(text.trim())).with_children(md_blocks(&sub, off, None)));
+            let mut kids: Vec<Block> = lazy.iter().map(|l| Block::new(BlockKind::Text, md_inline(&tabs(l)))).collect();
+            kids.extend(md_blocks(&sub, off, None));
+            out.push(Block::new(kind, md_inline(text.trim())).with_children(kids));
             last_list = true;
             i = j;
             continue;
@@ -1791,24 +2027,47 @@ fn html_image_line(s: &str) -> Option<(String, String, Option<f32>)> {
 /// first line, or the `💡 text` our own Markdown export writes. Unknown
 /// `[!TYPE]`s still become a callout, with 💡. The type as written and its
 /// folding sign (`+` / `-`) are kept (`md`), the title is a bold first paragraph.
+/// A GFM alert's (`[!TIP]`) or Obsidian callout's type: its emoji and hue.
+fn alert_style(ty: &str) -> (&'static str, &'static str) {
+    match ty.to_ascii_lowercase().as_str() {
+        "note" | "info" | "todo" => ("ℹ️", "blue"),
+        "abstract" | "summary" | "tldr" | "example" => ("📝", "purple"),
+        "tip" | "hint" => ("💡", "green"),
+        "success" | "check" | "done" => ("✅", "green"),
+        "important" => ("❗", "purple"),
+        "question" | "help" | "faq" => ("❓", "yellow"),
+        "warning" | "attention" => ("⚠️", "yellow"),
+        "caution" | "danger" | "error" | "failure" | "fail" | "missing" | "bug" => ("🚫", "red"),
+        "quote" | "cite" => ("💬", "gray"),
+        _ => ("💡", "orange"),
+    }
+}
+
+/// A GFM alert as a page draws it (GitHub's, markdown-it's): `<div class="markdown-alert
+/// markdown-alert-tip">`, its title (`Tip`) a paragraph of its own, which the callout's emoji says.
+fn html_alert(n: &Handle, ctx: &Ctx) -> Option<Block> {
+    let class = attr(n, "class")?;
+    let ty = class.split_whitespace().find_map(|c| c.strip_prefix("markdown-alert-")).filter(|t| *t != "title")?;
+    let (emoji, hue) = alert_style(ty);
+    let mut kids = vec![];
+    let mut para = RichText::default();
+    for c in n.children.borrow().iter() {
+        if has_own_class(c, "markdown-alert-title") { continue }
+        node(c, ctx, &mut kids, &mut para);
+    }
+    flush(&mut para, ctx, &mut kids);
+    if kids.is_empty() { kids.push(Block::text("")); }
+    let kind = BlockKind::Callout { emoji: emoji.into(), bg: Some(ColorName(format!("light-{hue}"))), border: Some(ColorName(hue.into())), text_color: None, md: None };
+    Some(Block::new(kind, RichText::default()).with_children(kids))
+}
+
 fn md_callout(lines: &[&str], off: Off) -> Option<Block> {
     let first = lines.first()?.trim_start();
     let (emoji, hue, title, rest, md) = if let Some(r) = first.strip_prefix("[!") {
         let (ty, after) = r.split_once(']')?;
         // Ending in `-` it could not be told from a folding sign when written back.
         if ty.is_empty() || ty.ends_with('-') || !ty.chars().all(|c| c.is_ascii_alphabetic() || c == '-') { return None; }
-        let (emoji, hue) = match ty.to_ascii_lowercase().as_str() {
-            "note" | "info" | "todo" => ("ℹ️", "blue"),
-            "abstract" | "summary" | "tldr" | "example" => ("📝", "purple"),
-            "tip" | "hint" => ("💡", "green"),
-            "success" | "check" | "done" => ("✅", "green"),
-            "important" => ("❗", "purple"),
-            "question" | "help" | "faq" => ("❓", "yellow"),
-            "warning" | "attention" => ("⚠️", "yellow"),
-            "caution" | "danger" | "error" | "failure" | "fail" | "missing" | "bug" => ("🚫", "red"),
-            "quote" | "cite" => ("💬", "gray"),
-            _ => ("💡", "orange"),
-        };
+        let (emoji, hue) = alert_style(ty);
         let fold = after.chars().next().filter(|c| matches!(c, '+' | '-'));
         let title = after[fold.map_or(0, char::len_utf8)..].trim();
         (emoji.to_string(), hue, (!title.is_empty()).then(|| title.to_string()), lines[1..].to_vec(), Some(format!("{ty}{}", fold.map(String::from).unwrap_or_default())))
@@ -1925,11 +2184,22 @@ fn pipe_table(lines: &[&str]) -> Option<(Block, usize)> {
 /// picture, or the text, pastes instead.
 pub fn rich_paste(html: Option<Vec<Block>>, text: Option<&str>, has_image: bool) -> Option<Vec<Block>> {
     let pictures = |b: &[Block]| b.iter().all(|b| matches!(b.kind, BlockKind::Image { .. }));
+    // HTML that lost the formulas its text keeps (a chat app's that drops them, Markdown with
+    // `$…$` in it beside): the text, read as Markdown. HTML that kept them (KaTeX's TeX) wins.
+    let lost_math = |b: &[Block]| text.is_some_and(|t| has_math(t) && tsv_table(t).is_none()) && !has_equation(b);
     match html {
-        Some(b) if !b.is_empty() && !(has_image && pictures(&b)) => Some(b),
+        Some(b) if !b.is_empty() && !(has_image && pictures(&b)) && !lost_math(&b) => Some(b),
         _ if has_image => text.and_then(tsv_table).map(|t| vec![t]),
         _ => None,
     }
+}
+
+fn has_equation(blocks: &[Block]) -> bool {
+    blocks.iter().any(|b| {
+        b.text.runs.iter().any(|r| r.marks.inline.as_ref().and_then(Inline::equation).is_some())
+            || has_equation(&b.children)
+            || matches!(&b.kind, BlockKind::Table(t) if t.rows.iter().flatten().any(|c| has_equation(&c.blocks)))
+    })
 }
 
 /// Cells copied from a spreadsheet: rows on lines, cells split by tabs, a cell with a line break or
@@ -2565,6 +2835,23 @@ mod tests {
         docxml::serialize(&Document { blocks: html_to_blocks(html), ..Default::default() })
     }
 
+    /// `PASTE_DUMP=<dir> cargo test -p fdl_core paste_dump -- --ignored --nocapture`: each `.html` there as DocxXML.
+    #[test]
+    #[ignore]
+    fn paste_dump() {
+        let dir = std::env::var("PASTE_DUMP").expect("PASTE_DUMP");
+        let mut files: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "html" || e == "md")).collect();
+        files.sort();
+        for f in files {
+            let src = std::fs::read_to_string(&f).unwrap();
+            let x = if f.extension().is_some_and(|e| e == "md") {
+                docxml::serialize(&Document { blocks: super::markdown_to_blocks(&src, Default::default()), ..Default::default() })
+            } else { xml(&src) };
+            std::fs::write(f.with_extension(if f.extension().is_some_and(|e| e == "md") { "md.xml" } else { "xml" }), &x).unwrap();
+            println!("== {}\n{x}", f.display());
+        }
+    }
+
     #[test]
     fn blocks_and_marks() {
         let x = xml(
@@ -2720,6 +3007,55 @@ mod tests {
     fn math_detection_ignores_unclosed_fences() {
         assert!(super::has_math("```rust\n$1 / 2 = 3$\n```\n$1 / 2 = 3$"));
         assert!(!super::has_math("```math\n$1 / 2 = 3$\n```math"));
+    }
+
+    #[test]
+    fn page_formulas_paste_as_their_tex() {
+        // KaTeX (ChatGPT, DeepSeek, Claude): the TeX in its MathML annotation, not the glyphs drawn
+        // beside it; `katex-display` stands alone, centred.
+        let k = |tex: &str| format!("<span class=\"katex\"><span class=\"katex-mathml\"><math><semantics><mrow><mi>x</mi></mrow><annotation encoding=\"application/x-tex\">{tex}</annotation></semantics></math></span><span class=\"katex-html\" aria-hidden=\"true\"><span class=\"mord\">x\u{200b}</span></span></span>");
+        let x = xml(&format!("<p>面积 {} 平方米</p><span class=\"katex-display\">{}</span><p>后</p>", k("a^2"), k("E = mc^2")));
+        assert_eq!(x, "<title></title>\n<p>面积 <latex>a^2</latex> 平方米</p>\n<p align=\"center\"><latex>E = mc^2</latex></p>\n<p>后</p>\n");
+        // Gemini: the source in `data-math`, a block formula in a `math-block` box.
+        let x = xml(&format!("<p>率 <span class=\"math-inline\" data-math=\"EY\">{}</span>。</p><div class=\"math-block\" data-math=\"\\frac{{a}}{{b}}\">{}</div>", k("EY"), k("x")));
+        assert_eq!(x, "<title></title>\n<p>率 <latex>EY</latex>。</p>\n<p align=\"center\"><latex>\\frac{a}{b}</latex></p>\n");
+        // MathJax 2's script, and MathML alone with its annotation.
+        let x = xml("<p>设 <script type=\"math/tex\">x_1</script>，则</p><script type=\"math/tex; mode=display\">y=2</script><p><math display=\"block\"><semantics><mi>z</mi><annotation encoding=\"TeX\">z</annotation></semantics></math></p>");
+        assert_eq!(x, "<title></title>\n<p>设 <latex>x_1</latex>，则</p>\n<p align=\"center\"><latex>y=2</latex></p>\n<p align=\"center\"><latex>z</latex></p>\n");
+    }
+
+    #[test]
+    fn katex_without_its_tex_reads_its_mathml() {
+        // DeepSeek's KaTeX keeps no annotation: the MathML, read back as TeX.
+        let x = xml("<p>次数为：</p><span class=\"katex-display\"><span class=\"katex\"><span class=\"katex-mathml\"><math display=\"block\"><semantics><mrow><mrow><mo fence=\"true\">⌊</mo><msub><mrow><mi>log</mi><mo>\u{2061}</mo></mrow><mn>2</mn></msub><mi>n</mi><mo fence=\"true\">⌋</mo></mrow><mo>+</mo><mn>1</mn></mrow></semantics></math></span><span class=\"katex-html\" aria-hidden=\"true\">⌊log2\u{200b}n⌋+1</span></span></span>");
+        assert_eq!(x, "<title></title>\n<p>次数为：</p>\n<p align=\"center\"><latex>\\lfloor \\log_2n\\rfloor +1</latex></p>\n");
+        let x = xml("<p><span class=\"katex\"><math><mrow><mi>A</mi><mo>=</mo><mi>P</mi><mo>×</mo><msup><mrow><mo>(</mo><mn>1</mn><mo>+</mo><mi>r</mi><mo>)</mo></mrow><mi>n</mi></msup><mo>,</mo><mfrac><mi>a</mi><msqrt><mi>b</mi></msqrt></mfrac><mo>≤</mo><mi>α</mi></mrow></math></span></p>");
+        assert_eq!(x, "<title></title>\n<p><latex>A=P\\times {(1+r)}^n,\\frac{a}{\\sqrt{b}}\\le \\alpha</latex></p>\n");
+    }
+
+    #[test]
+    fn html_kept_when_it_has_the_texts_formulas() {
+        let k = "<p>设 <span class=\"katex\"><math><semantics><mi>x</mi><annotation encoding=\"application/x-tex\">x</annotation></semantics></math></span></p><ul><li>a</li></ul>";
+        let b = super::rich_paste(Some(html_to_blocks(k)), Some("设 $x$\n- a"), false).unwrap();
+        assert!(matches!(b[1].kind, crate::model::BlockKind::Bullet));
+        // HTML that lost them gives way to the text.
+        assert!(super::rich_paste(Some(html_to_blocks("<p>设 x</p>")), Some("设 $x$"), false).is_none());
+    }
+
+    #[test]
+    fn pasted_markdown_blank_lines_only_set_blocks_apart() {
+        // DeepSeek's and ChatGPT's 复制: a blank line between every two blocks and items, two or three
+        // after a nested list — no empty paragraphs, one list numbered on.
+        let md = "## 标题\n\n段落一\n\n\n段落二\n\n1. 一\n\n2. 二\n   - 子\n\n\n\n3. 三\n";
+        let x = docxml::serialize(&Document { blocks: super::markdown_to_blocks(md, Default::default()), ..Default::default() });
+        assert_eq!(x, "<title></title>\n<h2>标题</h2>\n<p>段落一</p>\n<p>段落二</p>\n<ol>\n  <li>一</li>\n  <li>二\n    <ul>\n      <li>子</li>\n    </ul>\n  </li>\n  <li>三</li>\n</ol>\n");
+        // Gemini's: an item's note right under it, unindented, then the list going on.
+        let md = "1. 温杯\n先淋湿滤纸。\n2. 焖蒸\n3. 注水\n\n总结";
+        let x = docxml::serialize(&Document { blocks: super::markdown_to_blocks(md, Default::default()), ..Default::default() });
+        assert_eq!(x, "<title></title>\n<ol>\n  <li>温杯\n    <p>先淋湿滤纸。</p>\n  </li>\n  <li>焖蒸</li>\n  <li>注水</li>\n</ol>\n<p>总结</p>\n");
+        // Words under the last item end the list.
+        let x = docxml::serialize(&Document { blocks: super::markdown_to_blocks("- a\n- b\n之后", Default::default()), ..Default::default() });
+        assert_eq!(x, "<title></title>\n<ul>\n  <li>a</li>\n  <li>b</li>\n</ul>\n<p>之后</p>\n");
     }
 
     #[test]

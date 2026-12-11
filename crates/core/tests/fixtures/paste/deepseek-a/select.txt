@@ -1,0 +1,114 @@
+没声音的两个原因
+原因 1：页面是从 file:// 直接双击打开的（90% 是这个）
+看你的报错信息 blob:null/...——null 就是 file:// 页面的 origin。Chrome 会拦截从 file:// 页面创建的所有 blob URL，所以 audioWorklet.addModule() 必然失败 → 音频永远初始化不了 → 没声音。
+
+解决方法（任选一种）：
+
+Python：在文件所在目录打开终端
+
+text
+python -m http.server 8000
+然后浏览器访问 http://localhost:8000/随机音乐.html
+
+Node：npx serve 或 npx http-server
+
+VS Code：装 Live Server 插件 → 右键 → Open with Live Server
+
+Chrome 临时方案：启动时加参数（不推荐，每次都要）
+
+text
+chrome.exe --allow-file-access-from-files
+只要走 http://，blob worklet 就能正常加载。
+
+原因 2：ensureAudio() 有竞态 bug（即使走 HTTP 也可能中招）
+原代码里这一句是坑：
+
+js
+async function ensureAudio() {
+    if (ctx) return;               // ← 只要 ctx 被赋值过就直接返回
+    ctx = new AudioContext();      // ← 先给 ctx 赋值
+    await ctx.audioWorklet.addModule(...);   // ← 如果这里抛错……
+    node = new AudioWorkletNode(...);        // ← node 永远不会被创建
+    ...
+}
+用户第一次 pointerdown 会触发 kick() 调用 ensureAudio()（未 await），此时 ctx 立刻被赋值；如果紧接着按播放按钮，第二次 ensureAudio() 看到 ctx 已存在就直接返回，而 workletReady 还是 false → 调度器照跑，但 sendNote() 里 if (!workletReady) return → 一个音都发不出去。
+
+把 ensureAudio 整段替换成下面这版（用 promise 缓存 + 失败可重试 + 报错可见）：
+
+js
+let ensurePromise = null;
+
+async function ensureAudio() {
+    if (workletReady) return;
+    if (ensurePromise) return ensurePromise;
+
+    ensurePromise = (async () => {
+        const c = new (window.AudioContext || window.webkitAudioContext)();
+        await c.audioWorklet.addModule(getWorkletUrl());
+
+        const n = new AudioWorkletNode(c, 'gen', {
+            numberOfInputs: 0,
+            numberOfOutputs: 1,
+            outputChannelCount: [2]
+        });
+        const a = c.createAnalyser();
+        a.fftSize = 2048;
+        a.smoothingTimeConstant = 0.6;
+        n.connect(a);
+        a.connect(c.destination);
+        n.port.onmessage = e => {
+            if (e.data.type === 'meters') updateMeters(e.data.data);
+        };
+
+        ctx = c; node = n; analyser = a;
+        workletReady = true;
+        syncPatches();
+        syncMixer();
+        syncFX();
+        syncDelayTime();
+    })();
+
+    try {
+        await ensurePromise;
+    } catch (err) {
+        ensurePromise = null;          // 允许重试
+        ctx = null; node = null; analyser = null;
+        console.error('[Audio] 初始化失败:', err);
+        alert('音频初始化失败：' + err.message +
+              '\n\n请用本地 HTTP 服务器打开页面（不能 file:// 直接双击打开）。');
+        throw err;
+    }
+}
+同时把 play() 也包一层 try，避免 promise 静默 rejection：
+
+js
+async function play() {
+    try {
+        await ensureAudio();
+    } catch (e) {
+        return;                        // 初始化失败就别继续
+    }
+    if (ctx.state === 'suspended') { try { await ctx.resume(); } catch (e) {} }
+    if (!started) { started = true; currentStep = 0; musicTime = 0; }
+    clockOffset = musicTime - ctx.currentTime;
+    nextNoteTime = ctx.currentTime + 0.08;
+    startScheduler();
+    isPlaying = true;
+    updatePlayIcon();
+}
+快速自查清单
+打开 F12 控制台，看有没有 Failed to load worklet module script: blob:null/...
+
+有 → 就是 file:// 问题，上 HTTP 服务器
+
+没有但仍无声 → 往下看
+
+看控制台有没有 [Audio] 初始化失败 的红色报错
+
+确认浏览器标签页没有被静音（标签右上角小喇叭图标）
+
+确认系统输出设备没问题、音量不为 0
+
+顶栏 BPM 和 Style 有没有正常显示？如果没有 → 说明 loadTrack 都没跑，可能是 JS 在更早的地方报错
+
+如果你必须用 file:// 打开，唯一的办法是把整套 DSP 从 AudioWorklet 迁回普通 <script> + ScriptProcessorNode（或 AudioBufferSourceNode 手动调度），那是一次不小的重写。我建议直接起个本地服务器，两秒钟的事。

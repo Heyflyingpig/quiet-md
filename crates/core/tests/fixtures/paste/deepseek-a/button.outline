@@ -1,0 +1,32 @@
+h1 没声音的两个原因
+h2 原因 1：页面是从 `file://` 直接双击打开的（
+p 看你的报错信息 `blob:null/...`——`nu
+p **解决方法（任选一种）**：
+ul **Python**：在文件所在目录打开终端
+  code(Plain Text,1 lines) python -m http.server 8000
+  p 然后浏览器访问 `http://localhost:80
+ul **Node**：`npx serve` 或 `npx 
+ul **VS Code**：装 **Live Server*
+ul **Chrome 临时方案**：启动时加参数（不推荐，每
+  code(Plain Text,1 lines) chrome.exe --allow-file-acce
+p 只要走 `http://`，blob worklet 就
+hr
+h2 原因 2：`ensureAudio()` 有竞态 bug
+p 原代码里这一句是坑：
+code(JavaScript,7 lines) async function ensureAudio()
+p **用户第一次 ****`pointerdown`***
+p **把 ****`ensureAudio`**** 整段
+code(JavaScript,43 lines) let ensurePromise = null;⏎⏎a
+p 同时把 `play()` 也包一层 try，避免 pro
+code(JavaScript,14 lines) async function play() {⏎    
+hr
+h2 快速自查清单
+ol 打开 **F12 控制台**，看有没有 `Failed 
+  ul 有 → 就是 file:// 问题，上 HTTP 服务器
+  ul 没有但仍无声 → 往下看
+ol 看控制台有没有 `[Audio] 初始化失败` 的红色报
+ol 确认浏览器标签页**没有被静音**（标签右上角小喇叭图标
+ol 确认系统输出设备没问题、音量不为 0
+ol 顶栏 **BPM** 和 **Style** 有没有正常
+hr
+p 如果你**必须**用 `file://` 打开，唯一的办

@@ -2623,11 +2623,8 @@ impl Editor {
         }
         let html = match &fake {
             Some(f) => f.html.clone(),
-            // Math in the text keeps the HTML out (chat apps' HTML drops it), not in a spreadsheet's cells.
-            None if !plain && internal.is_none() && rich_target
-                && (!text.as_deref().is_some_and(crate::paste::has_math) || text.as_deref().and_then(crate::paste::tsv_table).is_some()) => {
-                crate::clipboard::clipboard_html(item.as_ref())
-            }
+            // HTML that lost the text's formulas gives way to the text (`paste::rich_paste`).
+            None if !plain && internal.is_none() && rich_target => crate::clipboard::clipboard_html(item.as_ref()),
             None => None,
         };
         let html = html.filter(|_| !plain && rich_target).map(|h| {

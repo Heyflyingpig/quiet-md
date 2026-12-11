@@ -1,0 +1,42 @@
+h1 结论先说
+p **对这个项目，AudioWorklet 明显更好，几乎
+hr
+h2 为什么这个项目必须用 AudioWorklet
+p 关键在三个硬需求，缺一个主线程方案就顶不住：
+table(4x3)
+  | 需求 | AudioWorklet | 主线程方案 |
+p 你这个项目本质是一个**实时合成器**，不是“放一首 m
+hr
+h2 不用 AudioWorklet 的三种替代方案，各自的硬
+p **1. ****`ScriptProcessorNod
+ul 已废弃，跑在主线程
+ul 缓冲 256~16384 采样，延迟 5~370 ms
+ul 主线程一 GC 就咔哒
+ul **唯一优点**：不挑 `file://`，直接双击能跑
+p **2. 纯主线程算 + ****`AudioBuffe
+ul 每次要提前算好未来几百 ms 的音频块塞进 buffer
+ul 主线程算 40 复音 + Dattorro 混响，一帧算
+ul 调度靠 `setTimeout`，BPM 越高越容易飘
+p **3. 用 Web Audio 原生节点搭（****`
+ul 音质和性能都不错，跑在音频线程
+ul 但你的 synth 是**自定义 PolyBLEP / 
+ul 每换一个音色就得重建一堆节点，延迟和毛刺不可控
+hr
+h2 那 AudioWorklet 的代价是什么
+p 就两条，都是你已经踩过的：
+p **① 必须走 HTTP，不能 ****`file://
+p `audioWorklet.addModule(blob
+p **② 调试麻烦**
+p Worklet 里不能直接 `console.log` 
+p 但这两条对**开发**有影响，对**用户**没影响——你
+hr
+h2 什么时候可以“不用”
+p 如果你的目标从“实时合成器”降级成下面两种，那确实可以不
+ul **只是生成一段固定音乐循环播放** → `Offlin
+ul **只要简单音效/采样播放** → 原生节点 + `Au
+hr
+h2 一句话决策
+quote
+  p **要“实时可交互的合成器”→ AudioWorklet
+p 你这个页面的价值全在实时交互上（拖旋钮变音色、点 pad
+p 如果部署实在受限（比如必须本地双击打开给非技术用户看），
