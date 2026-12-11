@@ -571,13 +571,16 @@ pub fn sync(a: &Args, out: &mut String) -> R<()> {
         "e2ee" => e2ee(&home, a, out),
         "list-remote" | "ls" => {
             run(&home)?;
-            let libs = api(&home).libraries().map_err(|e| noting(&home, e))?;
+            let mut libs = api(&home).libraries().map_err(|e| noting(&home, e))?;
+            home.open_names(&api(&home), &mut libs, &mut Default::default());
             let c = home.load();
             if json_out { *out += &format!("{}\n", json!({ "libraries": libs })); return Ok(()) }
             if libs.is_empty() { *out += "nothing in the cloud yet\n"; }
             for l in libs {
                 let here = c.folders.iter().find(|x| x.library == l.id).map(|x| format!("\there: {}", x.path.display())).unwrap_or_default();
-                *out += &format!("{}\t{}\t{} files, {}\t{}{here}\n", l.name, l.id, l.files, size(l.bytes), ago(l.updated));
+                // An encrypted library's name opens with the keys; its counts the service can't see.
+                let what = if l.encrypted() { "end-to-end encrypted".into() } else { format!("{} files, {}", l.files, size(l.bytes)) };
+                *out += &format!("{}\t{}\t{what}\t{}{here}\n", l.name, l.id, ago(l.updated));
             }
             Ok(())
         }
@@ -816,7 +819,8 @@ pub(crate) fn fmt_time(ms: u64) -> String {
 fn size_b(b: u64) -> String { if b < 1024 { format!("{b} B") } else if b < 1 << 20 { format!("{:.1} KB", b as f64 / 1024.) } else { size(b) } }
 
 fn library(home: &Home, spec: &str) -> R<Library> {
-    let libs = api(home).libraries().map_err(|e| noting(home, e))?;
+    let mut libs = api(home).libraries().map_err(|e| noting(home, e))?;
+    if libs.iter().all(|l| l.id != spec) { home.open_names(&api(home), &mut libs, &mut Default::default()) }
     let hits: Vec<Library> = libs.into_iter().filter(|l| l.id == spec || l.name == spec).collect();
     match hits.len() {
         1 => Ok(hits.into_iter().next().unwrap()),
