@@ -906,6 +906,8 @@ impl Editor {
             self.caret_row_end = None;
             self.core.dirty = false;
             self.typing = true;
+            // an edit (typing over the words, 粘贴) closes the touch edit menu, as the system's text does
+            self.touch.menu = false;
             self.hide_link_card(cx);
             cx.emit(EditorEvent::Changed);
             self.refresh_find(false, cx);
@@ -3280,6 +3282,12 @@ impl Editor {
                 // place): the word is the one just before
                 let mut r = core::word_at(&text, pos.offset);
                 if r.is_empty() && let Some((i, _)) = text[..pos.offset.min(text.len())].char_indices().last() { r = core::word_at(&text, i) }
+                // between two words (on the space): the word before, else the one after, as Android's own text picks
+                if text.get(r.clone()).is_some_and(|w| w.chars().all(char::is_whitespace)) {
+                    let before = text[..r.start].char_indices().last().map(|(i, _)| core::word_at(&text, i));
+                    let after = (r.end < text.len()).then(|| core::word_at(&text, r.end));
+                    if let Some(w) = before.into_iter().chain(after).find(|w| text.get(w.clone()).is_some_and(|w| !w.trim().is_empty())) { r = w }
+                }
                 self.set_caret(Pos::new(pos.block, r.start), false);
                 self.core.sel.head = Pos::new(pos.block, r.end);
                 self.toolbar_hidden = false;
@@ -3307,6 +3315,7 @@ impl Editor {
                 self.long_press = false;
                 self.long_word = None;
                 self.touch.menu = true;
+                self.touch.hushed_clear();
                 cx.notify();
             }
             _ => {}
