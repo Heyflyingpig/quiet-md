@@ -1,0 +1,24 @@
+对，也不完全对——看你说的 "total" 指哪条口径，两种常见的"total"要分开看。
+1. 窗口占用意义上的 total（你这个算法 ✅）
+context_used = input + cache_creation + cache_read + output
+但你写的 input + cache_read + output 少了一块 cache_creation——不过这块只在"首次把某段上下文写进缓存"那一轮非零，后续命中轮次 cache_creation = 0，所以后续轮次你的式子 input + cache_read + output 就对了。
+举例一个典型多轮会话：
+第 1 轮（system prompt + 项目规则 + 一大堆文件首次被读）：cache_creation = 80K, input = 几百, cache_read = 0 → 窗口占 80K+
+第 2~N 轮（命中缓存）：cache_creation = 0, cache_read = 80K, input = 本轮新加的几 K → 窗口占 80K + 几 K
+所以长期跑的会话里你看到的 pattern 就是 cache_read 占大头，input 小，cache_creation 偶尔跳一下（新文件被加进缓存时）。
+2. 计费意义上的 total（Claude Code /cost 里那个 ❌ 不是你这式子）
+如果你说的是 Claude Code 里 /cost 或返回 JSON 里的 total tokens，API 层面根本没有 "total" 这个字段——Anthropic 返回的是分项：
+input_tokens (普通)
+cache_creation_input_tokens (写入缓存那次)
+cache_read_input_tokens (从缓存读)
+output_tokens
+计费时是分别乘不同单价再相加：
+input（非缓存）× 1x
+cache_creation × 1.25x（Write 档，比普通 input 贵 25%）
+cache_read × 0.1x（Read 档，打一折）
+output × 更高（约 4-5x 于 input，看模型）
+所以计费 total ≠ token 数加总再乘单价，而是四项分别计价后求和。Claude Code /cost 里显示的 "\(X / Y tokens" 那个 Y 通常是 **`input + cache_creation + cache_read + output`** 的 token 数合计（叫 billable tokens 数），但\)X 是按上面分项单价算出来的钱。
+回到你最初的问题
+上下文窗口限制是指 in，还是 in + cached read？
+窗口限制 = input + cache_creation + cache_read（输入侧合计），output 在同一窗口里另外占，所以完整说法是 输入侧合计 + output ≤ 窗口上限。
+而你说的 input + cache_read + output ——漏了 cache_creation，但在"已经过了首轮、缓存已写好"的后续轮次里 cache_creation = 0，那时候你的式子就等价了。首轮写缓存那一下要记得把它加回来。

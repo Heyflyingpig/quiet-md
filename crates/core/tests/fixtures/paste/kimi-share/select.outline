@@ -1,0 +1,53 @@
+p 是的，Kimi Code CLI 有官方文档，且 **W
+table(3x4)
+  | 平台 | 用途 | API Key 前缀 | 适用场景 |
+p 两者账号体系独立，Key **不通用** 。
+hr
+h2 官方文档入口
+ul **Kimi Code CLI 官方文档**：`http
+ul **Kimi Code 会员控制台（获取 API Key
+ul **Moonshot 开放平台**（通用 API）：`h
+hr
+h2 Windows 安装 + Kimi Code API K
+h3 第一步：安装 Kimi CLI
+p 以**管理员身份**打开 PowerShell，执行官方
+code(PowerShell,1 lines) Invoke-RestMethod https://co
+p 脚本会自动安装 `uv` 包管理器，并通过它安装 `ki
+p **验证安装：**
+code(PowerShell,1 lines) kimi --version
+hr
+h3 第二步：获取 Kimi Code API Key
+ol 访问 `https://www.kimi.com/cod
+ol 点击「创建 API Key」
+ol 复制以 `sk-kimi-` 开头的密钥
+quote
+  p ⚠️ **关键区分**：如果你只有 `platform.
+hr
+h3 第三步：配置 API Key（Windows 三种方式）
+h4 方式一：配置文件（推荐，最稳定）
+p Kimi CLI 的配置文件位于：
+code(PowerShell,1 lines) %USERPROFILE%\.kimi\config.t
+p 用记事本创建/编辑该文件，粘贴以下内容：
+code(TOML,11 lines) default_model = "kimi-for-co
+p **注意**：`base_url` **必须包含 ***
+h4 方式二：环境变量（临时测试）
+code(PowerShell,4 lines) $env:ANTHROPIC_BASE_URL="htt
+p 关闭终端后失效 。
+h4 方式三：系统环境变量（永久生效）
+code(PowerShell,3 lines) [System.Environment]::SetEnv
+p 执行后**重启终端**生效 。
+hr
+h2 验证配置
+p 启动 Kimi CLI 后，输入：
+code(PowerShell,1 lines) kimi
+p 然后直接对话测试，如 `"你好，测试连接"`。如果返回正
+p **常见报错排查**：
+table(4x3)
+  | 报错 | 原因 | 解决 |
+hr
+h2 进阶：用 Kimi Code Key 接入 Claude
+p 如果你更习惯用 Claude Code 的交互方式，也可
+code(PowerShell,10 lines) # 安装 Claude Code⏎npm install
+p Claude Code 会通过兼容层调用 Kimi 的 
+hr
+p **总结**：Windows 安装 Kimi Code 

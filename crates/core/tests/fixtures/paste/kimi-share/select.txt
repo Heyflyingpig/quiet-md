@@ -1,0 +1,80 @@
+是的，Kimi Code CLI 有官方文档，且 Windows 安装后完全可以用 Kimi Code 对应的 API Key。但需要区分两个不同的平台：
+平台 	用途 	API Key 前缀 	适用场景 
+Kimi Code (api.kimi.com)	专门用于编程场景（Kimi CLI、Claude Code 等 Coding Agent）	sk-kimi-	Kimi CLI、Claude Code、Roo Code 等
+Moonshot 开放平台 (api.moonshot.cn)	通用大模型 API	sk-	普通应用开发、第三方工具集成
+两者账号体系独立，Key 不通用 。
+官方文档入口
+Kimi Code CLI 官方文档：https://code.kimi.com（安装脚本和基础指南来源）
+Kimi Code 会员控制台（获取 API Key）：https://www.kimi.com/code/console 
+Moonshot 开放平台（通用 API）：https://platform.moonshot.cn 
+Windows 安装 + Kimi Code API Key 配置流程
+第一步：安装 Kimi CLI
+以管理员身份打开 PowerShell，执行官方一键脚本：
+powershell
+Invoke-RestMethod https://code.kimi.com/install.ps1 | Invoke-Expression
+脚本会自动安装 uv 包管理器，并通过它安装 kimi-cli 。
+验证安装：
+powershell
+kimi --version
+第二步：获取 Kimi Code API Key
+访问 https://www.kimi.com/code/console（需 Kimi 会员订阅）
+点击「创建 API Key」
+复制以 sk-kimi- 开头的密钥 
+⚠️ 关键区分：如果你只有 platform.moonshot.cn 的通用 API Key（sk- 开头），不能直接用于 Kimi CLI，必须去 kimi.com/code 获取专门的 Coding Key。
+第三步：配置 API Key（Windows 三种方式）
+方式一：配置文件（推荐，最稳定）
+Kimi CLI 的配置文件位于：
+powershell
+%USERPROFILE%\.kimi\config.toml
+用记事本创建/编辑该文件，粘贴以下内容：
+toml
+default_model = "kimi-for-coding"
+
+[models.kimi-for-coding]
+provider = "kimi"
+model = "kimi-for-coding"
+max_context_size = 262144
+
+[providers.kimi]
+type = "kimi"
+api_key = "sk-kimi-你的Key"
+base_url = "https://api.kimi.com/coding/v1"
+注意：base_url 必须包含 /v1，否则报 404 。
+方式二：环境变量（临时测试）
+powershell
+$env:ANTHROPIC_BASE_URL="https://api.kimi.com/coding/"
+$env:ANTHROPIC_API_KEY="sk-kimi-你的Key"
+$env:ENABLE_TOOL_SEARCH="FALSE"
+kimi
+关闭终端后失效 。
+方式三：系统环境变量（永久生效）
+powershell
+[System.Environment]::SetEnvironmentVariable("ANTHROPIC_BASE_URL", "https://api.kimi.com/coding/", "User")
+[System.Environment]::SetEnvironmentVariable("ANTHROPIC_API_KEY", "sk-kimi-你的Key", "User")
+[System.Environment]::SetEnvironmentVariable("ENABLE_TOOL_SEARCH", "FALSE", "User")
+执行后重启终端生效 。
+验证配置
+启动 Kimi CLI 后，输入：
+powershell
+kimi
+然后直接对话测试，如 "你好，测试连接"。如果返回正常回复，说明 API Key 配置成功。
+常见报错排查：
+报错 	原因 	解决 
+401 Invalid Authentication	API Key 错误或过期	检查 Key 是否为 sk-kimi- 开头，确认未泄露且账户有余额 
+404 Resource Not Found	base_url 缺少 /v1	改为 https://api.kimi.com/coding/v1 
+403 Access Terminated	模型访问权限限制	确认 type = "kimi" 而非 openai_legacy 
+进阶：用 Kimi Code Key 接入 Claude Code
+如果你更习惯用 Claude Code 的交互方式，也可以用 Kimi Code 的 Key 接入：
+powershell
+# 安装 Claude Code
+npm install -g @anthropic-ai/claude-code
+
+# 配置环境变量（PowerShell）
+$env:ANTHROPIC_BASE_URL="https://api.kimi.com/coding/"
+$env:ANTHROPIC_API_KEY="sk-kimi-你的Key"
+$env:ANTHROPIC_MODEL="kimi-for-coding"
+
+# 启动
+claude
+Claude Code 会通过兼容层调用 Kimi 的 Coding 模型，体验与原生 Kimi CLI 类似 。
+总结：Windows 安装 Kimi Code CLI 只需一条 PowerShell 命令，API Key 必须去 kimi.com/code 获取专门的 sk-kimi- Key，配置文件或环境变量二选一即可。

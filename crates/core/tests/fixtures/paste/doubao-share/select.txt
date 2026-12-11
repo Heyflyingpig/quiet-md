@@ -1,0 +1,465 @@
+# 完整学习笔记：John and President（树 DP + 质数筛选问题）
+
+## 一、问题描述
+
+### 题目大意
+
+Nicolina 的街区可视为一棵有`n`个节点的树，每个节点`i`住着一个持有政治观点`p_i`的人。John 要选择一个政治方案`x`（`x≠1`），若存在一条**连续的树路径**，路径上至少有`⌈n/2 + 1⌉`人满足`x能整除p_i`（即`x | p_i`），则 John 能赢得选举。请判断 John 是否能找到这样的`x`。
+
+### 输入输出
+
+- **输入**：
+  1. 第一行：整数`n`（`2≤n≤2×10⁵`），树的节点数；
+  2. 第二行：`n`个整数`p_i`（`2≤p_i≤1e7`），每个节点的政治观点；
+  3. 接下来`n-1`行：每行两个整数`u, v`（`1≤u,v≤n`），树的边（节点编号从 1 开始）。
+- **输出**：若存在合法`x`，输出 “YES”，否则输出 “NO”。
+
+### 核心需求
+
+找到一个`x>1`，使得树中存在一条长度超过`n/2`的路径，路径上所有节点的`p_i`都能被`x`整除。
+
+## 二、解题思路
+
+### 1. 关键观察：为什么只需要考虑 “质因数”？
+
+`x`能整除`p_i`，等价于`x`的所有质因数都能整除`p_i`。若存在合法`x`，则`x`的某个质因数`p`也一定是合法的（因为能被`x`整除的`p_i`，必然能被`p`整除）。因此，**只需检查`p_i`的所有质因数是否为合法`x`**，无需遍历所有可能的`x`，大幅减少候选数量。
+
+### 2. 筛选候选质因数：减少计算量
+
+- 统计每个质因数`p`在所有`p_i`中出现的次数（即有多少个`p_i`能被`p`整除）；
+- 若某个质因数`p`的出现次数≤`n/2`，则不可能存在以`p`为`x`的合法路径（路径长度不够），直接排除；
+- 仅保留出现次数 >`n/2`的质因数作为 “候选质因数”，后续只需对这些候选做进一步验证。
+
+### 3. 树 DP 验证候选质因数：找最长合法路径
+
+对每个候选质因数`p`，需验证树中是否存在长度超过`n/2`的路径，路径上所有节点的`p_i`都能被`p`整除。这一步用**树的后序遍历 + 动态规划（DP）** 实现：
+
+- 定义`dp[u]`：以节点`u`为根的子树中，从`u`出发向下延伸的 “最长合法路径长度”（合法指`p_i % p == 0`）；
+- 后序遍历树：先处理子节点，再处理当前节点；
+  - 若`p_u % p != 0`，则`dp[u] = 0`（当前节点不合法，无法延伸路径）；
+  - 若`p_u % p == 0`，则`dp[u] = 1`（至少包含自身），再加上所有子节点中`dp[v]`的最大值（延伸最长的子路径）；
+  - 同时，若某个节点的两个子路径长度之和 + 1（自身）超过`n/2`，则直接返回 “YES”（找到合法路径）。
+
+## 三、内存超限问题排查：一步步找到原因
+
+当你两次提交代码都碰到 “Memory limit exceeded on test 1”—— 第一次是代码 1，改了`MAXN`变成代码 2，结果错误还是一样，该怎么入手？我们不用看 “正确答案”，就凭着前两段代码和错误提示，自己推导问题所在。
+
+### 1. 第一步：先明确 “内存超限的两种常见情况”
+
+首先要建立一个认知：算法题里 “内存用超了”，大概率逃不出这两类：
+
+- **静态内存太费**：比如定义了特别大的数组 / 列表，一上来就占了很多内存（比如一个能存 10 万个元素的列表，实际根本用不上）；
+- **动态内存不停涨**：代码里有循环在不断往某个容器里加东西（比如栈、队列、列表），而且停不下来，越积越多，最后把内存撑爆。
+
+现在我们的情况是：代码 1 改了`MAXN`（属于静态内存相关）变成代码 2，结果还是内存超限。这说明 ——**静态内存可能不是主要问题，或者除了静态内存，还有动态内存的问题**。
+
+### 2. 第二步：对比代码 1 和代码 2，找 “修改点” 和 “未修改点”
+
+先看两段代码的核心差异，只有`MAXN`的取值变了，其他逻辑完全一样：
+
+#### 代码 1（内存超限）：`MAXN`过大
+
+```
+# 代码1：MAXN约3163（(1e7+1000)^0.5 +1）
+MAXN = int((10 ** 7 + 1000) ** 0.5) + 1
+# 树遍历条件（未修改）
+for v in tg[u]:
+    if u != parent:
+        stk.append((v, u))
+```
+
+#### 代码 2（仍内存超限）：`MAXN`改小，但遍历条件不变
+
+```
+# 代码2：MAXN改小到40
+MAXN = 40
+# 树遍历条件和代码1完全一样
+for v in tg[u]:
+    if u != parent:
+        stk.append((v, u))
+```
+
+思考：`MAXN`从 3163 改成 40，静态内存（`prime_factors`数组）从 3000 + 元素变成 40 + 元素，内存占用大幅减少，但错误依旧 —— 这说明**动态内存的问题才是关键**！
+
+### 3. 第三步：找 “动态加元素” 的地方 —— 重点看`append`
+
+动态内存不停涨，最常见的就是`append`操作（Python 里）：如果`append`的次数没上限，容器会越变越大。现在找代码里所有的`append`，看看哪些可能无限执行：
+
+1. `edges.append([u-1, v-1])`：存树的边，题目里树有`n-1`条边，只会加`n-1`次，次数固定，没问题；
+2. `sa.append((u, parent))`：存遍历过的节点，树有`n`个节点，只会加`n`次，次数固定，没问题；
+3. `stk.append((v, u))`：存要遍历的节点（栈，用于 DFS）—— 这个地方要重点查！因为栈里加多少元素，取决于遍历逻辑，逻辑错了就会无限加。
+
+### 4. 第四步：排查`stk.append`的条件 —— 为什么会无限加？
+
+先明确 “树的 DFS 遍历” 的核心逻辑：树没有环，所以遍历的时候要 “不回头走”—— 比如从父节点`parent`走到当前节点`u`，遍历`u`的邻接节点`v`时，绝对不能再走回`parent`，否则会在 “`u`和`parent`” 之间来回走，无限循环。
+
+现在看代码 1 和代码 2 的遍历条件：
+
+```
+for v in tg[u]:
+    if u != parent:  # 条件判断
+        stk.append((v, u))
+```
+
+拆解这个条件：
+
+- `tg[u]`是`u`的所有邻接节点（包括父节点`parent`和子节点）；
+- 条件`u != parent`：意思是 “如果当前节点`u`不等于它的父节点`parent`”，就把`v`压入栈。
+
+但这里有个明显的漏洞：`u`和`parent`本来就不是同一个节点（比如`u=2`，`parent=1`，`u`永远不可能等于`parent`），所以这个条件**永远是对的**！
+
+### 5. 用小例子模拟：验证栈是否会无限增长
+
+假设树是简单的 “0-1-2”（3 个节点的链，0 是根，1 是 0 的子节点，2 是 1 的子节点），手动走一遍代码：
+
+1. 初始栈：`[(0, -1)]`（根节点 0，父节点 - 1）；
+2. 弹出`(0, -1)`，遍历 0 的邻接节点 1：条件`0 != -1`成立，压`(1, 0)`，栈变成`[(1, 0)]`；
+3. 弹出`(1, 0)`，遍历 1 的邻接节点 0 和 2：
+   - 对`v=0`：条件`1 != 0`成立，压`(0, 1)`，栈变成`[(0, 1), (2, 1)]`；
+   - 对`v=2`：条件`1 != 0`成立，压`(2, 1)`，栈变成`[(0, 1), (2, 1)]`；
+4. 弹出`(2, 1)`，遍历 2 的邻接节点 1：条件`2 != 1`成立，压`(1, 2)`，栈变成`[(0, 1), (1, 2)]`；
+5. 弹出`(1, 2)`，遍历 1 的邻接节点 0 和 2：
+   - 对`v=0`：条件`1 != 2`成立，压`(0, 1)`；
+   - 对`v=2`：条件`1 != 2`成立，压`(2, 1)`；
+6. 接下来栈里会不断出现`(0,1)`、`(2,1)`、`(1,2)`…… 无限循环，`stk.append`永远停不下来！
+
+到这里就明白了：代码 1 和代码 2 的内存超限，根本原因是**树遍历的条件错误，导致栈无限增长**—— 改`MAXN`解决不了动态内存的问题，所以错误依旧。
+
+### 6. 代码 3（AC 通过）：修正遍历条件
+
+代码 3 只改了一个关键地方 —— 把遍历条件从`u != parent`改成`v != parent`，栈就不会无限增长了：
+
+```
+# 代码3：遍历条件修正
+for v in tg[u]:
+    if v != parent:  # 正确排除父节点v，避免回退
+        stk.append((v, u))
+# 同时MAXN设为10000（足够分解p_i≤1e7的质因数）
+MAXN = 10000
+```
+
+再用刚才的小例子验证：
+
+- 弹出`(1, 0)`，遍历邻接节点 0 和 2：
+  - `v=0`是父节点，条件`0 != 0`不成立，不压栈；
+  - `v=2`不是父节点，压`(2, 1)`；
+- 弹出`(2, 1)`，遍历邻接节点 1（父节点），条件`1 != 1`不成立，不压栈；
+- 栈最终为空，遍历结束 —— 栈大小最多等于树的节点数，完全可控。
+
+### 7. 总结：内存超限问题根源
+
+| 代码版本 | 静态内存（MAXN） | 动态内存（遍历条件） | 结果 | 核心原因 |
+| --- | --- | --- | --- | --- |
+| 代码 1 | 过大（3163），有冗余 | `u != parent`，无限压栈 | 内存超限 | 动态内存无限增长（主要）+ 静态内存冗余（次要） |
+| 代码 2 | 过小（40），无冗余 | `u != parent`，无限压栈 | 内存超限 | 动态内存无限增长（关键） |
+| 代码 3 | 合理（10000），无冗余 | `v != parent`，栈大小可控 | AC 通过 | 静态 + 动态内存均正常 |
+
+## 四、完整带注释代码（Python 版）
+
+```
+from collections import Counter
+from sys import stdin
+input = lambda: stdin.readline().strip()
+
+# 质数筛选的最大范围：p_i≤1e7，其质因数最大≤1e7，1e4²=1e8≥1e7，故MAXN=1e4足够
+MAXN = 10000
+prime_factors = []  # 存储每个数的最小质因数（埃氏筛核心数组）
+prime_set = []      # 存储MAXN以内的所有质数
+
+def initPrimes():
+    '''
+    埃氏筛法初始化：
+    - 筛选MAXN以内的所有质数，存入prime_set
+    - 记录每个数的最小质因数，存入prime_factors（用于快速分解质因数）
+    '''
+    global prime_factors, prime_set, MAXN
+    prime_factors = list(range(MAXN + 1))  # 初始：每个数的最小质因数是自身
+    limit = int(MAXN ** 0.5) + 1  # 筛到sqrt(MAXN)即可，后续可推导
+    for i in range(2, limit):
+        if prime_factors[i] == i:  # i是质数（未被更小的数标记）
+            prime_set.append(i)
+            # 标记i的倍数：从i²开始，避免重复标记（如6=2×3，被2标记即可）
+            for j in range(i * i, MAXN + 1, i):
+                if prime_factors[j] == j:  # 若未被标记，标记为i
+                    prime_factors[j] = i
+    # 补充筛选limit到MAXN之间的质数（这些数未被前面的筛选标记，说明是质数）
+    for i in range(limit, MAXN + 1):
+        if prime_factors[i] == i:
+            prime_set.append(i)
+
+def prime_elements(n: int):
+    '''
+    分解n的质因数（基于埃氏筛的最小质因数数组）
+    返回生成器：(质因数p, 指数c)
+    '''
+    # 先尝试用prime_set中的质数分解（优化效率）
+    for p in prime_set:
+        if p * p > n:
+            break
+        if n % p == 0:
+            c = 0
+            while n % p == 0:
+                c += 1
+                n = n // p
+            yield p, c
+    # 若剩余n>1，说明n是大于MAXN的质数（因p_i≤1e7，MAXN=1e4，n≤1e7/2=5e6，需单独处理）
+    if n > 1:
+        yield n, 1
+
+def init():
+    '''读取输入数据，初始化质数表，并转换节点编号为0-based'''
+    initPrimes()
+    n = int(input())
+    pa = list(map(int, input().split()))  # pa[i]对应节点i（0-based）的政治观点p_i
+    edges = []
+    for _ in range(n - 1):
+        u, v = map(int, input().split())
+        edges.append([u - 1, v - 1])  # 输入是1-based，转换为0-based便于数组操作
+    return n, pa, edges
+
+def solve(n: int, pa: list[int], edges: list[list[int]]) -> bool:
+    '''
+    核心逻辑：
+    1. 构建树的邻接表
+    2. 筛选候选质因数（出现次数>n/2）
+    3. 后序遍历树，准备DP顺序
+    4. 对每个候选质因数做树DP，验证是否存在合法路径
+    '''
+    # 1. 构建树的邻接表（无向图，因树是无环无向图）
+    tg = [[] for _ in range(n)]
+    for u, v in edges:
+        tg[u].append(v)
+        tg[v].append(u)
+
+    # 2. 筛选候选质因数：仅保留出现次数>n/2的质因数
+    half_n = n // 2  # 题目要求“超过n/2”，即≥half_n + 1
+    cnt_pa = Counter(pa)  # 统计每个p_i在数组中出现的次数（减少重复分解）
+    prime_count = Counter()  # 统计每个质因数的总出现次数（覆盖所有p_i）
+    candidates = []  # 候选质因数列表（需验证的质因数）
+    
+    for x, count_x in cnt_pa.items():
+        # 分解x的质因数，累加每个质因数的出现次数
+        for p, _ in prime_elements(x):
+            if prime_count[p] < 0:  # 已加入候选，无需重复统计
+                continue
+            prime_count[p] += count_x
+            # 若次数超过n/2，加入候选并标记为已处理（避免重复）
+            if prime_count[p] > half_n:
+                candidates.append(p)
+                prime_count[p] = -1  # 负数标记：已加入候选
+
+    # 3. 生成树的后序遍历序列（用于树DP：先处理子节点，再处理父节点）
+    post_order = []
+    stk = [(0, -1)]  # DFS栈：(当前节点u, 父节点parent)，根节点选0，父节点-1
+    while stk:
+        u, parent = stk.pop()
+        post_order.append((u, parent))
+        # 遍历所有邻接节点，排除父节点，压栈（栈是LIFO，故后压栈的先处理，保证后序）
+        for v in tg[u]:
+            if v != parent:  # 关键：避免回退到父节点，防止无限循环
+                stk.append((v, u))
+    post_order.reverse()  # 反转后得到后序序列：子节点在前，父节点在后
+
+    # 4. 对每个候选质因数做树DP验证
+    dp = [0] * n  # dp[u]：以u为根的子树中，从u出发向下的最长合法路径长度
+    for p in candidates:
+        # 遍历后序序列，更新dp数组
+        for u, parent in post_order:
+            # 若当前节点的p_i不能被p整除，路径中断，dp[u]=0
+            if pa[u] % p != 0:
+                dp[u] = 0
+                continue
+            # 当前节点合法，初始长度为1（自身）
+            dp[u] = 1
+            # 遍历所有子节点（排除父节点），更新最长路径
+            for v in tg[u]:
+                if v == parent:
+                    continue
+                # 若子节点的路径长度+当前节点长度>half_n，说明找到合法路径
+                if dp[v] + dp[u] > half_n:
+                    return True
+                # 更新当前节点的最长路径（取子节点中的最大值+1）
+                if dp[v] + 1 > dp[u]:
+                    dp[u] = dp[v] + 1
+
+    # 所有候选质因数都验证失败，返回False
+    return False
+
+if __name__ == '__main__':
+    n, pa, edges = init()
+    print("YES" if solve(n, pa, edges) else "NO")
+```
+
+## 五、完整带注释代码（C++ 版）
+
+```
+#include <iostream>
+#include <vector>
+#include <unordered_map>
+#include <stack>
+#include <cmath>
+#include <algorithm>
+using namespace std;
+
+const int MAXN = 10000;  // 质数筛选的最大范围，与Python版一致
+vector<int> prime_factors(MAXN + 1);  // 存储每个数的最小质因数
+vector<int> prime_set;                // 存储MAXN以内的所有质数
+
+// 埃氏筛初始化质数表
+void initPrimes() {
+    // 初始化：每个数的最小质因数是自身
+    for (int i = 0; i <= MAXN; ++i) {
+        prime_factors[i] = i;
+    }
+    int limit = sqrt(MAXN) + 1;
+    for (int i = 2; i <= limit; ++i) {
+        if (prime_factors[i] == i) {  // i是质数
+            prime_set.push_back(i);
+            // 标记i的倍数的最小质因数为i
+            for (int j = i * i; j <= MAXN; j += i) {
+                if (prime_factors[j] == j) {
+                    prime_factors[j] = i;
+                }
+            }
+        }
+    }
+    // 补充筛选limit到MAXN之间的质数
+    for (int i = limit; i <= MAXN; ++i) {
+        if (prime_factors[i] == i) {
+            prime_set.push_back(i);
+        }
+    }
+}
+
+// 分解n的质因数，存入factor_map（key：质因数，value：指数）
+void prime_elements(int n, unordered_map<int, int>& factor_map) {
+    // 用prime_set中的质数分解
+    for (int p : prime_set) {
+        if (1LL * p * p > n) {  // 防止int溢出，用1LL转换为long long
+            break;
+        }
+        if (n % p == 0) {
+            int cnt = 0;
+            while (n % p == 0) {
+                cnt++;
+                n /= p;
+            }
+            factor_map[p] = cnt;
+        }
+    }
+    // 剩余n是大于MAXN的质数
+    if (n > 1) {
+        factor_map[n] = 1;
+    }
+}
+
+int main() {
+    ios::sync_with_stdio(false);  // 加速输入输出
+    cin.tie(nullptr);
+
+    initPrimes();  // 初始化质数表
+
+    int n;
+    cin >> n;
+    vector<int> pa(n);  // pa[i]：节点i（0-based）的政治观点
+    for (int i = 0; i < n; ++i) {
+        cin >> pa[i];
+    }
+
+    // 构建树的邻接表
+    vector<vector<int>> tg(n);
+    for (int i = 0; i < n - 1; ++i) {
+        int u, v;
+        cin >> u >> v;
+        u--;  // 转换为0-based
+        v--;
+        tg[u].push_back(v);
+        tg[v].push_back(u);
+    }
+
+    // 筛选候选质因数：统计每个质因数的出现次数
+    int half_n = n / 2;
+    unordered_map<int, int> cnt_pa;  // 统计每个p_i的出现次数
+    for (int x : pa) {
+        cnt_pa[x]++;
+    }
+
+    unordered_map<int, int> prime_count;  // 统计每个质因数的总出现次数
+    vector<int> candidates;               // 候选质因数列表
+
+    for (auto& [x, count_x] : cnt_pa) {
+        unordered_map<int, int> factors;
+        prime_elements(x, factors);  // 分解x的质因数
+        for (auto& [p, _] : factors) {
+            if (prime_count[p] < 0) {  // 已加入候选，跳过
+                continue;
+            }
+            prime_count[p] += count_x;
+            // 若次数超过n/2，加入候选并标记
+            if (prime_count[p] > half_n) {
+                candidates.push_back(p);
+                prime_count[p] = -1;
+            }
+        }
+    }
+
+    // 生成树的后序遍历序列
+    vector<pair<int, int>> post_order;  // (当前节点u, 父节点parent)
+    stack<pair<int, int>> stk;
+    stk.push({0, -1});  // 根节点0，父节点-1
+
+    while (!stk.empty()) {
+        auto [u, parent] = stk.top();
+        stk.pop();
+        post_order.push_back({u, parent});
+        // 遍历邻接节点，排除父节点，压栈（注意顺序：栈是LIFO，反转后保证后序）
+        for (int v : tg[u]) {
+            if (v != parent) {
+                stk.push({v, u});
+            }
+        }
+    }
+    reverse(post_order.begin(), post_order.end());  // 反转得到后序序列
+
+    // 对每个候选质因数做树DP验证
+    vector<int> dp(n, 0);  // dp[u]：以u为根的子树中最长合法路径长度
+    for (int p : candidates) {
+        for (auto& [u, parent] : post_order) {
+            if (pa[u] % p != 0) {  // 当前节点不合法
+                dp[u] = 0;
+                continue;
+            }
+            dp[u] = 1;  // 初始长度为1（自身）
+            // 遍历所有子节点（排除父节点）
+            for (int v : tg[u]) {
+                if (v == parent) {
+                    continue;
+                }
+                // 找到合法路径，直接输出YES
+                if (dp[v] + dp[u] > half_n) {
+                    cout << "YES\n";
+                    return 0;
+                }
+                // 更新最长路径
+                if (dp[v] + 1 > dp[u]) {
+                    dp[u] = dp[v] + 1;
+                }
+            }
+        }
+    }
+
+    // 所有候选都验证失败
+    cout << "NO\n";
+    return 0;
+}
+```
+
+## 六、关键学习点
+
+1. **质因数筛选优化**：通过埃氏筛提前预处理质数，减少质因数分解的时间，同时仅验证候选质因数，降低计算量；
+2. **树 DP 的后序遍历逻辑**：后序遍历保证先处理子节点，再处理父节点，符合 DP “从子问题推导父问题” 的核心思想；
+3. **内存问题排查方法**：
+   - 先分 “静态内存” 和 “动态内存” 两类，通过修改静态变量（如`MAXN`）验证是否为动态问题；
+   - 动态内存问题重点查 “无限添加元素” 的操作（如`append`），结合算法逻辑（如树遍历的父节点排除）验证条件是否正确；
+   - 用小例子手动模拟代码执行，快速定位无限循环或无限添加的问题；
+4. **语言适配技巧**：C++ 中用`vector`和`unordered_map`替代 Python 的容器，通过`ios::sync_with_stdio(false)`加速输入，适配`n≤2e5`的大数据量。

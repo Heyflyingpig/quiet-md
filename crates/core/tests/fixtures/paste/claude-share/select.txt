@@ -1,0 +1,66 @@
+Good. I now have enough to map the landscape precisely. Let me synthesize.
+
+🗺️ Literature Map: What Already Exists
+
+Here's what's been done — and why your idea survives each one:
+
+Research	What they studied	Why it's NOT your idea
+Kapur (2008–2016) — Productive Failure	Cognitive problem-solving before instruction beats instruction-first for conceptual depth	Purely cognitive activation. No emotional commitment. Doesn't measure cross-domain transfer distance
+Wang & Chen (2022) — Pre-learning emotion	Inducing positive mood before learning (funny videos) improves within-domain transfer	Emotion as mood state, not as identity-linked decision. No cross-domain measure
+Goetz et al. (2014) — Between-domain emotions	Students' emotional states correlate with how similar they think domains are	Observational. No intervention. No mechanism tested
+Loibl & Rummel (2014) — Preparation for Future Learning	Exploration before instruction prepares the mind for instruction	Still cognitive. No emotional stake. No cross-domain connection
+Anticipatory emotions research (2024)	Measuring pre-activity emotions to predict outcomes	Observational, not designed. No bet/commitment structure
+Analogical transfer of emotions — shows emotions themselves travel across domains via analogy	Emotions as content being transferred	Not about emotions as the mechanism for knowledge to transfer
+🎯 The True Gap
+
+Nobody has studied this specific sequence:
+
+Identity-linked emotional decision → instruction → forced cross-domain return → does emotional stake predict how far the analogy reaches?
+
+The gap has three precise edges:
+
+Emotional decision ≠ cognitive attempt. Kapur's students tried to solve a problem. Your students commit to a values-based choice — publicly, personally, with their identity on the line. These activate different memory systems (episodic/autobiographical vs. working memory).
+Cross-domain distance is never measured. Every transfer study measures transfer within a domain or to a near-adjacent one. Nobody has measured whether emotional activation causes students to draw analogies from farther domains (e.g., a statistics student reaching for a sports analogy vs. another maths analogy).
+The update-reward mechanism is untested. What happens to learning when you celebrate changing your emotional bet rather than being right? This is distinct from growth mindset research, which celebrates effort — here you'd be celebrating the quality of reasoning after revision.
+✅ The Novel Research Design
+
+Research question:
+
+Does making a publicly emotional, identity-linked decision before instruction produce cross-domain analogical transfer of greater domain-distance than cognitive activation (productive failure) or no activation?
+
+Three Conditions (RCT)
+Group	What they do BEFORE instruction
+A — Emotional Bet	Given a real-stakes dilemma tied to their identity ("You're a school principal — which program do you fund?"). They commit publicly in writing with a reason.
+B — Cognitive Attempt	Kapur-style: try to solve the problem without being taught. Fail. (This is the existing "productive failure" condition.)
+C — Control	Standard instruction with no pre-task.
+
+All three groups receive identical instruction afterward.
+
+What You Measure (the novel part)
+
+Primary: Cross-domain transfer distance score — after instruction, students are asked: "Explain this concept using something from your own life outside this classroom." Trained raters score the semantic distance between the source domain (what was taught) and the target domain the student chose. A student who reaches for evolutionary biology has a higher score than one who reaches for another maths example.
+
+Secondary:
+
+Retention at 30 days (surprise recall test)
+Depth of conceptual understanding (standard test)
+Whether students who revised their emotional bet show higher transfer distance than those who held it
+Sample & Setting
+
+Run it at one school, two cohorts, one subject (statistics or economics — subjects where real-world dilemmas are natural). N ≈ 90 students (30 per arm). Enough for statistical power on the primary outcome.
+
+HOW TO TEST IN ≤30 DAYS
+Week 1: Design the emotional dilemma instrument (one scenario, tested for emotional salience in a 10-person pilot — you want felt conflict, not just intellectual disagreement). Design the transfer distance rubric with two raters. Run a 1-hour inter-rater reliability session.
+Week 2: Run the experiment across three intact classrooms with the same teacher. Total time: two 50-minute periods (one pre-task + instruction, one consolidation). Collect written explanations.
+Week 3–4: Score transfer distance blind. Run a one-way ANOVA across the three conditions. Even if effect sizes are small, the direction of the finding tells you whether emotional commitment reaches farther than cognitive struggle.
+WHAT'S SURPRISING
+
+This challenges two things simultaneously:
+
+Kapur's Productive Failure — it says cognitive struggle is the key ingredient. This asks: is there something even more powerful than cognitive struggle, and is it emotional investment?
+The entire scaffolding tradition — which says reduce ambiguity before instruction. This says: don't reduce it. Make it personal and emotionally costly first.
+CRITIQUE
+
+Biggest risk: The emotional dilemma may be experienced as manipulative or stressful, especially in high-stakes academic environments, introducing confounds from anxiety (which is known to narrow attention and hurt transfer). This would produce a false null result.
+
+Mitigation: Pilot the dilemma for perceived authenticity and emotional tone — you want engagement, not threat. Use a debrief protocol that frames the pre-task as optional and curiosity-driven, not assessed. Measure anxiety as a covariate using a validated 3-item scale immediately post-dilemma.

@@ -1,0 +1,22 @@
+p 对，也不完全对——看你说的 "total" 指哪条口径，
+h2 1. 窗口占用意义上的 total（你这个算法 ✅）
+code(Plain Text,1 lines) context_used = input + cache
+p 但你写的 `input + cache_read + o
+p 举例一个典型多轮会话：
+ul **第 1 轮**（system prompt + 项目
+ul **第 2~N 轮**（命中缓存）：`cache_cre
+p 所以**长期跑的会话里你看到的 pattern 就是 *
+h2 2. 计费意义上的 total（Claude Code 
+p 如果你说的是 Claude Code 里 `/cost`
+code(Plain Text,4 lines) input_tokens (普通)⏎cache_crea
+p 计费时是分别乘不同单价再相加：
+ul `input`（非缓存）× 1x
+ul `cache_creation` × 1.25x（Wri
+ul `cache_read` × 0.1x（Read 档，打
+ul `output` × 更高（约 4-5x 于 input
+p 所以**计费 total ≠ token 数加总再乘单价
+h2 回到你最初的问题
+quote
+  p 上下文窗口限制是指 in，还是 in + cached 
+p 窗口限制 = **`input + cache_crea
+p 而你说的 `input + cache_read + o

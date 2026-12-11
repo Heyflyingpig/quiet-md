@@ -16,11 +16,28 @@ pub fn html_to_blocks(html: &str) -> Vec<Block> {
     sized_text(&root, None, &mut sizes);
     BODY.with(|b| b.set((sizes.most(), sizes.chars())));
     container(&root, &Ctx::default(), &mut out);
+    join_split_tables(&mut out);
     // Markdown typed into another app's rich text still converts (inline).
     if !has_class(&dom.document, "lark-doc") {
         reparse_markdown(&mut out);
     }
     out
+}
+
+/// A table drawn as two, its header in a table of its own above the body (Kimi's sticky header): one table.
+fn join_split_tables(out: &mut Vec<Block>) {
+    let mut i = 0;
+    while i + 1 < out.len() {
+        let joins = match (&out[i].kind, &out[i + 1].kind) {
+            (BlockKind::Table(a), BlockKind::Table(b)) => !a.rows.is_empty() && a.header_rows == a.rows.len() && b.header_rows == 0 && a.rows[0].len() == b.rows.first().map_or(0, Vec::len),
+            _ => false,
+        };
+        if joins {
+            let BlockKind::Table(b) = out.remove(i + 1).kind else { unreachable!() };
+            if let BlockKind::Table(a) = &mut out[i].kind { a.rows.extend(b.rows); a.repair(); }
+        } else { i += 1; }
+    }
+    out.iter_mut().for_each(|b| join_split_tables(&mut b.children));
 }
 
 fn has_class(n: &Handle, class: &str) -> bool {
