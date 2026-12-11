@@ -114,6 +114,8 @@ async function gc(a: Account, user: string, s: any): Promise<Step> {
       // History: what older versions alone reach, and what nothing reaches (uploaded and never committed,
       // or let go of) until it is swept; not current files. Written since the run began: current.
       a.set("history", a.sql.exec("SELECT COALESCE(SUM(size), 0) AS n FROM objects WHERE created < ? AND NOT (epoch IS ? AND cur IS 1)", s.started, s.epoch).one().n);
+      // Of it, what no commit reaches at all (an encryption's copy on its way up, an upload cut short): shown apart, not as older versions.
+      a.set("pending", a.sql.exec("SELECT COALESCE(SUM(size), 0) AS n FROM objects WHERE created < ? AND (epoch IS NULL OR epoch != ?)", s.started, s.epoch).one().n);
       return { state: { ...s, phase: "sweep" } };
     }
     case "sweep": {
@@ -135,7 +137,7 @@ async function gc(a: Account, user: string, s: any): Promise<Step> {
           }
           // Booked as history when marking ended (written before the run): no longer there.
           const freed = rows.reduce((n, r) => n + ((r.created as number) < s.started ? (r.size as number) : 0), 0);
-          if (freed) a.set("history", Math.max(0, (a.get("history") ?? 0) - freed));
+          if (freed) { a.set("history", Math.max(0, (a.get("history") ?? 0) - freed)); a.set("pending", Math.max(0, (a.get("pending") ?? 0) - freed)); }
           return rows.length;
         });
         if (n < 0) throw new Error("couldn't delete from R2");

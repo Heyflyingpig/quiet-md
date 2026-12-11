@@ -2628,4 +2628,6 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("之后会检查哪些图片和附件不再被使用，由你决定是否移除。", "Sau đó, các ảnh và tệp đính kèm không còn được dùng sẽ được liệt kê để bạn quyết định có xóa hay không."),
     ("清空「{}」的回收站？", "Dọn sạch Thùng rác của “{}”?"),
     ("回收站中的 {} 项将被彻底删除，无法恢复。", "{} mục trong Thùng rác của nó sẽ bị xóa vĩnh viễn, không thể khôi phục."),
+    ("未完成的上传", "Tải lên chưa hoàn tất"),
+    ("「未完成的上传」已经传到云端，但还没进入任何版本，比如正在加密的文件夹先传上来的加密副本：加密完成后它算作当前文件，原来未加密的那份随即删除。一周内没用上的会自动清理。", "«Tải lên chưa hoàn tất» đã lên đám mây nhưng chưa thuộc phiên bản nào, ví dụ bản sao mã hóa của thư mục đang được mã hóa: mã hóa xong nó được tính là tệp hiện tại và bản chưa mã hóa sẽ bị xóa. Phần nào không dùng đến trong một tuần sẽ tự động được dọn."),
 ];

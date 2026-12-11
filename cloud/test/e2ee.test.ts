@@ -7,9 +7,9 @@ import { describe, expect, it } from "vitest";
 import { P, decodeFramed, encodeBatch, encodeFramed, type Changes } from "../shared/api";
 
 const encodeBatchOf = (o: [string, Kind, Uint8Array][]) => encodeBatch(o);
-import { acceptable, introducedRefs, parseEnvelope, type Kind } from "../shared/objects";
+import { acceptable, introducedRefs, objectSha, parseEnvelope, type Kind } from "../shared/objects";
 import vectors from "../shared/e2ee-library.json";
-import { DAY, E, accountStub, call, commit, age, drain, gcDone, inDO, libraryStub, move, newLibrary, signIn, userOf } from "./helpers";
+import { DAY, E, accountStub, call, commit, age, drain, eventually, gcDone, inDO, libraryStub, move, newLibrary, signIn, userOf } from "./helpers";
 
 const V2 = { [P.headers.protocol]: String(P.protocol) };
 const call2 = (t: string, method: string, path: string, body?: unknown) => call(t, method, path, body, V2);
@@ -255,6 +255,36 @@ describe("encrypted libraries", () => {
     const stored = await everything(user, lib);
     const enc = new TextEncoder();
     for (const s of vectors.secrets) expect(contains(stored, enc.encode(s)), s).toBe(false);
+  });
+
+  it("lets a folder being encrypted go past the space while both copies are up, and shows the copy apart from history", async () => {
+    const t = await signIn("migrate-full@example.com");
+    const user = await userOf(t);
+    const lib = await newLibrary(t, "大文件夹");
+    const p1 = await commit(t, { "图片.png": "p".repeat(100_000) }, null);
+    await move(t, lib, null, p1);
+    await eventually(() => E.DB.prepare("SELECT bytes FROM libraries WHERE id = ?").bind(lib).first(), (r: any) => r?.bytes > 0);
+    await inDO(accountStub(user), (o) => o.setQuota(o.used()));
+    // The encrypted copy of the picture (a big blob, to R2) and a tree (kept in the account).
+    const big = new Uint8Array(100_051).fill(7), small = new Uint8Array(500).fill(9);
+    const put = async (b: Uint8Array) => call(t, "PUT", `/v1/objects/${await objectSha("blob", b)}`, b, { ...V2, [P.headers.object]: "blob" });
+    // Full, and no folder being encrypted: refused.
+    expect((await put(big)).status).toBe(413);
+    // Its key made (the migration begun): room for its plaintext's size past the quota.
+    await E.DB.prepare("INSERT INTO library_keys (library_id, epoch, box, created_at) VALUES (?, 1, 'Kw==', ?)").bind(lib, Date.now()).run();
+    expect((await put(big)).status).toBe(200);
+    expect((await put(small)).status).toBe(200);
+    // Not twice the folder: a second copy's worth is refused.
+    expect((await put(new Uint8Array(200_000).fill(3))).status).toBe(413);
+    // A key made over a week ago (a migration left for good): no room.
+    await E.DB.prepare("UPDATE library_keys SET created_at = ? WHERE library_id = ?").bind(Date.now() - 8 * DAY, lib).run();
+    expect((await put(new Uint8Array(2000).fill(4))).status).toBe(413);
+    // After a collection, the copy no commit reaches yet is history's `pending`, not older versions.
+    await age(user, 20 * 60_000);
+    await drain(user, gcDone);
+    const u = ((await (await call2(t, "GET", "/v1/me")).json()) as any).usage;
+    expect(u.pending).toBe(100_051 + 500);
+    expect(u.history).toBeGreaterThanOrEqual(u.pending);
   });
 
   it("encrypts an empty plaintext library with no history", async () => {

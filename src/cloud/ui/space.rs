@@ -282,7 +282,11 @@ pub fn usage(u: &Usage, sp: Option<&fdl_core::remote::cloud::api::Space>, warn: 
         }
         None => parts.push((color::primary(), tr("当前文件", "Current files").into(), u.current)),
     }
-    parts.push((alpha(color::warning(), 0.7), tr("历史版本", "Version history").into(), u.history));
+    // What no version holds yet (an encryption's copy on its way up, an upload cut short) apart from older versions:
+    // counted with them, it read as history far past what the folders' rows show (a 1 GB folder being encrypted).
+    let pending = u.pending.min(u.history);
+    parts.push((alpha(color::warning(), 0.7), tr("历史版本", "Version history").into(), u.history - pending));
+    parts.push((alpha(color::warning(), 0.35), tr("未完成的上传", "Unfinished uploads").into(), pending));
     // What is free: the bar's track and its legend dot, a grey that stands out on the card (light and dark; the dot 3:1 or more).
     let (track, free) = (color::ring(), color::muted_foreground());
     let bar = div().w_full().h(px(8.)).rounded_full().bg(track).overflow_hidden().flex()
@@ -311,6 +315,8 @@ pub fn usage(u: &Usage, sp: Option<&fdl_core::remote::cloud::api::Space>, warn: 
         .child(div().flex().flex_wrap().gap_x(px(16.)).gap_y(px(4.)).text_size(px(g.text_xs)).line_height(px(16.)).text_color(color::muted_foreground())
             .children(parts.iter().filter(|p| p.2 > 0 || sp.is_none()).map(|(c, name, b)| legend(*c, format!("{name} {}", size_exact(*b)))))
             .child(legend(free, crate::localized_format!("可用 {}", "Free {}", size_exact(left)))))
+        .when(pending > 0, |d| d.child(div().text_size(px(g.text_xs)).line_height(px(16.)).text_color(color::muted_foreground())
+            .child(crate::ui::ui_para(SharedString::from(tr("「未完成的上传」已经传到云端，但还没进入任何版本，比如正在加密的文件夹先传上来的加密副本：加密完成后它算作当前文件，原来未加密的那份随即删除。一周内没用上的会自动清理。", "Unfinished uploads are in the cloud but not in any version yet, such as the encrypted copy of a folder being encrypted: once that finishes it counts as current files and the unencrypted copy is deleted. Anything not used within a week is cleared automatically."))))))
         .children(warn.map(|w| Notice::new(w.to_string())))
 }
 

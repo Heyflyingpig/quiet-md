@@ -493,7 +493,7 @@ impl Cloud {
 
 fn fake_status(state: &str) -> CloudStatus {
     let account = AccountState::SignedIn { email: "han.meimei@example.com".into(), name: "Han Meimei".into(), picture: None };
-    let usage = Some(Usage { current: 312 << 20, history: 41 << 20, quota: 2 << 30 });
+    let usage = Some(Usage { current: 312 << 20, history: 41 << 20, quota: 2 << 30, pending: 0 });
     let folder = |key: &str, name: &str, state: SyncState, on: bool| FolderSync { key: key.into(), name: name.into(), library: on.then(|| format!("lib-{key}")), state, conflicts: 0 };
     let now = fdl_core::remote::cloud::now();
     let device = |id: &str, kind: &str, name: &str, version: &str, last_seen: u64, current: bool| fdl_core::remote::cloud::api::Session { id: id.into(), kind: kind.into(), device_name: name.into(), platform: String::new(), app_version: version.into(), created: last_seen, last_seen, current };
@@ -553,7 +553,7 @@ fn fake_status(state: &str) -> CloudStatus {
                 history_deleted: am(97, 3), history_internal: Amount { bytes: 12 << 10, files: 9 }, history_age: Ages { d7: 140 << 20, d30: 112 << 20, d90: 20 << 20 },
                 duplicates: Duplicates { groups: 2, files: 5, bytes: 24 << 20 } };
             let old = LibrarySpace { id: "lib-old".into(), name: "Old drafts".into(), deleted: Some(now - 2 * 86_400_000), current: am(3, 214), ..Default::default() };
-            let usage = Usage { current: 1900 << 20, history: 148 << 20, quota: 2 << 30 };
+            let usage = Usage { current: 1100 << 20, history: 660 << 20, quota: 2 << 30, pending: 650 << 20 };
             let file = |path: &str, mb: f64, versions: u64, history: u64| SpaceFile { path: path.into(), size: (mb * 1048576.) as u64, sha: Some("s".into()), time: now - 3 * 86_400_000, versions, history_bytes: history, deleted: false, copies: 1, group: None };
             let open = fdl_core::remote::cloud::status::SpaceOpen { library: "lib-k1".into(), total: 655,
                 items: vec![file(".assets/9a1c04e2-旅行视频.mov", 210., 1, 0), file(".assets/IMG_2041.HEIC", 18.4, 2, 16 << 20), file(".assets/files/7c21e9/扫描件.pdf", 12.3, 1, 0), file(".assets/6191bdf9-研究地图.png", 4.3, 3, 9 << 20)],

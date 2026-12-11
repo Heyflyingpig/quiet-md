@@ -328,7 +328,7 @@ impl Inner {
                 let used = self.used(&user);
                 ok(&Me {
                     user: self.users[&user].clone(),
-                    usage: api::Usage { current: used, history: 0, quota: self.quota },
+                    usage: api::Usage { current: used, history: 0, quota: self.quota, pending: 0 },
                     limits: api::Limits { max_file_bytes: api::MAX_FILE_BYTES, max_files_per_library: api::MAX_FILES_PER_LIBRARY, upload_bytes_per_hour: api::UPLOAD_BYTES_PER_HOUR },
                     sign_ins: vec![api::SignInMethod { provider: "google".into(), email: self.users[&user].email.clone() }],
                 })

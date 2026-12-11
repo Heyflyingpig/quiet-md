@@ -228,9 +228,14 @@ pub struct Revoked { pub revoked: u32, pub current: bool }
 pub struct Usage {
     /// Bytes of the libraries' current files.
     pub current: u64,
-    /// Bytes only older versions hold.
+    /// Bytes only older versions hold, and (`pending`) what no version holds yet.
     pub history: u64,
     pub quota: u64,
+    /// Of `history`, what no version reaches yet: the encrypted copy of a folder being encrypted (its plaintext
+    /// goes once it is done), an upload cut short. Current once committed, else swept within a week. 0 from a
+    /// service before it.
+    #[serde(default)]
+    pub pending: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

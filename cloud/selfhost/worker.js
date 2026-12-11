@@ -3632,6 +3632,7 @@ async function gc(a, user, s) {
       }
       if (hist <= 0) return { state: s };
       a.set("history", a.sql.exec("SELECT COALESCE(SUM(size), 0) AS n FROM objects WHERE created < ? AND NOT (epoch IS ? AND cur IS 1)", s.started, s.epoch).one().n);
+      a.set("pending", a.sql.exec("SELECT COALESCE(SUM(size), 0) AS n FROM objects WHERE created < ? AND (epoch IS NULL OR epoch != ?)", s.started, s.epoch).one().n);
       return { state: { ...s, phase: "sweep" } };
     }
     case "sweep": {
@@ -3654,7 +3655,10 @@ async function gc(a, user, s) {
             a.sql.exec(`DELETE FROM objects WHERE sha IN (${inList(part.length)})`, ...part);
           }
           const freed = rows.reduce((n2, r) => n2 + (r.created < s.started ? r.size : 0), 0);
-          if (freed) a.set("history", Math.max(0, (a.get("history") ?? 0) - freed));
+          if (freed) {
+            a.set("history", Math.max(0, (a.get("history") ?? 0) - freed));
+            a.set("pending", Math.max(0, (a.get("pending") ?? 0) - freed));
+          }
           return rows.length;
         });
         if (n < 0) throw new Error("couldn't delete from R2");
@@ -4185,7 +4189,7 @@ var Account = class extends DurableObject3 {
   /** `history`: bytes only older versions reach, as of the last garbage collection; the rest is `current`. */
   usage() {
     const used = this.used(), history2 = Math.min(used, this.get("history") ?? 0);
-    return { current: used - history2, history: history2, quota: this.quota() };
+    return { current: used - history2, history: history2, quota: this.quota(), pending: Math.min(history2, this.get("pending") ?? 0) };
   }
   /**
    * Objects a client was just told are stored, or reused: their grace starts
@@ -4209,14 +4213,15 @@ var Account = class extends DurableObject3 {
     this.touch([...have]);
     return shas.filter((s) => !have.has(s));
   }
-  /** Room for a blob about to go to R2; false when the space is full. Stored already: true. */
-  reserve(sha, size) {
+  /** Room for a blob about to go to R2; false when the space is full. Stored already: true. `extra`: room past the quota
+   * while a folder is being encrypted (`migratingRoom` in index.ts). */
+  reserve(sha, size, extra = 0) {
     const row = this.sql.exec("SELECT state FROM objects WHERE sha = ?", sha).toArray()[0];
     if (row) {
       this.touch([sha]);
       return true;
     }
-    if (this.used() + size > this.quota()) return false;
+    if (this.used() + size > this.quota() + extra) return false;
     this.sql.exec("INSERT INTO objects (sha, kind, size, state, created) VALUES (?, 'blob', ?, 0, ?)", sha, size, Date.now());
     return true;
   }
@@ -4227,12 +4232,12 @@ var Account = class extends DurableObject3 {
     this.sql.exec("DELETE FROM objects WHERE sha = ? AND state = 0", sha);
   }
   /** A tree, commit or chunk list, already checked against its id. False when the space is full. */
-  putSmall(sha, kind, bytes) {
+  putSmall(sha, kind, bytes, extra = 0) {
     if (this.sql.exec("SELECT 1 FROM objects WHERE sha = ? AND state = 1", sha).toArray().length) {
       this.touch([sha]);
       return true;
     }
-    if (this.used() + bytes.byteLength > this.quota()) return false;
+    if (this.used() + bytes.byteLength > this.quota() + extra) return false;
     this.sql.exec("INSERT OR REPLACE INTO objects (sha, kind, size, state, bytes, created) VALUES (?, ?, ?, 1, ?, ?)", sha, kind, bytes.byteLength, bytes, Date.now());
     return true;
   }
@@ -4241,7 +4246,7 @@ var Account = class extends DurableObject3 {
    * small ones are stored here, blobs are reserved. Returns the blobs the
    * caller must now put in R2 and confirm with `storedMany`.
    */
-  accept(objs) {
+  accept(objs, extra = 0) {
     const have = /* @__PURE__ */ new Map();
     for (let i = 0; i < objs.length; i += 90) {
       const part = objs.slice(i, i + 90).map((o) => o.sha);
@@ -4249,7 +4254,7 @@ var Account = class extends DurableObject3 {
     }
     const fresh = objs.filter((o) => !have.has(o.sha));
     const adding = fresh.reduce((n, o) => n + o.size, 0);
-    if (adding && this.used() + adding > this.quota()) return { ok: false, put: [] };
+    if (adding && this.used() + adding > this.quota() + extra) return { ok: false, put: [] };
     const t = Date.now();
     for (const o of fresh) {
       if (o.kind === "blob" && !o.bytes) this.sql.exec("INSERT INTO objects (sha, kind, size, state, created) VALUES (?, 'blob', ?, 0, ?)", o.sha, o.size, t);
@@ -5878,6 +5883,13 @@ async function index(env, lib, m) {
 }
 __name(index, "index");
 var e2ee = /* @__PURE__ */ __name((env) => e2eeMode(env) !== "off", "e2ee");
+async function migratingRoom(env, user) {
+  const r = await env.DB.prepare(`SELECT COALESCE(SUM(l.bytes), 0) AS bytes, COALESCE(SUM(l.files), 0) AS files FROM libraries l WHERE l.user_id = ? AND l.deleted_at IS NULL AND l.enc = 'none'
+      AND EXISTS (SELECT 1 FROM library_keys k WHERE k.library_id = l.id AND k.created_at > ?)`).bind(user, now() - 7 * DAY_MS).first();
+  return r ? Math.ceil(r.bytes * 1.1) + r.files * 32 * 1024 : 0;
+}
+__name(migratingRoom, "migratingRoom");
+var DAY_MS = 864e5;
 async function putObject(req, env, who, account2, sha) {
   const kind = req.headers.get(P.headers.object);
   if (!isSha(sha) || !isKind(kind)) fail("bad_request", `an object id and ${P.headers.object}`);
@@ -5888,7 +5900,7 @@ async function putObject(req, env, who, account2, sha) {
   if (!await acceptable(kind, sha, bytes, e2ee(env))) fail("bad_object", "the object doesn't match its id");
   if (!await account2.take("upload", bytes.length, P.upload_bytes_per_hour, 36e5)) fail("rate_limited", "uploading too much at once", { retry_after: 60 });
   if (kind === "blob" && bytes.length > INLINE_BLOB) {
-    if (!await account2.reserve(sha, bytes.length)) fail("quota_exceeded", "the account's space is full");
+    if (!await account2.reserve(sha, bytes.length) && !await account2.reserve(sha, bytes.length, await migratingRoom(env, who.user))) fail("quota_exceeded", "the account's space is full");
     try {
       await env.OBJECTS.put(blobKey(who.user, sha), bytes);
     } catch (e) {
@@ -5898,7 +5910,7 @@ async function putObject(req, env, who, account2, sha) {
     await account2.stored(sha);
   } else if (bytes.length > 4 * 1024 * 1024) {
     fail("too_large", "a tree, commit or chunk list is at most 4 MB");
-  } else if (!await account2.putSmall(sha, kind, bytes.buffer)) {
+  } else if (!await account2.putSmall(sha, kind, bytes.buffer) && !await account2.putSmall(sha, kind, bytes.buffer, await migratingRoom(env, who.user))) {
     fail("quota_exceeded", "the account's space is full");
   }
   return json({});
@@ -5972,7 +5984,9 @@ async function store(env, who, account2, objs, size) {
   }
   if (!objs.length) return;
   if (!await account2.take("upload", size, P.upload_bytes_per_hour, 36e5)) fail("rate_limited", "uploading too much at once", { retry_after: 60 });
-  const r = await account2.accept(objs.map(([sha, kind, b]) => ({ sha, kind, size: b.length, ...kind === "blob" && b.length > INLINE_BLOB ? {} : { bytes: b.slice().buffer } })));
+  const list = objs.map(([sha, kind, b]) => ({ sha, kind, size: b.length, ...kind === "blob" && b.length > INLINE_BLOB ? {} : { bytes: b.slice().buffer } }));
+  let r = await account2.accept(list);
+  if (!r.ok) r = await account2.accept(list, await migratingRoom(env, who.user));
   if (!r.ok) fail("quota_exceeded", "the account's space is full");
   const blobs = new Map(objs.map(([s, , b]) => [s, b]));
   await Promise.all(r.put.map((s) => env.OBJECTS.put(blobKey(who.user, s), blobs.get(s))));

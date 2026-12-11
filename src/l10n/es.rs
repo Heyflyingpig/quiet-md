@@ -2572,4 +2572,6 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("{} 个加密的文件夹还打不开", "{} carpetas cifradas aún no se pueden abrir"),
     ("在另一台设备上允许，或输入恢复码：在已登录的电脑或手机上打开 设置 › 同步，点「允许」。", "Permítelo en otro dispositivo o introduce tu código de recuperación: abre Ajustes › Sincronización en un ordenador o teléfono con la sesión iniciada y elige Permitir."),
     ("输入恢复码…", "Introducir código de recuperación…"),
+    ("未完成的上传", "Subidas sin terminar"),
+    ("「未完成的上传」已经传到云端，但还没进入任何版本，比如正在加密的文件夹先传上来的加密副本：加密完成后它算作当前文件，原来未加密的那份随即删除。一周内没用上的会自动清理。", "Las subidas sin terminar ya están en la nube pero aún no forman parte de ninguna versión, como la copia cifrada de una carpeta que se está cifrando: al terminar cuentan como archivos actuales y se elimina la copia sin cifrar. Lo que no se use en una semana se borra automáticamente."),
 ];

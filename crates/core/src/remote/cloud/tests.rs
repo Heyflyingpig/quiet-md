@@ -519,7 +519,7 @@ fn status_and_records_round_trip() {
     use status::*;
     let s = CloudStatus {
         account: AccountState::SignedIn { email: "a@example.com".into(), name: "A".into(), picture: None },
-        usage: Some(api::Usage { current: 1, history: 2, quota: 3 }),
+        usage: Some(api::Usage { current: 1, history: 2, quota: 3, pending: 1 }),
         folders: vec![
             FolderSync { key: "k1".into(), name: "Quiet.md".into(), library: Some("lib1".into()), state: SyncState::Syncing { phase: Phase::FirstUpload, done: 3, total: 9, bytes: None }, conflicts: 0 },
             FolderSync { key: "k2".into(), name: "工作".into(), library: Some("lib2".into()), state: SyncState::Attention(Reason::TooLarge { files: vec![("a.mov".into(), 2 << 30)] }), conflicts: 1 },

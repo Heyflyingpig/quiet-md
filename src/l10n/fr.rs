@@ -2576,4 +2576,6 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("{} 个加密的文件夹还打不开", "{} dossiers chiffrés ne s’ouvrent pas encore"),
     ("在另一台设备上允许，或输入恢复码：在已登录的电脑或手机上打开 设置 › 同步，点「允许」。", "Autorisez-le sur un autre appareil, ou saisissez votre code de récupération : ouvrez Réglages › Synchronisation sur un ordinateur ou un téléphone connecté et choisissez Autoriser."),
     ("输入恢复码…", "Saisir le code de récupération…"),
+    ("未完成的上传", "Envois inachevés"),
+    ("「未完成的上传」已经传到云端，但还没进入任何版本，比如正在加密的文件夹先传上来的加密副本：加密完成后它算作当前文件，原来未加密的那份随即删除。一周内没用上的会自动清理。", "Les envois inachevés sont dans le cloud mais dans aucune version pour l’instant, comme la copie chiffrée d’un dossier en cours de chiffrement : une fois terminé, elle compte comme fichiers actuels et la copie non chiffrée est supprimée. Ce qui n’est pas utilisé sous une semaine est effacé automatiquement."),
 ];

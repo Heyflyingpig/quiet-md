@@ -35,7 +35,9 @@ export const EMAIL_CODE_WRONG = "that code isn't right";
 export const EMAIL_CODE_EXPIRED = "that code has expired or was used; ask for a new one";
 export interface User { id: string; email: string; name: string; picture: string | null; plan: string }
 export interface SignedIn { token: string; user: User }
-export interface Usage { current: number; history: number; quota: number }
+/** `pending`: of `history`, what no version reaches yet (the encrypted copy of a folder being encrypted, an upload cut short):
+ * it becomes current once committed, or is swept within a week. Absent from a service before it. */
+export interface Usage { current: number; history: number; quota: number; pending?: number }
 export interface Limits { max_file_bytes: number; max_files_per_library: number; upload_bytes_per_hour: number }
 export interface Me { user: User; usage: Usage; limits: Limits; sign_ins: SignInMethod[] }
 /** Bytes and files. */
