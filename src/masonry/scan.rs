@@ -60,29 +60,9 @@ fn walk(dir: &Path, deep: bool, depth: usize, out: &mut Vec<Pic>) {
     for d in subdirs { walk(&d, deep, depth + 1, out); }
 }
 
-/// File names as people read them: case aside, and "img 9" before "img 10".
-pub(crate) fn natural(a: &str, b: &str) -> std::cmp::Ordering {
-    let (mut x, mut y) = (a.chars().peekable(), b.chars().peekable());
-    loop {
-        match (x.peek().copied(), y.peek().copied()) {
-            (None, None) => return a.cmp(b),
-            (None, _) => return std::cmp::Ordering::Less,
-            (_, None) => return std::cmp::Ordering::Greater,
-            (Some(c), Some(d)) if c.is_ascii_digit() && d.is_ascii_digit() => {
-                let num = |it: &mut std::iter::Peekable<std::str::Chars>| { let mut s = String::new(); while let Some(c) = it.peek().copied().filter(char::is_ascii_digit) { s.push(c); it.next(); } s };
-                let (m, n) = (num(&mut x), num(&mut y));
-                let (m, n) = (m.trim_start_matches('0'), n.trim_start_matches('0'));
-                let o = m.len().cmp(&n.len()).then_with(|| m.cmp(n));
-                if o.is_ne() { return o }
-            }
-            (Some(c), Some(d)) => {
-                let o = c.to_lowercase().cmp(d.to_lowercase());
-                if o.is_ne() { return o }
-                x.next(); y.next();
-            }
-        }
-    }
-}
+/// File names as the folder page lists titles (`fdl_core::natural`): case aside, "img 9" before
+/// "img 10", 拼音 in 简体中文.
+pub(crate) fn natural(a: &str, b: &str) -> std::cmp::Ordering { fdl_core::natural::cmp(a, b) }
 
 /// Sizes read before, by file, with the length and time they were read at.
 static SIZES: Mutex<Option<HashMap<PathBuf, (u64, Option<std::time::SystemTime>, (u32, u32))>>> = Mutex::new(None);

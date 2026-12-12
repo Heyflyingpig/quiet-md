@@ -77,6 +77,21 @@ fn tops_ok(file: &Path, args: &[&str]) -> String {
 
 /// A folder is renamed, copied, pinned, moved and trashed as a document is; a trailing `/`
 /// says it is the folder; several at once are one commit.
+/// `ls --sort title` lists as a folder page sorted by 标题 does: folders first (文件夹优先), then
+/// names as the Finder orders them in Quiet's language, 拼音 in 简体中文 (X 用户反馈 2026-12-12).
+#[test]
+fn ls_by_title_lists_as_the_folder_page() {
+    let lib = library(&[("北京", ""), ("笔记", ""), ("apple", ""), ("周报 10", ""), ("周报 2", ""), ("啊", "")]);
+    for f in ["项目", "阿里巴巴", "Zeta"] { ok(&lib, &["mkdir", f]); }
+    std::fs::write(lib.join(".quiet").join("preferences.json"), r#"{"language":"zh"}"#).unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_quiet")).env("QUIET_NO_TELEMETRY", "1").env("QUIET_MD_HOME", &*lib).env("QUIET_MD_OPEN_LOG", lib.with_extension("open.log"))
+        .args(["--library"]).arg(&*lib).args(["--json", "ls", "--sort", "title"]).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    let got: Vec<&str> = v.as_array().unwrap().iter().filter(|e| e["top"] != true).map(|e| e["path"].as_str().unwrap()).collect();
+    assert_eq!(got, ["阿里巴巴", "项目", "Zeta", "啊.xml", "北京.xml", "笔记.xml", "周报 2.xml", "周报 10.xml", "apple.xml"]);
+}
+
 #[test]
 fn folders_take_what_documents_take() {
     let lib = library(&[("Plan", "Ship it."), ("Notes", "Some.")]);

@@ -316,10 +316,17 @@ impl Session {
 
 /// Quiet's interface language is 简体中文 (its preferences, as the app reads them):
 /// the guide it would import is the Chinese one.
-fn app_language_is_chinese() -> bool {
+fn app_language_is_chinese() -> bool { app_language() == "zh" }
+
+/// Quiet's interface language's code (`settings::Lang::code`), from its preferences as the app
+/// reads them; "en" when it has none.
+pub(crate) fn app_language() -> String {
     let prefs = [Store::settings_dir(), Store::legacy_dir().join(".quiet")].map(|d| d.join("preferences.json"));
-    let Some(p) = prefs.iter().find_map(|f| std::fs::read(f).ok()).and_then(|b| serde_json::from_slice::<Value>(&b).ok()) else { return false };
-    match p.get("language").and_then(Value::as_str).filter(|l| !l.is_empty()) { Some(l) => l == "zh", None => p.get("english").and_then(Value::as_bool) == Some(false) }
+    let Some(p) = prefs.iter().find_map(|f| std::fs::read(f).ok()).and_then(|b| serde_json::from_slice::<Value>(&b).ok()) else { return "en".into() };
+    match p.get("language").and_then(Value::as_str).filter(|l| !l.is_empty()) {
+        Some(l) => l.to_string(),
+        None => if p.get("english").and_then(Value::as_bool) == Some(false) { "zh".into() } else { "en".into() },
+    }
 }
 
 enum FileKind { Markdown, DocxXml, Csv, Board }

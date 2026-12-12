@@ -328,8 +328,11 @@ pub struct Settings {
     #[serde(default, rename = "home_sort_dir", skip_serializing_if = "Option::is_none")]
     pub page_sort_dir: Option<String>,
     /// 文件夹优先: folders above files, each group in the order chosen. Never set: on (Windows'
-    /// way); a library that turned it off says so and stays off.
-    #[serde(default, rename = "home_folders_first", skip_serializing_if = "Option::is_none")]
+    /// way); a library that turned it off says so and stays off. A key of its own since 0.2.11:
+    /// up to 0.2.9 every write put `home_folders_first: false` here whether asked or not, which
+    /// 0.2.10 then read as turned off (folders and files mixed for everyone who updated), so
+    /// that key is no longer read.
+    #[serde(default, rename = "folders_first", skip_serializing_if = "Option::is_none")]
     pub page_folders_first: Option<bool>,
     #[serde(default, rename = "home_manual_initialized")]
     pub manual_initialized: bool,

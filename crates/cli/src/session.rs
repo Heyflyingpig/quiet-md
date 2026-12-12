@@ -652,8 +652,14 @@ impl Session {
             }
             "modified" => out.sort_by(|a, b| b.meta.modified.cmp(&a.meta.modified).then_with(|| a.meta.rel.cmp(&b.meta.rel))),
             "created" => out.sort_by(|a, b| b.meta.created.cmp(&a.meta.created).then_with(|| a.meta.rel.cmp(&b.meta.rel))),
-            "title" => out.sort_by(|a, b| fdl_core::natural::cmp(&a.title, &b.title).then_with(|| a.meta.rel.cmp(&b.meta.rel))),
-            _ => out.sort_by(|a, b| (order(a), a.meta.folder.is_none(), &a.meta.rel).cmp(&(order(b), b.meta.folder.is_none(), &b.meta.rel))),
+            // As a folder page sorted by 标题 lists them: folders first (文件夹优先, on unless turned
+            // off), then the Finder's order in Quiet's language (拼音 in 简体中文).
+            "title" => {
+                let first = self.tops.folders.iter().filter_map(|r| r.store.as_ref()).all(|s| s.settings().page_folders_first != Some(false));
+                out.sort_by(|a, b| (first && a.meta.folder.is_none()).cmp(&(first && b.meta.folder.is_none())).then_with(|| fdl_core::natural::cmp(&a.title, &b.title)).then_with(|| a.meta.rel.cmp(&b.meta.rel)))
+            }
+            // Folders first, then each name of the path in the same order as titles.
+            _ => out.sort_by(|a, b| (order(a), a.meta.folder.is_none()).cmp(&(order(b), b.meta.folder.is_none())).then_with(|| path_cmp(&a.meta.rel, &b.meta.rel))),
         }
         let mut list = tops;
         list.extend(out.iter().map(|e| {
@@ -662,7 +668,7 @@ impl Session {
             if let Some(i) = &e.icon { v["icon"] = json!(i); }
             v
         }));
-        if deep && at.is_none() && sort == "path" { list.sort_by(|a, b| s_of(a, "path").cmp(s_of(b, "path"))); }
+        if deep && at.is_none() && sort == "path" { list.sort_by(|a, b| path_cmp(s_of(a, "path"), s_of(b, "path"))); }
         Ok(json!(list))
     }
 
@@ -1375,6 +1381,14 @@ impl Session {
             Pending::CleanAssets { top, names } => json!({ "path": self.full_path(top, fdl_core::store::ASSETS), "action": format!("would move {} unused file(s) out", names.len()), "changes": names }),
         })
     }
+}
+
+/// Paths a name at a time, each as Quiet lists names (`fdl_core::natural`): a folder before what
+/// is in it, `第2章` before `第10章`, 拼音 in 简体中文.
+fn path_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    let (x, y) = (a.trim_end_matches('/'), b.trim_end_matches('/'));
+    x.split('/').zip(y.split('/')).map(|(p, q)| fdl_core::natural::cmp(p, q)).find(|o| o.is_ne())
+        .unwrap_or_else(|| x.split('/').count().cmp(&y.split('/').count())).then_with(|| a.cmp(b))
 }
 
 fn s_of<'a>(v: &'a Value, k: &str) -> &'a str { v.get(k).and_then(Value::as_str).unwrap_or("") }

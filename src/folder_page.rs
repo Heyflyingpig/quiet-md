@@ -825,6 +825,9 @@ fn shared_level(rows: &std::sync::Arc<Vec<Entry>>, parent: Option<&str>, order: 
 /// Bumps whenever `HELD` changes, so the cached orders (`Level`, the sidebar's rows) are redone.
 pub(crate) fn held_generation() -> u64 { HELD.with_borrow(|h| h.0) }
 
+/// Names sort another way (the interface language changed, `fdl_core::natural`): the cached orders are redone.
+pub(crate) fn names_resorted() { HELD.with_borrow_mut(|h| h.0 += 1) }
+
 /// `e` sorts by the visit it has now until released; one held already keeps the first.
 pub(crate) fn hold(e: &Entry) {
     let t = visited(e);
@@ -1719,6 +1722,17 @@ mod sort_tests {
         // 手动排序 never groups: it is the order the sidebar shows.
         sort_entries(&mut v, Order { field: PageSort::Manual, dir: SortDir::Desc, folders_first: true });
         assert_eq!(ids(&v), ["d", "f"]);
+    }
+
+    /// 0.2.9 and before wrote `home_folders_first: false` on every save; that is not a choice,
+    /// and 文件夹优先 is on after the update (0.2.10 read it as turned off, mixing everyone's lists).
+    #[test]
+    fn folders_first_is_on_after_updating_from_before_its_default() {
+        let old: crate::store::Settings = serde_json::from_str(r#"{"home_sort":"title","home_folders_first":false}"#).unwrap();
+        assert_eq!(old.page_folders_first, None);
+        let off: crate::store::Settings = serde_json::from_str(r#"{"folders_first":false}"#).unwrap();
+        assert_eq!(off.page_folders_first, Some(false));
+        assert!(serde_json::to_string(&crate::store::Settings { page_folders_first: Some(true), ..Default::default() }).unwrap().contains(r#""folders_first":true"#));
     }
 
     #[test]

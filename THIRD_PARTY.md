@@ -962,6 +962,10 @@ SOFTWARE.
 
 rough.js, hachure-fill, points-on-curve, points-on-path, path-data-parser, perfect-freehand and nanoid use the same MIT terms. Copyright holders are listed in the table.
 
+## Collation data
+
+`crates/core/src/collation/*.bin` hold each character's place in the order the Finder lists names, one table per interface language: 拼音 for 简体中文, stroke order for 繁體中文, Hangul and Hanja by reading for 한국어, and so on. `tools/collation/gen.swift` produced them from macOS's localized string comparison. That comparison implements the Unicode Collation Algorithm with the Unicode CLDR's collation tailorings. The order is the CLDR data's, © Unicode, Inc., under the [Unicode License v3](https://www.unicode.org/license.txt) (Unicode-3.0, the license the ICU4X crates above carry).
+
 ## Mermaid renderer
 
 Mermaid code blocks are drawn by [pele-rs](https://github.com/nexmoe/pele-rs) (commit `06674734`, version 0.6.0), vendored in `vendor/pele-rs` with 13 of its diagram types. It is a Rust port of [Pele](https://github.com/obsidianmd/pele) 1.13.0, Obsidian's Mermaid renderer, by [nexmoe](https://github.com/nexmoe), built on [fermaid](https://github.com/tenyi/fermaid) 0.5.1 by Teng-Yi Tseng ([tenyi](https://github.com/tenyi)). It follows the diagram syntax of [Mermaid](https://github.com/mermaid-js/mermaid). pele-rs is offered under MIT OR Apache-2.0 OR BSD-3-Clause OR 0BSD; Quiet uses it under MIT. Its license texts and `NOTICE` (provenance and the upstream notices) are in `vendor/pele-rs`.

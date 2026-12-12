@@ -426,6 +426,11 @@ static THEMES_DIR: std::sync::Mutex<std::path::PathBuf> = std::sync::Mutex::new(
 fn apply(p: Preferences) {
     FEISHU.store(p.feishu, Ordering::Relaxed);
     LANG.store(p.lang() as u8, Ordering::Relaxed);
+    // Names sort as the Finder lists them in this language (拼音 in 简体中文…).
+    if fdl_core::natural::collation() != fdl_core::natural::Collation::of(p.lang().code()) {
+        fdl_core::natural::set_language(p.lang().code());
+        crate::folder_page::names_resorted();
+    }
     // On the web a language's strings are a file of their own, here before the window opens and
     // before Settings switches (`pick_lang`); should one come up otherwise, it draws again once it's here.
     #[cfg(target_family = "wasm")]
