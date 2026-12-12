@@ -158,7 +158,10 @@ pub fn text(op: &str, v: &Value) -> String {
         "check" => {
             let issues: Vec<&Value> = list(v, "issues").collect();
             o += &format!("{} documents, {} issues\n", s(v, "documents"), issues.len());
-            for i in issues { o += &format!("{:<14} {}  {}\n", s(i, "code"), s(i, "path"), s(i, "message")); }
+            for i in issues {
+                let at = i["ref"].as_str().map_or(String::new(), |r| format!(" {r}"));
+                o += &format!("{:<14} {}{at}  {}\n", s(i, "code"), s(i, "path"), s(i, "message"));
+            }
         }
         "path" => o += &format!("{}\n", s(v, if s(v, "print") == "relative" { "relative" } else { "file" })),
         "trash_purge" => for t in list(v, "purge") { o += &format!("deleting for good: {}/{}  ({})\n", s(t, "folder"), s(t, "title"), s(t, "id")); },

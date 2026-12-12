@@ -36,6 +36,7 @@ class Doc {
   block(at) { return this._call("read", { as: "json", at: __anchor(at) }).blocks[0]; }
   section(at) { return this._call("read", { as: "json", at: __anchor(at), section: true }).blocks; }
   insert(md, where) { return this._call("insert", { md, ...__where(where) }).inserted; }
+  embedTable(path, { table, view } = {}) { return this._call("insert", { datatable: path, table, view }).inserted[0]; }
   append(md) { return this.insert(md, "end"); }
   prepend(md) { return this.insert(md, "start"); }
   replace(at, md, o = {}) { return this._call("replace", { at: __anchor(at), md, section: o.section }).inserted; }

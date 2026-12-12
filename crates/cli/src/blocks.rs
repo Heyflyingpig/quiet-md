@@ -63,7 +63,12 @@ pub fn block_json(it: &Item) -> Value {
         BlockKind::Todo { done } => { v["done"] = json!(done); }
         BlockKind::Code { lang, .. } if !lang.is_empty() => { v["lang"] = json!(lang); }
         BlockKind::Image { src, .. } => { v["src"] = json!(src); }
-        BlockKind::DataTable(t) => { v["src"] = json!(t.src); }
+        BlockKind::DataTable(t) => {
+            v["src"] = json!(t.src);
+            if let Some(id) = &t.doc_id { v["doc_id"] = json!(id); }
+            if let Some(table) = &t.table { v["table"] = json!(table); }
+            if let Some(view) = &t.view { v["view"] = json!(view); }
+        }
         // columns (from 1) whose 自动换行 is off
         BlockKind::Table(t) if !t.nowrap.is_empty() => { v["nowrap"] = json!((0..t.ncols()).filter(|&c| t.nowrap(c)).map(|c| c + 1).collect::<Vec<_>>()); }
         _ => {}
