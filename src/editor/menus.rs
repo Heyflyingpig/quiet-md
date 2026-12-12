@@ -27,6 +27,7 @@ pub enum SlashKind {
     Reminder,
     Board,
     DataTable,
+    EmbedTable,
 }
 
 pub struct SlashItem {
@@ -174,7 +175,8 @@ pub const SLASH_ITEMS: &[SlashItem] = &[
         group: 1,
         keywords: &["gongshi", "gs", "latex", "formula", "equation", "math"],
     },
-    SlashItem { kind: SlashKind::DataTable, label: "数据库", icon: "doc-table", color: TEAL, group: 1, keywords: &["数据库", "数据表", "多维表格", "shujuku", "sjk", "shujubiao", "sjb", "duoweibiaoge", "database", "bitable", "datatable", "base"] },
+    SlashItem { kind: SlashKind::DataTable, label: "新建数据库", icon: "doc-table", color: TEAL, group: 1, keywords: &["数据库", "数据表", "多维表格", "shujuku", "sjk", "shujubiao", "sjb", "duoweibiaoge", "database", "bitable", "datatable", "base"] },
+    SlashItem { kind: SlashKind::EmbedTable, label: "引用已有数据库…", icon: "doc-table", color: TEAL, group: 1, keywords: &["数据库", "引用", "数据表", "database", "embed", "reference", "datatable"] },
     SlashItem { kind: SlashKind::Board, label: "画板", icon: "board", color: GREEN, group: 1, keywords: &["画板", "huaban", "hb", "board", "whiteboard", "excalidraw", "draw"] },
     SlashItem { kind: SlashKind::Button, label: "按钮", icon: "button", color: BLUE, group: 1, keywords: &["按钮", "anniu", "an", "button"] },
     SlashItem {
@@ -190,7 +192,7 @@ pub const SLASH_ITEMS: &[SlashItem] = &[
 /// What a Markdown file can hold: blocks Markdown writes back as they are
 /// (an inline equation is `$…$` there, in a paragraph and a table cell alike).
 pub fn markdown_ok(kind: SlashKind) -> bool {
-    !matches!(kind, SlashKind::File | SlashKind::Grid | SlashKind::Callout | SlashKind::Button | SlashKind::Reminder | SlashKind::Countdown | SlashKind::Board | SlashKind::DataTable)
+    !matches!(kind, SlashKind::File | SlashKind::Grid | SlashKind::Callout | SlashKind::Button | SlashKind::Reminder | SlashKind::Countdown | SlashKind::Board | SlashKind::DataTable | SlashKind::EmbedTable)
 }
 
 /// Whether a basic-group item shows in the icon grid. 文本 shows only where
@@ -234,7 +236,7 @@ pub const TILES: &[TileGroup] = &[
     TileGroup { title: "文本", kinds: &[SlashKind::Text, SlashKind::Heading(1), SlashKind::Heading(2), SlashKind::Heading(3), SlashKind::Heading(4), SlashKind::Heading(5)] },
     TileGroup { title: "列表与块", kinds: &[SlashKind::Bullet, SlashKind::Ordered, SlashKind::Todo, SlashKind::Quote, SlashKind::Callout, SlashKind::Code, SlashKind::Divider] },
     TileGroup { title: "媒体", kinds: &[SlashKind::Image, SlashKind::File, SlashKind::Link, SlashKind::Formula] },
-    TileGroup { title: "表格与画板", kinds: &[SlashKind::Table, SlashKind::Grid, SlashKind::DataTable, SlashKind::Board] },
+    TileGroup { title: "表格与画板", kinds: &[SlashKind::Table, SlashKind::Grid, SlashKind::DataTable, SlashKind::EmbedTable, SlashKind::Board] },
     TileGroup { title: "小应用", kinds: &[SlashKind::Button, SlashKind::Reminder, SlashKind::Countdown] },
 ];
 
@@ -298,10 +300,10 @@ pub fn tile_columns(groups: &[Vec<usize>], cols: usize) -> Vec<std::ops::Range<u
 /// character in the app): a label reads as one word, 表格 as `biaoge`, so `biao` and `biaog` find it
 /// while an input method still composes them. A new label's characters go here (a test checks).
 const PINYIN: &[(char, &str)] = &[
-    ('一', "yi"), ('三', "san"), ('二', "er"), ('五', "wu"), ('亮', "liang"), ('代', "dai"), ('件', "jian"),
+    ('…', ""), ('一', "yi"), ('三', "san"), ('二', "er"), ('五', "wu"), ('亮', "liang"), ('代', "dai"), ('件', "jian"),
     ('任', "ren"), ('倒', "dao"), ('公', "gong"), ('分', "fen"), ('列', "lie"), ('务', "wu"), ('四', "si"),
-    ('图', "tu"), ('块', "kuai"), ('序', "xu"), ('库', "ku"), ('式', "shi"), ('引', "yin"), ('或', "huo"),
-    ('按', "an"), ('据', "ju"), ('接', "jie"), ('提', "ti"), ('数', "shu"), ('文', "wen"), ('无', "wu"),
+    ('图', "tu"), ('块', "kuai"), ('已', "yi"), ('建', "jian"), ('序', "xu"), ('库', "ku"), ('式', "shi"), ('引', "yin"), ('或', "huo"),
+    ('按', "an"), ('据', "ju"), ('接', "jie"), ('提', "ti"), ('数', "shu"), ('新', "xin"), ('文', "wen"), ('无', "wu"),
     ('日', "ri"), ('时', "shi"), ('有', "you"), ('期', "qi"), ('本', "ben"), ('板', "ban"), ('标', "biao"),
     ('栏', "lan"), ('格', "ge"), ('片', "pian"), ('用', "yong"), ('画', "hua"), ('码', "ma"), ('级', "ji"),
     ('线', "xian"), ('表', "biao"), ('视', "shi"), ('计', "ji"), ('醒', "xing"), ('钮', "niu"), ('链', "lian"),
@@ -483,7 +485,7 @@ mod tests {
         let tallest = |cols: usize| tile_columns(&groups, cols).iter().map(|r| groups[r.clone()].iter().map(|g| tile_rows(g)).sum::<usize>()).max().unwrap();
         assert_eq!(tile_columns(&groups, 5).len(), 5);
         assert_eq!(tallest(5), 8);
-        assert_eq!(tallest(4), 9);
+        assert_eq!(tallest(4), 10);
         assert_eq!(tallest(3), 13);
         assert_eq!(tile_columns(&groups, 3).iter().map(|r| r.len()).sum::<usize>(), TILES.len());
         // every kind in the tiles is a menu item
@@ -498,7 +500,7 @@ mod tests {
             assert!(pinyin(it.label).is_some(), "{} has a character PINYIN lacks", it.label);
         }
         assert_eq!(pinyin("表格").as_deref(), Some("biaoge"));
-        for (q, want) in [("biao", "表格"), ("biaog", "表格"), ("fenl", "分栏"), ("daoji", "倒计时"), ("gaoliang", "高亮块"), ("shujuk", "数据库")] {
+        for (q, want) in [("biao", "表格"), ("biaog", "表格"), ("fenl", "分栏"), ("daoji", "倒计时"), ("gaoliang", "高亮块"), ("shujuk", "新建数据库"), ("yinyongyiyou", "引用已有数据库…")] {
             let r = filter_slash(q);
             assert!(r.iter().any(|i| SLASH_ITEMS[*i].label == want), "{q} should find {want}");
         }
@@ -511,8 +513,8 @@ mod tests {
         assert_eq!(SLASH_ITEMS[r[0]].label, "表格");
         let r = filter_slash("cy");
         assert!(r.iter().all(|i| SLASH_ITEMS[*i].group == 1));
-        // 子页面列表 left the menu with folders (pages no longer hold pages).
-        assert_eq!(r.len(), 10);
+        // Both new and existing databases appear under 插入.
+        assert_eq!(r.len(), 11);
         assert!(filter_slash("zzz").is_empty());
         assert_eq!(SLASH_ITEMS[filter_slash("djs")[0]].label, "倒计时");
         let r = filter_slash("list");

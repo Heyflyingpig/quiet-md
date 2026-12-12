@@ -1516,6 +1516,41 @@ impl Core {
         true
     }
 
+    /// Replace a database block with a paragraph holding a mention of its source.
+    pub fn datatable_to_link(&mut self, id: BlockId, link: &InlineDocLink) -> bool {
+        if !matches!(self.kind_of(id), Some(BlockKind::DataTable(_))) { return false; }
+        self.checkpoint(EditKind::Other);
+        let Some(block) = self.block_mut(id) else { return false };
+        block.kind = BlockKind::Text;
+        block.text = RichText::default();
+        block.text.push(EQUATION, crate::model::Marks { inline: Some(crate::docxml::to_inline(InlineKind::DocLink(link.clone()))), ..Default::default() });
+        self.block_sel = None;
+        self.sel = Selection::caret(Pos::new(id, EQUATION.len()));
+        true
+    }
+
+    /// Turn one mention into a database block, preserving the rest of its paragraph.
+    pub fn link_to_datatable(&mut self, p: Pos, table: crate::table::TableRef) -> Option<BlockId> {
+        let link = self.doc_link_at(p)?;
+        if table.doc_id.as_deref() != Some(&link.id) { return None }
+        self.checkpoint(EditKind::Other);
+        self.text_mut(p.block)?.replace(p.offset..p.offset + EQUATION.len(), &RichText::default());
+        let b = self.block(p.block)?;
+        let kind = BlockKind::DataTable(table);
+        let id = if matches!(b.kind, BlockKind::Text) && b.text.is_empty() && b.children.is_empty() {
+            self.block_mut(p.block)?.kind = kind;
+            p.block
+        } else {
+            let b = Block::new(kind, RichText::default());
+            let id = b.id;
+            self.insert_after(p.block, b);
+            id
+        };
+        self.block_sel = None;
+        self.sel = Selection::caret(Pos::new(self.ensure_paragraph_after(id), 0));
+        Some(id)
+    }
+
     /// 文本视图: the block becomes a paragraph holding the attachment
     /// inline (same alignment); the caret lands after it.
     pub fn file_to_inline(&mut self, id: BlockId) {

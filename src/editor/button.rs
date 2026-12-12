@@ -198,7 +198,7 @@ fn text_error(t: &str) -> Option<&'static str> {
 
 impl Editor {
     /// The button at window point `p`.
-    fn button_under(&self, p: Point<Pixels>) -> Option<Pos> {
+    pub(super) fn button_under(&self, p: Point<Pixels>) -> Option<Pos> {
         self.cache.borrow().iter().find_map(|(id, l)| l.button_at(p).map(|ix| Pos::new(*id, ix)))
     }
 

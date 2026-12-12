@@ -1,6 +1,12 @@
 //! Türkçe. Keys are the Chinese strings in the source (see `l10n`).
 //! `python3 tools/l10n/keys.py --missing tr` lists what is left to translate.
 pub(super) const STRINGS: &[(&str, &str)] = &[
+    ("引用已有数据库…", "Mevcut bir veritabanına başvur…"),
+    ("搜索数据库", "Veritabanlarında ara"),
+    ("更换数据源…", "Veri kaynağını değiştir…"),
+    ("打开数据表", "Veri tablosunu aç"),
+    ("转为行内视图", "Satır içi görünüme dönüştür"),
+    ("转为链接", "Bağlantıya dönüştür"),
     ("关于 Quiet", "Quiet Hakkında"),
     ("检查更新…", "Güncellemeleri Denetle…"),
     ("设置…", "Ayarlar…"),

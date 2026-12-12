@@ -29,6 +29,7 @@ pub struct DocRef {
     pub opened: u64,
     /// Its 属性 aliases: @ finds it by them too.
     pub aliases: Vec<String>,
+    pub table: bool,
 }
 
 /// A document linking here, with the paragraphs that do.
@@ -110,6 +111,19 @@ pub struct Mention {
     pub trigger: usize,
     pub start: usize,
     pub selected: usize,
+}
+
+pub(super) enum TablePick {
+    Insert { slash: Option<super::view::Slash>, menu: Option<super::view::Menu> },
+    Replace(BlockId),
+}
+
+pub(super) struct TablePicker {
+    action: TablePick,
+    field: Entity<crate::input::TextField>,
+    _sub: Subscription,
+    selected: usize,
+    origin: Point<Pixels>,
 }
 
 const INIT_RENDER: usize = 10;
@@ -248,8 +262,12 @@ impl Editor {
 
     /// Documents for an @ query (the panel here and in a comment's box).
     pub(super) fn doc_matches(&self, q: &str) -> Vec<DocRef> {
+        self.match_docs(q, false)
+    }
+
+    fn match_docs(&self, q: &str, tables_only: bool) -> Vec<DocRef> {
         let q = q.to_lowercase();
-        let mut out: Vec<DocRef> = self.links.docs.iter().filter(|d| d.id != self.links.me).cloned().collect();
+        let mut out: Vec<DocRef> = self.links.docs.iter().filter(|d| d.id != self.links.me && (!tables_only || d.table)).cloned().collect();
         if q.is_empty() {
             out.sort_by(|a, b| b.opened.cmp(&a.opened).then(b.modified.cmp(&a.modified)));
         } else {
@@ -308,6 +326,13 @@ impl Editor {
         let (p, lh) = self.point_of(Pos::new(m.block, m.trigger))?;
         let q = self.mention_query();
         let results = self.mention_results();
+        let el = self.doc_picker_list(&q, results, m.selected, false, window, cx);
+        let vh = f32::from(window.viewport_size().height);
+        let below = point(p.x, p.y + lh);
+        Some(if vh - f32::from(below.y) < 380. { at(self.rel(p), Anchor::BottomLeft, el) } else { at(self.rel(below), Anchor::TopLeft, el) })
+    }
+
+    fn doc_picker_list(&self, q: &str, results: Vec<DocRef>, selected: usize, table: bool, window: &Window, cx: &mut Context<Self>) -> Popover {
         let pad = crate::design::menu::PAD;
         let mut list = crate::design::scroll::make_room(div().id("mention-list").max_h(px(366.)).overflow_y_scroll().track_scroll(&self.mention_scroll).py(px(pad)).flex().flex_col(), "mention-list", pad).child(crate::design::scroll::bar("mention-list", &self.mention_scroll, crate::design::geo().menu_r));
         if results.is_empty() {
@@ -335,13 +360,12 @@ impl Editor {
             list = list.child(
                 MenuItem::new(("mention", k))
                     .h(px(48.))
-                    .selected(k == m.selected)
+                    .selected(k == selected)
                     .leading(avatar)
                     .on_mouse_move(cx.listener(move |e, _: &MouseMoveEvent, _, cx| {
-                        if let Some(m) = &mut e.mention
-                            && m.selected != k
-                        {
-                            m.selected = k;
+                        let selected = if table { e.table_picker.as_mut().map(|p| &mut p.selected) } else { e.mention.as_mut().map(|m| &mut m.selected) };
+                        if let Some(selected) = selected && *selected != k {
+                            *selected = k;
                             cx.notify();
                         }
                     }))
@@ -349,7 +373,7 @@ impl Editor {
                         MouseButton::Left,
                         cx.listener(move |e, _: &MouseDownEvent, window, cx| {
                             cx.stop_propagation();
-                            e.pick_mention(pick.clone(), window, cx);
+                            if table { e.finish_table_pick(&pick.id, window, cx); } else { e.pick_mention(pick.clone(), window, cx); }
                         }),
                     )
                     .child(
@@ -377,13 +401,99 @@ impl Editor {
                     ),
             );
         }
-        let el = Popover::new("mention-box")
+        let mut el = Popover::new("mention-box")
             .w(px(280.) + crate::design::scroll::room("mention-list", pad))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(list);
-        let vh = f32::from(window.viewport_size().height);
-        let below = point(p.x, p.y + lh);
-        Some(if vh - f32::from(below.y) < 380. { at(self.rel(p), Anchor::BottomLeft, el) } else { at(self.rel(below), Anchor::TopLeft, el) })
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        if table && let Some(p) = &self.table_picker {
+            el = el.child(div().p(px(pad)).child(crate::design::Field::new("table-picker-search").focused(true).child(p.field.clone())))
+                .on_mouse_down_out(cx.listener(|e, _, _, cx| {
+                    e.table_picker = None;
+                    if matches!(e.menu, Some(super::view::Menu::TablePicker)) { e.menu = None; }
+                    cx.notify();
+                }));
+        }
+        el.child(list)
+    }
+
+    pub(super) fn pick_table_to_insert(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let anchor = self.point_of(self.core.sel.head);
+        let action = TablePick::Insert { slash: self.slash.take(), menu: self.menu.take() };
+        self.open_table_picker(action, anchor, window, cx);
+    }
+
+    pub(super) fn pick_table_source(&mut self, id: BlockId, window: &mut Window, cx: &mut Context<Self>) {
+        let anchor = self.handle_rect(id, false).map(|r| (point(r.right(), r.bottom()), px(0.)));
+        self.open_table_picker(TablePick::Replace(id), anchor, window, cx);
+    }
+
+    fn open_table_picker(&mut self, action: TablePick, anchor: Option<(Point<Pixels>, Pixels)>, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::input::{TextField, TextFieldEvent};
+        let field = cx.new(|cx| TextField::new(crate::settings::tr("搜索数据库", "Search databases"), cx));
+        let sub = cx.subscribe_in(&field, window, |e, field, event: &TextFieldEvent, window, cx| {
+            if !matches!(e.menu, Some(super::view::Menu::TablePicker)) { return }
+            match event {
+                TextFieldEvent::Cancel => {
+                    e.table_picker = None;
+                    e.menu = None;
+                    window.focus(&e.focus, cx);
+                }
+                TextFieldEvent::Changed => {
+                    if let Some(p) = &mut e.table_picker { p.selected = 0; }
+                    e.mention_scroll.set_offset(Point::default());
+                }
+                TextFieldEvent::Submit | TextFieldEvent::Up | TextFieldEvent::Down => {
+                    let choices = e.match_docs(&field.read(cx).query(), true);
+                    if let Some(p) = &mut e.table_picker && !choices.is_empty() {
+                        p.selected = p.selected.min(choices.len() - 1);
+                        match event {
+                            TextFieldEvent::Up => p.selected = (p.selected + choices.len() - 1) % choices.len(),
+                            TextFieldEvent::Down => p.selected = (p.selected + 1) % choices.len(),
+                            _ => {
+                                let selected = p.selected;
+                                return e.finish_table_pick(&choices[selected].id, window, cx);
+                            }
+                        }
+                        e.mention_scroll.scroll_to_item(p.selected);
+                    }
+                }
+                _ => {}
+            }
+            cx.notify();
+        });
+        let viewport = window.viewport_size();
+        let point = anchor.map(|(p, h)| point(p.x, p.y + h)).unwrap_or(point(viewport.width / 2. - px(140.), viewport.height / 2.));
+        self.table_picker = Some(TablePicker { action, field: field.clone(), _sub: sub, selected: 0, origin: point });
+        self.mention = None;
+        self.menu = Some(super::view::Menu::TablePicker);
+        self.mention_scroll.set_offset(Point::default());
+        window.focus(&field.read(cx).focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    pub(super) fn table_picker_panel(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let p = self.table_picker.as_ref()?;
+        let q = p.field.read(cx).query().into_owned();
+        let list = self.doc_picker_list(&q, self.match_docs(&q, true), p.selected, true, window, cx);
+        let anchor = if window.viewport_size().height - p.origin.y < px(415.) { Anchor::BottomLeft } else { Anchor::TopLeft };
+        Some(at(self.rel(p.origin), anchor, list))
+    }
+
+    fn finish_table_pick(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pick) = self.table_picker.take() else { return };
+        self.menu = None;
+        window.focus(&self.focus, cx);
+        let Some(table) = self.table_ref_for(id, cx) else {
+            return self.toast_kind(crate::ui::ToastKind::Error, crate::settings::text("无法读取数据库"), cx);
+        };
+        match pick.action {
+            TablePick::Insert { slash, menu } => {
+                self.slash = slash;
+                self.menu = menu;
+                self.prepare_slash_insert();
+                self.insert_datatable(table, window, cx);
+            }
+            TablePick::Replace(id) => self.replace_table_source(id, table, window, cx),
+        }
     }
 
     // ---- 子文档 / 反向引用 / 本文引用

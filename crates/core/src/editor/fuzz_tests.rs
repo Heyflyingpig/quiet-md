@@ -509,6 +509,12 @@ fn more_step(c: &mut Core, rng: &mut Rng, base: &mut Core) -> String {
             }
         }
         5 => {
+            if rng.chance(50) {
+                let ps = objects(c, |k| matches!(k, InlineKind::DocLink(_)));
+                let Some(&p) = ps.get(rng.below(ps.len().max(1))) else { return "link_to_datatable(none)".into() };
+                let t = crate::table::TableRef { doc_id: c.doc_link_at(p).map(|l| l.id), ..crate::table::TableRef::new("Fuzz.sqlite") };
+                return format!("link_to_datatable({p:?}) = {:?}", c.link_to_datatable(p, t));
+            }
             let ps = objects(c, |k| matches!(k, InlineKind::File(_)));
             let Some(&p) = ps.get(rng.below(ps.len().max(1))) else { return "inline_to_file(none)".into() };
             let v = *rng.pick(&[FileView::Card, FileView::Preview]);
@@ -518,7 +524,12 @@ fn more_step(c: &mut Core, rng: &mut Rng, base: &mut Core) -> String {
             let ts = visible(c, |b| matches!(b.kind, BlockKind::DataTable(_)));
             let Some(&id) = ts.get(rng.below(ts.len().max(1))) else { return "set_table_ref(none)".into() };
             let Some(BlockKind::DataTable(mut t)) = c.block(id).map(|b| b.kind.clone()) else { unreachable!() };
-            match rng.below(3) {
+            match rng.below(4) {
+                3 => {
+                    let link = InlineDocLink { id: "fuzz-table".into(), title: "Tasks".into() };
+                    c.datatable_to_link(id, &link);
+                    return format!("datatable_to_link({id:?})");
+                }
                 0 => t.height = (100 + rng.below(800)) as f32,
                 1 => t.width = rng.chance(50).then(|| (300 + rng.below(900)) as f32),
                 _ => (t.table, t.view) = (Some("表 & <1>".into()), rng.chance(50).then(|| "看板".into())),

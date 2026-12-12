@@ -3141,6 +3141,7 @@ pub(crate) fn localize(text: &str, english: bool) -> &str {
         "新增字段" => "Add field",
         "新增记录" => "Add record",
         "新建数据库" => "New database",
+        "引用已有数据库…" => "Reference an existing database…",
         "新建视图" => "New view",
         "新建选项" => "Create option",
         "新记录默认填入创建日期" => "Default to the creation date",

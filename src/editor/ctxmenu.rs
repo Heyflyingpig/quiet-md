@@ -191,6 +191,13 @@ impl Editor {
         let (insert_y, turn_y, align_y) = (MENU_PAD_Y + 3. * MENU_ROW_H + SEP_H, MENU_PAD_Y + 4. * MENU_ROW_H + 2. * SEP_H, MENU_PAD_Y + 5. * MENU_ROW_H + 2. * SEP_H);
 
         match kind {
+            CtxKind::TableMention(at) => {
+                p = p.push(item("ctx-embed-table", "doc-table", crate::settings::tr("转为行内视图", "Turn into inline view"))
+                    .on_mouse_down(MouseButton::Left, cx.listener(move |e, _, window, cx| {
+                        cx.stop_propagation();
+                        e.embed_mention(at, window, cx);
+                    })));
+            }
             CtxKind::Selection => {
                 if let Some(m) = self.spell_menu() { p = spell_rows(p, m, cx).rule() }
                 p = p

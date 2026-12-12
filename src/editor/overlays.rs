@@ -389,6 +389,7 @@ impl Editor {
         }
         let menu_el = match self.menu.clone() {
             Some(Menu::Ctx { pos, kind, sub }) => self.ctx_menu(pos, kind, sub, cx),
+            Some(Menu::TablePicker) => self.table_picker_panel(window, cx),
             Some(Menu::OrderedNumber { block, pos, edit, depth }) => self.ordered_number_menu(block, pos, edit, depth, cx),
             Some(Menu::Block { block, sub }) => self.block_menu(block, sub, window, cx),
             Some(Menu::Link { block, range, only_link }) => self.link_panel(block, range, only_link, window, cx),
@@ -945,6 +946,12 @@ impl Editor {
                         .tip_right(crate::settings::tr("压缩 JSON", "Compact JSON"), Some(crate::shortcuts::hint("editor::CompactJson", "⌥ + Shift + N"))))
             })
             .when(menu_downloads(&kind), |m| m.child(row("bm-download", "download", crate::settings::text("下载"), false, false).on_mouse_move(set_sub(None)).on_mouse_down(MouseButton::Left, act(BlockAct::Download))))
+            .when(matches!(kind, BlockKind::DataTable(_)) && !self.table_file && !self.markdown, |m| {
+                let (pick, open, link) = self.datatable_actions(block);
+                m.when(pick, |m| m.child(row("bm-change-table-source", "refresh-cw", crate::settings::tr("更换数据源…", "Change data source…"), false, false).on_mouse_move(set_sub(None)).on_mouse_down(MouseButton::Left, act(BlockAct::ChangeTableSource))))
+                    .when(open, |m| m.child(row("bm-open-table", "external-link", crate::settings::tr("打开数据表", "Open data table"), false, false).on_mouse_move(set_sub(None)).on_mouse_down(MouseButton::Left, act(BlockAct::OpenSourceTable))))
+                    .when(link, |m| m.child(row("bm-table-to-link", "link", crate::settings::tr("转为链接", "Turn into link"), false, false).on_mouse_move(set_sub(None)).on_mouse_down(MouseButton::Left, act(BlockAct::TableToLink))))
+            })
             .child(row("bm-del", "trash-2", crate::settings::text("删除"), false, false).on_mouse_move(set_sub(None)).on_mouse_down(MouseButton::Left, act(BlockAct::Delete)))
             .child(separator_h().on_mouse_move(set_sub(None)))
             .child(add_below_row(adding, cx));
@@ -1019,6 +1026,8 @@ impl Editor {
         // 剪切 / 复制 / 评论 / 删除 (and an attachment's 下载 on the web, a JSON or plain code block's
         // 格式化 JSON / 压缩 JSON) sit between two separators.
         let rows = 4. + if menu_downloads(&b.kind) { 1. } else { 0. } + if menu_json(&b.kind) { 2. } else { 0. };
+        let (pick, open, link) = self.datatable_actions(block);
+        let rows = rows + [pick, open, link].into_iter().filter(|&on| on).count() as f32;
         let tail = SEP_H + ROW_H * rows + SEP_H;
         if matches!(b.kind, BlockKind::Table(_)) {
             return PAD + ROW_H + tail + ROW_H * 3. + SEP_H;
