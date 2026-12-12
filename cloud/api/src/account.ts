@@ -492,6 +492,18 @@ export class Account extends DurableObject<Env> {
     await this.schedule();
   }
 
+  /**
+   * The space said no to an upload: a collection soon (at most hourly), which lets go of 未完成的上传 if they are what
+   * fills it (jobs.ts, `stuck`) — so an account a cut-short upload filled frees itself as soon as anything tries again.
+   */
+  async refused(user: string) {
+    if (this.gone) return;
+    const t = Date.now();
+    if (t - (this.get("refused_at") ?? 0) < 3_600_000) return;
+    this.set("refused_at", t);
+    await this.scheduleGc(user, 0, true);
+  }
+
   /** Versions of files in library `lib` whose history was cleared by file: collections pass over them in older commits. */
   forget(lib: string, entries: { path: string; sha: string }[]) {
     if (this.gone) return;

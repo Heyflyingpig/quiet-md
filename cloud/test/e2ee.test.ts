@@ -279,12 +279,24 @@ describe("encrypted libraries", () => {
     // A key made over a week ago (a migration left for good): no room.
     await E.DB.prepare("UPDATE library_keys SET created_at = ? WHERE library_id = ?").bind(Date.now() - 8 * DAY, lib).run();
     expect((await put(new Uint8Array(2000).fill(4))).status).toBe(413);
-    // After a collection, the copy no commit reaches yet is history's `pending`, not older versions.
+    // Still under way: after a collection, the copy no commit reaches yet is history's `pending`, not older versions.
+    await E.DB.prepare("UPDATE library_keys SET created_at = ? WHERE library_id = ?").bind(Date.now(), lib).run();
     await age(user, 20 * 60_000);
     await drain(user, gcDone);
     const u = ((await (await call2(t, "GET", "/v1/me")).json()) as any).usage;
     expect(u.pending).toBe(100_051 + 500);
     expect(u.history).toBeGreaterThanOrEqual(u.pending);
+    // Left for good, the space full of it: nothing can go up and nothing will use it, so it goes (not in a week).
+    await E.DB.prepare("UPDATE library_keys SET created_at = ? WHERE library_id = ?").bind(Date.now() - 8 * DAY, lib).run();
+    // A refusal brings a collection forward, at most hourly (the last was a moment ago).
+    await inDO(accountStub(user), (o) => o.set("refused_at", Date.now() - 3_600_001));
+    expect((await put(new Uint8Array(2000).fill(5))).status).toBe(413);
+    await drain(user, gcDone);
+    const after = ((await (await call2(t, "GET", "/v1/me")).json()) as any).usage;
+    expect(after.pending).toBe(0);
+    expect(((await (await call2(t, "POST", "/v1/objects/missing", { shas: [await objectSha("blob", big)] })).json()) as any).missing).toHaveLength(1);
+    // The plaintext, in the folder's commit, stays.
+    expect(((await (await call2(t, "POST", "/v1/objects/missing", { shas: [p1] })).json()) as any).missing).toHaveLength(0);
   });
 
   it("encrypts an empty plaintext library with no history", async () => {

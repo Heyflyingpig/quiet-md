@@ -3581,20 +3581,26 @@ function jobTables(sql) {
 }
 __name(jobTables, "jobTables");
 var inList = /* @__PURE__ */ __name((n) => Array(n).fill("?").join(","), "inList");
+async function migrating(env, user) {
+  return !!await env.DB.prepare(`SELECT 1 FROM libraries l WHERE l.user_id = ? AND l.deleted_at IS NULL AND l.enc = 'none'
+      AND EXISTS (SELECT 1 FROM library_keys k WHERE k.library_id = l.id AND k.created_at > ?)`).bind(user, Date.now() - 7 * DAY2).first();
+}
+__name(migrating, "migrating");
 async function gc(a, user, s) {
   const env = a.x, t = Date.now();
   switch (s.phase) {
     case "start": {
       const release = !!a.get("release") || (a.get("release_due") ?? Infinity) <= t;
-      const pending = release && !!a.get("release_pending");
-      if (!release && !a.get("dirty") && t - (a.get("gc_full") ?? 0) < GRACE) return finishGc(a, user, null);
+      const stuck = !release && a.used() + Math.max(1 << 20, a.quota() / 100) >= a.quota() && a.sql.exec("SELECT 1 FROM objects WHERE epoch IS NULL AND created < ? LIMIT 1", t - RELEASE_GRACE).toArray().length > 0 && !await migrating(env, user);
+      const pending = stuck || release && !!a.get("release_pending");
+      if (!release && !stuck && !a.get("dirty") && t - (a.get("gc_full") ?? 0) < GRACE) return finishGc(a, user, null);
       a.sql.exec(CLEAR_GC);
       const libs = (await env.DB.prepare("SELECT id FROM libraries WHERE user_id = ? ORDER BY id").bind(user).all()).results.map((r) => r.id);
       a.set("dirty", 0);
       a.set("release", 0);
       a.set("release_due", null);
       a.set("release_pending", 0);
-      return { state: { phase: "thin", epoch: (a.get("gc_epoch") ?? 0) + 1, started: t, libs, i: 0, release, pending } };
+      return { state: { phase: "thin", epoch: (a.get("gc_epoch") ?? 0) + 1, started: t, libs, i: 0, release: release || stuck, pending } };
     }
     case "thin": {
       const part = s.libs.slice(s.i, s.i + 6);
@@ -4605,6 +4611,17 @@ var Account = class extends DurableObject3 {
     else if (j.state.phase === "start" && j.due > due2) this.putJob("gc", due2, j.state);
     await this.schedule();
   }
+  /**
+   * The space said no to an upload: a collection soon (at most hourly), which lets go of 未完成的上传 if they are what
+   * fills it (jobs.ts, `stuck`) — so an account a cut-short upload filled frees itself as soon as anything tries again.
+   */
+  async refused(user) {
+    if (this.gone) return;
+    const t = Date.now();
+    if (t - (this.get("refused_at") ?? 0) < 36e5) return;
+    this.set("refused_at", t);
+    await this.scheduleGc(user, 0, true);
+  }
   /** Versions of files in library `lib` whose history was cleared by file: collections pass over them in older commits. */
   forget(lib, entries) {
     if (this.gone) return;
@@ -4801,9 +4818,7 @@ async function deleteLibrary(env, user, id) {
 }
 __name(deleteLibrary, "deleteLibrary");
 async function releasePending(env, user) {
-  const migrating = await env.DB.prepare(`SELECT 1 FROM libraries l WHERE l.user_id = ? AND l.deleted_at IS NULL AND l.enc = 'none'
-      AND EXISTS (SELECT 1 FROM library_keys k WHERE k.library_id = l.id AND k.created_at > ?)`).bind(user, now() - 7 * DAY4).first();
-  if (!migrating) await account(env, user).scheduleGc(user, 0, true, true, true);
+  if (!await migrating(env, user)) await account(env, user).scheduleGc(user, 0, true, true, true);
 }
 __name(releasePending, "releasePending");
 async function clearPending(env, user) {
@@ -5928,6 +5943,11 @@ async function migratingRoom(env, user) {
 }
 __name(migratingRoom, "migratingRoom");
 var DAY_MS = 864e5;
+async function full(account2, who) {
+  await account2.refused(who.user);
+  fail("quota_exceeded", "the account's space is full");
+}
+__name(full, "full");
 async function putObject(req, env, who, account2, sha) {
   const kind = req.headers.get(P.headers.object);
   if (!isSha(sha) || !isKind(kind)) fail("bad_request", `an object id and ${P.headers.object}`);
@@ -5938,7 +5958,7 @@ async function putObject(req, env, who, account2, sha) {
   if (!await acceptable(kind, sha, bytes, e2ee(env))) fail("bad_object", "the object doesn't match its id");
   if (!await account2.take("upload", bytes.length, P.upload_bytes_per_hour, 36e5)) fail("rate_limited", "uploading too much at once", { retry_after: 60 });
   if (kind === "blob" && bytes.length > INLINE_BLOB) {
-    if (!await account2.reserve(sha, bytes.length) && !await account2.reserve(sha, bytes.length, await migratingRoom(env, who.user))) fail("quota_exceeded", "the account's space is full");
+    if (!await account2.reserve(sha, bytes.length) && !await account2.reserve(sha, bytes.length, await migratingRoom(env, who.user))) await full(account2, who);
     try {
       await env.OBJECTS.put(blobKey(who.user, sha), bytes);
     } catch (e) {
@@ -5949,7 +5969,7 @@ async function putObject(req, env, who, account2, sha) {
   } else if (bytes.length > 4 * 1024 * 1024) {
     fail("too_large", "a tree, commit or chunk list is at most 4 MB");
   } else if (!await account2.putSmall(sha, kind, bytes.buffer) && !await account2.putSmall(sha, kind, bytes.buffer, await migratingRoom(env, who.user))) {
-    fail("quota_exceeded", "the account's space is full");
+    await full(account2, who);
   }
   return json({});
 }
@@ -6025,7 +6045,7 @@ async function store(env, who, account2, objs, size) {
   const list = objs.map(([sha, kind, b]) => ({ sha, kind, size: b.length, ...kind === "blob" && b.length > INLINE_BLOB ? {} : { bytes: b.slice().buffer } }));
   let r = await account2.accept(list);
   if (!r.ok) r = await account2.accept(list, await migratingRoom(env, who.user));
-  if (!r.ok) fail("quota_exceeded", "the account's space is full");
+  if (!r.ok) await full(account2, who);
   const blobs = new Map(objs.map(([s, , b]) => [s, b]));
   await Promise.all(r.put.map((s) => env.OBJECTS.put(blobKey(who.user, s), blobs.get(s))));
   if (r.put.length) await account2.storedMany(r.put);

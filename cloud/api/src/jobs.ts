@@ -20,6 +20,7 @@ import * as zlib from "node:zlib";
 import { P } from "../../shared/api";
 import { BadObject, decodeChunks, decodeCommit, decodeTree, isSealed, parseEnvelope, stored } from "../../shared/objects";
 import type { Account } from "./account";
+import type { Env } from "./env";
 import { centralHeader, component, dataDescriptor, end, localHeader, versionName, wallClock } from "./zip";
 
 export type JobName = "purge" | "drop" | "export" | "gc";
@@ -54,6 +55,12 @@ export function jobTables(sql: SqlStorage) {
 
 const inList = (n: number) => Array(n).fill("?").join(",");
 
+/** A folder of the account being encrypted (cloud-e2ee.md §8): a key made in the last week, still plaintext. Its encrypted copy goes up as 未完成的上传. */
+export async function migrating(env: Env, user: string): Promise<boolean> {
+  return !!(await env.DB.prepare(`SELECT 1 FROM libraries l WHERE l.user_id = ? AND l.deleted_at IS NULL AND l.enc = 'none'
+      AND EXISTS (SELECT 1 FROM library_keys k WHERE k.library_id = l.id AND k.created_at > ?)`).bind(user, Date.now() - 7 * DAY).first());
+}
+
 // ---- Garbage collection and thinning (§5.2, §5.4) ----
 
 async function gc(a: Account, user: string, s: any): Promise<Step> {
@@ -62,10 +69,15 @@ async function gc(a: Account, user: string, s: any): Promise<Step> {
     case "start": {
       // Asked for, or one before found what it let go of too young to take: due again now.
       const release = !!a.get("release") || (a.get("release_due") ?? Infinity) <= t;
+      // Full, with 未完成的上传 in it and no folder being encrypted (its copy is such an upload): nothing can go up and
+      // nothing will use them (an encryption the space cut short, a first upload's batch) — they go now, not in a week.
+      const stuck = !release && a.used() + Math.max(1 << 20, a.quota() / 100) >= a.quota()
+        && a.sql.exec("SELECT 1 FROM objects WHERE epoch IS NULL AND created < ? LIMIT 1", t - RELEASE_GRACE).toArray().length > 0
+        && !(await migrating(env, user));
       // 未完成的上传 let go of too (scheduleGc's `pending`).
-      const pending = release && !!a.get("release_pending");
+      const pending = stuck || (release && !!a.get("release_pending"));
       // Nothing written since the last full run: only thinning and aging need a pass, weekly.
-      if (!release && !a.get("dirty") && t - (a.get("gc_full") ?? 0) < GRACE) return finishGc(a, user, null);
+      if (!release && !stuck && !a.get("dirty") && t - (a.get("gc_full") ?? 0) < GRACE) return finishGc(a, user, null);
       a.sql.exec(CLEAR_GC);
       // Deleted libraries too: they can be brought back for 30 days.
       const libs = (await env.DB.prepare("SELECT id FROM libraries WHERE user_id = ? ORDER BY id").bind(user).all<{ id: string }>()).results.map((r) => r.id);
@@ -73,7 +85,7 @@ async function gc(a: Account, user: string, s: any): Promise<Step> {
       a.set("release", 0);
       a.set("release_due", null);
       a.set("release_pending", 0);
-      return { state: { phase: "thin", epoch: (a.get("gc_epoch") ?? 0) + 1, started: t, libs, i: 0, release, pending } };
+      return { state: { phase: "thin", epoch: (a.get("gc_epoch") ?? 0) + 1, started: t, libs, i: 0, release: release || stuck, pending } };
     }
     case "thin": {
       const part: string[] = s.libs.slice(s.i, s.i + 6);

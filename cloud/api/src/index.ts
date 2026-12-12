@@ -367,6 +367,12 @@ async function migratingRoom(env: Env, user: string): Promise<number> {
 }
 const DAY_MS = 86_400_000;
 
+/** No room: 空间已满, and a collection soon that frees what fills it if nothing will use it (Account.refused). */
+async function full(account: AccountStub, who: Who): Promise<void> {
+  await account.refused(who.user);
+  fail("quota_exceeded", "the account's space is full");
+}
+
 async function putObject(req: Request, env: Env, who: Who, account: AccountStub, sha: string): Promise<Response> {
   const kind = req.headers.get(P.headers.object);
   if (!isSha(sha) || !isKind(kind)) fail("bad_request", `an object id and ${P.headers.object}`);
@@ -377,14 +383,14 @@ async function putObject(req: Request, env: Env, who: Who, account: AccountStub,
   if (!(await acceptable(kind as Kind, sha, bytes, e2ee(env)))) fail("bad_object", "the object doesn't match its id");
   if (!(await account.take("upload", bytes.length, P.upload_bytes_per_hour, 3_600_000))) fail("rate_limited", "uploading too much at once", { retry_after: 60 });
   if (kind === "blob" && bytes.length > INLINE_BLOB) {
-    if (!(await account.reserve(sha, bytes.length)) && !(await account.reserve(sha, bytes.length, await migratingRoom(env, who.user)))) fail("quota_exceeded", "the account's space is full");
+    if (!(await account.reserve(sha, bytes.length)) && !(await account.reserve(sha, bytes.length, await migratingRoom(env, who.user)))) await full(account, who);
     try { await env.OBJECTS.put(blobKey(who.user, sha), bytes); }
     catch (e) { await account.release(sha); throw e; }
     await account.stored(sha);
   } else if (bytes.length > 4 * 1024 * 1024) {
     fail("too_large", "a tree, commit or chunk list is at most 4 MB");
   } else if (!(await account.putSmall(sha, kind as Kind, bytes.buffer as ArrayBuffer)) && !(await account.putSmall(sha, kind as Kind, bytes.buffer as ArrayBuffer, await migratingRoom(env, who.user)))) {
-    fail("quota_exceeded", "the account's space is full");
+    await full(account, who);
   }
   return json({});
 }
@@ -464,7 +470,7 @@ async function store(env: Env, who: Who, account: AccountStub, objs: [string, Ki
   const list = objs.map(([sha, kind, b]) => ({ sha, kind, size: b.length, ...(kind === "blob" && b.length > INLINE_BLOB ? {} : { bytes: b.slice().buffer as ArrayBuffer }) }));
   let r = await account.accept(list);
   if (!r.ok) r = await account.accept(list, await migratingRoom(env, who.user));
-  if (!r.ok) fail("quota_exceeded", "the account's space is full");
+  if (!r.ok) await full(account, who);
   const blobs = new Map(objs.map(([s, , b]) => [s, b]));
   await Promise.all(r.put.map((s) => env.OBJECTS.put(blobKey(who.user, s), blobs.get(s)!)));
   if (r.put.length) await account.storedMany(r.put);

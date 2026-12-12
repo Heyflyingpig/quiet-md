@@ -8,6 +8,7 @@ import { link, signInAppleWith, signInEmailWith, signInWith, signInsOf, unlink }
 import * as email from "./email";
 import type { Env } from "./env";
 import { ApiError, fail, newId, now, sha256hex } from "./http";
+import { migrating } from "./jobs";
 import { limitSignIn } from "./limiter";
 import type { Zone } from "./zip";
 
@@ -60,9 +61,7 @@ export async function deleteLibrary(env: Env, user: string, id: string) {
  * Not while another folder is being encrypted: its encrypted copy is on its way up and no commit reaches it yet.
  */
 async function releasePending(env: Env, user: string) {
-  const migrating = await env.DB.prepare(`SELECT 1 FROM libraries l WHERE l.user_id = ? AND l.deleted_at IS NULL AND l.enc = 'none'
-      AND EXISTS (SELECT 1 FROM library_keys k WHERE k.library_id = l.id AND k.created_at > ?)`).bind(user, now() - 7 * DAY).first();
-  if (!migrating) await account(env, user).scheduleGc(user, 0, true, true, true);
+  if (!(await migrating(env, user))) await account(env, user).scheduleGc(user, 0, true, true, true);
 }
 
 /** 清除 未完成的上传 (云端空间): asked for, so even while a folder is being encrypted (it sends its copy again). */
