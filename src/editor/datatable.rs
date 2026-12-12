@@ -14,11 +14,18 @@ use crate::table::{BaseState, TableEvent, TableRef, TableView};
 use gpui::*;
 use std::collections::HashMap;
 
+enum TableSource {
+    Live(std::path::PathBuf),
+    Trash(String),
+    Missing,
+}
+
 #[derive(Default)]
 pub struct DataTablesUi {
     /// A view per 数据库 block of the page.
     views: HashMap<BlockId, (Entity<TableView>, Subscription)>,
     sources: HashMap<BlockId, std::path::PathBuf>,
+    unavailable: HashMap<BlockId, TableSource>,
     /// The block shown over the whole pane.
     open: Option<BlockId>,
     /// A side being dragged: the block, where the press was, the width then, which side (+1 right, −1 left), the width now.
@@ -38,6 +45,39 @@ impl R<'_> {
     pub(super) fn datatable_block(&self, b: &Block, t: &TableRef, cx: &mut Context<Editor>) -> AnyElement {
         let id = b.id;
         let frame = || div().id(("datatable", id.0)).relative().w_full();
+        if !self.ghost && let Some(status) = self.ed.datatables.unavailable.get(&id) {
+            let placeholder = frame().min_h(px(90.)).p(px(12.)).border_1().border_color(Theme::line_border())
+                .flex().flex_col().items_center().justify_center().gap_2()
+                .text_color(crate::design::color::muted_foreground())
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+            let mut actions = div().flex().gap_2();
+            let label = match status {
+                TableSource::Trash(source) => {
+                    let source = source.clone();
+                    if !self.ed.read_only {
+                        actions = actions.child(crate::design::Button::secondary("restore-table").label(crate::settings::text("恢复"))
+                            .on_mouse_down(MouseButton::Left, cx.listener(move |_, _, _, cx| {
+                                cx.stop_propagation();
+                                cx.emit(EditorEvent::RestoreTable(source.clone()));
+                            })));
+                    }
+                    crate::settings::tr("数据库在回收站", "Database is in the Trash")
+                }
+                _ => {
+                    let (replace, _, link) = self.ed.datatable_actions(id);
+                    if replace {
+                        actions = actions.child(crate::design::Button::secondary("replace-missing-table").label(crate::settings::tr("更换数据源…", "Change data source…"))
+                            .on_mouse_down(MouseButton::Left, cx.listener(move |e, _, window, cx| { cx.stop_propagation(); e.pick_table_source(id, window, cx); })));
+                    }
+                    if link {
+                        actions = actions.child(crate::design::Button::link("missing-table-to-link").label(crate::settings::tr("转为链接", "Turn into link"))
+                            .on_mouse_down(MouseButton::Left, cx.listener(move |e, _, window, cx| { cx.stop_propagation(); e.datatable_to_link(id, window, cx); })));
+                    }
+                    crate::settings::tr("找不到数据库", "Database not found")
+                }
+            };
+            return placeholder.child(crate::settings::label(label)).child(actions).into_any_element();
+        }
         // the drag ghost, and the frame before the view exists
         let Some(view) = self.ed.datatables.views.get(&id).map(|v| v.0.clone()).filter(|_| !self.ghost) else {
             return frame().h(px(t.height.min(160.))).border_1().border_color(Theme::line_border()).flex().items_center().justify_center()
@@ -153,17 +193,25 @@ impl Editor {
         if self.core.datatable_to_link(block, &InlineDocLink { id, title }) { self.changed(window, cx); }
     }
 
-    fn table_path(&self, t: &TableRef, cx: &App) -> std::path::PathBuf {
+    fn table_source(&self, t: &TableRef, cx: &App) -> TableSource {
+        let fallback = |root: &std::path::Path| {
+            let path = fdl_core::paths::resolve(&t.src, root);
+            if path.fs_is_file() { TableSource::Live(path) } else { TableSource::Missing }
+        };
         if let Some(shared) = cx.try_global::<crate::shared_store::SharedStore>()
-            && let Ok(path) = shared.with(Some(&self.links.me), |s| {
+            && let Ok(source) = shared.with(Some(&self.links.me), |s| {
                 if self.table_file && !self.preview && let Some(path) = s.file_path(&self.links.me).filter(|p| p.fs_is_file()) {
-                    return Ok(path);
+                    return Ok(TableSource::Live(path));
                 }
-                let path = t.doc_id.as_deref().filter(|id| s.kind(id) == crate::store::DocKind::Table)
-                    .and_then(|id| s.file_path(id)).filter(|p| p.fs_is_file());
-                Ok(path.unwrap_or_else(|| fdl_core::paths::resolve(&t.src, s.top_dir())))
-            }) { return path; }
-        fdl_core::paths::resolve(&t.src, &crate::store::Store::active_dir())
+                if let Some(id) = t.doc_id.as_deref() {
+                    if let Some(path) = s.file_path(id).filter(|p| s.kind(id) == crate::store::DocKind::Table && p.fs_is_file()) {
+                        return Ok(TableSource::Live(path));
+                    }
+                    if s.trashed(id) { return Ok(TableSource::Trash(id.to_owned())); }
+                }
+                Ok(fallback(s.top_dir()))
+            }) { return source; }
+        fallback(&crate::store::Store::active_dir())
     }
 
     /// A view for every 数据库 block of the page; views of blocks that are gone are dropped.
@@ -171,6 +219,7 @@ impl Editor {
         // a build without 数据库: no view ever opens its file; the block stays a placeholder
         let mut blocks: Vec<(BlockId, TableRef)> = vec![];
         self.core.doc.for_each_block(|b| if let BlockKind::DataTable(t) = &b.kind { blocks.push((b.id, t.clone())) });
+        self.datatables.unavailable.clear();
         if blocks.is_empty() && self.datatables.views.is_empty() { return; }
         self.datatables.views.retain(|id, _| blocks.iter().any(|b| b.0 == *id));
         self.datatables.folder_subs.retain(|id, _| blocks.iter().any(|b| b.0 == *id));
@@ -180,7 +229,15 @@ impl Editor {
         // a standalone file's page was replaced (a version previewed, or back): its table fills the pane again
         if lost && self.table_file && let Some(&(id, _)) = blocks.first() { cx.defer_in(window, move |e, window, cx| e.open_table(id, window, cx)); }
         for (id, t) in blocks {
-            let path = self.table_path(&t, cx);
+            let source = self.table_source(&t, cx);
+            let TableSource::Live(path) = source else {
+                self.datatables.views.remove(&id);
+                self.datatables.sources.remove(&id);
+                self.datatables.folder_subs.remove(&id);
+                if self.datatables.open == Some(id) { self.datatables.open = None; }
+                self.datatables.unavailable.insert(id, source);
+                continue;
+            };
             if self.datatables.sources.get(&id) != Some(&path) {
                 if let Some((view, _)) = self.datatables.views.remove(&id) { view.update(cx, |v, cx| v.commit_pending(cx)); }
                 self.datatables.folder_subs.remove(&id);
@@ -372,6 +429,7 @@ impl Editor {
     pub fn reset_tables(&mut self) {
         self.datatables.views.clear();
         self.datatables.sources.clear();
+        self.datatables.unavailable.clear();
         if self.datatables.open.take().is_some() { self.datatables.reopen = true; }
     }
 

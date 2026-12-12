@@ -2494,6 +2494,36 @@ impl Store {
         Some(crate::table::TableRef { doc_id: Some(id.clone()), src: rel, ..t.clone() })
     }
 
+    /// Live pages with at least one block pointing to a table in the selection.
+    /// Return their paths so the workspace can deduplicate overlapping library roots.
+    pub fn table_embed_pages(&self, tables: &[String]) -> HashSet<PathBuf> {
+        let mut ids = HashSet::new();
+        let mut paths = HashSet::new();
+        for id in tables {
+            if let Some(m) = self.index.get(id).filter(|m| self.standalone_table(m)) {
+                ids.insert(id.as_str());
+                paths.insert(self.abs(&m.rel));
+            }
+        }
+        if ids.is_empty() { return HashSet::new() }
+        self.index.iter().filter(|(_, m)| m.folder.is_none() && !m.local() && !m.markdown && !m.read_only_file() && m.kind.is_doc())
+            .filter_map(|(id, _)| {
+                let doc = self.load(id).ok()?;
+                let mut found = false;
+                doc.for_each_block(|b| {
+                    if found { return }
+                    let crate::model::BlockKind::DataTable(t) = &b.kind else { return };
+                    let live = t.doc_id.as_deref().filter(|id| self.index.get(*id).is_some_and(|m| self.standalone_table(m)));
+                    found = match live {
+                        Some(id) => ids.contains(id),
+                        None if t.doc_id.as_ref().is_some_and(|id| self.trash.contains_key(id)) => false,
+                        None => paths.contains(&crate::paths::resolve(&t.src, &self.top_dir)),
+                    };
+                });
+                found.then(|| self.path(id))
+            }).collect()
+    }
+
     fn update_table_refs(&self, doc: &mut Document) -> bool {
         let mut changed = false;
         doc.for_each_block_mut(|b| if let crate::model::BlockKind::DataTable(t) = &mut b.kind && let Some(new) = self.updated_table_ref(t) {
@@ -5900,6 +5930,23 @@ mod tests {
         assert!(saved.contains(&format!("doc-id=\"{table}\" src=\"Tasks.sqlite\"")), "{saved}");
         assert!(saved.contains("<datatable src=\".assets/Private.sqlite\""), "{saved}");
         assert!(!s.versions(&id).is_empty(), "an ordinary edit still keeps the previous version");
+    }
+
+    #[test]
+    fn table_embed_pages_count_pages_once_across_multiple_deleted_tables() {
+        let lib = Lib::new("table-embed-page-count");
+        let mut s = lib.open();
+        let base = crate::table::Base::blank_named(0, "Tasks", "Name");
+        let tasks = s.create_table_in("Tasks", &base, None).unwrap();
+        let other = s.create_table_in("Other", &base, None).unwrap();
+        let markup = format!("<title>Project</title>\n<datatable doc-id=\"{tasks}\" src=\"stale.sqlite\"/>\n<datatable doc-id=\"{tasks}\" src=\"Tasks.sqlite\"/>\n<datatable src=\"Other.sqlite\"/>\n");
+        let project = s.create_from(&docxml::parse(&markup).unwrap()).unwrap();
+        let second = s.create_from(&docxml::parse("<title>Schedule</title>\n<datatable src=\"Other.sqlite\"/>\n").unwrap()).unwrap();
+        let distinct = s.table_embed_pages(&[tasks.clone(), other.clone()]);
+        assert_eq!(distinct, HashSet::from([s.file_path(&project).unwrap(), s.file_path(&second).unwrap()]));
+        assert_eq!(s.table_embed_pages(&[tasks]), HashSet::from([s.file_path(&project).unwrap()]));
+        s.delete(&second, None).unwrap();
+        assert_eq!(s.table_embed_pages(&[other]), HashSet::from([s.file_path(&project).unwrap()]));
     }
 
     #[test]
