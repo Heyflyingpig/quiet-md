@@ -2174,7 +2174,13 @@ impl Render for Editor {
         // A board open over the whole window covers the note: only the board
         // renders (the note would otherwise be laid out again on every frame
         // the board draws, and its keys and pointer handlers sit under it).
-        if self.board_open() { return div().size_full().children(self.board_el()).into_any_element(); }
+        // Focus given to the editor (its tab or window coming back, its row clicked again, a dialog
+        // closed) goes on to the board: the editor isn't drawn, so the keys went nowhere and the
+        // tool letters waited for a click on the canvas.
+        if self.board_open() {
+            if self.focus.is_focused(window) && let Some(b) = self.board_view() { b.update(cx, |b, cx| b.focus(window, cx)); }
+            return div().size_full().children(self.board_el()).into_any_element();
+        }
         // The 自定义 picker goes with the colour panel it opened in.
         if self.custom_pick.is_some() && !matches!(self.menu, Some(Menu::Color | Menu::Block { sub: Some(super::view::BlockSub::Color), .. })) {
             self.custom_pick = None;

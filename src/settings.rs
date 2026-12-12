@@ -1938,6 +1938,8 @@ impl Workspace {
             View::Folder if self.folder_current.is_some() => View::Folder,
             _ => View::Default,
         };
+        // back to an open 画板: the keys are its again (its tool letters waited for a click on it)
+        if back == View::Doc && let Some(b) = self.editor.as_ref().and_then(|e| e.read(cx).board_view()) { b.update(cx, |b, cx| { b.refocus = true; cx.notify() }); }
         self.show_view(back, cx);
     }
 

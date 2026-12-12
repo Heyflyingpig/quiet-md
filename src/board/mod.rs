@@ -616,7 +616,10 @@ impl Render for BoardView {
         let mermaid = chrome::mermaid::render(self, window, cx);
         let export = chrome::export::render(self, window, cx);
         let loading = chrome::export::render_confirm(self, window, cx);
-        if std::mem::take(&mut self.refocus) && self.text.is_none() && self.frame_name.is_none() { self.focus(window, cx); }
+        // and when the keys are nobody's (a menu or popup that held them closed): they come back to
+        // the board, not to nothing until a click on it
+        let refocus = std::mem::take(&mut self.refocus) || window.focused(cx).is_none();
+        if refocus && self.text.is_none() && self.frame_name.is_none() { self.focus(window, cx); }
         let canvas_el = canvas::canvas_element(self, cx).into_any_element();
         let editor = text_editor::element(self, window, cx);
         let labels = frame_name::labels(self, window);

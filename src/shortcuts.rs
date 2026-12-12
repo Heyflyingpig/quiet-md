@@ -87,6 +87,10 @@ fn pc_binding(binding: KeyBinding) -> Option<KeyBinding> {
     // 后退 / 前进 also take Alt+← / Alt+→ there, as in browsers and Explorer, and 上层文件夹 Alt+↑:
     // kept as written (Alt with an arrow is otherwise Ctrl, the word moves).
     if binding.action().name().contains("nav_history::") && matches!(keys.as_str(), "alt-left" | "alt-right" | "alt-up") { return load(&keys, &binding); }
+    // The board's keys are Excalidraw's, whose Windows keys are its Mac ones with Ctrl for ⌘:
+    // Ctrl+arrows add flowchart nodes, Ctrl+Shift+arrows align, Alt+arrows walk the nodes. The
+    // editor's caret mapping below (⌘← as Home, ⌥← as Ctrl+←) left them dead on Windows.
+    if binding.action().name().starts_with("board::") { return load(&keys.replace("cmd-", "ctrl-"), &binding); }
     let keys = if binding.action().name().ends_with("::InlineCode") { "ctrl-shift-c".to_string() } else if binding.action().name().ends_with("::CopyMarkdown") { "ctrl-shift-m".to_string() }
         // 复制路径 / 复制相对路径: Shift+Alt+C / R, VS Code's Windows Copy Path, not Ctrl+Alt (AltGr)
         else if binding.action().name().ends_with("::CopyPath") { "shift-alt-c".to_string() } else if binding.action().name().ends_with("::CopyRelativePath") { "shift-alt-r".to_string() } else { keys.split(' ').map(|key| match key {
@@ -163,6 +167,19 @@ mod tests {
         }
         assert!(pc_binding(KeyBinding::new("cmd-backspace", DeleteToLineStart, Some("Editor"))).is_none());
         assert!(pc_binding(KeyBinding::new("ctrl-backspace", Backspace, Some("Editor"))).is_none());
+    }
+    #[test]
+    fn board_keys_on_pc_are_excalidraws() {
+        use crate::board::keys::{AlignTop, FlowLeft, NavLeft, SelectAll, Undo};
+        for (binding, expected) in [
+            (KeyBinding::new("cmd-left", FlowLeft, Some("Board")), "ctrl-left"),
+            (KeyBinding::new("alt-left", NavLeft, Some("Board")), "alt-left"),
+            (KeyBinding::new("cmd-shift-up", AlignTop, Some("Board")), "ctrl-shift-up"),
+            (KeyBinding::new("cmd-a", SelectAll, Some("Board")), "ctrl-a"),
+            (KeyBinding::new("cmd-z", Undo, Some("Board")), "ctrl-z"),
+        ] {
+            assert_eq!(unparse(&pc_binding(binding).unwrap().keystrokes()[0]), expected);
+        }
     }
     #[test]
     fn copy_and_inline_code_keep_distinct_pc_shortcuts() {
