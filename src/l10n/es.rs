@@ -2584,4 +2584,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("workers.dev 的地址在部分地区（比如中国大陆）连接不稳定，可以给服务器绑一个自己的域名：在 Cloudflare 上这个 Worker 的「域和路由」里添加自定义域，再把连接链接里的 workers.dev 地址换成这个域名，用它连接。", " Las direcciones workers.dev son inestables en algunas regiones (como China continental); un dominio propio ayuda: añade un dominio personalizado en Dominios y rutas del Worker en Cloudflare y conéctate con el enlace cambiando su dirección workers.dev por ese dominio."),
     ("workers.dev 的地址在部分地区（比如中国大陆）连接不稳定，可以给服务器绑一个自己的域名。", " Las direcciones workers.dev son inestables en algunas regiones (como China continental); un dominio propio para el servidor ayuda."),
     ("暂时连不上云端", "Ahora no se puede conectar con la nube"),
+    // Android: where the files are (src/android.rs shown)
+    ("内部存储 › Documents › Quiet", "Almacenamiento interno › Documents › Quiet"),
+    ("「文件」› Quiet", "Archivos › Quiet"),
 ];

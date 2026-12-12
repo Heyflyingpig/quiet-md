@@ -194,6 +194,9 @@ class QuietActivity : GpuiActivity() {
         }
     }
 
+    /** Where the top-level folders are (LibraryPlace), made if missing: src/android.rs makes it the Documents folder. */
+    fun documentsDir(): String = LibraryPlace.documents(this).apply { mkdirs() }.absolutePath
+
     fun cancelGoogleSignIn() { runOnUiThread { signIn?.cancel(); signIn = null } }
 }
 

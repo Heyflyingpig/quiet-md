@@ -2585,4 +2585,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("workers.dev 的地址在部分地区（比如中国大陆）连接不稳定，可以给服务器绑一个自己的域名：在 Cloudflare 上这个 Worker 的「域和路由」里添加自定义域，再把连接链接里的 workers.dev 地址换成这个域名，用它连接。", " workers.dev 주소는 일부 지역(예: 중국 본토)에서 연결이 불안정합니다. 서버에 자체 도메인을 연결하면 도움이 됩니다. Cloudflare에서 이 Worker의「도메인 및 경로」에 사용자 지정 도메인을 추가한 뒤, 연결 링크의 workers.dev 주소를 그 도메인으로 바꿔 연결하세요."),
     ("workers.dev 的地址在部分地区（比如中国大陆）连接不稳定，可以给服务器绑一个自己的域名。", " workers.dev 주소는 일부 지역(예: 중국 본토)에서 연결이 불안정합니다. 서버에 자체 도메인을 연결하면 도움이 됩니다."),
     ("暂时连不上云端", "지금은 클라우드에 연결할 수 없습니다"),
+    // Android: where the files are (src/android.rs shown)
+    ("内部存储 › Documents › Quiet", "내부 저장소 › Documents › Quiet"),
+    ("「文件」› Quiet", "파일 › Quiet"),
 ];

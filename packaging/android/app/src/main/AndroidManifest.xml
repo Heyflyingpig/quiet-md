@@ -18,6 +18,11 @@
         <data android:scheme="quietmd"/>
       </intent-filter>
     </activity>
+    <!-- 「Quiet」 in the Files app and every app's document picker: the folders as they are (QuietDocumentsProvider.kt). -->
+    <provider android:name=".QuietDocumentsProvider" android:authorities="${applicationId}.documents"
+        android:exported="true" android:grantUriPermissions="true" android:permission="android.permission.MANAGE_DOCUMENTS">
+      <intent-filter><action android:name="android.content.action.DOCUMENTS_PROVIDER"/></intent-filter>
+    </provider>
     <!-- A document or an export handed to another app through the share sheet (QuietActivity.openWithSystem). -->
     <provider android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.files"
         android:exported="false" android:grantUriPermissions="true">

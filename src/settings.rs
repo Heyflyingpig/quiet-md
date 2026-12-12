@@ -2359,7 +2359,7 @@ impl Workspace {
     /// 设置 › 同步's part that only this computer has: each top-level folder's place and 添加文件夹. Every top-level folder alike, each with
     /// its own 回收站 and history.
     pub(crate) fn local_folders(&self, cx: &mut Context<Self>) -> crate::cloud::ui::page::Local {
-        let short = |root: &std::path::Path| if cfg!(target_os = "windows") { root.display().to_string() } else {
+        let short = |root: &std::path::Path| if cfg!(target_os = "windows") { root.display().to_string() } else if cfg!(target_os = "android") { crate::ui::tilde(root) } else {
             dirs::home_dir().and_then(|h| root.strip_prefix(h).ok().map(|r| format!("~/{}", r.display()))).unwrap_or_else(|| root.display().to_string())
         };
         let mut drives = std::collections::HashMap::new();

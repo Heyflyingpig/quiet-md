@@ -56,6 +56,9 @@
 | 22 | 分享文档 | 通过：系统分享面板里是文档文件（`16`） |
 | 23 | 正式包：从 `https://download.quiet.md/latest/quiet-md-android-arm64.apk` 下载，核对 SHA-256、minisign（`packaging/update-key.pub`）和证书 SHA-1，卸载调试版后安装、打开 | 通过：登录页正常 |
 | 24 | `quietmd://` 链接（0.2.8 起默认就理会 `connect=`；带 `--es env QUIET_SELFHOST=0` 启动则不理会）：`adb shell am start -a android.intent.action.VIEW -d 'quietmd://open?view=sync&connect=<quiet sync pair 的配对链接>'`，冷启动和应用已在运行时各一次；点「连接」；再 `quietmd://open?view=trash` | 通过：登录页问「连接到你的服务器 quiet-selfhost-test…？」，点连接后连上自部署测试服务器，云端文件夹下来；回收站链接打开回收站。设置 › 同步里断开后回到官方服务器的登录页 |
+| 25 | 系统「文件」应用（2026-12-12）：侧栏出现「Quiet」，点进去能看到顶层文件夹和里面的文档（不显示 `.quiet`）；从「下载」用「复制到…」复制一个 .md 进 Quiet › lib | 通过：文件落在 Quiet 的文件夹里，Quiet 的列表里马上出现，能打开 |
+| 26 | 别的应用改 Quiet 里的文件：自己编的测试应用（`ACTION_OPEN_DOCUMENT` 选 Quiet › lib › 那个 .md，读出来追加一行再写回） | 通过：切回 Quiet，打开的文档显示了追加的那行 |
+| 27 | 文档信息 › 存储位置 | 通过：显示「「文件」› Quiet › lib › 安卓文件测试.md」，不再是 `/data/…` |
 
 ## 留给真机
 

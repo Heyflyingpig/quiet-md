@@ -2640,4 +2640,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("workers.dev 的地址在部分地区（比如中国大陆）连接不稳定，可以给服务器绑一个自己的域名：在 Cloudflare 上这个 Worker 的「域和路由」里添加自定义域，再把连接链接里的 workers.dev 地址换成这个域名，用它连接。", " Địa chỉ workers.dev không ổn định ở một số khu vực (như Trung Quốc đại lục); dùng tên miền riêng sẽ tốt hơn: thêm tên miền tùy chỉnh trong mục Tên miền và tuyến của Worker trên Cloudflare, rồi kết nối bằng liên kết đã thay địa chỉ workers.dev bằng tên miền đó."),
     ("workers.dev 的地址在部分地区（比如中国大陆）连接不稳定，可以给服务器绑一个自己的域名。", " Địa chỉ workers.dev không ổn định ở một số khu vực (như Trung Quốc đại lục); dùng tên miền riêng cho máy chủ sẽ tốt hơn."),
     ("暂时连不上云端", "Tạm thời không kết nối được đám mây"),
+    // Android: where the files are (src/android.rs shown)
+    ("内部存储 › Documents › Quiet", "Bộ nhớ trong › Documents › Quiet"),
+    ("「文件」› Quiet", "Tệp › Quiet"),
 ];

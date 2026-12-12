@@ -807,6 +807,9 @@ pub fn squircle_outline(radius: f32, width: f32, color: Hsla) -> impl IntoElemen
 
 /// A path as people read it: the home folder as "~".
 pub(crate) fn tilde(p: &std::path::Path) -> String {
+    // never the app's own /data/user/0/… on Android, which nobody can open: where the Files app shows it
+    #[cfg(target_os = "android")]
+    if let Some(s) = crate::android::shown(p) { return s }
     match dirs::home_dir().and_then(|h| p.strip_prefix(&h).ok().map(|r| r.to_path_buf())) {
         Some(r) => format!("~/{}", r.display()),
         None => p.display().to_string(),

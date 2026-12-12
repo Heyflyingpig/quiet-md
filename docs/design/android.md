@@ -16,7 +16,11 @@ The root crate is a binary; rustc won't also make a cdylib of it, so `build-rust
 
 ## 2. Platform behaviour
 
-- **Library**: `<files>/Documents/<folder>`, in the app's private storage. It isn't visible to other apps, and it's removed with the app. A phone holds the account's cloud folders (sync-first, as on iOS). Nothing is lost by uninstalling: the cloud has everything.
+- **Library**: the top-level folders live in `<files>/Documents/<folder>`, the app's own storage (`LibraryPlace.kt`). At start `QuietActivity.documentsDir` names it, and `src/android.rs` writes it into the XDG pointer (`~/.config/user-dirs.dirs`) that `dirs::document_dir` reads.
+  - **Files app**: other apps can't open that path directly, but `QuietDocumentsProvider` shows it as 「Quiet」 in the system's Files app and in every app's document picker (Storage Access Framework). From there, people and apps can browse, open, edit, copy in and out, rename, move and delete. Picking the whole folder (`ACTION_OPEN_DOCUMENT_TREE`) is supported too. Hidden entries (`.quiet`) aren't shown.
+  - **Changes from other apps**: Quiet notices them the way it notices any change on disk (polling).
+  - **Shown paths**: 文档信息 and Settings › 同步 never show `/data/user/0/…`. They show 「文件」› Quiet › … (`android::shown`).
+  - **Uninstalling**: a phone holds the account's cloud folders (sync-first, as on iOS), so nothing is lost by uninstalling, because the cloud has everything.
 - **Session**: the token is in SharedPreferences encrypted by a Keystore key (`keyring-default.xml`), never in the config file. `allowBackup` is off, so it doesn't leave the device.
 - **Back**: handled in this order:
   1. the keyboard is hidden;
