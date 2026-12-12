@@ -913,7 +913,9 @@ impl R<'_> {
                 .id(("code-caption", id.0))
                 .flex_1()
                 .min_w(px(50.))
-                .ml(px(if gutter_w > 0. { gutter_w + 10. } else { 16. }))
+                // Without line numbers the fold button (its 16px mark at 10–26) sits
+                // where the gutter would: the caption starts past it, 8px on.
+                .ml(px(if gutter_w > 0. { gutter_w + 10. } else { 34. }))
                 .mr(px(16.))
                 .h(px(28.))
                 .flex()
