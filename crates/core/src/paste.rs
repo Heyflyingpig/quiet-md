@@ -620,6 +620,11 @@ fn node(n: &Handle, ctx: &Ctx, out: &mut Vec<Block>, para: &mut RichText) {
                     flush(para, ctx, out);
                     out.push(code(n, None));
                 }
+                // a picture with its caption (Notion's, Medium's, our own copy): the caption is the picture's
+                "figure" if let Some(b) = figure(n) => {
+                    flush(para, ctx, out);
+                    out.push(b);
+                }
                 "div" | "section" | "figure" if let Some((pre, lang)) = code_box(n) => {
                     flush(para, ctx, out);
                     out.push(code(&pre, lang));
@@ -1077,6 +1082,25 @@ pub fn html_to_blocks_in(html: &str, dir: Option<&std::path::Path>) -> Vec<Block
     let out = html_to_blocks(html);
     PAGE_DIR.with(|d| *d.borrow_mut() = None);
     out
+}
+
+/// `<figure>` of one picture and a `<figcaption>`, nothing else in it: that picture captioned.
+fn figure(n: &Handle) -> Option<Block> {
+    let (img, cap) = (find(n, "img")?, find(n, "figcaption")?);
+    let mut all = String::new();
+    raw_text(n, &mut all);
+    let mut text = String::new();
+    raw_text(&cap, &mut text);
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let one = n.children.borrow().iter().map(|c| count(c, "img")).sum::<usize>() == 1;
+    if !one || text.is_empty() || all.split_whitespace().collect::<Vec<_>>().join(" ") != text { return None }
+    let mut b = image(&img)?;
+    if let BlockKind::Image { caption, .. } = &mut b.kind { *caption = Some(text) }
+    Some(b)
+}
+
+fn count(n: &Handle, name: &str) -> usize {
+    usize::from(tag(n).as_deref() == Some(name)) + n.children.borrow().iter().map(|c| count(c, name)).sum::<usize>()
 }
 
 fn image(n: &Handle) -> Option<Block> {

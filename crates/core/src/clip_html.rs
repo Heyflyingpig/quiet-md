@@ -91,8 +91,15 @@ fn block(b: &Block, dir: &Path, out: &mut String) {
         BlockKind::Image { src, width, caption, .. } => {
             let Some(url) = image_url(src, dir) else { return };
             let w = width.map(|w| format!(" width=\"{}\"", w.round())).unwrap_or_default();
-            let alt = caption.as_deref().filter(|c| !c.is_empty()).map(|c| format!(" alt=\"{}\"", esc(c))).unwrap_or_default();
-            let _ = write!(out, "<p{}><img src=\"{}\"{w}{alt}></p>", align(b), esc(&url));
+            match caption.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
+                // A caption under its picture, as Feishu shows one (its grey, #8f959e): Feishu, Word and
+                // Pages keep it as a line under the picture; Notion and our own paste read it back as the caption.
+                Some(c) => {
+                    let a = match b.align { Align::Left => "left", Align::Right => "right", _ => "center" };
+                    let _ = write!(out, "<figure style=\"margin:0;text-align:{a}\"><img src=\"{}\"{w} alt=\"{}\"><figcaption style=\"text-align:center;color:#8f959e\">{}</figcaption></figure>", esc(&url), esc(c), esc(c));
+                }
+                None => { let _ = write!(out, "<p{}><img src=\"{}\"{w}></p>", align(b), esc(&url)); }
+            }
         }
         BlockKind::Table(t) => table(t, dir, out),
         BlockKind::Grid | BlockKind::Column { .. } => write_blocks(&b.children, dir, out),
@@ -129,7 +136,11 @@ fn block(b: &Block, dir: &Path, out: &mut String) {
 }
 
 fn table(t: &Table, dir: &Path, out: &mut String) {
-    out.push_str("<table border=\"1\" style=\"border-collapse:collapse\">");
+    // `ace-table` and its column widths: Feishu's own table, which it pastes as a table of its own (pictures,
+    // lists and several paragraphs in a cell kept) rather than as a spreadsheet; other apps ignore them.
+    let widths = t.col_widths.iter().map(|w| format!("{}", w.round())).collect::<Vec<_>>().join(";");
+    let widths = if t.col_widths.is_empty() { String::new() } else { format!(" data-ace-table-col-widths=\"{widths}\"") };
+    let _ = write!(out, "<table class=\"ace-table\"{widths} border=\"1\" style=\"border-collapse:collapse\">");
     if let Some(c) = t.caption.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
         let _ = write!(out, "<caption>{}</caption>", esc(c));
     }
@@ -333,6 +344,19 @@ mod tests {
         let back = xml(html_to_blocks(&html));
         assert!(back.contains("colspan=\"2\""), "{html}\n{back}");
         assert!(back.contains("text-color=\"red\""), "{html}\n{back}");
+    }
+
+    #[test]
+    fn feishu_keeps_tables_and_captions() {
+        let src = "<title></title>\n<table header-row=\"true\">\n  <colgroup><col width=\"120\"/><col width=\"200\"/></colgroup>\n  <tbody>\n    <tr><td><p>a</p></td><td><p>b</p></td></tr>\n    <tr><td><p>c</p><p>d</p></td><td><img href=\"https://x/c.png\" width=\"100\"/></td></tr>\n  </tbody>\n</table>\n<img href=\"https://x/y.png\" width=\"300\" caption=\"图一 &lt;红&gt;\"/>\n";
+        let html = blocks_to_html(&crate::docxml::parse(src).unwrap().blocks, Path::new("/lib"));
+        assert!(html.starts_with("<table class=\"ace-table\" data-ace-table-col-widths=\"120;200\" border=\"1\""), "{html}");
+        assert!(html.contains("<figure style=\"margin:0;text-align:center\"><img src=\"https://x/y.png\" width=\"300\" alt=\"图一 &lt;红&gt;\"><figcaption style=\"text-align:center;color:#8f959e\">图一 &lt;红&gt;</figcaption></figure>"), "{html}");
+        let back = xml(html_to_blocks(&html));
+        assert!(back.contains("<td><img src=\"https://x/c.png\"") && back.contains("caption=\"图一 &lt;红&gt;\""), "{back}");
+        // a figure with words beside its caption is not one captioned picture
+        let other = xml(html_to_blocks("<figure><img src=\"https://x/y.png\"><p>正文</p><figcaption>注</figcaption></figure>"));
+        assert!(!other.contains("caption=") && other.contains("正文") && other.contains("注"), "{other}");
     }
 
     #[test]
