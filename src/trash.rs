@@ -439,7 +439,7 @@ impl Workspace {
         }).detach();
     }
 
-    fn show_store_warnings(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn show_store_warnings(&mut self, cx: &mut Context<Self>) {
         self.show_store_warnings_from(&self.store.take_warnings(), cx);
     }
 

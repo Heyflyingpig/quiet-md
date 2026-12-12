@@ -10,6 +10,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("数据库在回收站", "La base de données est dans la corbeille"),
     ("找不到数据库", "Base de données introuvable"),
     ("还有 {} 个页面引用要删除的数据表。", "{} page(s) référencent les tables à supprimer."),
+    ("无法在侧栏中显示数据库：{}", "Impossible d’afficher la base de données dans la barre latérale : {}"),
     ("关于 Quiet", "À propos de Quiet"),
     ("检查更新…", "Rechercher des mises à jour…"),
     ("设置…", "Réglages…"),
