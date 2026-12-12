@@ -190,6 +190,7 @@ async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Res
   if (is("POST", "v1", "libraries", "*", "undelete")) return json(await ops.undeleteLibrary(env, who.user, parts[2]));
   if (is("POST", "v1", "libraries", "*", "purge")) return json(await ops.purgeLibrary(env, who.user, parts[2]));
   if (is("GET", "v1", "me", "space")) return json(await ops.space(env, who.user));
+  if (is("POST", "v1", "me", "space", "pending", "clear")) return json(await ops.clearPending(env, who.user));
   if (parts[0] === "v1" && parts[1] === "libraries" && parts[2]) return inLibrary(req, env, ctx, who, parts[2], parts.slice(3), url, protocol, seals);
 
   // End-to-end encryption's keys (keys.ts): only with the service's flag on.

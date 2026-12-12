@@ -62,6 +62,8 @@ async function gc(a: Account, user: string, s: any): Promise<Step> {
     case "start": {
       // Asked for, or one before found what it let go of too young to take: due again now.
       const release = !!a.get("release") || (a.get("release_due") ?? Infinity) <= t;
+      // 未完成的上传 let go of too (scheduleGc's `pending`).
+      const pending = release && !!a.get("release_pending");
       // Nothing written since the last full run: only thinning and aging need a pass, weekly.
       if (!release && !a.get("dirty") && t - (a.get("gc_full") ?? 0) < GRACE) return finishGc(a, user, null);
       a.sql.exec(CLEAR_GC);
@@ -70,7 +72,8 @@ async function gc(a: Account, user: string, s: any): Promise<Step> {
       a.set("dirty", 0);
       a.set("release", 0);
       a.set("release_due", null);
-      return { state: { phase: "thin", epoch: (a.get("gc_epoch") ?? 0) + 1, started: t, libs, i: 0, release } };
+      a.set("release_pending", 0);
+      return { state: { phase: "thin", epoch: (a.get("gc_epoch") ?? 0) + 1, started: t, libs, i: 0, release, pending } };
     }
     case "thin": {
       const part: string[] = s.libs.slice(s.i, s.i + 6);
@@ -123,11 +126,12 @@ async function gc(a: Account, user: string, s: any): Promise<Step> {
       // Released: an object reached by an earlier run (it was in a commit) and not by this one goes
       // now, unless written or reused in the last minutes (it may be on its way into a commit). A
       // commit naming one removed meanwhile is refused as missing objects, and the device sends it.
-      const released = s.release ? s.started - RELEASE_GRACE : cutoff;
+      // `pending`: one no run ever reached (never in a commit) goes as well, once as old.
+      const released = s.release ? s.started - RELEASE_GRACE : cutoff, pending = s.pending ? 1 : 0;
       for (let k = 0; k < 5; k++) {
         // Nothing else runs on this object meanwhile, so an upload can't revive an object being removed.
         const n = await a.exclusive(async () => {
-          const rows = a.sql.exec("SELECT sha, kind, size, created, bytes IS NULL AS r2 FROM objects WHERE (epoch IS NULL OR epoch != ?) AND (created < ? OR (epoch IS NOT NULL AND created < ?)) LIMIT 1000", s.epoch, cutoff, released).toArray();
+          const rows = a.sql.exec("SELECT sha, kind, size, created, bytes IS NULL AS r2 FROM objects WHERE (epoch IS NULL OR epoch != ?) AND (created < ? OR ((epoch IS NOT NULL OR ?) AND created < ?)) LIMIT 1000", s.epoch, cutoff, pending, released).toArray();
           // A small blob kept in the account has nothing in R2.
           const keys = rows.filter((r) => r.kind === "blob" && r.r2).map((r) => blobKey(user, r.sha as string));
           if (keys.length) { try { await env.OBJECTS.delete(keys); } catch (e) { console.error(e); return -1; } }
@@ -143,8 +147,10 @@ async function gc(a: Account, user: string, s: any): Promise<Step> {
         if (n < 0) throw new Error("couldn't delete from R2");
         if (n < 1000) {
           // Let go of but too young to take this time: once more when it isn't.
-          if (s.release && a.sql.exec("SELECT COUNT(*) AS n FROM objects WHERE epoch IS NOT NULL AND epoch != ? AND created >= ?", s.epoch, released).one().n)
+          if (s.release && a.sql.exec("SELECT COUNT(*) AS n FROM objects WHERE (epoch IS NOT NULL AND epoch != ? AND created >= ?) OR (? AND epoch IS NULL AND created >= ? AND created < ?)", s.epoch, released, pending, released, s.started).one().n) {
             a.set("release_due", s.started + RELEASE_GRACE + 60_000);
+            if (pending) a.set("release_pending", 1);
+          }
           await forgetExpired(a, user);
           return finishGc(a, user, s);
         }

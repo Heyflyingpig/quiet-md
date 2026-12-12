@@ -51,6 +51,25 @@ export async function deletedLibraries(env: Env, user: string): Promise<DeletedL
 export async function deleteLibrary(env: Env, user: string, id: string) {
   const r = await env.DB.prepare("UPDATE libraries SET deleted_at = ? WHERE id = ? AND user_id = ? AND deleted_at IS NULL").bind(now(), id, user).run();
   if (!r.meta.changes) fail("not_found", "no such library");
+  await releasePending(env, user);
+}
+
+/**
+ * A folder deleted (or deleted for good): 未完成的上传 go within minutes, not after their week. A first upload that
+ * never finished, the folder gone, had no other way out: it held the space, so nothing else could go up either.
+ * Not while another folder is being encrypted: its encrypted copy is on its way up and no commit reaches it yet.
+ */
+async function releasePending(env: Env, user: string) {
+  const migrating = await env.DB.prepare(`SELECT 1 FROM libraries l WHERE l.user_id = ? AND l.deleted_at IS NULL AND l.enc = 'none'
+      AND EXISTS (SELECT 1 FROM library_keys k WHERE k.library_id = l.id AND k.created_at > ?)`).bind(user, now() - 7 * DAY).first();
+  if (!migrating) await account(env, user).scheduleGc(user, 0, true, true, true);
+}
+
+/** 清除 未完成的上传 (云端空间): asked for, so even while a folder is being encrypted (it sends its copy again). */
+export async function clearPending(env: Env, user: string): Promise<Space> {
+  await env.DB.prepare("INSERT INTO audit (user_id, kind, detail, time) VALUES (?, 'clear_pending', '', ?)").bind(user, now()).run();
+  await account(env, user).scheduleGc(user, 0, true, true, true);
+  return space(env, user);
 }
 
 export async function undeleteLibrary(env: Env, user: string, id: string): Promise<LibraryBody> {
@@ -128,6 +147,7 @@ export async function purgeLibrary(env: Env, user: string, id: string): Promise<
   const row = await env.DB.prepare("SELECT 1 FROM libraries WHERE id = ? AND user_id = ? AND deleted_at IS NOT NULL").bind(id, user).first();
   if (!row) fail("not_found", "no folder removed from the cloud with that id");
   await account(env, user).dropLibraries(user, [id], true);
+  await releasePending(env, user);
   return space(env, user);
 }
 

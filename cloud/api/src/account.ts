@@ -476,12 +476,15 @@ export class Account extends DurableObject<Env> {
    * `release`: what the person let go of (history cleared, a folder deleted for good) goes now,
    * not after the week's grace: objects once reached and reached no more are removed as soon as
    * they are found. A run under way already does it next, right after.
+   * `pending`: what no commit ever reached (未完成的上传: an upload cut short, a first upload that never finished)
+   * goes too, once 10 minutes old, rather than after the week: a folder deleted, or the person asking to clear it.
    */
-  async scheduleGc(user: string, delayMs = 0, dirty = false, release = false) {
+  async scheduleGc(user: string, delayMs = 0, dirty = false, release = false, pending = false) {
     if (this.gone) return;
     this.remember(user);
-    if (dirty || release) this.set("dirty", 1);
-    if (release) this.set("release", 1);
+    if (dirty || release || pending) this.set("dirty", 1);
+    if (release || pending) this.set("release", 1);
+    if (pending) this.set("release_pending", 1);
     const j = this.job("gc");
     const due = Date.now() + delayMs;
     if (!j) this.putJob("gc", due, { phase: "start" });

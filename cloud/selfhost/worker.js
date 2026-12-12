@@ -3586,13 +3586,15 @@ async function gc(a, user, s) {
   switch (s.phase) {
     case "start": {
       const release = !!a.get("release") || (a.get("release_due") ?? Infinity) <= t;
+      const pending = release && !!a.get("release_pending");
       if (!release && !a.get("dirty") && t - (a.get("gc_full") ?? 0) < GRACE) return finishGc(a, user, null);
       a.sql.exec(CLEAR_GC);
       const libs = (await env.DB.prepare("SELECT id FROM libraries WHERE user_id = ? ORDER BY id").bind(user).all()).results.map((r) => r.id);
       a.set("dirty", 0);
       a.set("release", 0);
       a.set("release_due", null);
-      return { state: { phase: "thin", epoch: (a.get("gc_epoch") ?? 0) + 1, started: t, libs, i: 0, release } };
+      a.set("release_pending", 0);
+      return { state: { phase: "thin", epoch: (a.get("gc_epoch") ?? 0) + 1, started: t, libs, i: 0, release, pending } };
     }
     case "thin": {
       const part = s.libs.slice(s.i, s.i + 6);
@@ -3637,10 +3639,10 @@ async function gc(a, user, s) {
     }
     case "sweep": {
       const cutoff = s.started - GRACE;
-      const released = s.release ? s.started - RELEASE_GRACE : cutoff;
+      const released = s.release ? s.started - RELEASE_GRACE : cutoff, pending = s.pending ? 1 : 0;
       for (let k = 0; k < 5; k++) {
         const n = await a.exclusive(async () => {
-          const rows = a.sql.exec("SELECT sha, kind, size, created, bytes IS NULL AS r2 FROM objects WHERE (epoch IS NULL OR epoch != ?) AND (created < ? OR (epoch IS NOT NULL AND created < ?)) LIMIT 1000", s.epoch, cutoff, released).toArray();
+          const rows = a.sql.exec("SELECT sha, kind, size, created, bytes IS NULL AS r2 FROM objects WHERE (epoch IS NULL OR epoch != ?) AND (created < ? OR ((epoch IS NOT NULL OR ?) AND created < ?)) LIMIT 1000", s.epoch, cutoff, pending, released).toArray();
           const keys2 = rows.filter((r) => r.kind === "blob" && r.r2).map((r) => blobKey(user, r.sha));
           if (keys2.length) {
             try {
@@ -3663,8 +3665,10 @@ async function gc(a, user, s) {
         });
         if (n < 0) throw new Error("couldn't delete from R2");
         if (n < 1e3) {
-          if (s.release && a.sql.exec("SELECT COUNT(*) AS n FROM objects WHERE epoch IS NOT NULL AND epoch != ? AND created >= ?", s.epoch, released).one().n)
+          if (s.release && a.sql.exec("SELECT COUNT(*) AS n FROM objects WHERE (epoch IS NOT NULL AND epoch != ? AND created >= ?) OR (? AND epoch IS NULL AND created >= ? AND created < ?)", s.epoch, released, pending, released, s.started).one().n) {
             a.set("release_due", s.started + RELEASE_GRACE + 6e4);
+            if (pending) a.set("release_pending", 1);
+          }
           await forgetExpired(a, user);
           return finishGc(a, user, s);
         }
@@ -4586,12 +4590,15 @@ var Account = class extends DurableObject3 {
    * `release`: what the person let go of (history cleared, a folder deleted for good) goes now,
    * not after the week's grace: objects once reached and reached no more are removed as soon as
    * they are found. A run under way already does it next, right after.
+   * `pending`: what no commit ever reached (未完成的上传: an upload cut short, a first upload that never finished)
+   * goes too, once 10 minutes old, rather than after the week: a folder deleted, or the person asking to clear it.
    */
-  async scheduleGc(user, delayMs = 0, dirty = false, release = false) {
+  async scheduleGc(user, delayMs = 0, dirty = false, release = false, pending = false) {
     if (this.gone) return;
     this.remember(user);
-    if (dirty || release) this.set("dirty", 1);
-    if (release) this.set("release", 1);
+    if (dirty || release || pending) this.set("dirty", 1);
+    if (release || pending) this.set("release", 1);
+    if (pending) this.set("release_pending", 1);
     const j = this.job("gc");
     const due2 = Date.now() + delayMs;
     if (!j) this.putJob("gc", due2, { phase: "start" });
@@ -4790,8 +4797,21 @@ __name(deletedLibraries, "deletedLibraries");
 async function deleteLibrary(env, user, id) {
   const r = await env.DB.prepare("UPDATE libraries SET deleted_at = ? WHERE id = ? AND user_id = ? AND deleted_at IS NULL").bind(now(), id, user).run();
   if (!r.meta.changes) fail("not_found", "no such library");
+  await releasePending(env, user);
 }
 __name(deleteLibrary, "deleteLibrary");
+async function releasePending(env, user) {
+  const migrating = await env.DB.prepare(`SELECT 1 FROM libraries l WHERE l.user_id = ? AND l.deleted_at IS NULL AND l.enc = 'none'
+      AND EXISTS (SELECT 1 FROM library_keys k WHERE k.library_id = l.id AND k.created_at > ?)`).bind(user, now() - 7 * DAY4).first();
+  if (!migrating) await account(env, user).scheduleGc(user, 0, true, true, true);
+}
+__name(releasePending, "releasePending");
+async function clearPending(env, user) {
+  await env.DB.prepare("INSERT INTO audit (user_id, kind, detail, time) VALUES (?, 'clear_pending', '', ?)").bind(user, now()).run();
+  await account(env, user).scheduleGc(user, 0, true, true, true);
+  return space(env, user);
+}
+__name(clearPending, "clearPending");
 async function undeleteLibrary(env, user, id) {
   const row = await env.DB.prepare("SELECT * FROM libraries WHERE id = ? AND user_id = ? AND deleted_at IS NOT NULL AND deleted_at > ?").bind(id, user, now() - UNDELETE_DAYS * DAY4).first();
   if (!row) fail("not_found", "no deleted library with that id in the last 30 days");
@@ -4844,6 +4864,7 @@ async function purgeLibrary(env, user, id) {
   const row = await env.DB.prepare("SELECT 1 FROM libraries WHERE id = ? AND user_id = ? AND deleted_at IS NOT NULL").bind(id, user).first();
   if (!row) fail("not_found", "no folder removed from the cloud with that id");
   await account(env, user).dropLibraries(user, [id], true);
+  await releasePending(env, user);
   return space(env, user);
 }
 __name(purgeLibrary, "purgeLibrary");
@@ -5742,6 +5763,7 @@ async function route(req, env, ctx) {
   if (is("POST", "v1", "libraries", "*", "undelete")) return json(await undeleteLibrary(env, who.user, parts[2]));
   if (is("POST", "v1", "libraries", "*", "purge")) return json(await purgeLibrary(env, who.user, parts[2]));
   if (is("GET", "v1", "me", "space")) return json(await space(env, who.user));
+  if (is("POST", "v1", "me", "space", "pending", "clear")) return json(await clearPending(env, who.user));
   if (parts[0] === "v1" && parts[1] === "libraries" && parts[2]) return inLibrary(req, env, ctx, who, parts[2], parts.slice(3), url, protocol, seals);
   if (parts[0] === "v1" && parts[1] === "keys") {
     if (!e2ee(env)) fail("not_found", "end-to-end encryption isn't available here");

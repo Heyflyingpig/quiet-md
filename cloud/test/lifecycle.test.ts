@@ -417,6 +417,49 @@ describe("managing space", () => {
     expect(sp.deleted).toEqual([]);
     expect(sp.usage.current + sp.usage.history).toBe(0);
   });
+
+  it("lets go of 未完成的上传 once a folder is deleted, or when asked, not while another folder is being encrypted", async () => {
+    const t = await signIn("pending-go@example.com");
+    const user = await userOf(t);
+    const kept = await newLibrary(t, "Kept");
+    const keep = "k".repeat(70 * 1024);
+    await move(t, kept, null, await commit(t, { "keep.bin": keep }, null));
+    // A first upload that never finished: its blobs went up, no commit came.
+    const stuck = await newLibrary(t, "Stuck");
+    const big = await put(t, "blob", enc.encode("u".repeat(90 * 1024)));
+    const small = await put(t, "blob", enc.encode("a small one"));
+    const usage = async () => ((await (await call(t, "GET", "/v1/me/space")).json()) as any).usage;
+    // Counted apart once a collection has seen it (written before the run began).
+    await age(user, 60_000);
+    await drain(user, gcDone);
+    expect((await usage()).pending).toBe(90 * 1024 + 11);
+    // Deleted: what went up in the last 10 minutes may still be on its way into a commit, so a run comes back for it.
+    await call(t, "DELETE", `/v1/libraries/${stuck}`);
+    await drain(user, (j) => j.some((x) => x.name === "gc" && x.state.phase === "start" && x.due > Date.now()));
+    expect(await held(user, big)).toHaveLength(1);
+    await age(user, 11 * 60_000);
+    await drain(user, gcDone);
+    expect(await held(user, big)).toHaveLength(0);
+    expect(await held(user, small)).toHaveLength(0);
+    expect(await held(user, await objectSha("blob", enc.encode(keep)))).toHaveLength(1);
+    expect((await usage()).pending).toBe(0);
+    // Asked for on 云端空间.
+    const again = await put(t, "blob", enc.encode("v".repeat(80 * 1024)));
+    await age(user, 11 * 60_000);
+    const r = await call(t, "POST", "/v1/me/space/pending/clear");
+    expect(r.status).toBe(200);
+    await drain(user, gcDone);
+    expect(await held(user, again)).toHaveLength(0);
+    // A folder being encrypted sends its encrypted copy up first: deleting another one leaves that alone.
+    await E.DB.prepare("INSERT INTO library_keys (library_id, epoch, box, created_at) VALUES (?, 1, 'x', ?)").bind(kept, Date.now()).run();
+    const other = await newLibrary(t, "Other");
+    const copy = await put(t, "blob", enc.encode("c".repeat(80 * 1024)));
+    await age(user, 11 * 60_000);
+    await call(t, "DELETE", `/v1/libraries/${other}`);
+    await age(user, 11 * 60_000);
+    await drain(user, gcDone);
+    expect(await held(user, copy)).toHaveLength(1);
+  });
 });
 
 describe("export", () => {
