@@ -161,7 +161,7 @@ impl Workspace {
         self.row_menu = None;
         self.create_menu = None;
         self.doc_menu = false;
-        // The sidebar's folders stay as they are (#556); only a folder row's chevron folds it (`sidebar_click`, #623).
+        // The sidebar's folders stay as they are (#556); a click on the folder's own row unfolds it (`sidebar_click`).
         window.focus(&self.focus, cx);
         cx.notify();
         true
