@@ -156,6 +156,14 @@ impl Meta {
     pub(crate) fn take_star(&mut self) { if self.starred > 0 { if !self.pinned { self.pinned_at = self.starred; } self.pinned = true; self.starred = 0; } }
 }
 
+/// The source of a data table block in this library.
+#[derive(Debug, PartialEq, Eq)]
+pub enum TableSource {
+    Live(PathBuf),
+    Trash(String),
+    Missing,
+}
+
 /// What a library file holds. Whatever is not a document still lives in the
 /// tree like one (index, folders, moves, 回收站); it has its own file format
 /// and editor. The kind follows from the extension, the one place below.
@@ -2506,6 +2514,41 @@ impl Store {
         Some(crate::table::TableRef { doc_id: Some(id.clone()), src: rel, ..t.clone() })
     }
 
+    /// Resolve a source without rewriting the block's portable fallback path.
+    /// A known trashed id still names the original table, even if its old path is taken.
+    pub fn table_source(&self, t: &crate::table::TableRef) -> TableSource {
+        if let Some(id) = &t.doc_id {
+            if let Some(m) = self.index.get(id).filter(|m| self.standalone_table(m)) {
+                return TableSource::Live(self.abs(&m.rel));
+            }
+            if self.trash.contains_key(id) { return TableSource::Trash(id.clone()) }
+        }
+        let path = crate::paths::resolve(&t.src, &self.top_dir);
+        if path.fs_is_file() { TableSource::Live(path) } else { TableSource::Missing }
+    }
+
+    /// Live pages with at least one block pointing to a table in the selection.
+    /// Reads files, so call this off the UI thread. Paths deduplicate overlapping library roots.
+    pub fn table_embed_pages(&self, tables: &[String]) -> HashSet<PathBuf> {
+        let paths: HashSet<_> = tables.iter().filter_map(|id| self.index.get(id))
+            .filter(|m| self.standalone_table(m)).map(|m| self.abs(&m.rel)).collect();
+        if paths.is_empty() { return HashSet::new() }
+        self.index.iter().filter(|(_, m)| m.folder.is_none() && !m.local() && !m.markdown && !m.read_only_file() && m.kind.is_doc())
+            .filter_map(|(id, _)| {
+                let text = self.read_doc_text(id).ok()?;
+                if !text.contains("<datatable") { return None }
+                let doc = docxml::parse(&text).ok()?;
+                let mut found = false;
+                doc.for_each_block(|b| {
+                    if !found && let crate::model::BlockKind::DataTable(t) = &b.kind
+                        && let TableSource::Live(path) = self.table_source(t) {
+                        found = paths.contains(&path);
+                    }
+                });
+                found.then(|| self.path(id))
+            }).collect()
+    }
+
     fn update_table_refs(&self, doc: &mut Document) -> bool {
         let mut changed = false;
         doc.for_each_block_mut(|b| if let crate::model::BlockKind::DataTable(t) = &mut b.kind && let Some(new) = self.updated_table_ref(t) {
@@ -2615,6 +2658,10 @@ impl Store {
 
     /// `text` (a file's contents) as a document.
     fn parse_doc(&self, id: &str, text: &str) -> Result<Document> {
+        self.parse_doc_with_table_refs(id, text, true)
+    }
+
+    fn parse_doc_with_table_refs(&self, id: &str, text: &str, update_tables: bool) -> Result<Document> {
         if self.kind(id) == DocKind::Board { return crate::whiteboard::parse_file(text, &self.markdown_title(id)); }
         if self.kind(id) == DocKind::Table { return Ok(crate::table::file_doc(&self.markdown_title(id), &self.index[id].rel)); }
         // an Obsidian Base: a table of its folder's pages, as its views say (the editor reads them)
@@ -2629,7 +2676,7 @@ impl Store {
             let mut doc = docxml::parse(text)?;
             if text.contains("href=") { self.links_to_ids(&self.doc_dir(id), &mut doc); }
             self.sources_here(id, &mut doc, false);
-            if text.contains("<datatable") { self.update_table_refs(&mut doc); }
+            if update_tables && text.contains("<datatable") { self.update_table_refs(&mut doc); }
             return Ok(doc);
         }
         let doc = crate::markdown::parse_file(text, &self.markdown_title(id), self.base(id).as_deref());
@@ -3730,6 +3777,11 @@ impl Store {
 
     pub fn load(&self, id: &str) -> Result<Document> {
         self.parse_doc(id, &self.read_doc_text(id)?)
+    }
+
+    /// Keep a preview's portable table references so it can resolve them again after a source moves.
+    pub fn load_for_card(&self, id: &str) -> Result<Document> {
+        self.parse_doc_with_table_refs(id, &self.read_doc_text(id)?, false)
     }
 
     /// Only opening an editor establishes a new save baseline; previews must
@@ -5913,6 +5965,47 @@ mod tests {
         assert!(saved.contains(&format!("doc-id=\"{table}\" src=\"Tasks.sqlite\"")), "{saved}");
         assert!(saved.contains("<datatable src=\".assets/Private.sqlite\""), "{saved}");
         assert!(!s.versions(&id).is_empty(), "an ordinary edit still keeps the previous version");
+    }
+
+    #[test]
+    fn table_embed_pages_count_pages_once_across_multiple_deleted_tables() {
+        let lib = Lib::new("table-embed-page-count");
+        let mut s = lib.open();
+        let base = crate::table::Base::blank_named(0, "Tasks", "Name");
+        let tasks = s.create_table_in("Tasks", &base, None).unwrap();
+        let other = s.create_table_in("Other", &base, None).unwrap();
+        let markup = format!("<title>Project</title>\n<datatable doc-id=\"{tasks}\" src=\"stale.sqlite\"/>\n<datatable doc-id=\"{tasks}\" src=\"Tasks.sqlite\"/>\n<datatable src=\"Other.sqlite\"/>\n");
+        let project = s.create_from(&docxml::parse(&markup).unwrap()).unwrap();
+        let second = s.create_from(&docxml::parse("<title>Schedule</title>\n<datatable src=\"Other.sqlite\"/>\n").unwrap()).unwrap();
+        let distinct = s.table_embed_pages(&[tasks.clone(), other.clone()]);
+        assert_eq!(distinct, HashSet::from([s.file_path(&project).unwrap(), s.file_path(&second).unwrap()]));
+        assert_eq!(s.table_embed_pages(&[tasks]), HashSet::from([s.file_path(&project).unwrap()]));
+        s.delete(&second, None).unwrap();
+        assert_eq!(s.table_embed_pages(&[other]), HashSet::from([s.file_path(&project).unwrap()]));
+    }
+
+    #[test]
+    fn table_embed_prefers_trash_to_a_replacement_at_the_old_path() {
+        let lib = Lib::new("table-embed-trash-collision");
+        let mut s = lib.open();
+        let base = crate::table::Base::blank_named(0, "Tasks", "Name");
+        let original = s.create_table_in("Tasks", &base, None).unwrap();
+        let xml = format!("<title>Project</title>\n<datatable doc-id=\"{original}\" src=\"Tasks.sqlite\"/>\n");
+        let page = s.create_from(&docxml::parse(&xml).unwrap()).unwrap();
+        s.delete(&original, None).unwrap();
+        let replacement = s.create_table_in("Tasks", &base, None).unwrap();
+        assert_ne!(original, replacement);
+        assert_eq!(s.file_path(&replacement).unwrap(), lib.0.join("Tasks.sqlite"));
+        let loaded = s.load(&page).unwrap();
+        let reference = embedded_table(&loaded);
+        assert_eq!(reference.src, "Tasks.sqlite");
+        assert_eq!(s.table_source(reference), TableSource::Trash(original.clone()));
+        assert!(s.table_embed_pages(&[replacement]).is_empty());
+        s.restore(&original).unwrap();
+        let restored = s.file_path(&original).unwrap();
+        assert_ne!(restored, lib.0.join("Tasks.sqlite"));
+        assert_eq!(s.table_source(reference), TableSource::Live(restored));
+        assert_eq!(s.table_embed_pages(&[original]), HashSet::from([s.file_path(&page).unwrap()]));
     }
 
     #[test]

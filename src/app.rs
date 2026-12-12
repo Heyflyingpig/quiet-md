@@ -350,7 +350,7 @@ pub enum View {
 #[derive(Clone, Debug)]
 pub enum Confirm {
     /// 删除 (to the 回收站); `batch` for the 批量操作 selection.
-    Delete { ids: Vec<String>, batch: bool },
+    Delete { ids: Vec<String>, batch: bool, embeds: Option<usize> },
     /// 回收站 → 恢复.
     Restore(String),
     /// 回收站 → 彻底删除.
@@ -586,6 +586,7 @@ pub struct Workspace {
     pub batch_top: Option<String>,
     /// The open confirmation dialog.
     pub confirm: Option<Confirm>,
+    pub(crate) delete_check_task: Option<Task<()>>,
     /// The dialog's focus while it is up, and where focus was before it
     /// opened (given back when it closes); `None` while no dialog has it.
     pub confirm_focus: FocusHandle,
@@ -940,6 +941,7 @@ impl Workspace {
             batch: None,
             batch_top: None,
             confirm: None,
+            delete_check_task: None,
             confirm_focus: cx.focus_handle(),
             confirm_return: None,
             dialog_focus: crate::design::DialogFocus::new(cx),
@@ -1382,6 +1384,10 @@ impl Workspace {
             EditorEvent::OpenPath(path) => this.open_local_path(path, "", window, cx),
             EditorEvent::FolderOps(dir, state, ops) => this.base_table_ops(dir, state, ops.clone(), window, cx),
             EditorEvent::OpenDoc(id) => this.open(id, window, cx),
+            EditorEvent::RestoreTable(id) => {
+                let id = id.clone();
+                cx.defer_in(window, move |w, _, cx| w.restore_doc(&id, cx));
+            }
             EditorEvent::OpenDocAt(id, ordinal) => this.open_at(id, *ordinal, window, cx),
             EditorEvent::HideRefs => this.ask_refs(false, cx),
             // from inside the editor's own update: leave once that finishes
@@ -1514,8 +1520,35 @@ impl Workspace {
         self.doc_menu = false;
         self.doc_sub = None;
         // A document with children goes with them, folder and all.
-        self.confirm = Some(Confirm::Delete { ids: vec![self.row_of(id)], batch: false });
+        self.confirm_delete(vec![self.row_of(id)], false, cx);
+    }
+
+    pub(crate) fn confirm_delete(&mut self, ids: Vec<String>, batch: bool, cx: &mut Context<Self>) {
+        let tree = crate::tree::Tree::new(&self.entries);
+        let tables: Vec<String> = tree.outermost(&ids).iter().flat_map(|id| tree.subtree(id))
+            .filter(|id| self.store.kind(id) == crate::store::DocKind::Table).collect();
+        self.delete_check_task = None;
+        self.confirm = Some(Confirm::Delete { ids, batch, embeds: tables.is_empty().then_some(0) });
         cx.notify();
+        if tables.is_empty() { return }
+        let mut stores = vec![];
+        self.store.each(|s| {
+            if tables.iter().any(|id| s.has(id)) { stores.push(s.tree_writer()); }
+        });
+        let task = cx.background_executor().spawn(async move {
+            let mut pages = std::collections::HashSet::new();
+            for store in stores { pages.extend(store.table_embed_pages(&tables)); }
+            pages.len()
+        });
+        self.delete_check_task = Some(cx.spawn(async move |this, cx| {
+            let count = task.await;
+            let _ = this.update(cx, |w, cx| {
+                if let Some(Confirm::Delete { embeds, .. }) = &mut w.confirm {
+                    *embeds = Some(count);
+                    cx.notify();
+                }
+            });
+        }));
     }
 
     /// Move documents to the trash; if the open one goes, open the next.

@@ -206,9 +206,9 @@ impl Still {
 
 /// A 数据库 block's `Still` (`rows`, `width` as there), read from its file (the web build with no
 /// way to it: the sample's).
-pub fn block_still(root: &std::path::Path, r: &TableRef, rows: usize, width: f32) -> Option<Still> {
+pub fn block_still(path: &std::path::Path, r: &TableRef, rows: usize, width: f32) -> Option<Still> {
     if !sqlite::available() { return Still::of(&sample::demo(field::now()), r, rows, width) }
-    let base = Doc::new(sqlite::load(&root.join(&r.src)).ok()?).base;
+    let base = Doc::new(sqlite::load(path).ok()?).base;
     Still::of(&base, r, rows, width)
 }
 

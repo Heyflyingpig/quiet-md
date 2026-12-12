@@ -453,9 +453,11 @@ impl Workspace {
 
     /// The action button, and ↩ while the dialog is up.
     pub(crate) fn confirm_ok(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.confirm, Some(Confirm::Delete { embeds: None, .. })) { return }
         let Some(c) = self.confirm.take() else { return };
+        self.delete_check_task = None;
         match c {
-            Confirm::Delete { ids, batch } => {
+            Confirm::Delete { ids, batch, .. } => {
                 if batch {
                     self.batch = None;
                 }
@@ -503,6 +505,7 @@ impl Workspace {
     /// 取消 and Esc: close the dialog, and drop what was waiting on a save.
     pub(crate) fn dismiss_confirm(&mut self, cx: &mut Context<Self>) {
         self.confirm = None;
+        self.delete_check_task = None;
         self.after_save = None;
         cx.notify();
     }
@@ -537,7 +540,7 @@ impl Workspace {
     /// A phone's confirmation of a destructive step (HIG action sheet): the
     /// question small and centred over the red action, 取消 apart below it,
     /// both clear of the home indicator; the scrim cancels.
-    fn action_sheet(&self, title: String, body: String, action: &str, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn action_sheet(&self, title: String, body: String, action: &str, pending: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let bottom = f32::from(window.insets().safe_area.bottom).max(8.);
         let card = || div().w_full().flex().flex_col().rounded(px(crate::design::R + 2.)).bg(crate::design::color::popover()).overflow_hidden();
         let row = |id: &'static str| div().id(id).h(px(56.)).w_full().flex().items_center().justify_center().text_size(px(19.)).cursor_pointer();
@@ -548,8 +551,8 @@ impl Workspace {
                     .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(crate::design::color::muted_foreground()).child(ui_text(title)))
                     .child(div().text_size(px(13.)).line_height(px(18.)).text_color(crate::design::color::muted_foreground()).child(ui_text(body))))
                 .child(div().h(px(0.5)).bg(crate::design::color::border()))
-                .child(row("confirm-ok").text_color(crate::design::color::destructive()).child(ui_text(action.to_string()))
-                    .on_click(cx.listener(|w, _, window, cx| w.confirm_ok(window, cx)))))
+                .child(row("confirm-ok").text_color(if pending { crate::design::color::muted_foreground() } else { crate::design::color::destructive() }).child(ui_text(action.to_string()))
+                    .when(!pending, |r| r.on_click(cx.listener(|w, _, window, cx| w.confirm_ok(window, cx))))))
             .child(card().child(row("confirm-cancel").font_weight(FontWeight::SEMIBOLD).text_color(crate::design::color::foreground()).child(crate::settings::text("取消"))
                 .on_click(cx.listener(|w, _, _, cx| w.dismiss_confirm(cx)))));
         deferred(
@@ -561,6 +564,7 @@ impl Workspace {
 
     pub(crate) fn render_confirm(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let c = self.confirm.as_ref()?;
+        let pending = matches!(c, Confirm::Delete { embeds: None, .. });
         let title_of = |id: &str| {
             self.entries
                 .iter()
@@ -570,13 +574,17 @@ impl Workspace {
                 .unwrap_or_default()
         };
         let (title, body, action, danger) = match c {
-            Confirm::Delete { ids, batch } => (
+            Confirm::Delete { ids, batch, embeds } => (
                 if *batch || ids.len() > 1 { crate::localized_count!(ids.len(), "是否删除所选的 {} 项？", "Delete the {} selected item?", "Delete the {} selected items?", ids.len()) } else { crate::localized_format!("是否删除：{}？", "Delete {}?", title_of(&ids[0])) },
                 {
                     // A folder goes with what is in it: say how much (备忘录's 「其中的 N 条笔记也会删除」).
                     let m = crate::tree::Tree::new(&self.entries).docs_inside(ids);
                     let body = if m > 0 { crate::localized_count!(m, "包括其中的 {} 篇文档。删除的内容将进入回收站，30 天后自动彻底删除", "This includes the {} document inside. Deleted items will be moved to Trash and permanently deleted after 30 days.", "This includes the {} documents inside. Deleted items will be moved to Trash and permanently deleted after 30 days.", m) }
                     else { crate::settings::text("删除的内容将进入回收站，30 天后自动彻底删除").to_string() };
+                    let body = if let Some(embeds) = *embeds && embeds > 0 {
+                        let note = crate::localized_count!(embeds, "还有 {} 个页面引用要删除的数据表。", "{} page references a table being deleted.", "{} pages reference tables being deleted.", embeds);
+                        format!("{note} {body}")
+                    } else { body };
                     // A folder that is (or holds) a top-level folder of its own (workspaces.md 2.6): it leaves the sidebar too.
                     let dirs: Vec<std::path::PathBuf> = ids.iter().filter(|id| self.entries.iter().any(|e| e.id == **id && e.meta.folder.is_some())).filter_map(|id| self.store.folder_dir(Some(id))).collect();
                     match self.store.tops_within(&dirs).as_slice() {
@@ -808,11 +816,11 @@ impl Workspace {
         };
         // A phone confirms a destructive step it started as iOS does: an action sheet up from the bottom.
         if danger && no_ask.is_none() && theme::compact(f32::from(window.viewport_size().width)) {
-            return Some(self.action_sheet(title, body, action, window, cx));
+            return Some(self.action_sheet(title, body, action, pending, window, cx));
         }
         // The focus goes to the button ↩ answers (`autofocus`): 取消 on one that deletes or empties (Radix's
         // AlertDialog focuses Cancel), so a stray ↩ never throws anything away; the action on the others.
-        let ok = if danger { Button::destructive("confirm-ok") } else { Button::primary("confirm-ok") }.label(action).relative().children(crate::devtools::anchor_probe("confirm-ok"))
+        let ok = if danger { Button::destructive("confirm-ok") } else { Button::primary("confirm-ok") }.label(action).disabled(pending).relative().children(crate::devtools::anchor_probe("confirm-ok"))
             .when(!danger, |b| b.autofocus());
         // The dialog holds focus while it is up (`sync_confirm_focus`): ↩ and Esc are its own keys, Tab stays inside;
         // ↩ on a button Tab moved to clicks that one.

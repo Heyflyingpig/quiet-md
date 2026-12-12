@@ -414,7 +414,12 @@ impl Session {
         let tref = self.table_ref(a)?;
         // Relative to the top-level folder the document is in.
         let i = self.doc_arg(a)?;
-        let path = self.top_dir(&self.docs[i].top).join(&tref.src);
+        let top = self.docs[i].top.clone();
+        let path = match self.lib(&top)?.table_source(&tref) {
+            fdl_core::store::TableSource::Live(path) => path,
+            fdl_core::store::TableSource::Trash(_) => return Err(fail("table_source_in_trash", format!("{:?} is in the Trash", tref.src))),
+            fdl_core::store::TableSource::Missing => return Err(fail("io", format!("{:?}: table source is missing", tref.src))),
+        };
         let k = match self.tables.iter().position(|t| t.path == path) {
             Some(k) => k,
             None => {
