@@ -339,7 +339,10 @@ impl Unlocked {
         let gone = self.members.devices.get(device).filter(|d| d.revoked.is_none()).ok_or_else(|| Error("no such device on the list".into()))?.clone();
         // Signed out first, so it pushes nothing more meanwhile; not signed in anywhere (or a service
         // that can't say) is no reason not to remove it.
-        let _ = svc.sign_out_device(signed_in_as(device));
+        // An entry left by a device that was let in again (the same device under a new id, still on the
+        // list) isn't that device: its sessions, under the same id, stay signed in.
+        let again = self.members.devices.iter().any(|(id, d)| id != device && d.revoked.is_none() && signed_in_as(id) == signed_in_as(device));
+        if !again { let _ = svc.sign_out_device(signed_in_as(device)); }
         let me = self.device.signer();
         self.append(svc, Action::Revoke { device: device.into() }, &me)?;
         self.turn_off(svc, "escrow")?;

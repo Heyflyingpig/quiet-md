@@ -389,12 +389,33 @@ pub fn sync(a: &Args, out: &mut String) -> R<()> {
                 (Some(addr), Some(k)) => format!("{addr} {k}"),
                 (Some(l), None) => l.to_string(),
             };
-            let c = Connection::parse(&text).ok_or_else(|| fail("bad_args", "that isn't a connection link").hint("paste the whole link, https://…/pair#…, or the address and the key"))?;
+            let c = Connection::parse(&text).ok_or_else(|| match Connection::address_only(&text) {
+                Some(b) => fail("key_missing", format!("{b} is the server's address; connecting also takes its key")).hint(format!("`quiet sync pair` on a connected device gives a link with one; with none connected, `quiet sync recover {b}` makes a new key with the Cloudflare account it runs on")),
+                None => fail("bad_args", "that isn't a connection link").hint("paste the whole link, https://…/pair#…, or the address and the key"),
+            })?;
             let (home, _) = local::connect(http_for(&c.base), &c, PLATFORM).map_err(|e| match e {
                 Error::Auth(m) => fail("bad_key", m).hint("the key may have been replaced, or the code used or run out: `quiet sync pair` on a connected device gives a new one"),
                 e => err(e),
             })?;
             *out += &if json_out { format!("{}\n", json!({ "server": home.base })) } else { format!("connected to {}; this computer syncs with it from now on (`quiet sync on FOLDER`)\n", local::host(&home.base).replace('_', ":")) };
+            Ok(())
+        }
+        // A new key made with the Cloudflare account the server runs on (the link lost, no device connected), then connected.
+        "recover" => {
+            let base = local::server_base(arg(1, "the server's address")?).ok_or_else(|| fail("bad_args", "that isn't a server address"))?;
+            let kept = Home::for_base(&base).cloudflare_token();
+            let token = match kept { Some(t) if !a.has("wrangler") && !a.has("token-stdin") => t, _ => cf_token(a)? };
+            let cf = local::http_for(deploy::API, None);
+            let c = deploy::recover(&*cf, &token, &base).map_err(|e| match e {
+                Error::NotFound(m) => fail("not_found", m).hint(format!("sign in to the Cloudflare account it was deployed with and make a token at {}", deploy::token_page())),
+                e => deploy_err(e),
+            })?;
+            let (home, _) = local::connect(http_for(&c.base), &c, PLATFORM)
+                .map_err(|e| { let h = format!("the new key is made; connect with `quiet sync connect {}` (keep the link to yourself)", c.link()); err(e).hint(h) })?;
+            let _ = home.set_cloudflare_token(&token);
+            *out += &if json_out { format!("{}\n", json!({ "server": home.base, "link": c.link() })) } else {
+                format!("A new key is made and this computer syncs with {} again.\nThe old key and links no longer connect anything; devices already connected stay connected.\nThe new link (keep it; it connects any device):\n{}\n", local::host(&home.base).replace('_', ":"), c.link())
+            };
             Ok(())
         }
         "server" => {
@@ -921,7 +942,7 @@ pub fn status(home: &Home) -> CloudStatus {
         FolderSync { key: e.key.clone(), name: name_of(&e.path), library: link.map(|l| l.library.clone()), state, conflicts: home.conflicts(&e.key) }
     }).collect();
     let elsewhere = libs.into_iter().filter(|l| !c.folders.iter().any(|x| x.library == l.id)).collect();
-    let server = home.self_hosted().then(|| OwnServer { base: home.base.clone(), info: api.status().ok().and_then(|s| s.server) });
+    let server = home.self_hosted().then(|| OwnServer { base: home.base.clone(), info: api.status().ok().and_then(|s| s.server), cloudflare: false });
     CloudStatus { account, usage, folders, elsewhere, server, ..Default::default() }
 }
 

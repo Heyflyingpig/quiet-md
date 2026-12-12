@@ -48,6 +48,10 @@ pub struct CloudStatus {
     /// Setting one up or adding a device to it, while it happens (desktop).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub setup: Option<Setup>,
+    /// Servers of one's own this device was connected to and isn't now ([`super::local::known_servers`]),
+    /// offered back by name with 重新连接.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub known: Vec<String>,
     /// 管理空间, once asked for (desktop).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub space: Option<SpaceView>,
@@ -197,6 +201,9 @@ pub struct OwnServer {
     pub base: String,
     #[serde(default)]
     pub info: Option<super::api::ServerInfo>,
+    /// This device kept the Cloudflare token the server was deployed with (desktop): 找回 needs no new one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cloudflare: bool,
 }
 
 /// A step of connecting to or setting up a server of one's own that the Sync page shows.
@@ -211,13 +218,20 @@ pub enum Setup {
     /// Cloudflare's token page is open: waiting for the token copied there (the app takes it from the
     /// clipboard when it comes back to the front, or it is pasted). `china`: this computer seems to be in
     /// mainland China, where workers.dev can't be reached, so a domain of one's own is asked for.
-    Token { china: bool },
+    Token { china: bool, #[serde(default, skip_serializing_if = "Option::is_none")] recover: Option<String> },
+    /// A server's address pasted alone, no key with it ([`super::local::Connection::address_only`]): what is
+    /// missing and where to get it — 添加设备 on a device that's connected, else a new key made with the
+    /// Cloudflare account it runs on (at once when this device kept that account's token: `cloudflare`).
+    Address { base: String, #[serde(default)] cloudflare: bool },
     /// Deploying to Cloudflare: the step under way ([`super::deploy::Step`] as its index), of `of`.
     Deploying { step: usize, of: usize },
     /// Connecting with a link (pairing).
     Connecting,
     /// What didn't work, in the person's words.
     Failed { message: String },
+    /// Just deployed (or a key made again with Cloudflare): the server's link, to keep — another device
+    /// connects with it — copied or saved to a file; this device is connected already.
+    Keep { link: String, app_link: String },
     /// A link to add a device with (a one-time code, or the new key after 更换密钥), and until when it works.
     Link { link: String, app_link: String, expires: Option<u64>, key: bool },
 }

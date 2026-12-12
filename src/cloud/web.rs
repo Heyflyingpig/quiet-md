@@ -316,7 +316,7 @@ fn handle(msg: &JsValue) {
                 let mut p = p.borrow_mut();
                 // Said once, at start (connecting starts the page over).
                 if t == "ready" && let Some(v) = json::<serde_json::Value>(&get(msg, "server")) && let Some(base) = v.get("base").and_then(|b| b.as_str()) {
-                    p.server = Some(OwnServer { base: base.into(), info: None });
+                    p.server = Some(OwnServer { base: base.into(), info: None, cloudflare: false });
                     p.token = v.get("token").and_then(|t| t.as_str()).filter(|t| !t.is_empty()).map(String::from);
                 }
                 if let Some(u) = json(&get(msg, "user")) { p.user = Some(u) }
@@ -1212,7 +1212,9 @@ pub fn use_server(_base: Option<&str>, _cx: &mut App) { set_setup(None) }
 pub fn connect(text: &str, _cx: &mut App) {
     use fdl_core::remote::cloud::local::Connection;
     let Some(c) = Connection::parse(text) else {
-        return own_failed(crate::settings::tr("这不是连接链接。请粘贴完整的链接（https://…/pair#…），或者地址和密钥。", "That isn’t a connection link. Paste the whole link (https://…/pair#…), or the address and the key."));
+        // the server's address alone: what's missing and where to get it
+        if let Some(base) = Connection::address_only(text) { return set_setup(Some(Setup::Address { base, cloudflare: false })) }
+        return own_failed(super::ui::own::not_a_link());
     };
     if PAGE.with(|p| p.borrow().user.is_some()) {
         return own_failed(crate::settings::tr("先退出 Quiet 账号，再连接自己的服务器。", "Sign out of your Quiet account first, then connect to your own server."));
@@ -1276,8 +1278,11 @@ fn toast_failed(title: &str, e: String) { MAKE_FAILED.with(|f| *f.borrow_mut() =
 /// Closes what the Sync page shows of a setup (a link shown, a failure).
 pub fn dismiss_setup(_cx: &mut App) { set_setup(None) }
 
-/// Deploying is the app's (Cloudflare's API takes no calls from a web page).
-pub fn await_token(_cx: &mut App) {}
+/// Deploying and finding a key again with Cloudflare are the app's (Cloudflare's API takes no calls from a web page).
+pub fn await_token(_recover: Option<String>, _cx: &mut App) {}
+pub fn recover(_token: Option<&str>, _base: &str, _cx: &mut App) {}
+/// A browser holds one server at a time and nothing of one it left: what's needed to connect to it.
+pub fn reconnect(base: &str, _cx: &mut App) { set_setup(Some(Setup::Address { base: base.to_string(), cloudflare: false })) }
 /// What the worker says of this browser and the account's keys (`quiet_web_sync::core::Unlock`).
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]

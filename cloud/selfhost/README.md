@@ -53,6 +53,7 @@ The server migrates its database itself on its first request. Nothing else needs
 - A device you add with **Add Device** never sees the key: it gets a one-time code that works for ten minutes.
 - Only `https://app.quiet.md` may call the server from a browser (CORS); set `ALLOWED_ORIGINS` to change that.
 - End-to-end encryption follows your devices: a self-hosted server allows it (`opt-in`), and for the folders your devices encrypt, the server (and your Cloudflare account) keeps only ciphertext. Set the variable `E2EE=off` on the Worker to turn it off, or `E2EE=default` to encrypt new folders by default.
-- Lost every device and the key? Set a new `QUIET_KEY` in Cloudflare, then run `DELETE FROM selfhost WHERE k = 'key_hash'` on the D1 database `quiet-sync` (Cloudflare dashboard › D1 › Console).
+- Lost every device and the link? In Quiet on a computer, open Settings › Sync › Your own server, paste the server's address and choose **Find with Cloudflare…**: with a token of the Cloudflare account it runs on, Quiet makes a new key, connects and shows the new link (`quiet sync recover ADDR --token-stdin` from the command line). By hand: set a new `QUIET_KEY` in Cloudflare, then run `DELETE FROM selfhost WHERE k = 'key_hash'` on the D1 database `quiet-sync` (Cloudflare dashboard › D1 › Console).
+- The connection link looks like `https://quiet-sync.you.workers.dev/pair#qk_…`: the server's address, then its key after the `#`. Quiet shows it once deployed (copy it or save it to a file); **Add Device** on a connected device makes a one-time one at any time. Pasting the address alone says what's missing and where to get it.
 
 `worker.js` is built from `cloud/api` by `npm run build:selfhost` in `cloud/`. Don't edit it by hand.

@@ -47,7 +47,8 @@ pub const QUIT_WAIT: Duration = Duration::from_secs(5);
 /// What the threads tell the main thread.
 pub enum Event {
     /// Token (None: signed out) and this device, read off the main thread at start.
-    Boot(Option<String>, Device),
+    /// The session read (None: signed out), this device, and whether a Cloudflare token for a server of one's own is kept here.
+    Boot(Option<String>, Device, bool),
     Folder(String, SyncState),
     /// The service refused the session.
     Expired,
@@ -80,7 +81,9 @@ pub enum Event {
     /// Setting up a server of one's own: a deploy's step under way ([`Setup`]), a link to show, or what went wrong.
     Setup(Option<fdl_core::remote::cloud::status::Setup>),
     /// Connected to (or deployed and connected to) the server at this address: sync with it from now on.
-    Connected(String),
+    /// Connected to the server at this address; with its link when it was just made (deployed, or a
+    /// key made again with Cloudflare), to keep.
+    Connected(String, Option<String>),
     /// End-to-end encryption: a look at its keys and devices, new devices asking, a pairing's progress.
     E2ee(super::e2ee::News),
 }
@@ -156,6 +159,10 @@ pub struct Runtime {
     pub server: Option<api::ServerInfo>,
     /// Setting up or connecting to a server of one's own, or adding a device to it (the Sync page shows it).
     pub setup: Option<fdl_core::remote::cloud::status::Setup>,
+    /// Servers of one's own connected to before (`local::known_servers`), read at start and on a switch.
+    pub known: Vec<String>,
+    /// A Cloudflare token for this server of one's own is kept here (read at boot).
+    pub cloudflare: bool,
     /// End-to-end encryption: what was last seen of it, and a pairing under way.
     pub e2ee: super::e2ee::State,
 }
@@ -164,7 +171,8 @@ impl Runtime {
     /// The runtime and the receiving end of its events; the session is read off the main thread.
     pub fn start() -> (Runtime, Receiver<Event>) {
         let home = Home::new();
-        let (rt, rx) = Runtime::with(home.clone(), http_for(&home.base, None));
+        let (mut rt, rx) = Runtime::with(home.clone(), http_for(&home.base, None));
+        rt.known = local::known_servers(&home.data);
         boot(home, rt.events.clone());
         (rt, rx)
     }
@@ -175,7 +183,7 @@ impl Runtime {
         let rt = Runtime {
             http, home, events: tx, token: None, device: None, workers: HashMap::new(), states: HashMap::new(),
             usage: None, libraries: vec![], sessions: vec![], deleted: vec![], export: None, space: None, signing_in: None, sign_ins: vec![], adding: None, sign_in_error: None, joining: vec![], linking: Default::default(), last_account: None, account_retry: None, last_focus_pull: None, e2ee: Default::default(),
-            server: None, setup: None,
+            server: None, setup: None, known: vec![], cloudflare: false,
         };
         (rt, rx)
     }
@@ -191,6 +199,8 @@ impl Runtime {
         (self.token, self.device, self.usage, self.export, self.sign_in_error, self.last_account, self.server) = (None, None, None, None, None, None, None);
         self.account_retry = None;
         self.e2ee = Default::default();
+        self.known = local::known_servers(&self.home.data);
+        self.cloudflare = false;
         self.states.clear(); self.libraries.clear(); self.sessions.clear(); self.deleted.clear(); self.sign_ins.clear(); self.joining.clear(); self.linking.clear();
         boot(self.home.clone(), self.events.clone());
     }
@@ -290,6 +300,13 @@ impl Runtime {
                 (None, n) => { let n = n.map_or(0, |(_, n)| n + 1); Some((Instant::now() + ACCOUNT_RETRY[(n as usize).min(ACCOUNT_RETRY.len() - 1)], n)) }
             };
         }
+        // The account answered with this session: a sign-in taken for run out (an answer that only looked
+        // like a refusal, before the server's own was told apart) works after all, and its folders sync again.
+        if usage.is_some() && self.home.load().expired {
+            log("cloud: the session works after all: no longer marked run out");
+            let _ = self.home.update(|c| c.expired = false);
+            self.reconcile();
+        }
         if usage.is_some() { self.usage = usage }
         if let Some(s) = sign_ins { self.sign_ins = s }
         if let Some(s) = sessions { self.sessions = s }
@@ -321,9 +338,22 @@ impl Runtime {
 fn boot(home: Home, tx: Sender<Event>) {
     std::thread::Builder::new().name("cloud-boot".into()).spawn(move || {
         let t = Instant::now();
-        let token = home.token();
+        // A keychain not readable yet (locked while the computer logs in, Quiet started with it; a prompt
+        // left unanswered) is asked again for a few minutes: never taken for being signed out, which on a
+        // server of one's own read as the connection lost and a link to paste again.
+        let mut waits = [2u64, 5, 10, 20, 30, 60, 60, 120].into_iter();
+        let token = loop {
+            match home.read_token() {
+                Ok(t) => break t,
+                Err(e) => match waits.next() {
+                    Some(s) => { log(&format!("cloud: the keychain isn't readable yet ({e}); again in {s} s")); std::thread::sleep(Duration::from_secs(s)) }
+                    None => { log(&format!("cloud: the keychain still isn't readable ({e})")); break None }
+                },
+            }
+        };
         if t.elapsed() > Duration::from_secs(1) { log(&format!("cloud: reading the session took {:.1} s", t.elapsed().as_secs_f32())) }
-        match home.device() { Ok(d) => { let _ = tx.send(Event::Boot(token, d)); } Err(e) => log(&format!("cloud: no device id: {e}")) }
+        let cloudflare = cfg!(not(any(target_os = "ios", target_os = "android"))) && home.self_hosted() && home.cloudflare_token().is_some();
+        match home.device() { Ok(d) => { let _ = tx.send(Event::Boot(token, d, cloudflare)); } Err(e) => log(&format!("cloud: no device id: {e}")) }
     }).ok();
 }
 

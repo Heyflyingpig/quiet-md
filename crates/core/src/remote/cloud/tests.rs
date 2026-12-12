@@ -529,8 +529,9 @@ fn status_and_records_round_trip() {
         export: Some(api::Export { id: "x".into(), status: "ready".into(), history: true, created: 1, ready: Some(2), expires: Some(3), bytes: 4, files: 5, url: None }),
         sign_ins: vec![api::SignInMethod { provider: "google".into(), email: "a@example.com".into() }, api::SignInMethod { provider: "apple".into(), email: "a@privaterelay.appleid.com".into() }],
         adding: None,
-        server: Some(OwnServer { base: "https://quiet-sync.example.workers.dev".into(), info: None }),
+        server: Some(OwnServer { base: "https://quiet-sync.example.workers.dev".into(), info: None, cloudflare: false }),
         setup: Some(Setup::Link { link: "https://quiet-sync.example.workers.dev/pair#qp_x".into(), app_link: "quietmd://open?view=sync".into(), expires: Some(9), key: false }),
+        known: vec!["https://sync.example.com".into()],
         space: None,
         e2ee: E2ee { on: true, waiting: false, encrypted: vec!["lib1".into()], devices: vec![E2eeDevice { id: "d1".into(), name: "Mac".into(), here: true, via: "recovery".into(), since: 7 }], joins: vec![E2eeJoin { id: "p1".into(), since: 1 }], password: true,
             pairing: Some(Pairing::Allowing { digits: Some("4729".into()) }), recovery: true, remind: false, request: Some("p2".into()), needs_app: false, recovering: true, recover_error: Some("x".into()) },
@@ -684,6 +685,17 @@ fn server_errors_are_passing_trouble() {
     for status in [500, 502, 503, 504] {
         assert!(matches!(api::error_from(status, br#"{"error":{"code":"internal","message":"injected 500"}}"#, 0), Error::Offline(_)), "{status}");
         assert!(matches!(local::folder_state(&status::SyncState::Synced { at: 1 }, &Err(api::error_from(status, b"", 0))), status::SyncState::Offline), "{status}");
+    }
+}
+
+/// A refusal in the service's words ends the sign-in; one that isn't (a proxy's or Cloudflare's page in front of a
+/// server of one's own, which then showed its connection lost after an update) is only the network, tried again.
+#[test]
+fn only_the_service_ends_a_sign_in() {
+    for status in [401, 403] {
+        assert!(matches!(api::error_from(status, br#"{"error":{"code":"unauthorized","message":"signed out"}}"#, 0), Error::Auth(_)), "{status}");
+        assert!(matches!(api::error_from(status, b"<html>Access denied</html>", 0), Error::Offline(_)), "{status}");
+        assert!(matches!(api::error_from(status, b"", 0), Error::Offline(_)), "{status}");
     }
 }
 

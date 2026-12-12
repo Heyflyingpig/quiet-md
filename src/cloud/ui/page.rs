@@ -79,7 +79,7 @@ pub fn page(s: &CloudStatus, view: View, on: &OnAct, local: Option<Local>, input
         return match &s.account {
             // the home as with Quiet's service, the server's card for the account's, no 登录方式
             AccountState::SignedIn { .. } => match view.sub {
-                None => body.children(alerts(s, on)).child(super::own::server_card(s, srv, on)).child(folders(s, view, on, local)).child(links_of(s, on, true)).child(super::own::footer(on)),
+                None => body.children(match &s.setup { Some(Setup::Keep { link, app_link }) => Some(super::own::keep_notice(link, app_link, on)), _ => None }).children(alerts(s, on)).child(super::own::server_card(s, srv, on)).child(folders(s, view, on, local)).child(links_of(s, on, true)).child(super::own::footer(on)),
                 Some(Sub::SignIns | Sub::Devices) => body.child(devices_of(&s.devices, on, true)),
                 Some(Sub::Space) => body.child(storage(s)).children(super::space::space(s.space.as_ref().unwrap_or(&Default::default()), s, on)),
                 Some(Sub::Export) => body.child(data(s.export.as_ref(), on)),

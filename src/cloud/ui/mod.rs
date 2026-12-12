@@ -135,6 +135,12 @@ pub enum Act {
     UpgradeServer,
     /// Close a link shown or a failure.
     DismissSetup,
+    /// 用 Cloudflare 找回: a new key for the server at this address, made with its Cloudflare account.
+    Recover(String),
+    /// 重新连接 a server connected before: its session when still here, else where its key comes from.
+    Reconnect(String),
+    /// 存成文件…: the server's connection link, with how to use it, in a text file picked.
+    SaveLink(String),
     /// To one of 设置 › 同步's pages, or back to its home (None).
     Go(Option<page::Sub>),
     /// Open or close one of the home's folded rows.
@@ -488,7 +494,35 @@ impl Workspace {
             Act::OpenTokenPage => { let url = fdl_core::remote::cloud::deploy::token_page(); if crate::devtools::scripted() { eprintln!("devtools: open {url}") } else { cx.open_url(&url) } }
             #[cfg(target_family = "wasm")]
             Act::OpenTokenPage => {}
-            Act::Deploy => { let (t, d) = (own::text(own::Input::Token, cx), own::text(own::Input::Domain, cx)); if !t.trim().is_empty() { Cloud::deploy(&t, Some(d.trim().to_string()).filter(|d| !d.is_empty()), cx); own::clear(own::Input::Token, cx) } }
+            Act::Deploy => {
+                let (t, d) = (own::text(own::Input::Token, cx), own::text(own::Input::Domain, cx));
+                if !t.trim().is_empty() {
+                    match Cloud::status(cx).setup.clone() { Some(Setup::Token { recover: Some(base), .. }) => Cloud::recover(Some(&t), &base, cx), _ => Cloud::deploy(&t, Some(d.trim().to_string()).filter(|d| !d.is_empty()), cx) }
+                    own::clear(own::Input::Token, cx)
+                }
+            }
+            Act::Recover(base) => Cloud::recover(None, &base, cx),
+            Act::Reconnect(base) => Cloud::reconnect(&base, cx),
+            #[cfg(not(target_family = "wasm"))]
+            Act::SaveLink(link) => {
+                let base = fdl_core::remote::cloud::local::Connection::parse(&link).map(|c| c.base).unwrap_or_default();
+                let text = own::link_file(&link, &base);
+                let name = crate::localized_format!("Quiet 服务器连接链接（{}）.txt", "Quiet server link ({}).txt", own::host(&base));
+                let picked = crate::devtools::take_pick().and_then(|p| p.into_iter().next());
+                let docs = dirs::document_dir().or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Documents"))).unwrap_or_default();
+                let prompt = picked.is_none().then(|| cx.prompt_for_new_path(&docs, Some(&name)));
+                cx.spawn_in(window, async move |this, cx| {
+                    let into = match prompt { Some(p) => p.await.ok().and_then(Result::ok).flatten(), None => picked };
+                    let Some(into) = into else { return };
+                    let t = match std::fs::write(&into, text.as_bytes()) {
+                        Ok(()) => crate::design::Toast::new(crate::design::ToastTone::Success, crate::localized_format!("已存到 {}", "Saved to {}", into.display())),
+                        Err(e) => crate::design::Toast::new(crate::design::ToastTone::Error, e.to_string()),
+                    };
+                    let _ = this.update(cx, |w, cx| w.show_toast_with(t, cx));
+                }).detach();
+            }
+            #[cfg(target_family = "wasm")]
+            Act::SaveLink(_) => {}
             Act::PairDevice => Cloud::pair_device(cx),
             Act::RotateKey => self.confirm = Some(crate::app::Confirm::RotateKey),
             Act::UpgradeServer => Cloud::upgrade_server(cx),

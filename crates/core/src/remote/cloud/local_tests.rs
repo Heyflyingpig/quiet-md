@@ -734,6 +734,32 @@ fn connection_links_are_read_every_way_they_come() {
     }
     // Never printed whole in logs.
     assert!(!format!("{want:?}").contains(key));
+    // A server's address alone is told apart from something that isn't a link at all (what's next is said, not 「这不是链接」).
+    for (s, base) in [("https://quiet-sync.han.workers.dev", "https://quiet-sync.han.workers.dev"), (" quiet-sync.han.workers.dev/ ", "https://quiet-sync.han.workers.dev"), ("https://sync.example.com/pair", "https://sync.example.com"), ("https://sync.example.com/pair#", "https://sync.example.com")] {
+        assert_eq!(Connection::address_only(s).as_deref(), Some(base), "{s}");
+    }
+    for not in ["", "hello", "a b.example", "https://api.quiet.md", "https://x.example/pair#short", &want.link(), "javascript:alert(1)"] {
+        assert_eq!(Connection::address_only(not), None, "{not}");
+    }
+}
+
+#[test]
+fn servers_connected_before_are_found_again() {
+    let data = temp("known");
+    assert!(known_servers(&data).is_empty());
+    // state left by two servers (a third is Quiet's own, not offered), none chosen any more
+    for h in ["quiet-sync.han.workers.dev", "sync.example.com", "api.quiet.md"] {
+        let d = data.join("cloud").join(h);
+        vfs::create_dir_all(&d).unwrap();
+        vfs::write(d.join("config.json"), b"{}").unwrap();
+    }
+    let k = known_servers(&data);
+    assert_eq!(k.len(), 2);
+    assert!(k.contains(&"https://quiet-sync.han.workers.dev".to_string()) && k.contains(&"https://sync.example.com".to_string()));
+    // the one chosen last comes first
+    select(&data, Some("https://sync.example.com")).unwrap();
+    select(&data, None).unwrap();
+    assert_eq!(known_servers(&data)[0], "https://sync.example.com");
 }
 
 #[test]

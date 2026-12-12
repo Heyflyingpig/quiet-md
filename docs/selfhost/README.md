@@ -76,7 +76,7 @@ quiet sync deploy --wrangler
 - 点「更换密钥」会换一把新密钥，已经连上的设备不受影响。
 - 默认只允许网页版 `https://app.quiet.md` 从浏览器访问你的服务器。
 - 端到端加密跟着设备走：自部署的服务器默认允许（`opt-in`），设备加密了的文件夹，服务器（和你的 Cloudflare 账号）只存密文。想关掉就给 Worker 设变量 `E2EE=off`，想让新文件夹默认加密就设 `E2EE=default`。
-- 所有设备都丢了、密钥也找不到：在 Cloudflare 给 Worker 设一个新的 `QUIET_KEY`，再在 D1 数据库 `quiet-sync` 的控制台里运行 `DELETE FROM selfhost WHERE k = 'key_hash'`，就能用新密钥重新连上。
+- 所有设备都断开了、连接链接也没存：在电脑上的 Quiet 里打开「设置 › 同步 › 自己的服务器」，粘贴服务器地址（比如 `https://quiet-sync.你的名字.workers.dev`），点「用 Cloudflare 找回…」，在打开的 Cloudflare 页面登录部署它的账号、复制令牌，Quiet 会生成一把新钥匙并连上，同时显示新的连接链接。命令行：`quiet sync recover https://quiet-sync.你的名字.workers.dev --token-stdin`。手动做法：在 Cloudflare 给 Worker 设一个新的 `QUIET_KEY`，再在 D1 数据库 `quiet-sync` 的控制台里运行 `DELETE FROM selfhost WHERE k = 'key_hash'`。
 
 ## 删除
 
@@ -89,6 +89,12 @@ quiet sync deploy --wrangler
 GitHub 上一键部署建的那个仓库，以及 Cloudflare 的 GitHub 应用（GitHub › Settings › Applications），不再需要的话也可以删掉。
 
 ## 常见问题
+
+**「连接链接」是哪个链接？**
+长这样：`https://quiet-sync.你的名字.workers.dev/pair#qk_…`。「#」前面是服务器地址，后面是服务器的钥匙。在 Quiet 里部署完成时，Quiet 会显示它，并请你复制或存成文件；之后任何时候，在已经连上的设备上点「设置 › 同步 › 添加设备」，都能拿到一条一次性的新链接（手机直接扫它的二维码）。只粘贴服务器地址（没有「#…」）时，Quiet 会说明还差什么、去哪里拿。
+
+**更新后显示「连接断开了」**
+文件夹和同步记录都还在。先点「重新连接」或在已连接的设备上点「添加设备」拿一条链接粘贴进来；没有已连接的设备，就点「用 Cloudflare 找回…」。新版本起，代理、VPN 或 Cloudflare 自己返回的拒绝页不会再被当成「连接断开」，钥匙串一时读不到也会自动重试。
 
 **点按钮后报「Invalid repository URL」**
 这不是仓库地址错了。Cloudflare 的页面会不登录直接读 GitHub，而 GitHub 每个网络地址每小时只允许 60 次这样的读取。在公司网络、VPN 这类多人共用出口的网络上，额度可能已经被用完了。过一会儿再试，或者换个网络。在 Cloudflare 里连上 GitHub 也解决不了这个问题。

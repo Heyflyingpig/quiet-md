@@ -69,7 +69,7 @@ pub fn init(cx: &mut App) {
 fn apply(e: Event, cx: &mut App) {
     let Some(rt) = the(cx) else { return };
     match e {
-        Event::Boot(token, device) => { rt.token = token; rt.device = Some(device); rt.reconcile(); rt.refresh_account(true) }
+        Event::Boot(token, device, cloudflare) => { rt.token = token; rt.cloudflare = cloudflare; rt.device = Some(device); rt.reconcile(); rt.refresh_account(true) }
         Event::Folder(key, s) => {
             // A sync that ended after its folder stopped syncing (or a download's stand-in) says nothing worth showing, a problem aside.
             if rt.home.load().link(&key).is_none() && !matches!(s, SyncState::Attention(_)) { rt.states.remove(&key); return }
@@ -162,11 +162,12 @@ fn apply(e: Event, cx: &mut App) {
         Event::Flush(ack) => { flush_windows(cx); let _ = ack.send(()); }
         Event::Server(info) => rt.server = Some(info),
         // The country found once the token page was left (or the deploy begun) changes nothing.
-        Event::Setup(Some(Setup::Token { china })) => if matches!(rt.setup, Some(Setup::Token { .. })) { rt.setup = Some(Setup::Token { china }) },
+        Event::Setup(Some(Setup::Token { china, .. })) => if let Some(Setup::Token { china: c, .. }) = &mut rt.setup { *c = china },
         Event::Setup(s) => rt.setup = s,
-        Event::Connected(base) => {
+        Event::Connected(base, keep) => {
             rt.switch(&base);
-            rt.setup = None;
+            // a link just made (deployed, or found again with Cloudflare): shown to keep, another device connects with it
+            rt.setup = keep.and_then(|l| local::Connection::parse(&l)).map(|c| Setup::Keep { link: c.link(), app_link: c.app_link() });
             toast(cx, crate::design::ToastTone::Success, crate::localized_format!("已连接到 {}，现在可以打开文件夹的同步了。", "Connected to {}. You can turn sync on for your folders now.", local::host(&base).replace('_', ":")));
         }
         Event::E2ee(n) => {
@@ -273,11 +274,13 @@ pub fn rebuild(cx: &mut App) {
     let devices = if signed_in { rt.sessions.clone() } else { vec![] };
     let (deleted, export) = if signed_in { (rt.deleted.clone(), rt.export.clone()) } else { (vec![], None) };
     let (sign_ins, adding) = if signed_in { (rt.sign_ins.clone(), rt.adding.as_ref().map(|(p, _)| p.clone())) } else { (vec![], None) };
-    let server = rt.home.self_hosted().then(|| OwnServer { base: rt.home.base.clone(), info: rt.server.clone() });
+    let server = rt.home.self_hosted().then(|| OwnServer { base: rt.home.base.clone(), info: rt.server.clone(), cloudflare: rt.cloudflare });
     let space = if signed_in { rt.space.clone() } else { None };
     let pending = conflicts.iter().filter(|(_, l)| !l.is_empty()).map(|(k, l)| (k.clone(), l.clone())).collect();
     let e2ee = if signed_in { rt.e2ee.status(&rt.libraries, &c.encrypted) } else { Default::default() };
-    let status = CloudStatus { pending, account, usage: if signed_in { rt.usage } else { None }, folders, elsewhere, paired, devices, sign_in_error, deleted, export, sign_ins, adding, server, setup: rt.setup.clone(), space, e2ee };
+    // servers connected before and not now, offered back (not while connected and signed in to one)
+    let known: Vec<String> = if server.is_some() && signed_in { vec![] } else { rt.known.iter().filter(|b| server.as_ref().is_none_or(|s| &s.base != *b)).cloned().collect() };
+    let status = CloudStatus { pending, account, usage: if signed_in { rt.usage } else { None }, folders, elsewhere, paired, devices, sign_in_error, deleted, export, sign_ins, adding, server, setup: rt.setup.clone(), space, e2ee, known };
     if cx.global::<Cloud>().status != status { cx.update_global::<Cloud, _>(|c, _| c.status = status); }
     // which cloud folder each folder here is, looked at off the main thread when either side changed
     if let Some((home, http, Some(token))) = ask {
@@ -1030,8 +1033,12 @@ fn setup_failed(m: impl Into<String>) -> Event { Event::Setup(Some(Setup::Failed
 /// `quietmd://…connect=` link: pairs off the main thread, then syncs with it from now on.
 pub fn connect(text: &str, cx: &mut App) {
     let Some(c) = local::Connection::parse(text) else {
-        let message = if super::sync_first() { crate::settings::tr("在已经连接的电脑上打开「设置 › 同步」，点「添加设备」，用相机扫它显示的二维码；或者拷贝连接链接，再点「使用自己的服务器」。", "On a computer that’s already connected, open Settings › Sync, choose Add Device and scan its QR code with the Camera; or copy the connection link, then tap Use Your Own Server.") }
-            else { crate::settings::tr("这不是连接链接。请粘贴完整的链接（https://…/pair#…），或者地址和密钥。", "That isn’t a connection link. Paste the whole link (https://…/pair#…), or the address and the key.") };
+        // the server's address alone: what's missing and where to get it, not 「这不是链接」
+        if let Some(base) = local::Connection::address_only(text) {
+            let cloudflare = !super::sync_first() && Home::for_base(&base).cloudflare_token().is_some();
+            return setup(Some(Setup::Address { base, cloudflare }), cx);
+        }
+        let message = if super::sync_first() { crate::settings::tr("剪贴板里没有服务器的连接链接。在已经连上的电脑上打开「设置 › 同步」，点「添加设备」，用相机扫它显示的二维码；或者在那里点「复制链接」，再回来点「使用自己的服务器」。", "There’s no server connection link on the clipboard. On a computer that’s connected, open Settings › Sync, choose Add Device and scan its QR code with the Camera; or choose Copy Link there, then come back and tap Use Your Own Server.") } else { super::ui::own::not_a_link() };
         return setup(Some(Setup::Failed { message: message.into() }), cx);
     };
     let Some(rt) = the(cx) else { return };
@@ -1040,7 +1047,7 @@ pub fn connect(text: &str, cx: &mut App) {
     runtime::background("cloud-connect", move || {
         let home = Home::for_base(&c.base);
         let r = local::connect_in(&home, http, &c, local::platform()).and_then(|_| local::select(&home.data, Some(&c.base)));
-        let _ = tx.send(match r { Ok(()) => Event::Connected(c.base.clone()), Err(e) => setup_failed(connect_error(&e, &c.base)) });
+        let _ = tx.send(match r { Ok(()) => Event::Connected(c.base.clone(), None), Err(e) => setup_failed(connect_error(&e, &c.base)) });
     });
     changed(cx)
 }
@@ -1075,9 +1082,37 @@ pub fn deploy(token: &str, domain: Option<String>, cx: &mut App) {
         if let Err(e) = home.set_cloudflare_token(&token) { runtime::log(&format!("cloud: keep the Cloudflare token: {e}")) }
         let _ = home.update(|c| c.worker = Some(d.name.clone()));
         // The key is in the link alone: a connection that fails still leaves it with the person, to connect with later.
-        let _ = tx.send(match r { Ok(()) => Event::Connected(d.connection.base.clone()), Err(e) => setup_failed(crate::localized_format!("{}\n服务器已经部署好了，稍后可以在「连接已有的服务器」里用这个链接连接（别给别人）：{}", "{}\nThe server is up; connect to it later under Connect to a server you have, with this link (keep it to yourself): {}", connect_error(&e, &d.connection.base), d.connection.link())) });
+        let _ = tx.send(match r { Ok(()) => Event::Connected(d.connection.base.clone(), Some(d.connection.link())), Err(e) => setup_failed(crate::localized_format!("{}\n服务器已经部署好了，稍后可以在「连接已有的服务器」里用这个链接连接（别给别人）：{}", "{}\nThe server is up; connect to it later under Connect to a server you have, with this link (keep it to yourself): {}", connect_error(&e, &d.connection.base), d.connection.link())) });
     });
     changed(cx)
+}
+
+/// A new key for the server at `base` made with the Cloudflare account it runs on (找回: no device
+/// connected any more, its link lost), then this computer connected with it and the link shown to keep.
+/// `token`: one just copied on Cloudflare's page; None: the one this computer kept when it deployed.
+pub fn recover(token: Option<&str>, base: &str, cx: &mut App) {
+    use fdl_core::remote::cloud::deploy;
+    let base = base.trim_end_matches('/').to_string();
+    let home = Home::for_base(&base);
+    let Some(token) = token.map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).or_else(|| home.cloudflare_token()) else { return await_token(Some(base), cx) };
+    let Some(rt) = the(cx) else { return };
+    let (http, own, tx) = (rt.http_to(deploy::API), rt.http_to(&base), rt.events.clone());
+    rt.setup = Some(Setup::Connecting);
+    runtime::background("cloud-recover", move || {
+        let c = match deploy::recover(&*http, &token, &base) { Ok(c) => c, Err(e) => { runtime::log(&format!("cloud: recover {base}: {e}")); let _ = tx.send(setup_failed(recover_error(&e))); return } };
+        if let Err(e) = home.set_cloudflare_token(&token) { runtime::log(&format!("cloud: keep the Cloudflare token: {e}")) }
+        let r = local::connect_in(&home, own, &c, local::platform()).and_then(|_| local::select(&home.data, Some(&c.base)));
+        let _ = tx.send(match r { Ok(()) => Event::Connected(c.base.clone(), Some(c.link())), Err(e) => setup_failed(crate::localized_format!("{}\n新的钥匙已经生成，稍后可以用这条链接连接（别给别人）：{}", "{}\nThe new key is made; connect later with this link (keep it to yourself): {}", connect_error(&e, &c.base), c.link())) });
+    });
+    changed(cx)
+}
+
+fn recover_error(e: &Error) -> String {
+    match e {
+        Error::Auth(_) => crate::settings::tr("Cloudflare 没有接受这个令牌。点「重新打开 Cloudflare」再做一个。", "Cloudflare didn’t accept that token. Choose Open Cloudflare Again and make another.").into(),
+        Error::NotFound(_) => crate::settings::tr("在这个令牌能访问的 Cloudflare 账号里，没找到这个地址的服务器。登录部署这台服务器的那个 Cloudflare 账号，再做一个令牌。", "No server at this address in the Cloudflare account this token reaches. Sign in to the Cloudflare account you deployed it with, and make another token.").into(),
+        e => e.to_string(),
+    }
 }
 
 /// A one-time link and QR code to add another device (添加设备), good for ten minutes.
@@ -1136,6 +1171,14 @@ pub fn use_server(base: Option<&str>, cx: &mut App) {
     changed(cx)
 }
 
+/// 重新连接 a server connected before (`Cloud::reconnect`).
+pub fn reconnect(base: &str, cx: &mut App) {
+    let home = Home::for_base(base);
+    if home.token().is_some() { return use_server(Some(base), cx) }
+    let cloudflare = !super::sync_first() && home.cloudflare_token().is_some();
+    setup(Some(Setup::Address { base: base.to_string(), cloudflare }), cx)
+}
+
 /// 自己的服务器 picked: back to the one connected before, else connecting to or deploying one.
 pub fn use_own(cx: &mut App) {
     let Some(rt) = the(cx) else { return };
@@ -1148,12 +1191,19 @@ pub fn use_own(cx: &mut App) {
 
 /// Cloudflare's token page opened (部署到 Cloudflare): waiting for the token. Whether this computer is in
 /// mainland China is looked up meanwhile (Cloudflare's trace), there a domain of one's own being needed.
-pub fn await_token(cx: &mut App) {
+pub fn await_token(recover: Option<String>, cx: &mut App) {
     let Some(rt) = the(cx) else { return };
     let (http, tx) = (rt.http_to("https://www.cloudflare.com"), rt.events.clone());
-    rt.setup = Some(Setup::Token { china: false });
+    let finding = recover.is_some();
+    rt.setup = Some(Setup::Token { china: false, recover });
+    if finding {
+        let url = fdl_core::remote::cloud::deploy::token_page();
+        if crate::devtools::scripted() { eprintln!("devtools: open {url}") } else { cx.open_url(&url) }
+        super::ui::own::watch(cx);
+        return changed(cx);
+    }
     runtime::background("cloud-country", move || {
-        if fdl_core::remote::cloud::deploy::country_here(&*http).as_deref() == Some("CN") { let _ = tx.send(Event::Setup(Some(Setup::Token { china: true }))); }
+        if fdl_core::remote::cloud::deploy::country_here(&*http).as_deref() == Some("CN") { let _ = tx.send(Event::Setup(Some(Setup::Token { china: true, recover: None }))); }
     });
     changed(cx)
 }

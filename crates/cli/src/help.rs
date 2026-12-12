@@ -58,7 +58,7 @@ pub const HELP: &str = "quiet — read, search, edit and script a Quiet library
   quiet folders [add PATH | remove NAME | rename NAME NEW | order NAME…]   the sidebar's top-level folders
   quiet open DOC[#REF] | --folder F | --trash   show it in Quiet, at that block
   quiet sync login [--email]|logout|status|check|devices|on F|off F|now [F]|mirror [URL]|list-remote|clone LIB DEST|history DOC|restore DOC V|export DEST
-  quiet sync deploy|connect LINK|server [official|ADDR]|pair|rotate-key|upgrade-server
+  quiet sync deploy|connect LINK|recover ADDR|server [official|ADDR]|pair|rotate-key|upgrade-server
                                          Quiet's cloud sync (`quiet help sync`)
 
   quiet run [FILE|-] [-e CODE]           a JavaScript script, as one transaction
@@ -600,7 +600,7 @@ quiet sync on FOLDER [--join LIBRARY [--merge]] | off FOLDER | now [FOLDER] [--m
 quiet sync conflicts [FOLDER] [--json] | resolve DOC --keep mine|theirs|both
 quiet sync list-remote | clone LIBRARY DEST | history DOC | restore DOC VERSION | export DEST
 quiet sync deploy [--wrangler | --token-stdin] [--name N] [--domain HOST] [--storage auto|do|r2] [--region R] [--quota-gb N]
-quiet sync connect LINK | connect ADDR KEY | connect - | server [official|ADDR] | pair | rotate-key | upgrade-server [--name N] [--wrangler | --token-stdin]
+quiet sync connect LINK | connect ADDR KEY | connect - | recover ADDR [--wrangler | --token-stdin] | server [official|ADDR] | pair | rotate-key | upgrade-server [--name N] [--wrangler | --token-stdin]
 quiet sync space [LIBRARY [--history | --duplicates] [--type T] [--sort S] [--limit N] [--offset N]] [--json]
 quiet sync space clear LIBRARY [--older-than 30d | --deleted | --internal | --path P…] | remove LIBRARY | purge LIBRARY
 quiet sync mirror [URL --in FOLDER [--branch B] [--token -]] [--now] [--off] [--force]
@@ -685,7 +685,9 @@ eeur, apac, oc, afr, me; default: near this computer). It prints a link that
 connects any device: `connect LINK` on another computer (`connect -` reads it
 from stdin), or `pair` for a one-time code and a QR code to scan with a phone.
 `rotate-key` makes a new key (the old link stops working; connected devices
-stay). `upgrade-server` brings the server to this version. `server` says which
+stay). `recover ADDR` makes one with the Cloudflare account the server runs on,
+when no device is connected any more and the link is lost (the token kept from
+deploying here, else --token-stdin / --wrangler), and connects this computer. `upgrade-server` brings the server to this version. `server` says which
 server this computer syncs with; `server official` goes back to Quiet's, and
 `server ADDR` to an own one connected before. Each keeps its own sign-in and
 folders. `devices` lists and signs out devices of your server too.

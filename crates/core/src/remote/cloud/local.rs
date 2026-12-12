@@ -102,6 +102,24 @@ pub fn select(data: &Path, base: Option<&str>) -> Result<()> {
     crate::store::write_atomic(&p, &serde_json::to_vec_pretty(&c).expect("encodes")).map_err(|e| local(&p, e))
 }
 
+/// The servers of their own this device was connected to (newest choice first): the one chosen, the
+/// last one, and every other whose state is still here (`<data>/cloud/<host>/` with a device id), so a
+/// connection that went missing is offered back by name, never asked for again from nothing.
+pub fn known_servers(data: &Path) -> Vec<String> {
+    let mut out: Vec<String> = last_own(data).into_iter().collect();
+    let mut rest: Vec<(_, String)> = crate::vfs::read_dir(data.join("cloud")).map(|d| d.flatten().filter_map(|e| {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let cfg = e.path().join("config.json");
+        let at = crate::vfs::metadata(&cfg).ok()?.modified().ok()?;
+        let local = name.starts_with("localhost") || name.starts_with("127.0.0.1");
+        let base = format!("{}://{}", if local { "http" } else { "https" }, name.replace('_', ":"));
+        (!is_official(&base) && name.contains('.')).then_some((at, base))
+    }).collect()).unwrap_or_default();
+    rest.sort_by_key(|x| std::cmp::Reverse(x.0));
+    for (_, b) in rest { if !out.contains(&b) { out.push(b) } }
+    out
+}
+
 /// Whether `base` is one of Quiet's own (not a server of the person's).
 pub fn is_official(base: &str) -> bool { base == official_base() || base == DEFAULT_API || host(base).ends_with("quiet.md") }
 
@@ -133,6 +151,17 @@ impl Connection {
         let base = server_base(addr)?;
         let ok = (16..=200).contains(&secret.len()) && secret.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_.~".contains(&c));
         ok.then(|| Connection { base, secret: secret.into() })
+    }
+
+    /// A server's address pasted alone (`https://quiet-sync.x.workers.dev`, a domain, `…/pair` with
+    /// its `#…` lost), with no key: what to do next is said, not 「这不是链接」. None for anything with
+    /// a key ([`Connection::parse`]), with spaces, Quiet's own service, or no dot in its name.
+    pub fn address_only(s: &str) -> Option<String> {
+        let s = s.trim();
+        if s.is_empty() || s.contains(char::is_whitespace) || Connection::parse(s).is_some() || s.contains('#') && !s.ends_with('#') { return None }
+        let base = server_base(s)?;
+        let name = host(&base);
+        (name.contains('.') || name.starts_with("localhost")).then_some(base).filter(|b| !is_official(b))
     }
 
     /// The link that carries it, to show or put in a QR code.
@@ -468,6 +497,21 @@ impl Home {
         #[cfg(unix)]
         { use std::os::unix::fs::PermissionsExt; let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)); }
         Ok(())
+    }
+
+    /// The session token, telling a keychain that couldn't be read just now (locked while the computer
+    /// logs in and Quiet starts with it, a prompt not answered) from one that has none: Err then, to try
+    /// again later, never taken for being signed out.
+    pub fn read_token(&self) -> std::result::Result<Option<String>, String> {
+        let file = || crate::vfs::read_to_string(self.token_file()).ok().map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+        if let Some(e) = self.entry() {
+            match e.get_password() {
+                Ok(t) if !t.is_empty() => return Ok(Some(t)),
+                Ok(_) => {}
+                Err(e) => { let what = format!("{e:?}"); if what != "NoEntry" && what != "()" { return file().map(Some).ok_or(what) } }
+            }
+        }
+        Ok(file())
     }
 
     /// The session token, if signed in.

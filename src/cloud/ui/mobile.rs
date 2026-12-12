@@ -261,6 +261,10 @@ fn own_server(col: f32, cx: &mut Context<Workspace>) -> Div {
                     .child(small("sign-in-own-connect", tr("连接", "Connect")).font_weight(FontWeight::SEMIBOLD).on_click(cx.listener(move |_, _, _, cx| { haptic(Haptic::Light); Cloud::connect(&link, cx); cx.notify(); })))
                     .child(small("sign-in-own-cancel", tr("取消", "Cancel")).on_click(cx.listener(|_, _, _, cx| { Cloud::dismiss_setup(cx); cx.notify(); }))))
         }
+        // a server's address on the clipboard, no key with it: where the key comes from
+        Some(Setup::Address { base, .. }) => d
+            .child(note(crate::localized_format!("{} 是服务器的地址，还差它的钥匙。在已经连上的电脑上打开「设置 › 同步」，点「添加设备」，用相机扫它显示的二维码。没有已经连上的设备，就在电脑上的 Quiet 里粘贴这个地址，选「用 Cloudflare 找回」。", "{} is the server’s address; its key is missing. On a computer that’s connected, open Settings › Sync, choose Add Device and scan its QR code with the Camera. With no device connected, paste this address in Quiet on a computer and choose Find with Cloudflare.", super::own::host(&base)), color::foreground()))
+            .child(small("sign-in-own-cancel", tr("知道了", "OK")).on_click(cx.listener(|_, _, _, cx| { Cloud::dismiss_setup(cx); cx.notify(); }))),
         Some(Setup::Connecting) => d.child(div().h(px(44.)).flex().items_center().gap(px(8.)).text_size(px(text(15.))).text_color(color::muted_foreground()).child(Spinner::new(16.).id("sign-in-own-spin")).child(tr("正在连接…", "Connecting…"))),
         failed => d
             .children(match failed { Some(Setup::Failed { message }) => Some(note(message, color::destructive())), _ => None })
