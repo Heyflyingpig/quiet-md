@@ -1187,6 +1187,33 @@ fn a_dropped_request_ends_a_first_upload_and_the_next_sync_finishes_it() {
     assert_eq!(b.files(), a.files());
 }
 
+/// A first upload cut off halfway, then the person signs out and in again (a self-hosted server's
+/// report, 2026-12-12: 断开、刷新、重新登录): on again goes back to the same cloud folder, not a
+/// second one, sends only what didn't get there, and another device gets every file.
+#[test]
+fn a_first_upload_cut_off_then_signing_out_and_in_finishes_into_the_same_folder() {
+    let cloud = Arc::new(FakeCloud::new());
+    let a = Pc::new(&cloud, "Mac");
+    for i in 0..45 { a.write(&format!("n{i:02}.md"), &format!("{i:02}").repeat(450 * 1024)); }
+    let lib = a.on(None).library;
+    let crowd = Crowd::new(&cloud, "/v1/objects/upload", 3);
+    let r = sync_folder(&Run { http: crowd.clone(), ..a.run() }, &a.link(), &|| false, &|_, _, _, _| {});
+    assert!(matches!(r, Err(Error::Offline(_))), "{r:?}");
+    let sent = crowd.log().iter().filter(|r| r.as_str() == "objects/upload").count();
+    sign_out(&a.home, cloud.clone(), "macos").unwrap();
+    sign_in(&a.home, cloud.clone(), "fake:a@example.com", "macos").unwrap();
+    assert_eq!(a.on(None).library, lib, "a second cloud folder after signing in again");
+    assert_eq!(a.api().libraries().unwrap().len(), 1);
+    let again = Crowd::new(&cloud, "/v1/objects/upload", 0);
+    let r = sync_folder(&Run { http: again.clone(), ..a.run() }, &a.link(), &|| false, &|_, _, _, _| {});
+    assert!(synced(&folder_state(&SyncState::Off, &r)), "{r:?}");
+    assert!(again.log().iter().filter(|r| r.as_str() == "objects/upload").count() < 12 + 1 - sent.min(12));
+    let b = Pc::new(&cloud, "PC");
+    b.on(Some(&lib));
+    assert!(synced(&b.state()));
+    assert_eq!(b.files(), a.files());
+}
+
 /// A computer's first download asks for its batch eight requests at a time (four on a phone).
 #[test]
 fn a_first_download_asks_several_requests_at_a_time() {

@@ -666,8 +666,9 @@ written from then on it can't read);
 `encrypt FOLDER` encrypts a synced folder's cloud copy with its whole history
 (resumable), after which the service keeps none of it readable. With
 QUIET_E2EE=1, folders turned on from then are encrypted from the start.
-`check` says which proxy sync goes through and whether Quiet's server and
-Google's sign-in can be reached. The proxy is HTTPS_PROXY or ALL_PROXY when
+`check` says which proxy sync goes through and whether the server this
+computer syncs with (Quiet's, or your own) and Google's sign-in can be
+reached, with a hint when the server can't be. The proxy is HTTPS_PROXY or ALL_PROXY when
 set, else the system's (Windows's and macOS's proxy settings, an automatic
 PAC setup too); each proxy is tried in turn, then a direct connection.
 QUIET_CLOUD_API picks the service (default https://api.quiet.md).

@@ -1236,7 +1236,10 @@ fn connect_error(e: &str, host: &str) -> String {
     match v.get("kind").and_then(|k| k.as_str()) {
         Some("auth") => crate::settings::tr("密钥或配对码不对：可能已经更换了密钥，或者配对码用过、过期了。在已连接的设备上点「添加设备」拿一个新的。", "The key or code didn’t work: the key may have been replaced, or the code used or expired. Get a new one with Add Device on a connected device.").into(),
         // A network error, or the server's CORS not letting this page in (the browser says no more).
-        Some("offline") => crate::localized_format!("连不上 {}。检查地址是否正确；如果服务器设置了 ALLOWED_ORIGINS，要把 https://app.quiet.md 加进去。", "Can’t reach {}. Check the address; if the server sets ALLOWED_ORIGINS, it needs to include https://app.quiet.md.", host),
+        Some("offline") => {
+            let m = crate::localized_format!("连不上 {}。检查地址是否正确；如果服务器设置了 ALLOWED_ORIGINS，要把 https://app.quiet.md 加进去。", "Can’t reach {}. Check the address; if the server sets ALLOWED_ORIGINS, it needs to include https://app.quiet.md.", host);
+            if host.ends_with(".workers.dev") { format!("{m}{}", crate::settings::tr("workers.dev 的地址在部分地区（比如中国大陆）连接不稳定，可以给服务器绑一个自己的域名。", " workers.dev addresses are unreliable in some regions (such as mainland China); a domain of your own for the server helps.")) } else { m }
+        }
         Some("signed_in") => crate::settings::tr("先退出 Quiet 账号，再连接自己的服务器。", "Sign out of your Quiet account first, then connect to your own server.").into(),
         _ => message,
     }

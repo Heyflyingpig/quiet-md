@@ -1968,7 +1968,6 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("密钥或配对码不对：可能已经更换了密钥，或者配对码用过、过期了。在已连接的设备上点「添加设备」拿一个新的。", "La clé ou le code n’a pas fonctionné : la clé a peut-être été remplacée, ou le code a déjà servi ou a expiré. Obtenez-en un nouveau avec « Ajouter un appareil » sur un appareil connecté."),
     ("这台电脑没有保存 Cloudflare 令牌。在部署它的电脑上升级，或者用命令行 quiet sync upgrade-server。", "Cet ordinateur n’a pas de jeton Cloudflare enregistré. Mettez à jour depuis l’ordinateur qui a déployé le serveur, ou avec quiet sync upgrade-server."),
     ("已连接到 {}，现在可以打开文件夹的同步了。", "Connecté à {}. Vous pouvez maintenant activer la synchronisation de vos dossiers."),
-    ("连不上这台服务器：{}", "Impossible de joindre le serveur : {}"),
     ("连接", "Se connecter"),
     ("正在连接…", "Connexion…"),
     ("使用自己的服务器", "Utiliser mon propre serveur"),
@@ -2584,4 +2583,9 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("「未完成的上传」已经传到云端，但还没进入任何版本，比如正在加密的文件夹先传上来的加密副本：加密完成后它算作当前文件，原来未加密的那份随即删除。一周内没用上的会自动清理。", "Les envois inachevés sont dans le cloud mais dans aucune version pour l’instant, comme la copie chiffrée d’un dossier en cours de chiffrement : une fois terminé, elle compte comme fichiers actuels et la copie non chiffrée est supprimée. Ce qui n’est pas utilisé sous une semaine est effacé automatiquement."),
     ("已同步到云端", "Synchronisé avec le cloud"),
     ("已同步到云端 · 端到端加密", "Synchronisé avec le cloud · Chiffré de bout en bout"),
+    ("连不上你自己的服务器（{}）。请检查网络；如果用了代理，请在 设置 › 网络与隐私 ›「网络代理」填代理软件的地址（如 127.0.0.1:7890），或打开代理软件的 TUN 模式，再试一次。", "Impossible de joindre votre serveur ({}). Vérifiez votre connexion ; si vous utilisez un proxy, saisissez l’adresse de votre application proxy dans Réglages › Réseau et confidentialité › Proxy (par exemple 127.0.0.1:7890), ou activez son mode TUN, puis réessayez."),
+    ("连不上你自己的服务器（{}）。请检查网络；如果用了代理，请打开代理软件的 TUN 模式，再试一次。", "Impossible de joindre votre serveur ({}). Vérifiez votre connexion ; si vous utilisez un proxy, activez son mode TUN, puis réessayez."),
+    ("workers.dev 的地址在部分地区（比如中国大陆）连接不稳定，可以给服务器绑一个自己的域名：在 Cloudflare 上这个 Worker 的「域和路由」里添加自定义域，再把连接链接里的 workers.dev 地址换成这个域名，用它连接。", " Les adresses workers.dev sont instables dans certaines régions (comme la Chine continentale) ; un domaine à vous aide : ajoutez un domaine personnalisé dans Domaines et routes du Worker sur Cloudflare, puis connectez-vous avec le lien en remplaçant son adresse workers.dev par ce domaine."),
+    ("workers.dev 的地址在部分地区（比如中国大陆）连接不稳定，可以给服务器绑一个自己的域名。", " Les adresses workers.dev sont instables dans certaines régions (comme la Chine continentale) ; un domaine à vous pour le serveur aide."),
+    ("暂时连不上云端", "Impossible de joindre le cloud pour le moment"),
 ];

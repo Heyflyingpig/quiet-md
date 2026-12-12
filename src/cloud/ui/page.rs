@@ -117,6 +117,12 @@ pub fn alerts(s: &CloudStatus, on: &OnAct) -> Vec<AnyElement> {
         for b in fix_buttons(&id, fixes, on) { n = n.action(b) }
         Some(n.into_any_element())
     }));
+    // offline: what to try (the proxy, a domain of one's own for workers.dev), once for all the folders
+    if s.folders.iter().any(|f| matches!(f.state, SyncState::Offline)) {
+        let field = !web() && !cfg!(target_os = "ios");
+        let text = match &s.server { Some(srv) => own_unreachable_text(&super::own::host(&srv.base), "", field), None => unreachable_text("unreachable:quiet:", field).unwrap_or_default() };
+        out.push(Notice::new(text).title(tr("暂时连不上云端", "Can’t reach the cloud right now")).into_any_element());
+    }
     let full_named = s.folders.iter().any(|f| matches!(f.state, SyncState::Attention(Reason::QuotaFull)));
     if let Some(u) = s.usage && u.quota > 0 && !full_named {
         let share = (u.current + u.history) as f64 / u.quota as f64;
@@ -233,6 +239,18 @@ pub fn unreachable_text(e: &str, field: bool) -> Option<String> {
         (false, false) => tr("连不上 Quiet 的服务器（api.quiet.md）。请检查网络；如果用了代理，请打开代理软件的 TUN 模式，再试一次。", "Couldn’t reach Quiet’s server (api.quiet.md). Check your connection; if you use a proxy, turn on its TUN mode, then try again."),
     };
     Some(if said.trim().is_empty() { text.to_string() } else { format!("{text}\n{}", said.trim()) })
+}
+
+/// A server of one's own that couldn't be reached (`host`, what was said: `timeout: connect`): what to try, as
+/// for api.quiet.md (`field`: 网络代理 is under 设置 › 网络与隐私), and for a workers.dev address, that a domain
+/// of one's own reaches where workers.dev doesn't (mainland China; a self-hosted report, 2026-12-12).
+pub fn own_unreachable_text(host: &str, said: &str, field: bool) -> String {
+    let mut text = if field { crate::localized_format!("连不上你自己的服务器（{}）。请检查网络；如果用了代理，请在 设置 › 网络与隐私 ›「网络代理」填代理软件的地址（如 127.0.0.1:7890），或打开代理软件的 TUN 模式，再试一次。", "Couldn’t reach your own server ({}). Check your connection; if you use a proxy, enter your proxy app’s address under Settings › Network & Privacy › Proxy (such as 127.0.0.1:7890), or turn on its TUN mode, then try again.", host) }
+        else { crate::localized_format!("连不上你自己的服务器（{}）。请检查网络；如果用了代理，请打开代理软件的 TUN 模式，再试一次。", "Couldn’t reach your own server ({}). Check your connection; if you use a proxy, turn on its TUN mode, then try again.", host) };
+    if host.ends_with(".workers.dev") {
+        text.push_str(tr("workers.dev 的地址在部分地区（比如中国大陆）连接不稳定，可以给服务器绑一个自己的域名：在 Cloudflare 上这个 Worker 的「域和路由」里添加自定义域，再把连接链接里的 workers.dev 地址换成这个域名，用它连接。", " workers.dev addresses are unreliable in some regions (such as mainland China); a domain of your own helps: add a custom domain under the Worker’s Domains & Routes on Cloudflare, then connect with the link, its workers.dev address replaced by that domain."));
+    }
+    if said.trim().is_empty() { text } else { format!("{text}\n{}", said.trim()) }
 }
 
 pub fn signing_in(on: &OnAct) -> Card {

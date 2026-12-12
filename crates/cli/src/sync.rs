@@ -484,12 +484,20 @@ pub fn sync(a: &Args, out: &mut String) -> R<()> {
             };
             let quiet = probe(format!("{}/v1/status", home.base.trim_end_matches('/')));
             let google = probe("https://oauth2.googleapis.com/".into());
-            let v = json!({ "proxy": { "from": from, "proxies": r.proxies, "direct": r.direct }, "quiet": quiet, "google": google });
+            let own = home.self_hosted();
+            let host = home.base.split("://").nth(1).unwrap_or(&home.base).trim_end_matches('/').to_string();
+            // what to try when the server can't be reached: the proxy; for workers.dev, a domain of one's own
+            let hint = (quiet["ok"] != true).then(|| format!("{}{}",
+                if r.proxies.is_empty() { "no proxy is in use: if the browser reaches it through a proxy, give Quiet the proxy's address (Settings › Network & Privacy › Proxy, or HTTPS_PROXY) or turn on the proxy app's TUN mode" } else { "the proxy above didn't get through: check that it is running and that it can reach the server" },
+                if host.ends_with(".workers.dev") { "; workers.dev addresses are unreliable in some regions (mainland China): add a custom domain to the Worker on Cloudflare and connect with the link's address replaced by it (or `quiet sync deploy --domain HOST`)" } else { "" }));
+            let v = json!({ "proxy": { "from": from, "proxies": r.proxies, "direct": r.direct }, "server": { "host": host, "own": own }, "quiet": quiet, "google": google, "hint": hint });
             if json_out { *out += &format!("{v}\n"); return Ok(()) }
             *out += &format!("proxy: {from}{}\n", if r.proxies.is_empty() { String::new() } else { format!(": {}{}", r.proxies.join(", "), if r.direct { ", then direct" } else { "" }) });
-            for (name, x) in [(home.base.split("://").nth(1).unwrap_or(&home.base).to_string(), &v["quiet"]), ("oauth2.googleapis.com (Google sign-in)".into(), &v["google"])] {
+            let name = if own { format!("{host} (your own server)") } else { host.clone() };
+            for (name, x) in [(name, &v["quiet"]), ("oauth2.googleapis.com (Google sign-in)".into(), &v["google"])] {
                 *out += &if x["ok"] == true { format!("{name}: reachable via {} ({} ms)\n", x["via"].as_str().unwrap_or(""), x["ms"]) } else { format!("{name}: can't connect: {}\n", x["error"].as_str().unwrap_or("")) };
             }
+            if let Some(h) = v["hint"].as_str() { *out += &format!("hint: {h}\n"); }
             Ok(())
         }
         "status" => {

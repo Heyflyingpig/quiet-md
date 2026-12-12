@@ -1040,15 +1040,15 @@ pub fn connect(text: &str, cx: &mut App) {
     runtime::background("cloud-connect", move || {
         let home = Home::for_base(&c.base);
         let r = local::connect_in(&home, http, &c, local::platform()).and_then(|_| local::select(&home.data, Some(&c.base)));
-        let _ = tx.send(match r { Ok(()) => Event::Connected(c.base.clone()), Err(e) => setup_failed(connect_error(&e)) });
+        let _ = tx.send(match r { Ok(()) => Event::Connected(c.base.clone()), Err(e) => setup_failed(connect_error(&e, &c.base)) });
     });
     changed(cx)
 }
 
-fn connect_error(e: &Error) -> String {
+fn connect_error(e: &Error, base: &str) -> String {
     match e {
         Error::Auth(_) => crate::settings::tr("密钥或配对码不对：可能已经更换了密钥，或者配对码用过、过期了。在已连接的设备上点「添加设备」拿一个新的。", "The key or code didn’t work: the key may have been replaced, or the code used or expired. Get a new one with Add Device on a connected device.").into(),
-        Error::Offline(m) => crate::localized_format!("连不上这台服务器：{}", "Can’t reach the server: {}", m),
+        Error::Offline(m) => super::ui::page::own_unreachable_text(&super::ui::own::host(base), m, !cfg!(target_os = "ios")),
         e => e.to_string(),
     }
 }
@@ -1075,7 +1075,7 @@ pub fn deploy(token: &str, domain: Option<String>, cx: &mut App) {
         if let Err(e) = home.set_cloudflare_token(&token) { runtime::log(&format!("cloud: keep the Cloudflare token: {e}")) }
         let _ = home.update(|c| c.worker = Some(d.name.clone()));
         // The key is in the link alone: a connection that fails still leaves it with the person, to connect with later.
-        let _ = tx.send(match r { Ok(()) => Event::Connected(d.connection.base.clone()), Err(e) => setup_failed(crate::localized_format!("{}\n服务器已经部署好了，稍后可以在「连接已有的服务器」里用这个链接连接（别给别人）：{}", "{}\nThe server is up; connect to it later under Connect to a server you have, with this link (keep it to yourself): {}", connect_error(&e), d.connection.link())) });
+        let _ = tx.send(match r { Ok(()) => Event::Connected(d.connection.base.clone()), Err(e) => setup_failed(crate::localized_format!("{}\n服务器已经部署好了，稍后可以在「连接已有的服务器」里用这个链接连接（别给别人）：{}", "{}\nThe server is up; connect to it later under Connect to a server you have, with this link (keep it to yourself): {}", connect_error(&e, &d.connection.base), d.connection.link())) });
     });
     changed(cx)
 }

@@ -1967,7 +1967,6 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("密钥或配对码不对：可能已经更换了密钥，或者配对码用过、过期了。在已连接的设备上点「添加设备」拿一个新的。", "Anahtar veya eşleştirme kodu işe yaramadı: anahtar değiştirilmiş olabilir ya da kod kullanılmış veya süresi dolmuş olabilir. Bağlı bir cihazda “Cihaz ekle” ile yenisini alın."),
     ("这台电脑没有保存 Cloudflare 令牌。在部署它的电脑上升级，或者用命令行 quiet sync upgrade-server。", "Bu bilgisayarda kayıtlı bir Cloudflare belirteci yok. Sunucuyu dağıtan bilgisayardan ya da quiet sync upgrade-server ile yükseltin."),
     ("已连接到 {}，现在可以打开文件夹的同步了。", "{} sunucusuna bağlandı. Artık klasörlerinizin eşitlemesini açabilirsiniz."),
-    ("连不上这台服务器：{}", "Sunucuya ulaşılamıyor: {}"),
     ("连接", "Bağlan"),
     ("正在连接…", "Bağlanıyor…"),
     ("使用自己的服务器", "Kendi sunucunu kullan"),
@@ -2583,4 +2582,9 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("「未完成的上传」已经传到云端，但还没进入任何版本，比如正在加密的文件夹先传上来的加密副本：加密完成后它算作当前文件，原来未加密的那份随即删除。一周内没用上的会自动清理。", "Tamamlanmamış yüklemeler bulutta ama henüz hiçbir sürümde değil; örneğin şifrelenen bir klasörün önce yüklenen şifreli kopyası. Şifreleme bitince güncel dosya sayılır ve şifresiz kopya silinir. Bir hafta içinde kullanılmayanlar kendiliğinden temizlenir."),
     ("已同步到云端", "Buluta eşitlendi"),
     ("已同步到云端 · 端到端加密", "Buluta eşitlendi · Uçtan uca şifreli"),
+    ("连不上你自己的服务器（{}）。请检查网络；如果用了代理，请在 设置 › 网络与隐私 ›「网络代理」填代理软件的地址（如 127.0.0.1:7890），或打开代理软件的 TUN 模式，再试一次。", "Kendi sunucuna ({}) ulaşılamıyor. Bağlantını kontrol et; proxy kullanıyorsan Ayarlar › Ağ ve Gizlilik › Proxy alanına proxy uygulamasının adresini (örn. 127.0.0.1:7890) gir ya da TUN modunu aç, sonra yeniden dene."),
+    ("连不上你自己的服务器（{}）。请检查网络；如果用了代理，请打开代理软件的 TUN 模式，再试一次。", "Kendi sunucuna ({}) ulaşılamıyor. Bağlantını kontrol et; proxy kullanıyorsan TUN modunu aç, sonra yeniden dene."),
+    ("workers.dev 的地址在部分地区（比如中国大陆）连接不稳定，可以给服务器绑一个自己的域名：在 Cloudflare 上这个 Worker 的「域和路由」里添加自定义域，再把连接链接里的 workers.dev 地址换成这个域名，用它连接。", " workers.dev adresleri bazı bölgelerde (ör. Çin anakarası) kararsızdır; kendi alan adın yardımcı olur: Cloudflare'de Worker'ın Alan adları ve rotalar bölümüne özel bir alan adı ekle, sonra bağlantı bağlantısındaki workers.dev adresini bu alan adıyla değiştirip bağlan."),
+    ("workers.dev 的地址在部分地区（比如中国大陆）连接不稳定，可以给服务器绑一个自己的域名。", " workers.dev adresleri bazı bölgelerde (ör. Çin anakarası) kararsızdır; sunucu için kendi alan adın yardımcı olur."),
+    ("暂时连不上云端", "Şu anda buluta ulaşılamıyor"),
 ];

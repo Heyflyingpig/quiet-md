@@ -1959,7 +1959,6 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("密钥或配对码不对：可能已经更换了密钥，或者配对码用过、过期了。在已连接的设备上点「添加设备」拿一个新的。", "Khóa hoặc mã ghép nối không đúng: có thể khóa đã được đổi, hoặc mã đã dùng hay hết hạn. Hãy lấy mã mới bằng “Thêm thiết bị” trên một thiết bị đã kết nối."),
     ("这台电脑没有保存 Cloudflare 令牌。在部署它的电脑上升级，或者用命令行 quiet sync upgrade-server。", "Máy tính này chưa lưu token Cloudflare. Hãy nâng cấp từ máy tính đã triển khai máy chủ, hoặc dùng quiet sync upgrade-server."),
     ("已连接到 {}，现在可以打开文件夹的同步了。", "Đã kết nối tới {}. Giờ bạn có thể bật đồng bộ cho các thư mục."),
-    ("连不上这台服务器：{}", "Không kết nối được máy chủ: {}"),
     ("连接", "Kết nối"),
     ("正在连接…", "Đang kết nối…"),
     ("使用自己的服务器", "Dùng máy chủ của riêng bạn"),
@@ -2636,4 +2635,9 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("「未完成的上传」已经传到云端，但还没进入任何版本，比如正在加密的文件夹先传上来的加密副本：加密完成后它算作当前文件，原来未加密的那份随即删除。一周内没用上的会自动清理。", "«Tải lên chưa hoàn tất» đã lên đám mây nhưng chưa thuộc phiên bản nào, ví dụ bản sao mã hóa của thư mục đang được mã hóa: mã hóa xong nó được tính là tệp hiện tại và bản chưa mã hóa sẽ bị xóa. Phần nào không dùng đến trong một tuần sẽ tự động được dọn."),
     ("已同步到云端", "Đã đồng bộ lên đám mây"),
     ("已同步到云端 · 端到端加密", "Đã đồng bộ lên đám mây · Mã hóa đầu cuối"),
+    ("连不上你自己的服务器（{}）。请检查网络；如果用了代理，请在 设置 › 网络与隐私 ›「网络代理」填代理软件的地址（如 127.0.0.1:7890），或打开代理软件的 TUN 模式，再试一次。", "Không kết nối được máy chủ của bạn ({}). Hãy kiểm tra mạng; nếu dùng proxy, hãy nhập địa chỉ ứng dụng proxy ở Cài đặt › Mạng và quyền riêng tư › Proxy (ví dụ 127.0.0.1:7890), hoặc bật chế độ TUN, rồi thử lại."),
+    ("连不上你自己的服务器（{}）。请检查网络；如果用了代理，请打开代理软件的 TUN 模式，再试一次。", "Không kết nối được máy chủ của bạn ({}). Hãy kiểm tra mạng; nếu dùng proxy, hãy bật chế độ TUN rồi thử lại."),
+    ("workers.dev 的地址在部分地区（比如中国大陆）连接不稳定，可以给服务器绑一个自己的域名：在 Cloudflare 上这个 Worker 的「域和路由」里添加自定义域，再把连接链接里的 workers.dev 地址换成这个域名，用它连接。", " Địa chỉ workers.dev không ổn định ở một số khu vực (như Trung Quốc đại lục); dùng tên miền riêng sẽ tốt hơn: thêm tên miền tùy chỉnh trong mục Tên miền và tuyến của Worker trên Cloudflare, rồi kết nối bằng liên kết đã thay địa chỉ workers.dev bằng tên miền đó."),
+    ("workers.dev 的地址在部分地区（比如中国大陆）连接不稳定，可以给服务器绑一个自己的域名。", " Địa chỉ workers.dev không ổn định ở một số khu vực (như Trung Quốc đại lục); dùng tên miền riêng cho máy chủ sẽ tốt hơn."),
+    ("暂时连不上云端", "Tạm thời không kết nối được đám mây"),
 ];
