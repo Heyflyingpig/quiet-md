@@ -1,6 +1,12 @@
 //! 日本語. Keys are the Chinese strings in the source (see `l10n`).
 //! `python3 tools/l10n/keys.py --missing ja` lists what is left to translate.
 pub(super) const STRINGS: &[(&str, &str)] = &[
+    ("引用已有数据库…", "既存のデータベースを参照…"),
+    ("搜索数据库", "データベースを検索"),
+    ("更换数据源…", "データソースを変更…"),
+    ("打开数据表", "データテーブルを開く"),
+    ("转为行内视图", "インラインビューに変換"),
+    ("转为链接", "リンクに変換"),
     ("关于 Quiet", "Quiet について"),
     ("检查更新…", "アップデートを確認…"),
     ("设置…", "設定…"),

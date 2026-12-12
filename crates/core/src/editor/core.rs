@@ -1570,6 +1570,69 @@ impl Core {
         true
     }
 
+    /// Replace a database block with a paragraph holding a mention of its source.
+    pub fn datatable_to_link(&mut self, id: BlockId, link: &InlineDocLink) -> bool {
+        if !matches!(self.kind_of(id), Some(BlockKind::DataTable(_))) { return false; }
+        self.checkpoint(EditKind::Other);
+        let Some(block) = self.block_mut(id) else { return false };
+        let anchors = crate::comments::ids_on(block);
+        block.kind = BlockKind::Text;
+        block.text = RichText::default();
+        block.text.push(EQUATION, crate::model::Marks { inline: Some(crate::docxml::to_inline(InlineKind::DocLink(link.clone()))), ..Default::default() });
+        crate::comments::refit(block, &anchors);
+        self.block_sel = None;
+        self.cell_sel = None;
+        self.sel = Selection::caret(Pos::new(id, EQUATION.len()));
+        true
+    }
+
+    /// Turn one mention into a database block, preserving the rest of its paragraph.
+    pub fn link_to_datatable(&mut self, p: Pos, table: crate::table::TableRef) -> Option<BlockId> {
+        let block = self.block(p.block)?;
+        let range = p.offset..p.offset.checked_add(EQUATION.len())?;
+        if block.text.text.get(range.clone())? != EQUATION { return None }
+        let (_, marks) = block.text.spans().find(|(r, _)| r.start <= range.start && range.end <= r.end)?;
+        let link = marks.inline.as_ref()?.doc_link()?;
+        if table.doc_id.as_deref() != Some(&link.id) { return None }
+        let anchors = marks.comments.clone();
+        let paragraph = matches!(block.kind, BlockKind::Text) && block.children.is_empty();
+        self.checkpoint(EditKind::Other);
+        let block = self.block_mut(p.block).unwrap();
+        let kind = BlockKind::DataTable(table);
+        let id = if paragraph && range.len() == block.text.len() {
+            block.text = RichText::default();
+            block.kind = kind;
+            crate::comments::refit(block, &anchors);
+            p.block
+        } else {
+            let mut table = Block::new(kind, RichText::default());
+            crate::comments::refit(&mut table, &anchors);
+            let id = table.id;
+            if paragraph && range.start == 0 {
+                block.text = block.text.slice(range.end..block.text.len());
+                self.insert_before(p.block, table);
+            } else if paragraph {
+                let tail = block.text.slice(range.end..block.text.len());
+                let align = block.align;
+                block.text = block.text.slice(0..range.start);
+                self.insert_after(p.block, table);
+                if !tail.is_empty() {
+                    let mut after = Block::new(BlockKind::Text, tail);
+                    after.align = align;
+                    self.insert_after(id, after);
+                }
+            } else {
+                block.text.replace(range, &RichText::default());
+                self.insert_after(p.block, table);
+            }
+            id
+        };
+        self.block_sel = None;
+        self.cell_sel = None;
+        self.sel = Selection::caret(Pos::new(self.ensure_paragraph_after(id), 0));
+        Some(id)
+    }
+
     /// 文本视图: the block becomes a paragraph holding the attachment
     /// inline (same alignment); the caret lands after it.
     pub fn file_to_inline(&mut self, id: BlockId) {
@@ -4700,6 +4763,80 @@ mod tests {
 
     fn id(c: &Core, n: usize) -> BlockId {
         c.units()[n].id
+    }
+
+    fn table_mention() -> (InlineDocLink, crate::table::TableRef) {
+        let link = InlineDocLink { id: "table".into(), title: "Tasks".into() };
+        let table = crate::table::TableRef { doc_id: Some(link.id.clone()), ..crate::table::TableRef::new("Tasks.sqlite") };
+        (link, table)
+    }
+
+    #[test]
+    fn datatable_mention_round_trip_keeps_comment_and_undo() {
+        let (link, table) = table_mention();
+        let mut c = doc("<title>T</title><p></p>");
+        let block = c.insert_block(Block::new(BlockKind::DataTable(table.clone()), RichText::default()));
+        c.select_block(block);
+        let comment = c.add_comment("eve", RichText::plain("Check the table")).unwrap();
+        assert_eq!(c.block(block).unwrap().comments, std::slice::from_ref(&comment));
+        assert!(c.datatable_to_link(block, &link));
+        let b = c.block(block).unwrap();
+        assert!(b.comments.is_empty());
+        assert_eq!(b.text.runs[0].marks.comments, std::slice::from_ref(&comment));
+        assert_eq!(c.link_to_datatable(Pos::new(block, 0), table), Some(block));
+        assert_eq!(c.block(block).unwrap().comments, std::slice::from_ref(&comment));
+        c.undo();
+        assert_eq!(c.doc_link_at(Pos::new(block, 0)), Some(link));
+        assert_eq!(crate::comments::ids_on(c.block(block).unwrap()), [comment]);
+    }
+
+    #[test]
+    fn datatable_mention_splits_text_in_the_same_cell() {
+        let (link, table) = table_mention();
+        let mut c = doc("<title>T</title><table><tr><td><p>beforeafter</p></td><td><p>next cell</p></td></tr></table>");
+        let p = c.units().iter().find(|u| c.is_in_table(u.id)).unwrap().id;
+        c.sel = Selection::caret(Pos::new(p, "before".len()));
+        let mention = c.insert_doc_link(&link).unwrap();
+        c.sel = Selection { anchor: mention, head: Pos::new(p, mention.offset + EQUATION.len()) };
+        let comment = c.add_comment("eve", RichText::plain("Keep this anchor")).unwrap();
+        let before = xml(&c);
+        let embed = c.link_to_datatable(mention, table).unwrap();
+        let after = c.sel.head.block;
+        assert_eq!(c.text_of(p).unwrap().text, "before");
+        assert_eq!(c.text_of(after).unwrap().text, "after");
+        assert_eq!(c.cell_of(embed), c.cell_of(p));
+        assert_eq!(c.cell_of(after), c.cell_of(p));
+        assert_eq!(c.block(embed).unwrap().comments, [comment]);
+        assert!(xml(&c).contains("<p>after</p></td><td><p>next cell</p>"));
+        c.undo();
+        assert_eq!(xml(&c), before);
+    }
+
+    #[test]
+    fn datatable_mention_converts_only_one_of_two_adjacent_mentions() {
+        let (link, table) = table_mention();
+        let mut c = doc("<title>T</title><p></p>");
+        let p = id(&c, 1);
+        c.sel = Selection::caret(Pos::new(p, 0));
+        c.insert_doc_link(&link).unwrap();
+        let second = c.insert_doc_link(&link).unwrap();
+        assert_eq!(c.block(p).unwrap().text.runs.len(), 1);
+        let embed = c.link_to_datatable(second, table).unwrap();
+        assert_eq!(c.doc_link_at(Pos::new(p, 0)), Some(link));
+        assert!(matches!(c.kind_of(embed), Some(BlockKind::DataTable(_))));
+    }
+
+    #[test]
+    fn datatable_mention_in_title_does_not_edit() {
+        let (link, table) = table_mention();
+        let mut c = doc("<title>T</title><p>Body</p>");
+        let mention = Pos::new(TITLE, 1);
+        c.doc.title.push(EQUATION, Marks { inline: Some(crate::docxml::to_inline(InlineKind::DocLink(link))), ..Default::default() });
+        let before = xml(&c);
+        let generation = c.generation;
+        assert_eq!(c.link_to_datatable(mention, table), None);
+        assert_eq!(xml(&c), before);
+        assert_eq!(c.generation, generation);
     }
 
     #[test]

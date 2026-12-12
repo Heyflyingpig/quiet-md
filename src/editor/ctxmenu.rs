@@ -190,8 +190,10 @@ impl Editor {
         // own row, so these follow the same constants the panel is built from.
         let (insert_y, turn_y, align_y) = (MENU_PAD_Y + 3. * MENU_ROW_H + SEP_H, MENU_PAD_Y + 4. * MENU_ROW_H + 2. * SEP_H, MENU_PAD_Y + 5. * MENU_ROW_H + 2. * SEP_H);
 
+        let embed_row = |at| act_row(cx, "ctx-embed-table", "doc-table", crate::settings::tr("转为行内视图", "Turn into inline view"),
+            move |e, window, cx| e.embed_mention(at, window, cx));
         match kind {
-            CtxKind::Selection => {
+            CtxKind::Selection { embed } => {
                 if let Some(m) = self.spell_menu() { p = spell_rows(p, m, cx).rule() }
                 p = p
                     .push(fire_row(cx, "ctx-cut", "scissors", crate::settings::text("剪切"), k::Cut))
@@ -206,6 +208,7 @@ impl Editor {
                     .push(fire_row(cx, "ctx-code", "code", crate::settings::text("行内代码"), k::InlineCode))
                     .push(fire_row(cx, "ctx-comment", "comment", crate::settings::text("评论"), k::AddComment));
                 if let Some(r) = self.ctx_comment_row(cx) { p = p.push(r) }
+                if let Some(at) = embed { p = p.push(embed_row(at)) }
                 p = p
                     .push(
                         danger_row("ctx-delete", "trash-2", crate::settings::text("删除"))
@@ -243,7 +246,7 @@ impl Editor {
                     if let Some(r) = self.ctx_comment_row(cx) { p = p.rule().push(r) }
                 }
             }
-            CtxKind::Cell { block, row, col } => {
+            CtxKind::Cell { block, row, col, embed } => {
                 // 合并 needs the cell selection the user made: right-clicking
                 // inside it leaves it alone, so it is still there to merge.
                 // Markdown tables have no merged cells.
@@ -304,6 +307,7 @@ impl Editor {
                     (e.core.sel, e.core.cell_sel, e.core.block_sel) = (sel, cells, blocks);
                     e.changed(window, cx);
                 }));
+                if let Some(at) = embed { p = p.push(embed_row(at)) }
                 p = p
                     .rule()
                     .push(danger_act(cx, "ctx-del-row", "trash-2", crate::settings::text("删除行"), move |e, window, cx| {

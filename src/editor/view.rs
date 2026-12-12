@@ -99,7 +99,7 @@ pub enum BlockSub {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum CtxKind {
     /// Text with a selection (or blocks selected as a whole).
-    Selection,
+    Selection { embed: Option<Pos> },
     /// A caret in text: paste, insert and turn into.
     Caret,
     /// A caret in the title: paste and insert; the title is no block to
@@ -108,7 +108,7 @@ pub enum CtxKind {
     /// A read-only page: copy what is selected (`sel`), or select all.
     ReadOnly { sel: bool },
     /// A table cell, by slot. Right-clicking does not select the cell.
-    Cell { block: BlockId, row: usize, col: usize },
+    Cell { block: BlockId, row: usize, col: usize, embed: Option<Pos> },
 }
 
 /// An open submenu of the right-click menu.
@@ -129,6 +129,7 @@ pub enum Menu {
     Block { block: BlockId, sub: Option<BlockSub> },
     /// Toolbar dropdowns.
     TurnInto,
+    TablePicker,
     OrderedNumber { block: BlockId, pos: Point<Pixels>, edit: bool, depth: usize },
     Align,
     Color,
@@ -213,6 +214,7 @@ pub struct Editor {
     pub mention_scroll: ScrollHandle,
     pub links: super::links::Links,
     pub mention: Option<super::links::Mention>,
+    pub(super) table_picker: Option<super::links::TablePicker>,
     /// Window origin of the editor (last frame); overlays are placed relative
     /// to it.
     pub content_origin: Rc<Cell<Point<Pixels>>>,
@@ -646,6 +648,7 @@ impl Editor {
             mention_scroll: ScrollHandle::new(),
             links: Default::default(),
             mention: None,
+            table_picker: None,
             content_origin: Rc::new(Cell::new(Point::default())),
             probes: RefCell::new(vec![]),
             marked: None,
@@ -1339,6 +1342,13 @@ impl Editor {
         // Whatever asks (the slash menu lists only these), a Markdown file gets
         // only blocks it can keep.
         if self.markdown && !menus::markdown_ok(kind) { return; }
+        if kind == SlashKind::EmbedTable { return self.pick_table_to_insert(window, cx); }
+        self.prepare_slash_insert();
+        let id = self.core.sel.head.block;
+        self.apply_slash(kind, size, action, id, window, cx);
+    }
+
+    pub(super) fn prepare_slash_insert(&mut self) {
         if let Some(s) = self.slash.take() {
             let end = self.core.sel.head.offset.max(s.start);
             self.core.sel = Selection { anchor: Pos::new(s.block, s.trigger), head: Pos::new(s.block, end) };
@@ -1359,7 +1369,9 @@ impl Editor {
         }
         self.menu = None;
         self.hover = None;
-        let id = self.core.sel.head.block;
+    }
+
+    fn apply_slash(&mut self, kind: SlashKind, size: Option<(usize, usize)>, action: crate::model::ButtonAction, id: BlockId, window: &mut Window, cx: &mut Context<Self>) {
         let empty = self
             .core
             .block(id)
@@ -1424,10 +1436,7 @@ impl Editor {
             // an empty 数据库 in a file of its own, shown in the page
             SlashKind::DataTable => {
                 let Some(src) = new_table_file() else { return };
-                let nid = self.core.insert_block(Block::new(BlockKind::DataTable(crate::table::TableRef::new(src)), RichText::default()));
-                let p = self.core.ensure_paragraph_after(nid);
-                self.core.sel = Selection::caret(Pos::new(p, 0));
-                return self.changed(window, cx);
+                return self.insert_datatable(crate::table::TableRef::new(src), window, cx);
             }
             SlashKind::Table => {
                 let (rows, cols) = size.unwrap_or((3, 3));
@@ -3231,12 +3240,13 @@ impl Editor {
         self.dragging = false;
         self.gap_press = None;
         self.tables.danger = false;
-        let Some((pos, at_row_end)) = self.pos_at(ev.position) else { return cx.notify() };
+        let embed = self.button_under(ev.position).filter(|&p| self.can_embed_mention(p));
+        let Some((pos, at_row_end)) = embed.map(|p| (p, false)).or_else(|| self.pos_at(ev.position)) else { return cx.notify() };
         // A table cell: 行 / 列 operations act on the slot under the pointer,
         // so the cell selection is left as it is (a multi-cell selection the
         // click sits inside stays, for 合并单元格).
         if let Some((block, row, col)) = self.core.cell_of(pos.block) {
-            self.menu = Some(Menu::Ctx { pos: self.rel(ev.position), kind: CtxKind::Cell { block, row, col }, sub: None });
+            self.menu = Some(Menu::Ctx { pos: self.rel(ev.position), kind: CtxKind::Cell { block, row, col, embed }, sub: None });
             return cx.notify();
         }
         // Nothing to put a caret in (image, file, divider, ...): the block menu
@@ -3249,14 +3259,17 @@ impl Editor {
         // commented words: the menu offers 删除评论 (飞书)
         self.cm.ctx_thread = self.comment_at(pos);
         // A word with a wavy line: selected, its corrections on top of the menu.
-        if !in_sel && self.spell_right_click(pos, self.rel(ev.position), window, cx) { return }
+        if !in_sel && embed.is_none() && self.spell_right_click(pos, self.rel(ev.position), window, cx) { return }
         if !in_sel {
             self.core.clear_block_sel();
             self.set_caret(pos, false);
+            if embed.is_some() {
+                self.set_caret(Pos::new(pos.block, pos.offset + super::core::EQUATION.len()), true);
+            }
             self.caret_row_end = at_row_end.then_some((pos.block, pos.offset));
             self.restart_blink(window, cx);
         }
-        let kind = if in_sel { CtxKind::Selection } else if pos.block == TITLE { CtxKind::Title } else { CtxKind::Caret };
+        let kind = if in_sel || embed.is_some() { CtxKind::Selection { embed } } else if pos.block == TITLE { CtxKind::Title } else { CtxKind::Caret };
         self.menu = Some(Menu::Ctx { pos: self.rel(ev.position), kind, sub: None });
         cx.notify();
     }
@@ -3632,6 +3645,9 @@ impl Editor {
             self.menu = None;
         }
         match act {
+            BlockAct::ChangeTableSource => return self.pick_table_source(block, window, cx),
+            BlockAct::OpenSourceTable => return self.open_source_table(block, cx),
+            BlockAct::TableToLink => return self.datatable_to_link(block, window, cx),
             BlockAct::Cut => {
                 self.core.menu_targets(block);
                 self.copy_selection(cx);
@@ -3834,6 +3850,9 @@ pub enum Mark {
 
 #[derive(Clone)]
 pub enum BlockAct {
+    ChangeTableSource,
+    OpenSourceTable,
+    TableToLink,
     Cut,
     Copy,
     /// An attachment's 下载 (the web's handle menu).

@@ -220,7 +220,7 @@ impl Editor {
         self.core.sel.head = Pos::new(m.block, m.range.end);
         self.restart_blink(window, cx);
         self.spell.menu = Some(m);
-        self.menu = Some(Menu::Ctx { pos: at, kind: CtxKind::Selection, sub: None });
+        self.menu = Some(Menu::Ctx { pos: at, kind: CtxKind::Selection { embed: None }, sub: None });
         cx.notify();
         true
     }
