@@ -44,6 +44,134 @@ fn fails(lib: &Path, args: &[&str], code: &str, exit: i32) -> String {
     err
 }
 
+fn table_doc_id(lib: &Path, path: &str) -> String {
+    json(lib, &["ls", "-r", "--kind", "table"]).as_array().unwrap().iter()
+        .find(|e| e["path"] == path).unwrap()["id"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn embeds_an_existing_table_from_cli_and_javascript() {
+    let lib = library();
+    ok(&lib, &["mkdir", "Sources"]);
+    ok(&lib, &["new", "Plan", "--md", "## Anchor\n\nAfterward"]);
+    ok(&lib, &["new", "Catalog", "--in", "Sources", "--kind", "table", "--fields", "Title"]);
+    let path = "Sources/Catalog.sqlite";
+    let id = table_doc_id(&lib, path);
+    ok(&lib, &["table", "new", &id, "Tasks", "--fields", "Title"]);
+    ok(&lib, &["table", "view", "add", &id, "This week", "--table", "Tasks"]);
+    fails(&lib, &["insert", "Plan", "--datatable", path, "--table", "Unknown"], "not_found", 3);
+    fails(&lib, &["insert", "Plan", "--datatable", path, "--view", "This week"], "not_found", 3);
+    fails(&lib, &["insert", "Plan", "--datatable", "Plan"], "bad_kind", 1);
+    fails(&lib, &["insert", "Plan", "--md", "text", "--datatable", path], "usage", 2);
+
+    let inserted = json(&lib, &["insert", "Plan", "--datatable", path, "--table", "Tasks", "--view", "This week", "--after", "Anchor"]);
+    let pin = inserted["inserted"][0]["ref"].as_str().unwrap();
+    assert!(pin.starts_with("#2~"), "{inserted}");
+    let block_spec = format!("Plan{pin}");
+    let read = json(&lib, &["read", &block_spec, "--as", "json"]);
+    let b = &read["blocks"][0];
+    assert_eq!(b["kind"], "datatable");
+    assert_eq!(b["src"], path);
+    assert_eq!(b["doc_id"], id);
+    assert_eq!(b["table"], "Tasks");
+    assert_eq!(b["view"], "This week");
+    assert_eq!(ok(&lib, &["read", &block_spec, "--as", "text"]).trim(), path);
+    ok(&lib, &["table", "add", &block_spec, "--set", "Title=Written through block"]);
+    assert_eq!(col(&json(&lib, &["table", &id, "--table", "Tasks"]), "Title"), ["Written through block"]);
+
+    let code = format!(r#"const d = lib.doc("Plan");
+      const b = d.embedTable("{id}", {{ table: "Tasks", view: "This week" }});
+      d.addRows([{{ Title: "Written in a script" }}], {{ at: b }});
+      print(d.block(b).src, d.block(b).view);"#);
+    assert!(ok(&lib, &["run", "-e", &code]).contains(&format!("{path} This week")));
+    assert_eq!(col(&json(&lib, &["table", &id, "--table", "Tasks"]), "Title"), ["Written through block", "Written in a script"]);
+    let before = ok(&lib, &["read", "Plan", "--as", "xml"]);
+    assert!(before.contains(&format!(r#"doc-id="{id}""#)));
+    let abort = format!(r#"lib.doc("Plan").embedTable("{id}"); throw new Error("abort");"#);
+    let out = quiet(&lib, &["run", "-e", &abort]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("abort"));
+    assert_eq!(ok(&lib, &["read", "Plan", "--as", "xml"]), before);
+
+    ok(&lib, &["new", "Plain", "--kind", "md", "--md", "Plain text"]);
+    fails(&lib, &["insert", "Plain", "--datatable", &id], "bad_kind", 1);
+    assert_eq!(ok(&lib, &["read", "Plain", "--as", "text"]).trim(), "Plain text");
+}
+
+#[test]
+fn check_repairs_stale_and_legacy_table_references_through_commit() {
+    let lib = library();
+    ok(&lib, &["new", "Plan"]);
+    ok(&lib, &["new", "Source", "--kind", "table", "--fields", "Title"]);
+    let id = table_doc_id(&lib, "Source.sqlite");
+    let inserted = json(&lib, &["insert", "Plan", "--datatable", &id]);
+    let pin = inserted["inserted"][0]["ref"].as_str().unwrap();
+    let xml = ok(&lib, &["read", "Plan", "--as", "xml"]);
+    assert!(xml.contains(r#"src="Source.sqlite""#));
+    ok(&lib, &["rename", &id, "Renamed"]);
+    ok(&lib, &["mkdir", "Archive"]);
+    std::fs::rename(lib.join("Renamed.sqlite"), lib.join("Archive/Renamed.sqlite")).unwrap();
+    let current = "Archive/Renamed.sqlite";
+    // A different database at the old path must not take over the reference.
+    ok(&lib, &["new", "Source", "--kind", "table", "--fields", "Title"]);
+    assert_ne!(table_doc_id(&lib, "Source.sqlite"), id);
+    assert_eq!(ok(&lib, &["read", "Plan#1", "--as", "text"]).trim(), current);
+    ok(&lib, &["table", "add", "Plan#1", "--set", "Title=Follows ID"]);
+    assert_eq!(col(&json(&lib, &["table", &id]), "Title"), ["Follows ID"]);
+    assert!(col(&json(&lib, &["table", "Source.sqlite"]), "Title").is_empty());
+
+    let check = json(&lib, &["check"]);
+    let stale = &check["issues"][0];
+    assert_eq!(stale["code"], "stale_table_source", "{check}");
+    assert_eq!(stale["src"], "Source.sqlite");
+    assert_eq!(stale["resolved_src"], current);
+    assert_eq!(stale["doc_id"], id);
+    assert_eq!(stale["ref"].as_str().unwrap().split('~').next(), pin.split('~').next());
+    let dry = json(&lib, &["check", "--fix", "--dry-run"]);
+    assert_eq!(dry["committed"], false);
+    assert_eq!(dry["changes"][0]["action"], "would save");
+    assert_eq!(ok(&lib, &["read", "Plan", "--as", "xml"]), xml);
+    let history = json(&lib, &["history", "Plan"])["versions"].clone();
+    let fixed = json(&lib, &["check", "--fix"]);
+    assert_eq!(fixed["committed"], true);
+    assert_eq!(fixed["changes"][0]["action"], "saved");
+    let fresh = ok(&lib, &["read", "Plan", "--as", "xml"]);
+    assert!(fresh.contains(&format!(r#"src="{current}""#)));
+    assert_eq!(json(&lib, &["check"])["issues"], serde_json::json!([]));
+    assert_eq!(json(&lib, &["history", "Plan"])["versions"], history);
+
+    // An older document can point to the table by its path alone.
+    std::fs::write(lib.join("Plan.xml"), fresh.replace(&format!(r#" doc-id="{id}""#), "")).unwrap();
+    let fix_legacy = json(&lib, &["call", "check", r#"{"fix":true}"#]);
+    assert_eq!(fix_legacy["issues"][0]["code"], "stale_table_source");
+    assert_eq!(fix_legacy["changes"][0]["action"], "saved");
+    assert_eq!(ok(&lib, &["read", "Plan", "--as", "xml"]), fresh);
+    assert_eq!(json(&lib, &["check", "--fix"])["changes"], serde_json::json!([]));
+}
+
+#[test]
+fn check_accepts_live_fallbacks_and_leaves_missing_sources_alone() {
+    let lib = library();
+    ok(&lib, &["new", "Notes"]);
+    ok(&lib, &["new", "Source", "--kind", "table", "--fields", "Title"]);
+    let id = table_doc_id(&lib, "Source.sqlite");
+    ok(&lib, &["insert", "Notes", "--datatable", &id]);
+    ok(&lib, &["insert", "Notes", "--datatable", &id]);
+    let xml = ok(&lib, &["read", "Notes", "--as", "xml"]);
+    ok(&lib, &["rm", &id]);
+    ok(&lib, &["new", "Source", "--kind", "table", "--fields", "Title"]);
+    let one_missing = xml.replacen(r#"src="Source.sqlite""#, r#"src="Gone.sqlite""#, 1);
+    std::fs::write(lib.join("Notes.xml"), &one_missing).unwrap();
+    let check = json(&lib, &["check", "--fix"]);
+    assert_eq!(check["issues"].as_array().unwrap().len(), 1, "{check}");
+    assert_eq!(check["issues"][0]["code"], "missing_table_source");
+    assert_eq!(check["issues"][0]["src"], "Gone.sqlite");
+    assert_eq!(check["issues"][0]["doc_id"], id);
+    assert_eq!(check["changes"], serde_json::json!([]));
+    assert_eq!(ok(&lib, &["read", "Notes", "--as", "xml"]), one_missing);
+    assert_eq!(json(&lib, &["table", "Notes#2"])["src"], "Source.sqlite");
+}
+
 fn col(t: &Value, name: &str) -> Vec<String> { t["rows"].as_array().unwrap().iter().map(|r| r[name].as_str().unwrap().to_string()).collect() }
 
 const BOOKS: &str = "书名,作者,状态,页数,评分,读完\n三体,刘慈欣,在读,302,9.5,2026-11-20\n活着,余华,读完,191,9.1,2026-10-01\n百年孤独,马尔克斯,想读,360,9.3,\n围城,钱锺书,读完,359,8.9,2026-11-25\n红楼梦,曹雪芹,想读,1600,9.6,\n平凡的世界,路遥,在读,1200,9.0,\n";

@@ -44,7 +44,7 @@ pub struct Args {
     flags: Vec<String>,
 }
 
-const FLAGS: &[&str] = &["force", "json", "dry-run", "section", "no-heading", "recursive", "done", "undone", "markdown", "start", "end", "help", "version", "replace", "full", "any", "create-fields", "two-way", "single", "stats", "open", "trash", "seq-auto", "no-seq-auto", "relative", "all", "regex", "device", "merge", "everywhere", "token-stdin", "wrangler", "page", "solved", "history", "duplicates", "deleted", "internal", "off", "now", "exact", "qr", "chinese"];
+const FLAGS: &[&str] = &["force", "json", "dry-run", "section", "no-heading", "recursive", "done", "undone", "markdown", "start", "end", "help", "version", "replace", "full", "any", "create-fields", "two-way", "single", "stats", "open", "trash", "seq-auto", "no-seq-auto", "relative", "all", "regex", "device", "merge", "everywhere", "token-stdin", "wrangler", "page", "solved", "history", "duplicates", "deleted", "internal", "off", "now", "exact", "qr", "chinese", "fix"];
 
 pub fn parse(raw: Vec<String>) -> R<Args> {
     let a = parse_as(raw.clone(), false)?;
@@ -147,6 +147,10 @@ const WRITES: &[&str] = &["insert", "replace", "remove", "move", "set", "create"
     "table_field_add", "table_field_change", "table_field_delete", "table_view_add", "table_view_set", "table_view_rename", "table_view_delete", "table_new", "table_rename", "table_remove", "table_import", "board_add", "board_remove", "guide_import",
     "trash_purge", "settings", "props", "convert", "replace_text", "tidy_spacing", "table_duplicate", "table_move", "table_field_duplicate", "board_act", "board_set", "version_save", "version_label", "version_delete", "version_copy", "assets_clean",
     "comment_add", "comment_reply", "comment_edit", "comment_react", "comment_solve", "comment_reopen", "comment_delete"];
+
+fn writes(op: &str, args: &Value) -> bool {
+    WRITES.contains(&op) || (op == "check" && args["fix"] == true)
+}
 
 /// `--where` (repeatable), `--any`, `--view`: which rows of a 数据表.
 fn rows_where(v: &mut Value, a: &Args) {
@@ -300,7 +304,7 @@ fn to_calls(cmd: &str, a: &mut Args, input: &mut Input) -> R<(Vec<(String, Value
         ("blocks", _) => { with_doc(&mut v, false)?; put(&mut v, "kind", a.get("kind")); put(&mut v, "grep", a.get("grep")); put(&mut v, "done", done(a)); "blocks" }
         ("links", _) => { with_doc(&mut v, false)?; "links" }
         ("path", _) => { v["doc"] = json!(a.nth(0, "a document or folder")?); if a.has("relative") { v["relative"] = json!(true); } "path" }
-        ("check", _) => "check",
+        ("check", _) => { if a.has("fix") { v["fix"] = json!(true); } "check" }
         // `history save|label|delete|copy DOC …`: 版本历史's buttons (the word first, as `table add`).
         ("history", _) if a.pos.len() >= 2 && matches!(a.pos[0].as_str(), "save" | "label" | "name" | "delete" | "rm" | "copy") => {
             let what = a.pos[0].clone();
@@ -469,7 +473,13 @@ fn to_calls(cmd: &str, a: &mut Args, input: &mut Input) -> R<(Vec<(String, Value
             with_doc(&mut v, false)?;
             v["ref_is_after"] = json!(a.get("after").is_none() && a.get("end-of").is_none());
             place(&mut v);
-            v["md"] = json!(input.value(a, "md")?.ok_or_else(|| fail("usage", "insert needs --md TEXT (or --md - to read stdin)"))?);
+            match (a.get("md"), a.get("datatable")) {
+                (Some(_), None) => put(&mut v, "md", input.value(a, "md")?),
+                (None, Some(path)) => put(&mut v, "datatable", Some(path)),
+                _ => return Err(fail("usage", "insert takes either --md TEXT|- or --datatable PATH|ID")),
+            }
+            put(&mut v, "table", a.get("table"));
+            put(&mut v, "view", a.get("view"));
             "insert"
         }
         ("replace", _) => { with_doc(&mut v, true)?; v["md"] = json!(input.value(a, "md")?.ok_or_else(|| fail("usage", "replace needs --md TEXT (or --md - to read stdin)"))?); "replace" }
@@ -508,7 +518,7 @@ fn to_calls(cmd: &str, a: &mut Args, input: &mut Input) -> R<(Vec<(String, Value
         ("call", _) => {
             let op = a.nth(0, "an operation")?.to_string();
             let args: Value = match a.pos.get(1).map(String::as_str) { Some("-") => serde_json::from_str(&input.text()?), Some(s) => serde_json::from_str(s), None => Ok(json!({})) }.map_err(|e| fail("bad_args", format!("JSON: {e}")))?;
-            let write = WRITES.contains(&op.as_str());
+            let write = writes(&op, &args);
             return Ok((vec![(op, args)], write));
         }
         // Several operations, one commit: all are written, or (one failing) none.
@@ -524,12 +534,13 @@ fn to_calls(cmd: &str, a: &mut Args, input: &mut Input) -> R<(Vec<(String, Value
                 if !args.is_object() { return Err(fail("bad_args", format!("item {n}: \"args\" is an object"))); }
                 calls.push((op.to_string(), args));
             }
-            let write = calls.iter().any(|(op, _)| WRITES.contains(&op.as_str()));
+            let write = calls.iter().any(|(op, args)| writes(op, args));
             return Ok((calls, write));
         }
         _ => return Err(fail("usage", format!("unknown command {cmd:?}")).hint("`quiet help` lists the commands")),
     };
-    Ok((vec![(op.to_string(), v)], WRITES.contains(&op)))
+    let write = writes(op, &v);
+    Ok((vec![(op.to_string(), v)], write))
 }
 
 /// The command line after the program's name: `quiet` itself (src/main.rs), or the app's binary

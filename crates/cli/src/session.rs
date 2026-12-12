@@ -541,7 +541,7 @@ impl Session {
             "links" => self.links(a),
             "path" => self.disk_path(a),
             "table" => self.table(a),
-            "check" => self.check(),
+            "check" => self.check(flag(a, "fix")),
             "history" => self.history(a),
             "restore" => self.restore(a),
             "trash_list" => self.trash_list(),
@@ -825,9 +825,15 @@ impl Session {
 
     fn insert(&mut self, a: &Value) -> R<Value> {
         let i = self.doc_arg(a)?;
-        let new = self.new_blocks(i, a)?;
-        let ids: Vec<BlockId> = new.iter().map(|b| b.id).collect();
         let (target, place) = self.place(i, a)?;
+        let new = if !a["datatable"].is_null() {
+            if !a["md"].is_null() { return Err(fail("bad_args", "insert takes either md or datatable")); }
+            vec![self.embed_table(i, a)?]
+        } else {
+            if !a["table"].is_null() || !a["view"].is_null() { return Err(fail("bad_args", "table and view require a datatable source")); }
+            self.new_blocks(i, a)?
+        };
+        let ids: Vec<BlockId> = new.iter().map(|b| b.id).collect();
         // A document that is one empty paragraph: the new blocks replace it.
         let blank = { let d = &self.docs[i].doc; d.blocks.len() == 1 && d.blocks[0].kind == BlockKind::Text && d.blocks[0].text.is_empty() && d.blocks[0].children.is_empty() };
         self.edit(i, |core| {
@@ -1068,19 +1074,32 @@ impl Session {
         Ok(live)
     }
 
-    /// Whole-library health: files that do not parse, broken @mentions, empty pages, unused assets.
-    fn check(&mut self) -> R<Value> {
+    /// Whole-library health: parse errors, broken links, empty pages, assets and table sources.
+    fn check(&mut self, fix: bool) -> R<Value> {
         let mut issues = vec![];
         let mut live: std::collections::HashMap<String, Vec<String>> = Default::default();
-        let ids: Vec<(String, String, String, &'static str)> = self.docs_list().map(|e| (e.id.clone(), e.top.clone(), self.label(e), kind_of(e))).collect();
-        for (id, top, rel, kind) in ids {
+        let ids: Vec<_> = self.docs_list().map(|e| (e.id.clone(), e.top.clone(), self.label(e), kind_of(e), e.meta.read_only_file())).collect();
+        for (id, top, rel, kind, read_only) in ids {
             let live = live.entry(top.clone()).or_default();
             match self.lib(&top)?.load(&id) {
                 Err(e) => issues.push(json!({ "path": rel, "code": "parse", "message": format!("{e:#}") })),
                 Ok(doc) => {
                     live.extend(doc.asset_sources());
-                    doc.for_each_block(|b| if let BlockKind::DataTable(t) = &b.kind { live.push(t.src.clone()) });
+                    let mut has_table = false;
+                    doc.for_each_block(|b| if let BlockKind::DataTable(t) = &b.kind { live.push(t.src.clone()); has_table = true; });
                     if kind == "board" || kind == "table" { continue; }
+                    if kind == "doc" && !read_only && has_table {
+                        match self.doc(&id).and_then(|i| table_source_issues(&self.docs[i], &self.top_dir(&top)).map(|found| (i, found))) {
+                            Ok((i, found)) => {
+                                // Store already repaired the in-memory refs at load. Schedule
+                                // the normal save, with the same disk baseline as any CLI edit.
+                                if fix && found.iter().any(|issue| issue["code"] == "stale_table_source") { self.docs[i].dirty = true; }
+                                issues.extend(found);
+                            }
+                            Err(e) if fix => return Err(e),
+                            Err(e) => issues.push(json!({ "path": rel, "code": "parse", "message": e.message })),
+                        }
+                    }
                     for l in doc.doc_links() { if !self.all.iter().any(|e| e.id == l.target) { issues.push(json!({ "path": rel, "code": "broken_link", "message": format!("mentions a document that is not in the library: {}", line_text(&l.line)) })); } }
                     if doc.is_blank() { issues.push(json!({ "path": rel, "code": "empty", "message": "the document is empty" })); }
                 }
@@ -1393,6 +1412,43 @@ fn snippet(text: &str, q: &str) -> String {
     let at = low[..at].chars().count();
     let (from, to) = (at.saturating_sub(50), (at + q.chars().count() + 70).min(chars.len()));
     format!("{}{}{}", if from > 0 { "…" } else { "" }, chars[from..to].iter().collect::<String>(), if to < chars.len() { "…" } else { "" })
+}
+
+/// Compare the on-disk references with those Store resolved at load. Use the
+/// same traversal on each document, including table cells.
+fn table_source_issues(d: &Open, root: &Path) -> R<Vec<Value>> {
+    let parse = |e: &dyn std::fmt::Display| fail("parse", format!("{}: {e}", d.path));
+    let raw = std::str::from_utf8(&d.disk).map_err(|e| parse(&e))?;
+    let raw = fdl_core::docxml::parse(raw).map_err(|e| parse(&e))?;
+    let mut saved = vec![];
+    raw.for_each_block(|b| if let BlockKind::DataTable(t) = &b.kind { saved.push(t.clone()); });
+    let mut saved = saved.into_iter();
+    let pins: std::collections::HashMap<_, _> = blocks::items(&d.orig).iter().filter(|it| matches!(it.block.kind, BlockKind::DataTable(_)))
+        .map(|it| (it.block.id, blocks::pin(it))).collect();
+    let mut issues = vec![];
+    d.orig.for_each_block(|b| {
+        let BlockKind::DataTable(current) = &b.kind else { return };
+        let Some(old) = saved.next() else { return };
+        let path = fdl_core::paths::resolve(&current.src, root);
+        let found = if fdl_core::table::obsidian_base::is_base_name(&current.src) {
+            path.is_file()
+        } else {
+            fdl_core::table::sqlite::is_table_file(&path)
+        };
+        let mut issue = if !found {
+            json!({ "code": "missing_table_source", "message": format!("table source {:?} is missing", old.src) })
+        } else if old.src != current.src {
+            json!({ "code": "stale_table_source", "resolved_src": current.src, "message": format!("table source {:?} now resolves to {:?}", old.src, current.src) })
+        } else if old.doc_id != current.doc_id {
+            json!({ "code": "stale_table_source", "resolved_src": current.src, "message": format!("table source {:?} has no document id", old.src) })
+        } else { return };
+        issue["path"] = json!(d.path);
+        issue["src"] = json!(old.src);
+        if let Some(id) = old.doc_id { issue["doc_id"] = json!(id); }
+        if let Some(pin) = pins.get(&b.id) { issue["ref"] = json!(pin); }
+        issues.push(issue);
+    });
+    Ok(issues)
 }
 
 fn sub_text(b: &Block) -> String {

@@ -13,13 +13,14 @@ pub const HELP: &str = "quiet — read, search, edit and script a Quiet library
   quiet blocks DOC[#REF] [--kind K] [--grep TEXT] [--done|--undone]
   quiet links DOC                        mentions out of and into DOC
   quiet path DOC|FOLDER [--relative]     where it is on disk (Quiet's 复制路径)
-  quiet check                            broken links, unreadable files, unused assets
+  quiet check [--fix]                   broken links, unreadable files, unused assets and table sources
 
   quiet new TITLE [--in FOLDER | --child-of DOC] [--md TEXT|-] [--kind doc|md|board|table] [--open]
   quiet new [TITLE] --template NAME [--in FOLDER]   从模板新建 ({{date}} {{title}}… filled)
   quiet templates [--in FOLDER]          the templates; `quiet template save ITEM` makes one
   quiet mkdir NAME [--in FOLDER]
   quiet insert DOC [--after|--before|--into|--end-of REF | --start | --end] --md TEXT|-
+  quiet insert DOC --datatable PATH|ID [--table T] [--view V] [--after REF]
   quiet replace DOC#REF [--section] --md TEXT|-
   quiet delete DOC#REF [--section]
   quiet move DOC#REF --after|--before|--into REF [--section]
@@ -119,7 +120,8 @@ long document.
 The document (or the block REF; --section: the heading and its section;
 --no-heading: the section without its heading) as
 Markdown, plain text, DocxXML or JSON blocks. Prints at most 40000
-characters unless --max-chars says otherwise (0: everything).
+characters unless --max-chars says otherwise (0: everything). Text and JSON
+blocks show a 数据库 block's current path from its top-level folder.
 
   quiet read 周报#'本周进展' --section"),
     (&["blocks"], "quiet blocks DOC[#REF] [--kind K] [--grep TEXT] [--done|--undone]
@@ -143,10 +145,12 @@ folder. --relative: its path from its top-level folder. What Quiet's
 
   quiet path 周报
   quiet read '/Users/me/Documents/Quiet Notes/工作/周报.xml'"),
-    (&["check"], "quiet check
+    (&["check"], "quiet check [--fix] [--dry-run]
 
-The whole library: files that do not parse, mentions of documents that are
-gone, empty documents, pictures and files no document uses."),
+The whole library: unreadable files, broken mentions, empty documents, unused
+assets, and missing or stale 数据库 sources. --fix saves current fallback paths
+and adds ids to older path-only references to standalone tables. Missing
+sources need a source to become available. --fix --dry-run previews saves."),
     (&["new"], "quiet new TITLE [--in FOLDER | --child-of DOC] [--md TEXT|-] [--kind doc|md|board|table] [--fields A,B,… | --csv TEXT|-] [--open]
 
 --open shows it in Quiet once written, as 新建 there does (`quiet open`).
@@ -178,8 +182,12 @@ folders. `quiet new --template NAME` makes a page from one."),
 模板 folder (made if missing; Templates in English), for 新建 › 从模板新建."),
     (&["mkdir"], "quiet mkdir NAME [--in FOLDER]"),
     (&["insert", "add"], "quiet insert DOC [--after|--before|--into|--end-of REF | --start | --end] --md TEXT|-
+quiet insert DOC --datatable PATH|ID [--table T] [--view V] [--after REF]
 
-New blocks from Markdown; at the end by default. DOC#REF alone means
+New blocks from Markdown or a reference to an existing Quiet 数据库.
+--datatable takes the table document's path or id in the same top-level
+folder. Use a DocxXML target. Defaults to the first table and its first view.
+Inserts at the end by default. DOC#REF alone means
 --after REF. --into puts them inside REF (a list item, quote, callout,
 column) after its last child; --end-of at the end of heading REF's section.
 A document that is one empty line is replaced. [[path or title]] mentions
@@ -187,7 +195,8 @@ another document: in its own top-level folder first, then in the others (several
 there: ambiguous; write [[id]]).
 
   quiet insert 周报 --after '#3~k7f2' --md '- [ ] 补测试'
-  quiet insert 方案 --end-of 风险 --md '- 许可证需要审核，见 [[法务/清单]]'"),
+  quiet insert 方案 --end-of 风险 --md '- 许可证需要审核，见 [[法务/清单]]'
+  quiet insert 周报 --datatable 工作/任务.sqlite --table 任务 --view 本周 --after '#3'"),
     (&["replace"], "quiet replace DOC#REF [--section] --md TEXT|-
 
 The block (--section: the heading and its section) replaced by the Markdown."),

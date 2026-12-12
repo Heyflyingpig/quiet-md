@@ -11,14 +11,15 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 use std::path::PathBuf;
 
-use fdl_core::model::BlockKind;
+use fdl_core::model::{Block, BlockKind, RichText};
+use fdl_core::store::DocKind;
 use fdl_core::table::query::{self, Row};
 use fdl_core::table::{Base, Cond, DateRef, Field, FieldId, FieldType, Filter, FilterOp, RecId, SortBy, Stat, Table, TableId, TableRef, Value as Cell, View, ViewKind, csv, field, ops, sqlite};
 use serde_json::{Value, json};
 
 use crate::blocks;
 use crate::fail::{R, fail};
-use crate::session::{Session, arg, flag, num};
+use crate::session::{Session, arg, flag, need, num};
 
 pub(crate) struct OpenTable {
     pub(crate) src: String,
@@ -386,41 +387,62 @@ fn group_tree(t: &Table, rows: &[Row], at: &mut usize, level: usize, row: &dyn F
     (groups, recs)
 }
 
+fn table_named<'a>(base: &'a Base, name: Option<&str>) -> R<&'a Table> {
+    match name {
+        Some(n) => base.table_named(n).ok_or_else(|| fail("not_found", format!("no table {n:?}; tables: {}", names(base))).hint("`quiet table DOC` lists the tables; pick one with --table NAME")),
+        None => base.tables.first().ok_or_else(|| fail("not_found", "the file holds no tables")),
+    }
+}
+
 impl Session {
-    /// The 数据库 a document is or shows: `at` a datatable block, else its first one.
-    fn table_ref(&mut self, a: &Value) -> R<TableRef> {
-        let i = self.doc_arg(a)?;
+    pub(crate) fn embed_table(&mut self, i: usize, a: &Value) -> R<Block> {
         let d = &self.docs[i];
-        Ok(match arg(a, "at") {
-            Some(x) => { let id = blocks::resolve(&d.doc, x)?; match &blocks::find(&d.doc, id).unwrap().kind { BlockKind::DataTable(t) => t.clone(), k => return Err(fail("bad_kind", format!("{x} is a {} block, not a 数据库", blocks::kind_name(k)))) } }
-            None => match d.doc.blocks.iter().find_map(|b| if let BlockKind::DataTable(t) = &b.kind { Some(t.clone()) } else { None }) {
-                Some(t) => t,
-                None => return Err(fail("bad_kind", format!("{} holds no 数据库", d.path)).hint("pass --at <ref> of a datatable block")),
-            },
-        })
+        if d.kind != "doc" || d.id.as_deref().and_then(|id| self.entry_by_id(id)).is_some_and(|e| e.meta.read_only_file()) {
+            return Err(fail("bad_kind", "a 数据库 block needs an editable DocxXML document"));
+        }
+        let spec = need(a, "datatable")?;
+        let doc_id = self.find_entry(spec)?;
+        let e = self.entry_by_id(&doc_id).unwrap();
+        if e.meta.kind != DocKind::Table { return Err(fail("bad_kind", format!("{spec:?} is not a 数据库 document"))); }
+        if e.top != d.top { return Err(fail("bad_args", "the 数据库 and the document must be in the same top-level folder")); }
+        let src = e.meta.rel.clone();
+        let path = self.top_dir(&e.top).join(&src);
+        if !sqlite::is_table_file(&path) { return Err(fail("bad_kind", format!("{src:?} is not a Quiet 数据库 file"))); }
+        let table = (!a["table"].is_null()).then(|| need(a, "table")).transpose()?;
+        let view = (!a["view"].is_null()).then(|| need(a, "view")).transpose()?;
+        let k = self.open_table_file(&src, path)?;
+        let t = table_named(&self.tables[k].doc.base, table)?;
+        let view = view.map(|name| view_of(t, name).map(|v| v.name.clone())).transpose()?;
+        let tref = TableRef { doc_id: Some(doc_id), table: table.map(str::to_string), view, ..TableRef::new(src) };
+        Ok(Block::new(BlockKind::DataTable(tref), RichText::default()))
     }
 
-    /// The table file, read once per run; and which of its tables `a` names.
+    /// The 数据库 a document is or shows: `at` a datatable block, else its first one.
+    fn table_ref(&self, i: usize, a: &Value) -> R<&TableRef> {
+        let d = &self.docs[i];
+        match arg(a, "at") {
+            Some(x) => { let id = blocks::resolve(&d.doc, x)?; match &blocks::find(&d.doc, id).unwrap().kind { BlockKind::DataTable(t) => Ok(t), k => Err(fail("bad_kind", format!("{x} is a {} block, not a 数据库", blocks::kind_name(k)))) } }
+            None => d.doc.blocks.iter().find_map(|b| if let BlockKind::DataTable(t) = &b.kind { Some(t) } else { None })
+                .ok_or_else(|| fail("bad_kind", format!("{} holds no 数据库", d.path)).hint("pass --at <ref> of a datatable block")),
+        }
+    }
+
+    fn open_table_file(&mut self, src: &str, path: PathBuf) -> R<usize> {
+        if let Some(k) = self.tables.iter().position(|t| t.path == path) { return Ok(k); }
+        let stamp = sqlite::stamp(&path);
+        let base = sqlite::load(&path).map_err(|e| fail("io", format!("{src}: {e:#}")))?;
+        self.tables.push(OpenTable { src: src.to_string(), path, stamp, doc: ops::Doc::new(base), log: vec![] });
+        Ok(self.tables.len() - 1)
+    }
+
+    /// Store has already followed standalone ids when it loaded the document.
+    /// Both a block and the standalone document use the same open file.
     pub(crate) fn open_table(&mut self, a: &Value) -> R<(usize, TableId)> {
-        let tref = self.table_ref(a)?;
-        // Relative to the top-level folder the document is in.
         let i = self.doc_arg(a)?;
-        let path = self.top_dir(&self.docs[i].top).join(&tref.src);
-        let k = match self.tables.iter().position(|t| t.path == path) {
-            Some(k) => k,
-            None => {
-                let stamp = sqlite::stamp(&path);
-                let base = sqlite::load(&path).map_err(|e| fail("io", format!("{}: {e:#}", tref.src)))?;
-                self.tables.push(OpenTable { src: tref.src.clone(), path, stamp, doc: ops::Doc::new(base), log: vec![] });
-                self.tables.len() - 1
-            }
-        };
-        let base = &self.tables[k].doc.base;
-        let name = arg(a, "table").map(str::to_string).or(tref.table.clone());
-        let t = match &name {
-            Some(n) => base.table_named(n).ok_or_else(|| fail("not_found", format!("no table {n:?}; tables: {}", names(base))).hint("`quiet table DOC` lists the tables; pick one with --table NAME"))?,
-            None => base.tables.first().ok_or_else(|| fail("not_found", "the file holds no tables"))?,
-        };
+        let tref = self.table_ref(i, a)?.clone();
+        let path = fdl_core::paths::resolve(&tref.src, &self.top_dir(&self.docs[i].top));
+        let k = self.open_table_file(&tref.src, path)?;
+        let t = table_named(&self.tables[k].doc.base, arg(a, "table").or(tref.table.as_deref()))?;
         Ok((k, t.id))
     }
 

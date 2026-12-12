@@ -54,11 +54,12 @@ quiet read DOC[#REF] [--section|--no-heading] [--as md|text|xml|json] [--max-cha
 quiet blocks DOC[#REF] [--kind K] [--grep TEXT] [--done|--undone]
 quiet links DOC                                @mentions out of DOC and into it
 quiet path DOC|FOLDER [--relative]             the file or folder on disk (what Quiet's 复制路径 copies); every command takes it back as DOC
-quiet check                                    unreadable files, broken links, empty pages, unused assets
+quiet check [--fix] [--dry-run]                unreadable files, broken links, empty pages, unused assets, missing or stale table sources
 
 quiet new TITLE [--in FOLDER | --child-of DOC] [--md TEXT|-] [--kind doc|md|board|table] [--fields A,B | --csv TEXT|-]
 quiet mkdir NAME [--in FOLDER]
 quiet insert DOC [--after|--before|--into|--end-of REF | --start | --end] --md TEXT|-
+quiet insert DOC --datatable PATH|ID [--table T] [--view V] [--after REF]
 quiet replace DOC#REF [--section] --md TEXT|-
 quiet delete DOC#REF [--section]
 quiet move DOC#REF --after|--before|--into|--end-of REF | --start | --end [--section]
@@ -185,6 +186,19 @@ Computed fields are read-only. `table` prints the file's tables and views and
 each field's type, options, formula, link or lookup (`--json`: `schema`).
 A new table: `quiet new 书单 --kind table --fields 书名,作者,状态`, or from CSV
 (types guessed from the values) with `--csv` or `quiet import file.csv`.
+
+Embed an existing Quiet table in a DocxXML document of the same top-level
+folder with `quiet insert 周报 --datatable 工作/任务.sqlite --table 任务 --view 本周`.
+Use the table document's path or id. Omit the table and view to show the first
+of each. The block and the standalone table share the same rows. Use
+`quiet read DOC#REF --as text` or `--as json` (the block's `src`) to see its
+current path from the top-level folder. `quiet table TABLE_ID` works directly
+on the standalone table, and `quiet table DOC#REF` works through the block.
+
+`quiet check` reports missing sources (`missing_table_source`) and references
+with an outdated path or a missing standalone table id (`stale_table_source`).
+`quiet check --fix` saves the references it can resolve. Add `--dry-run` to
+preview which documents would be saved.
 
 Read what you need, not the whole table: `--view V` shows a view as the app
 does (its 筛选, 排序, 分组, hidden fields); `--where 'FIELD OP VALUE'`
@@ -314,6 +328,7 @@ Top-level `await` and `return` work; a returned value is printed. `help()` and
 - `doc.block(ref)`, `doc.section(ref)` → block objects
 - `doc.markdown(ref?, {section, heading})`, `doc.text(ref?, {section, heading})` → string (whole, uncut; `heading: false` leaves the section's heading out)
 - `doc.insert(md, where)` → `[{ref, id}]`; where: `"start"`, `"end"` (default), `{after: ref}`, `{before: ref}`, `{into: ref}` (as last child), `{endOf: heading}` (end of its section)
+- `doc.embedTable(pathOrId, {table, view})` → `{ref, id}`. Appends a reference to an existing Quiet table. Omit the options to use the first table and view.
 - `doc.append(md)`, `doc.prepend(md)`
 - `doc.replace(ref, md, {section})`, `doc.remove(ref, {section})`, `doc.move(ref, where, {section})`
 - `doc.setText(ref, text)` (inline Markdown), `doc.setDone(ref, done = true)`, `doc.setKind(ref, kind)`
