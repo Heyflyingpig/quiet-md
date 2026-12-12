@@ -276,7 +276,7 @@ document.getElementById("lang").addEventListener("change", e => {
 });
 // The windows run the real app (/demo/?lib=<id>): the first at once, the
 // next as it comes near. A clear shield keeps the wheel on the page until the
-// window is clicked; that click (any button: a held wheel pans a board) goes
+// window is clicked (moves go through, see relay); that click (any button: a held wheel pans a board) goes
 // on to the app, till the pointer leaves the window.
 // Phones get a picture.
 const wide = matchMedia("(min-width: 641px)").matches;
@@ -304,7 +304,22 @@ function mount(w) {
   f.src = `/demo/?lib=${id}`; f.title = NOTEBOOKS[id].name; f.allow = "clipboard-read; clipboard-write";
   w.prepend(f);
   shield.addEventListener("pointerdown", e => { e.preventDefault(); shield.hidden = true; f.focus(); handOver(f, e); });
+  shield.addEventListener("pointerenter", e => { if (e.pointerType === "mouse") relay(f, shield, e, "pointerenter"); });
+  shield.addEventListener("pointermove", e => { if (e.pointerType === "mouse" && !e.buttons) relay(f, shield, e, "pointermove"); });
+  shield.addEventListener("pointerleave", e => { if (e.pointerType === "mouse" && !shield.hidden) relay(f, shield, e, "pointerleave"); });
   w.addEventListener("pointerleave", () => { shield.hidden = false; });
+}
+// The shield keeps the wheel and the keys, not the pointer: a move over it
+// goes on to the app (hover, a folder card opening, the app's cursor), with
+// no focus taken, so the window is alive before it is clicked.
+function relay(f, shield, e, type) {
+  let doc; try { doc = f.contentDocument; } catch { return; }
+  const canvas = doc && doc.querySelector("canvas");
+  if (!canvas) return;
+  const r = f.getBoundingClientRect(), W = f.contentWindow;
+  canvas.dispatchEvent(new W.PointerEvent(type, { bubbles: type === "pointermove", cancelable: true, composed: true, clientX: e.clientX - r.left, clientY: e.clientY - r.top,
+    buttons: 0, pointerId: 1, pointerType: "mouse", isPrimary: true, shiftKey: e.shiftKey, ctrlKey: e.ctrlKey, altKey: e.altKey, metaKey: e.metaKey, view: W }));
+  shield.style.cursor = doc.body ? W.getComputedStyle(doc.body).cursor : "";
 }
 const near = new IntersectionObserver(es => es.forEach(e => { if (e.isIntersecting) { near.unobserve(e.target); mount(e.target); } }), { rootMargin: "500px 0px" });
 document.querySelectorAll(".window[data-live]").forEach(w => near.observe(w));

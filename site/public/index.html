@@ -115,7 +115,7 @@
   .lights { position: absolute; z-index: 3; left: 19.75px; top: 16.75px; display: flex; gap: 9px; pointer-events: none; }
   .lights i { width: 14px; height: 14px; border-radius: 50%; box-shadow: inset 0 0 0 .5px rgba(0, 0, 0, .14); }
   .lights i:nth-child(1) { background: #ff5f57; } .lights i:nth-child(2) { background: #febc2e; } .lights i:nth-child(3) { background: #28c840; }
-  /* Until clicked the page scrolls over the app; the click goes on to it. */
+  /* Until clicked the page scrolls over the app; moves and the click go on to it. */
   .shield { position: absolute; inset: 0; z-index: 2; cursor: default; }
   .who { margin: 0; display: inline-flex; align-items: center; gap: 8px; height: 30px; padding: 0 14px; border-radius: 999px; font-size: 13.5px; font-weight: 550; color: var(--ink-2);
     background: var(--glass); border: 1px solid var(--glass-line); backdrop-filter: blur(14px) saturate(1.4); -webkit-backdrop-filter: blur(14px) saturate(1.4); }
@@ -347,7 +347,7 @@ document.getElementById("lang").addEventListener("change", e => {
   try { localStorage.setItem("lang", e.target.value); } catch {}
 });
 // The windows run the real app (/demo/?lib=<id>). A clear shield keeps the
-// wheel on the page until the window is clicked; that click (any button: a
+// wheel on the page until the window is clicked (moves go through, see relay); that click (any button: a
 // held wheel pans a board) goes on to the app, till the pointer
 // leaves the window. Phones get a picture.
 const wide = matchMedia("(min-width: 641px)").matches;
@@ -388,9 +388,25 @@ if (wide) addEventListener("load", () => (window.requestIdleCallback || setTimeo
   const l = document.createElement("link"); l.rel = "prefetch"; l.href = "/demo/quiet_md_bg.wasm"; l.as = "fetch"; l.crossOrigin = "anonymous"; document.head.append(l);
 }, { timeout: 3000 }));
 function unmount(w) { w.querySelector("iframe")?.remove(); running.delete(w); w.querySelector(".shield").hidden = false; }
+// The shield keeps the wheel and the keys, not the pointer: a move over it
+// goes on to the app (hover, a folder card opening, the app's cursor), with
+// no focus taken, so the window is alive before it is clicked.
+function relay(w, e, type) {
+  const f = w.querySelector("iframe"), shield = w.querySelector(".shield");
+  let doc; try { doc = f && f.contentDocument; } catch { return; }
+  const canvas = doc && doc.querySelector("canvas");
+  if (!canvas) return;
+  const r = f.getBoundingClientRect(), W = f.contentWindow;
+  canvas.dispatchEvent(new W.PointerEvent(type, { bubbles: type === "pointermove", cancelable: true, composed: true, clientX: e.clientX - r.left, clientY: e.clientY - r.top,
+    buttons: 0, pointerId: 1, pointerType: "mouse", isPrimary: true, shiftKey: e.shiftKey, ctrlKey: e.ctrlKey, altKey: e.altKey, metaKey: e.metaKey, view: W }));
+  shield.style.cursor = doc.body ? W.getComputedStyle(doc.body).cursor : "";
+}
 document.querySelectorAll(".window[data-live]").forEach(w => {
   const shield = w.querySelector(".shield");
   shield.addEventListener("pointerdown", e => { const f = w.querySelector("iframe"); if (!f) return; e.preventDefault(); shield.hidden = true; f.focus(); handOver(f, e); });
+  shield.addEventListener("pointerenter", e => { if (e.pointerType === "mouse") relay(w, e, "pointerenter"); });
+  shield.addEventListener("pointermove", e => { if (e.pointerType === "mouse" && !e.buttons) relay(w, e, "pointermove"); });
+  shield.addEventListener("pointerleave", e => { if (e.pointerType === "mouse" && !shield.hidden) relay(w, e, "pointerleave"); });
   w.addEventListener("pointerleave", () => { if (w.querySelector("iframe")) shield.hidden = false; });
 });
 const near = new IntersectionObserver(es => es.forEach(e => { if (e.isIntersecting) mount(e.target); }), { rootMargin: "0px 0px -12% 0px" });
