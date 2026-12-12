@@ -792,15 +792,34 @@ pub fn wraps(blocks: &[Block]) -> Vec<String> {
     out
 }
 
+/// The code blocks of `blocks` set not to wrap, for a Markdown file's Meta when 代码块自动换行 is on
+/// (a file read wraps them all then): each known by its `fold_key`.
+pub fn unwraps(blocks: &[Block]) -> Vec<String> {
+    let mut out = vec![];
+    fold_keys(blocks, &mut std::collections::HashMap::new(), &mut |b, key| if matches!(b.kind, BlockKind::Code { wrap: false, .. }) { out.push(key) });
+    out
+}
+
+/// What a Markdown file's Meta keeps of its code blocks' wrapping, `(wraps, unwraps)`: only those
+/// set apart from 代码块自动换行 (`model::code_wrap`), which the rest follow when the file is read.
+pub fn wrap_marks(blocks: &[Block]) -> (Vec<String>, Vec<String>) {
+    if crate::model::code_wrap() { (vec![], unwraps(blocks)) } else { (wraps(blocks), vec![]) }
+}
+
 /// `wraps` given back to the code blocks of `blocks` that still say the same.
-pub fn apply_wraps(blocks: &mut [Block], wraps: &[String]) {
-    fn walk(blocks: &mut [Block], seen: &mut std::collections::HashMap<String, usize>, wraps: &std::collections::HashSet<&str>) {
+pub fn apply_wraps(blocks: &mut [Block], wraps: &[String]) { set_wraps(blocks, wraps, true) }
+
+/// `unwraps` given back.
+pub fn apply_unwraps(blocks: &mut [Block], unwraps: &[String]) { set_wraps(blocks, unwraps, false) }
+
+fn set_wraps(blocks: &mut [Block], keys: &[String], on: bool) {
+    fn walk(blocks: &mut [Block], seen: &mut std::collections::HashMap<String, usize>, keys: &std::collections::HashSet<&str>, on: bool) {
         for b in blocks {
-            if let Some(key) = fold_key(b, seen) && wraps.contains(key.as_str()) && let BlockKind::Code { wrap, .. } = &mut b.kind { *wrap = true; }
-            walk(&mut b.children, seen, wraps);
+            if let Some(key) = fold_key(b, seen) && keys.contains(key.as_str()) && let BlockKind::Code { wrap, .. } = &mut b.kind { *wrap = on; }
+            walk(&mut b.children, seen, keys, on);
         }
     }
-    walk(blocks, &mut std::collections::HashMap::new(), &wraps.iter().map(String::as_str).collect());
+    walk(blocks, &mut std::collections::HashMap::new(), &keys.iter().map(String::as_str).collect(), on);
 }
 
 /// The named code blocks of `blocks` for a Markdown file's Meta (#587), which its text cannot
@@ -2186,7 +2205,7 @@ fn lost_in(bs: &[Block], cell: bool, out: &mut std::collections::BTreeSet<Loss>)
                 if *level > 6 { add(Loss::DeepHeadings); }
                 if !b.children.is_empty() { add(Loss::Indent); }
             }
-            BlockKind::Code { caption, wrap, show_code, .. } if caption.is_some() || *wrap || *show_code => add(Loss::CodeOptions),
+            BlockKind::Code { caption, wrap, show_code, .. } if caption.is_some() || *wrap != crate::model::code_wrap() || *show_code => add(Loss::CodeOptions),
             BlockKind::Callout { .. } => add(Loss::Callout),
             BlockKind::Grid | BlockKind::Column { .. } => add(Loss::Grid),
             BlockKind::Table(t) => {

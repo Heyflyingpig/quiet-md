@@ -122,10 +122,25 @@ impl Session {
             list.push(json!({ "folder": self.top_name(k), "key": k, "trash_days": st.trash_days(), "history_limit": st.history_limit() }));
             if days.is_some() || keep.is_some() { self.pending.push(Pending::Settings { top: k.clone(), trash_days: days, history_limit: keep.map(|n| n as u32) }); }
         }
-        let quick = fdl_core::store::Store::settings_dir().join("preferences.json");
-        let quick = std::fs::read(quick).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).and_then(|p| p.get("quick_note_folder").and_then(Value::as_str).map(str::to_string)).filter(|k| !k.is_empty());
-        let quick = self.tops.quick_note_folder(quick.as_deref().unwrap_or("")).map(|r| r.name());
-        Ok(json!({ "folders": list, "quick_note_folder": quick }))
+        let prefs = read_prefs();
+        let quick = prefs.get("quick_note_folder").and_then(Value::as_str).filter(|k| !k.is_empty());
+        let quick = self.tops.quick_note_folder(quick.unwrap_or("")).map(|r| r.name());
+        // 设置 › 编辑, as the app shows it; `--set KEY=VALUE` changes it.
+        let mut set = vec![];
+        for kv in a.get("set").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
+            let (k, val) = kv.split_once('=').ok_or_else(|| fail("bad_args", format!("--set {kv}: KEY=VALUE")).hint(editing_keys()))?;
+            let pref = EDITING.iter().find(|p| p.key == k.trim()).ok_or_else(|| fail("bad_args", format!("no editing setting {:?}", k.trim())).hint(editing_keys()))?;
+            let to = pref.values.iter().find(|(name, _)| *name == val.trim()).ok_or_else(|| fail("bad_args", format!("{}: {}", pref.key, pref.values.iter().map(|v| v.0).collect::<Vec<_>>().join(" | "))))?;
+            set.push((pref.field, serde_json::from_str::<Value>(to.1).unwrap()));
+        }
+        let mut editing = serde_json::Map::new();
+        for p in EDITING {
+            let now = set.iter().rev().find(|(f, _)| *f == p.field).map(|(_, v)| v.clone()).or_else(|| prefs.get(p.field).cloned()).unwrap_or_else(|| serde_json::from_str(p.default).unwrap());
+            let name = p.values.iter().find(|(_, j)| serde_json::from_str::<Value>(j).ok().as_ref() == Some(&now)).map(|v| json!(v.0)).unwrap_or(now);
+            editing.insert(p.key.into(), name);
+        }
+        if !set.is_empty() { self.pending.push(Pending::Prefs(set)); }
+        Ok(json!({ "folders": list, "quick_note_folder": quick, "editing": editing }))
     }
 
     /// 版本历史's buttons: 保存当前版本 (`label`: named), 重命名版本, 删除版本, 另存副本.
@@ -400,4 +415,58 @@ pub(crate) fn picture_copy(top: &Path, assets: &Path, src: &str, n: usize) -> Op
     let stem = stem.trim().trim_start_matches('.');
     let tag = sha1_smol::Sha1::from(format!("{}\0{n}\0{}", from.display(), fdl_core::time::now_ms())).digest().to_string();
     Some((from.clone(), assets.join(format!("{}-{}.{ext}", &tag[..8], if stem.is_empty() { "image" } else { stem }))))
+}
+
+/// A setting of 设置 › 编辑 as `quiet settings` shows and sets it: its name here, its field in
+/// the app's preferences.json (`src/settings.rs` `Preferences`), the words it takes with the JSON
+/// each writes, and the app's default.
+pub(crate) struct EditPref { pub key: &'static str, field: &'static str, values: &'static [(&'static str, &'static str)], default: &'static str }
+
+const ON_OFF: &[(&str, &str)] = &[("on", "true"), ("off", "false")];
+const fn switch(key: &'static str, field: &'static str, default: &'static str) -> EditPref { EditPref { key, field, values: ON_OFF, default } }
+
+/// In the page's order.
+pub(crate) const EDITING: &[EditPref] = &[
+    switch("backspace_to_title", "backspace_to_title", "true"),
+    switch("cjk_spacing", "cjk_spacing", "false"),
+    switch("markdown_shortcuts", "md_shortcuts", "true"),
+    switch("auto_pair", "auto_pair", "false"),
+    switch("smart_punctuation", "smart_punct", "false"),
+    EditPref { key: "insert_menu", field: "insert_menu", values: &[("list", "\"\""), ("tiles", "\"tiles\"")], default: "\"\"" },
+    switch("vim", "vim", "false"),
+    switch("vim_switch_input", "vim_ime", "true"),
+    EditPref { key: "quick_new", field: "new_default", values: &[("last", "\"\""), ("document", "\"doc\""), ("markdown", "\"markdown\"")], default: "\"\"" },
+    switch("code_wrap", "code_wrap", "false"),
+    EditPref { key: "code_indent", field: "code_indent", values: &[("4", "\"\""), ("2", "\"2\""), ("tab", "\"tab\"")], default: "\"\"" },
+    EditPref { key: "paste", field: "paste_plain", values: &[("formatting", "false"), ("text", "true")], default: "false" },
+    switch("typewriter", "typewriter", "false"),
+    switch("paragraph_focus", "paragraph_focus", "false"),
+    EditPref { key: "image_width", field: "image_width", values: &[("original", "\"\""), ("25", "\"25\""), ("50", "\"half\""), ("75", "\"75\""), ("100", "\"fit\"")], default: "\"\"" },
+    EditPref { key: "image_align", field: "image_align", values: &[("center", "\"\""), ("left", "\"left\"")], default: "\"\"" },
+    EditPref { key: "comments_pane", field: "comment_pane", values: &[("always", "\"\""), ("when_needed", "\"demand\"")], default: "\"\"" },
+    switch("spell_check", "spell_check", "true"),
+    switch("grammar_check", "grammar_check", "false"),
+];
+
+fn editing_keys() -> String {
+    format!("settings: {}", EDITING.iter().map(|p| format!("{}={}", p.key, p.values.iter().map(|v| v.0).collect::<Vec<_>>().join("|"))).collect::<Vec<_>>().join(", "))
+}
+
+fn prefs_path() -> std::path::PathBuf { fdl_core::store::Store::settings_dir().join("preferences.json") }
+
+/// The app's preferences.json, `{}` when there is none yet.
+fn read_prefs() -> serde_json::Map<String, Value> {
+    std::fs::read(prefs_path()).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).and_then(|v| v.as_object().cloned()).unwrap_or_default()
+}
+
+/// `set` into preferences.json, the rest as it was (the app reads it again when it next comes forward).
+pub(crate) fn write_prefs(set: &[(&'static str, Value)]) -> anyhow::Result<()> {
+    let mut p = read_prefs();
+    for (k, v) in set { p.insert(k.to_string(), v.clone()); }
+    let path = prefs_path();
+    if let Some(dir) = path.parent() { std::fs::create_dir_all(dir)?; }
+    let tmp = path.with_extension("json.cli-tmp");
+    std::fs::write(&tmp, serde_json::to_vec_pretty(&Value::Object(p))?)?;
+    std::fs::rename(tmp, path)?;
+    Ok(())
 }

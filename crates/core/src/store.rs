@@ -108,6 +108,9 @@ pub struct Meta {
     /// `folds` knows it (`markdown::wraps`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub wraps: Vec<String>,
+    /// Those set not to wrap while 代码块自动换行 is on (`markdown::wrap_marks`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unwraps: Vec<String>,
     /// A Markdown file's named code blocks, which its text cannot hold (#587): each name beside
     /// the block as `folds` knows it (`markdown::code_captions`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -200,7 +203,7 @@ impl Default for Meta {
             folder: None, top_order: None, created: 0, modified: 0, pinned: false, pin_order: None, pinned_at: 0, opened: 0,
             width: None, catalogue_closed: true,
             parent: None, order: 0, starred: 0, reading: false,
-            info: InfoRow::default(), refs_hidden: false, kept: false, table_widths: vec![], table_nowrap: vec![], table_merges: vec![], table_merge_keys: vec![], folds: vec![], wraps: vec![], code_captions: vec![],
+            info: InfoRow::default(), refs_hidden: false, kept: false, table_widths: vec![], table_nowrap: vec![], table_merges: vec![], table_merge_keys: vec![], folds: vec![], wraps: vec![], unwraps: vec![], code_captions: vec![],
             markdown: false, path: None, name: None, rel: String::new(), kind: DocKind::Doc,
         }
     }
@@ -789,6 +792,8 @@ struct Attached {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     wraps: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    unwraps: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     code_captions: Vec<(String, String)>,
 }
 
@@ -797,13 +802,13 @@ type DiskIndex = BTreeMap<String, Attached>;
 impl Attached {
     fn of(id: &str, m: &Meta) -> Self {
         Attached { id: id.to_string(), created: m.created, modified: m.modified, pinned: m.pinned, starred: 0, pin_order: m.pin_order.clone(), pinned_at: m.pinned_at, order: m.order, top_order: m.top_order,
-            width: m.width, catalogue_closed: m.catalogue_closed, reading: m.reading, info: m.info, refs_hidden: m.refs_hidden, kept: m.kept, table_widths: m.table_widths.clone(), table_nowrap: m.table_nowrap.clone(), table_merges: m.table_merges.clone(), table_merge_keys: m.table_merge_keys.clone(), folds: m.folds.clone(), wraps: m.wraps.clone(), code_captions: m.code_captions.clone() }
+            width: m.width, catalogue_closed: m.catalogue_closed, reading: m.reading, info: m.info, refs_hidden: m.refs_hidden, kept: m.kept, table_widths: m.table_widths.clone(), table_nowrap: m.table_nowrap.clone(), table_merges: m.table_merges.clone(), table_merge_keys: m.table_merge_keys.clone(), folds: m.folds.clone(), wraps: m.wraps.clone(), unwraps: m.unwraps.clone(), code_captions: m.code_captions.clone() }
     }
     /// `starred` is read (`take_star`), and `of` writes it no more: saving drops it from the disk.
     fn meta(&self) -> Meta {
         Meta { created: self.created, modified: self.modified, pinned: self.pinned || self.starred > 0, pin_order: self.pin_order.clone(),
             pinned_at: if self.pinned_at > 0 || self.pinned { self.pinned_at } else { self.starred }, order: self.order, top_order: self.top_order,
-            width: self.width, catalogue_closed: self.catalogue_closed, reading: self.reading, info: self.info, refs_hidden: self.refs_hidden, kept: self.kept, table_widths: self.table_widths.clone(), table_nowrap: self.table_nowrap.clone(), table_merges: self.table_merges.clone(), table_merge_keys: self.table_merge_keys.clone(), folds: self.folds.clone(), wraps: self.wraps.clone(), code_captions: self.code_captions.clone(), ..Default::default() }
+            width: self.width, catalogue_closed: self.catalogue_closed, reading: self.reading, info: self.info, refs_hidden: self.refs_hidden, kept: self.kept, table_widths: self.table_widths.clone(), table_nowrap: self.table_nowrap.clone(), table_merges: self.table_merges.clone(), table_merge_keys: self.table_merge_keys.clone(), folds: self.folds.clone(), wraps: self.wraps.clone(), unwraps: self.unwraps.clone(), code_captions: self.code_captions.clone(), ..Default::default() }
     }
 }
 
@@ -2616,6 +2621,7 @@ impl Store {
         if let Some(f) = self.index.get(id).map(|m| &m.folds).filter(|f| !f.is_empty()) { crate::markdown::apply_folds(&mut doc.blocks, f); }
         // And code blocks set to wrap (#564).
         if let Some(w) = self.index.get(id).map(|m| &m.wraps).filter(|w| !w.is_empty()) { crate::markdown::apply_wraps(&mut doc.blocks, w); }
+        if let Some(w) = self.index.get(id).map(|m| &m.unwraps).filter(|w| !w.is_empty()) { crate::markdown::apply_unwraps(&mut doc.blocks, w); }
         // And code blocks' names (#587).
         if let Some(c) = self.index.get(id).map(|m| &m.code_captions).filter(|c| !c.is_empty()) { crate::markdown::apply_code_captions(&mut doc.blocks, c); }
         // 评论, kept beside it (comments.md 3).
@@ -4006,11 +4012,11 @@ impl Store {
             else if let Err(e) = self.follow_title(id, &title, renamed) { self.warnings.push(format!("未能按标题重命名文件：{e}")); }
         }
         let t = now();
-        let widths = self.is_markdown(id).then(|| (crate::markdown::table_widths(&doc.blocks), crate::markdown::table_nowrap(&doc.blocks), crate::markdown::table_merges(&doc.blocks), crate::markdown::folds(&doc.blocks), crate::markdown::wraps(&doc.blocks), crate::markdown::code_captions(&doc.blocks)));
+        let widths = self.is_markdown(id).then(|| (crate::markdown::table_widths(&doc.blocks), crate::markdown::table_nowrap(&doc.blocks), crate::markdown::table_merges(&doc.blocks), crate::markdown::folds(&doc.blocks), crate::markdown::wrap_marks(&doc.blocks), crate::markdown::code_captions(&doc.blocks)));
         let m = self.index.get_mut(id).ok_or_else(|| anyhow::anyhow!("文档不存在"))?;
         m.modified = t;
         // A column resized, a heading folded or code set to wrap in a Markdown file leaves its text as it was: they go here.
-        if let Some((w, n, merges, f, c, names)) = widths { m.table_widths = w; m.table_nowrap = n; (m.table_merges, m.table_merge_keys) = merges; m.folds = f; m.wraps = c; m.code_captions = names; }
+        if let Some((w, n, merges, f, c, names)) = widths { m.table_widths = w; m.table_nowrap = n; (m.table_merges, m.table_merge_keys) = merges; m.folds = f; (m.wraps, m.unwraps) = c; m.code_captions = names; }
         let m = m.clone();
         self.save_index()?;
         // What `list` read of it is stale (a link added, for `relocate`); it reads it again anyway.
@@ -5935,6 +5941,53 @@ mod tests {
         let names: Vec<String> = folded(&d).into_iter().map(|f| f.0).collect();
         assert!(!names.contains(&"开头".to_string()));
         assert_eq!(names.len(), 4, "{names:?}");
+    }
+
+    /// 代码块自动换行 on: a Markdown file's code blocks open wrapped (the file can't say), one set
+    /// not to stays so after reopening, the file keeping its bytes; turned off again, the one set to
+    /// wrap is kept as such. A new or pasted code block takes the setting; one a document keeps, its own.
+    #[test]
+    fn markdown_code_wrap_follows_the_setting() {
+        use crate::model::BlockKind;
+        let lib = Lib::new("md-wrap-pref");
+        let text = "# 笔记\n\n```rust\nfn a() {}\n```\n\n```sh\necho hi\n```\n";
+        let s = lib.open();
+        crate::vfs::write(lib.0.join("Wrap.md"), text).unwrap();
+        drop(s);
+        crate::model::set_code_wrap(true);
+        let wrapped = |d: &Document| d.blocks.iter().filter_map(|b| match b.kind { BlockKind::Code { wrap, .. } => Some(wrap), _ => None }).collect::<Vec<_>>();
+        let mut s = lib.open();
+        let id = s.list().into_iter().find(|e| e.title == "Wrap").unwrap().id;
+        let mut d = s.load_for_edit(&id, false).unwrap();
+        assert_eq!(wrapped(&d), [true, true]);
+        let second = d.blocks.iter().rposition(|b| matches!(b.kind, BlockKind::Code { .. })).unwrap();
+        if let BlockKind::Code { wrap, .. } = &mut d.blocks[second].kind { *wrap = false; }
+        s.save(&id, &d).unwrap();
+        assert_eq!(crate::vfs::read_to_string(lib.0.join("Wrap.md")).unwrap(), text, "the file is as it was");
+        let m = s.list().into_iter().find(|e| e.id == id).unwrap().meta;
+        assert!(m.wraps.is_empty() && m.unwraps.len() == 1, "{m:?}");
+        drop(s);
+        let s = lib.open();
+        assert_eq!(wrapped(&s.load_for_edit(&id, false).unwrap()), [true, false]);
+        // Off again: the one still kept unwrapped as it was, the other wrapped once saved so.
+        crate::model::set_code_wrap(false);
+        let mut s = lib.open();
+        let d = s.load_for_edit(&id, false).unwrap();
+        assert_eq!(wrapped(&d), [false, false]);
+        let mut d2 = d.clone();
+        if let BlockKind::Code { wrap, .. } = &mut d2.blocks[1].kind { *wrap = true; }
+        s.save(&id, &d2).unwrap();
+        drop(s);
+        let s = lib.open();
+        assert_eq!(wrapped(&s.load_for_edit(&id, false).unwrap()), [true, false]);
+        // New code blocks: pasted Markdown and DocxXML read back.
+        crate::model::set_code_wrap(true);
+        assert!(matches!(BlockKind::code("go"), BlockKind::Code { wrap: true, .. }));
+        let pasted = crate::paste::markdown_to_blocks("```js\nx\n```\n", Default::default());
+        assert!(pasted.iter().any(|b| matches!(b.kind, BlockKind::Code { wrap: true, .. })), "{pasted:?}");
+        let kept = crate::docxml::parse("<title>T</title><pre lang=\"go\"><code>x</code></pre>").unwrap();
+        assert!(matches!(kept.blocks[0].kind, BlockKind::Code { wrap: false, .. }), "a document's own says");
+        crate::model::set_code_wrap(false);
     }
 
     /// A Markdown file's code block set to wrap is still wrapped after reopening, the file keeping

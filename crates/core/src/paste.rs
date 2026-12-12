@@ -1003,7 +1003,7 @@ fn code(pre: &Handle, label: Option<String>) -> Block {
     let text = text[..text.len() - text.trim_start_matches(['\n', ' ', '\t']).len()].rfind('\n').map_or(text, |i| &text[i + 1..]).to_string();
     let lang = code_lang(pre).or_else(|| inner.as_ref().and_then(code_lang)).or(label);
     let lang = lang.map_or(crate::lang::from_token(""), |l| crate::lang::resolve(&l).to_string());
-    Block::new(BlockKind::Code { lang, caption: None, wrap: false, show_code: false, raw: false }, RichText::plain(text))
+    Block::new(BlockKind::code(lang), RichText::plain(text))
 }
 
 /// Language from `language-x` / `lang-x` / `highlight-source-x` classes or a
@@ -1898,7 +1898,7 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
             // (`dataview`, `query`, a plugin's): guessing one would rewrite it on the next save.
             let word = info.split_whitespace().next().unwrap_or("");
             let lang = if off.file { crate::lang::from_token(word) } else { crate::lang::resolve(word).to_string() };
-            out.push(Block::new(BlockKind::Code { lang, caption: None, wrap: false, show_code: false, raw: false }, RichText::plain(code.join("\n"))));
+            out.push(Block::new(BlockKind::code(lang), RichText::plain(code.join("\n"))));
             i = j + 1;
             last_list = false;
             continue;
@@ -1910,7 +1910,7 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
         if off.file && let Some(n) = html_block_len(&lines[i..], para).filter(|&n| !(n == 1 && html_image_line(body).is_some())) {
             let lang = if esm_line(body) { "JavaScript" } else { "HTML" };
             let text = lines[i..i + n].join("\n");
-            out.push(Block::new(BlockKind::Code { lang: lang.into(), caption: None, wrap: false, show_code: false, raw: true }, RichText::plain(text)));
+            out.push(Block::new(BlockKind::Code { lang: lang.into(), caption: None, wrap: crate::model::code_wrap(), show_code: false, raw: true }, RichText::plain(text)));
             i += n;
             last_list = false;
             continue;

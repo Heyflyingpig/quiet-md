@@ -464,11 +464,20 @@ skipped; or 思源笔记 (a workspace, its data folder, a notebook, a .sy.zip),
 several notebooks inside one folder, each database a 数据表 (related ones in
 one file), with a report of what changed form (siyuan in the JSON: degraded,
 block_refs, broken_refs, tables, table_losses, databases …)."),
-    (&["settings"], "quiet settings [--in FOLDER] [--trash-days N] [--history-limit N]
+    (&["settings"], "quiet settings [--in FOLDER] [--trash-days N] [--history-limit N] [--set KEY=VALUE]…
 
 设置 › 文档库 for each top-level folder (or the one --in names): how many days
 the trash keeps things (1–30), how many versions each document keeps (1–30).
-Also shows where 快速笔记 go (the app's preference; set it in the app)."),
+Also shows where 快速笔记 go (the app's preference; set it in the app), and
+设置 › 编辑, which --set changes (the app takes it when it next comes forward):
+  backspace_to_title, cjk_spacing, markdown_shortcuts, auto_pair,
+  smart_punctuation, vim, vim_switch_input, code_wrap, typewriter,
+  paragraph_focus, spell_check, grammar_check   on | off
+  insert_menu list | tiles          quick_new last | document | markdown
+  code_indent 4 | 2 | tab           paste formatting | text
+  image_width original | 25 | 50 | 75 | 100
+  image_align center | left         comments_pane always | when_needed
+e.g. quiet settings --set code_wrap=on --set code_indent=2"),
     (&["assets"], "quiet assets | quiet assets clean [NAME…]
 
 清理未使用的图片和附件: the files in .assets no document uses, with sizes;

@@ -152,7 +152,7 @@ fn step(c: &mut Core, rng: &mut Rng, vim: &mut super::vim::VimState, base: &mut 
     }
     let us = c.units();
     let any = |rng: &mut Rng| rng.pick(&us).id;
-    match rng.below(34) {
+    match rng.below(35) {
         0..=2 => {
             let s = *rng.pick(TEXTS);
             c.insert_text(s);
@@ -396,6 +396,20 @@ fn step(c: &mut Core, rng: &mut Rng, vim: &mut super::vim::VimState, base: &mut 
             }
             let format = *rng.pick(&[JsonFormat::Pretty, JsonFormat::Compact]);
             format!("format_json_selection({format:?}) = {:?}", c.format_json_selection(format))
+        }
+        34 => {
+            // 设置 › 编辑's typing options flipped, then brackets, quotes and dashes typed as the view
+            // types them (`pair_before`, then `insert_text`, `smart_typed`, `pair_typed`), maybe over a selection.
+            c.typing = super::core::Typing { md_shortcuts: rng.chance(70), auto_pair: rng.chance(60), smart_punct: rng.chance(60), code_indent: *rng.pick(&[0, 2, 4]) };
+            let s = *rng.pick(&["(", ")", "\"", "'", "`", "「", "」", "[", "]", "-", ".", "x"]);
+            if !c.pair_before(s) {
+                c.insert_text(s);
+                c.smart_typed(s);
+                c.pair_typed(s);
+            }
+            c.markdown_inline_shortcut();
+            if rng.chance(30) { c.unpair_backspace(); }
+            format!("typed_with_options({s:?}, {:?})", c.typing)
         }
         _ => {
             c.trailing_line();

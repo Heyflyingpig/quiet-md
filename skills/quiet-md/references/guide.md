@@ -116,7 +116,8 @@ quiet trash purge NAME… --force | quiet trash empty --force   delete for good
 quiet untrash NAME…          bring documents and folders back
 quiet import PATH… [--in FOLDER]   .md/.txt, .xml, .csv/.tsv (as a 数据库), .excalidraw; a folder of notes
                              (Obsidian, Typora…) with its folders; 思源笔记 (workspace, notebook, .sy.zip)
-quiet settings [--trash-days N] [--history-limit N]   days the trash keeps things, versions kept
+quiet settings [--trash-days N] [--history-limit N] [--set KEY=VALUE]…   days the trash keeps things, versions kept;
+                             设置 › 编辑 (code_wrap=on, code_indent=2, paste=text, auto_pair=on …; `quiet help settings`)
 quiet assets | quiet assets clean [NAME…]   pictures and files no document uses
 quiet guide import [--in FOLDER] [--lang zh|en]   Quiet's 开始指南 as a new folder
 

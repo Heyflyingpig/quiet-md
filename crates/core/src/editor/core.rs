@@ -518,12 +518,41 @@ pub struct Core {
     /// A Markdown file: shortcuts for what only DocxXML keeps (heading
     /// auto-numbering) leave the typed text as it is.
     pub markdown: bool,
+    /// 设置 › 编辑's typing options the view keeps here (`Typing`).
+    pub typing: Typing,
     /// Where the caret last typed between a `$` / `$$` pair (#69): the pair
     /// becomes an equation once the caret leaves it (`equation_on_leave`).
     typed_in_equation: Option<Pos>,
     /// An open edit group (`begin_group`): its edits are one undo step.
     group: EditGroup,
 }
+
+/// 设置 › 编辑: how typing behaves, set by the view from the preferences.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Typing {
+    /// Markdown typed turns into blocks and marks (`# `, `- `, `> `, ```` ``` ````, `**x**`…).
+    pub md_shortcuts: bool,
+    /// An opening bracket or quote typed brings its closing one (`pair_typed`).
+    pub auto_pair: bool,
+    /// Straight quotes typed become curly ones, `--` a dash, `...` an ellipsis (`smart_typed`).
+    pub smart_punct: bool,
+    /// What Tab puts in a code block: 2 or 4 spaces, or 0 for a tab.
+    pub code_indent: u8,
+}
+
+impl Default for Typing {
+    fn default() -> Self { Typing { md_shortcuts: true, auto_pair: false, smart_punct: false, code_indent: 4 } }
+}
+
+impl Typing {
+    /// One level of indent in a code block.
+    pub fn indent(&self) -> &'static str {
+        match self.code_indent { 0 => "\t", 2 => "  ", _ => "    " }
+    }
+}
+
+/// Brackets and quotes `pair_typed` closes: the opening one, its closing one.
+const PAIRS: [(char, char); 13] = [('(', ')'), ('[', ']'), ('{', '}'), ('"', '"'), ('\'', '\''), ('`', '`'), ('（', '）'), ('“', '”'), ('‘', '’'), ('「', '」'), ('『', '』'), ('《', '》'), ('【', '】')];
 
 /// Vim's undo unit (one command, or one Insert from the command that began it to Esc), however
 /// many checkpoints its edits take and however slowly it is typed: `Some(false)` open with no
@@ -560,6 +589,7 @@ impl Core {
             notice: None,
             backspace_to_title: false,
             markdown: false,
+            typing: Typing::default(),
             typed_in_equation: None,
             group: EditGroup(None),
         }
@@ -3721,7 +3751,7 @@ impl Core {
         let in_callout = self.parent_kind_is(id, |k| matches!(k, BlockKind::Callout { .. }));
         let code = |lang: &str| -> Option<BlockKind> {
             (!lang.contains(char::is_whitespace) && !in_callout)
-                .then(|| BlockKind::Code { lang: crate::lang::resolve(lang).into(), caption: None, wrap: false, show_code: false, raw: false })
+                .then(|| BlockKind::code(crate::lang::resolve(lang)))
         };
         if enter {
             return prefix.strip_prefix("```").and_then(code);
@@ -3771,12 +3801,12 @@ impl Core {
 
     /// Called right after a space was typed.
     pub fn markdown_block_shortcut(&mut self) -> bool {
-        self.markdown_block_trigger(false)
+        self.typing.md_shortcuts && self.markdown_block_trigger(false)
     }
 
     /// Called on Enter before splitting ("```lang" + Enter makes a code block).
     pub fn markdown_enter_shortcut(&mut self) -> bool {
-        self.markdown_divider() || self.markdown_block_trigger(true)
+        self.typing.md_shortcuts && (self.markdown_divider() || self.markdown_block_trigger(true))
     }
 
     fn markdown_block_trigger(&mut self, enter: bool) -> bool {
@@ -3811,7 +3841,7 @@ impl Core {
     /// a line become a divider; text after the caret moves below it.
     pub fn markdown_divider(&mut self) -> bool {
         let p = self.sel.head;
-        if !self.sel.is_collapsed() || !self.markdown_enabled(p.block) || self.is_in_table(p.block) {
+        if !self.typing.md_shortcuts || !self.sel.is_collapsed() || !self.markdown_enabled(p.block) || self.is_in_table(p.block) {
             return false;
         }
         let in_callout = self.parent_kind_is(p.block, |k| matches!(k, BlockKind::Callout { .. }));
@@ -3879,6 +3909,121 @@ impl Core {
         true
     }
 
+    /// Whether the caret's spot is code: a code block, or inline code at `offset` of `id`.
+    fn code_at(&self, id: BlockId, offset: usize) -> bool {
+        self.is_code(id) || self.text_of(id).is_some_and(|t| t.marks_at(offset).code)
+    }
+
+    /// 智能标点, right after `typed` went in before the caret: a straight quote becomes a curly one
+    /// (opening after a space, a bracket or the line's start, else closing; an apostrophe in a
+    /// word), `--` after a word a dash (`---` at a line's start is still a divider) and `...` an
+    /// ellipsis. Not in code. Coalesces with the typing; ⌘Z right after brings the straight ones.
+    pub fn smart_typed(&mut self, typed: &str) -> bool {
+        let p = self.sel.head;
+        if !self.typing.smart_punct || !self.sel.is_collapsed() || !matches!(typed, "\"" | "'" | "-" | ".") || p.block == TITLE || self.code_at(p.block, p.offset) { return false; }
+        let Some(t) = self.text_of(p.block) else { return false };
+        let before = &t.text[..p.offset];
+        let Some(head) = before.strip_suffix(typed) else { return false };
+        let prev = head.chars().last();
+        let opens = prev.is_none_or(|c| c.is_whitespace() || "([{<（【「『《“‘—–".contains(c));
+        let (from, with) = match typed {
+            "\"" => (p.offset - 1, if opens { "“" } else { "”" }),
+            "'" => (p.offset - 1, if opens { "‘" } else { "’" }),
+            "-" if head.ends_with('-') && !head.trim_start_matches(['-', ' ']).is_empty() && !head.ends_with("--") => (p.offset - 2, "—"),
+            "." if head.ends_with("..") && !head.ends_with("...") => (p.offset - 3, "…"),
+            _ => return false,
+        };
+        self.checkpoint(EditKind::Typing);
+        let marks = self.text_of(p.block).unwrap().marks_at(from);
+        let mut r = RichText::default();
+        r.push(with, marks);
+        self.text_mut(p.block).unwrap().replace(from..p.offset, &r);
+        self.sel = Selection::caret(Pos::new(p.block, from + with.len()));
+        true
+    }
+
+    /// The closing bracket or quote of `typed`, when it opens a pair (`PAIRS`).
+    fn closer(typed: &str) -> Option<char> {
+        let mut cs = typed.chars();
+        let c = cs.next()?;
+        cs.next().is_none().then(|| PAIRS.iter().find(|(o, _)| *o == c).map(|(_, e)| *e)).flatten()
+    }
+
+    /// 自动配对括号和引号, before `typed` goes in: over a selection in one block an opening one
+    /// wraps it (the selection kept inside); a closing one typed where the same one already
+    /// follows the caret steps over it. True when it did all the typing; else the caller types it.
+    pub fn pair_before(&mut self, typed: &str) -> bool {
+        if !self.typing.auto_pair || self.sel.head.block == TITLE { return false; }
+        let (a, b) = (self.sel.anchor, self.sel.head);
+        if !self.sel.is_collapsed() {
+            let Some(close) = Self::closer(typed) else { return false };
+            if a.block != b.block || self.text_of(a.block).is_none() { return false; }
+            let (s, e) = (a.offset.min(b.offset), a.offset.max(b.offset));
+            self.checkpoint(EditKind::Other);
+            self.break_coalescing();
+            let t = self.text_mut(a.block).unwrap();
+            let (ms, me) = (t.marks_at(s), t.marks_at(e));
+            let mut c = RichText::default();
+            c.push(&close.to_string(), me);
+            t.replace(e..e, &c);
+            let mut o = RichText::default();
+            o.push(typed, ms);
+            t.replace(s..s, &o);
+            let n = typed.len();
+            self.sel = Selection { anchor: Pos::new(a.block, s + n), head: Pos::new(a.block, e + n) };
+            return true;
+        }
+        let Some(t) = self.text_of(b.block) else { return false };
+        let mut cs = typed.chars();
+        let (Some(c), None) = (cs.next(), cs.next()) else { return false };
+        let closes = PAIRS.iter().any(|(_, e)| *e == c);
+        if closes && t.text[b.offset..].starts_with(c) {
+            self.break_coalescing();
+            self.sel = Selection::caret(Pos::new(b.block, b.offset + c.len_utf8()));
+            return true;
+        }
+        false
+    }
+
+    /// 自动配对括号和引号, right after `typed` went in: an opening one gets its closing one after
+    /// the caret, when the caret is at the end of a word's spot (a space, the line's end or a
+    /// closing bracket next); a quote not after a letter or digit (an apostrophe stays one).
+    pub fn pair_typed(&mut self, typed: &str) -> bool {
+        let p = self.sel.head;
+        if !self.typing.auto_pair || !self.sel.is_collapsed() || p.block == TITLE { return false; }
+        let Some(close) = Self::closer(typed) else { return false };
+        let Some(t) = self.text_of(p.block) else { return false };
+        if !t.text[..p.offset].ends_with(typed) { return false; }
+        let next = t.text[p.offset..].chars().next();
+        if !next.is_none_or(|c| c.is_whitespace() || PAIRS.iter().any(|(_, e)| *e == c) || "，。、；：！？,.;:!?".contains(c)) { return false; }
+        let quote = typed.chars().next().is_some_and(|o| o == close);
+        if quote && t.text[..p.offset - typed.len()].chars().last().is_some_and(|c| c.is_alphanumeric()) { return false; }
+        // In a word marked as inline code a backtick ends it, not a pair.
+        if typed == "`" && self.code_at(p.block, p.offset) && !self.is_code(p.block) { return false; }
+        let marks = t.marks_at(p.offset);
+        self.checkpoint(EditKind::Typing);
+        let mut r = RichText::default();
+        r.push(&close.to_string(), marks);
+        self.text_mut(p.block).unwrap().replace(p.offset..p.offset, &r);
+        self.sel = Selection::caret(p);
+        true
+    }
+
+    /// 自动配对括号和引号: Backspace between an empty pair takes both. True when it did.
+    pub fn unpair_backspace(&mut self) -> bool {
+        let p = self.sel.head;
+        if !self.typing.auto_pair || !self.sel.is_collapsed() || p.block == TITLE { return false; }
+        let Some(t) = self.text_of(p.block) else { return false };
+        let Some(o) = t.text[..p.offset].chars().last() else { return false };
+        let Some(&(_, e)) = PAIRS.iter().find(|(x, _)| *x == o) else { return false };
+        if !t.text[p.offset..].starts_with(e) { return false; }
+        let (from, to) = (p.offset - o.len_utf8(), p.offset + e.len_utf8());
+        self.checkpoint(EditKind::Delete);
+        self.text_mut(p.block).unwrap().replace(from..to, &RichText::default());
+        self.sel = Selection::caret(Pos::new(p.block, from));
+        true
+    }
+
     /// 整理本文空格: the spaces `space_typed` adds, everywhere in the document
     /// (title, folded and table text too; not code), as one undo step.
     /// Returns how many were added.
@@ -3908,7 +4053,7 @@ impl Core {
     /// (underline) and `` `x` `` into marks, in a fixed priority order.
     pub fn markdown_inline_shortcut(&mut self) -> bool {
         let p = self.sel.head;
-        if !self.sel.is_collapsed() || !self.markdown_enabled(p.block) {
+        if !self.typing.md_shortcuts || !self.sel.is_collapsed() || !self.markdown_enabled(p.block) {
             return false;
         }
         let Some(t) = self.text_of(p.block) else { return false };
@@ -5442,6 +5587,92 @@ mod tests {
     /// 中英文之间自动加空格 (#293): typing, IME commits of several characters,
     /// code blocks left alone; 整理本文空格 over title, folded, table and nested
     /// text in one undo step, the caret kept on its character.
+    /// Types `s` a character at a time as the view does, with `c.typing`'s options.
+    fn type_like_view(c: &mut Core, s: &str) {
+        for ch in s.chars() {
+            let t = ch.to_string();
+            if c.pair_before(&t) { c.markdown_inline_shortcut(); continue; }
+            c.insert_text(&t);
+            c.smart_typed(&t);
+            c.pair_typed(&t);
+            if t == " " { let _ = c.markdown_block_shortcut() || c.markdown_divider(); } else if t == "-" { c.markdown_divider(); }
+            c.markdown_inline_shortcut();
+        }
+    }
+
+    #[test]
+    fn typing_options() {
+        let text = |c: &Core, n| c.text_of(id(c, n)).unwrap().text.clone();
+        // Markdown shortcuts off: what is typed stays as typed.
+        let mut c = doc("<title>T</title><p></p>");
+        c.sel = Selection::caret(Pos::new(id(&c, 1), 0));
+        c.typing.md_shortcuts = false;
+        type_like_view(&mut c, "# a **b** `c`");
+        assert_eq!(xml(&c), "<title>T</title>\n<p># a **b** `c`</p>\n");
+        assert!(!c.markdown_enter_shortcut());
+        // On (the default): a heading with its marks.
+        let mut c = doc("<title>T</title><p></p>");
+        c.sel = Selection::caret(Pos::new(id(&c, 1), 0));
+        type_like_view(&mut c, "# a **b**");
+        assert_eq!(xml(&c), "<title>T</title>\n<h1>a <b>b</b></h1>\n");
+
+        // Smart punctuation: curly quotes, an apostrophe, a dash after a word, an ellipsis; a divider still.
+        let mut c = doc("<title>T</title><p></p><p></p><pre><code></code></pre>");
+        c.typing.smart_punct = true;
+        c.sel = Selection::caret(Pos::new(id(&c, 1), 0));
+        type_like_view(&mut c, "\"Don't\" she said -- 'yes'...");
+        assert_eq!(text(&c, 1), "“Don’t” she said — ‘yes’…");
+        c.sel = Selection::caret(Pos::new(id(&c, 2), 0));
+        type_like_view(&mut c, "---");
+        assert!(xml(&c).contains("<hr/>"), "{}", xml(&c));
+        let code = c.doc.blocks.iter().find(|b| matches!(b.kind, BlockKind::Code { .. })).unwrap().id;
+        c.sel = Selection::caret(Pos::new(code, 0));
+        type_like_view(&mut c, "x = \"a\" -- 1...");
+        assert_eq!(c.text_of(code).unwrap().text, "x = \"a\" -- 1...");
+        // ⌘Z right after brings the straight quote back... with the typing it coalesced into.
+        let mut c = doc("<title>T</title><p>a</p>");
+        c.typing.smart_punct = true;
+        c.sel = Selection::caret(Pos::new(id(&c, 1), 1));
+        type_like_view(&mut c, " \"");
+        assert_eq!(text(&c, 1), "a “");
+
+        // Auto pairs: brackets and quotes close, a closing one steps over, Backspace takes an empty pair,
+        // a selection is wrapped, an apostrophe stays one, a pair before a word isn't made.
+        let mut c = doc("<title>T</title><p></p><p>word</p><p>it</p>");
+        c.typing.auto_pair = true;
+        let b = id(&c, 1);
+        c.sel = Selection::caret(Pos::new(b, 0));
+        type_like_view(&mut c, "f(x) 「好」 [");
+        assert_eq!(text(&c, 1), "f(x) 「好」 []");
+        assert_eq!(c.sel.head.offset, "f(x) 「好」 [".len());
+        c.unpair_backspace();
+        assert_eq!(text(&c, 1), "f(x) 「好」 ");
+        let w = id(&c, 2);
+        c.sel = Selection { anchor: Pos::new(w, 0), head: Pos::new(w, 4) };
+        type_like_view(&mut c, "(");
+        assert_eq!(text(&c, 2), "(word)");
+        assert_eq!((c.sel.anchor.offset, c.sel.head.offset), (1, 5));
+        c.sel = Selection::caret(Pos::new(w, 0));
+        type_like_view(&mut c, "\"");
+        assert_eq!(text(&c, 2), "\"(word)", "before a word: no pair");
+        let i = id(&c, 3);
+        c.sel = Selection::caret(Pos::new(i, 2));
+        type_like_view(&mut c, "'s");
+        assert_eq!(text(&c, 3), "it's");
+        // Inline code typed with pairs on still turns into code.
+        let mut c = doc("<title>T</title><p></p>");
+        c.typing.auto_pair = true;
+        c.sel = Selection::caret(Pos::new(id(&c, 1), 0));
+        type_like_view(&mut c, "a `x` b");
+        assert_eq!(xml(&c), "<title>T</title>\n<p>a <code>x</code> b</p>\n");
+
+        // Code indent: what a level is.
+        for (n, unit) in [(0, "\t"), (2, "  "), (4, "    ")] {
+            let t = Typing { code_indent: n, ..Default::default() };
+            assert_eq!(t.indent(), unit);
+        }
+    }
+
     #[test]
     fn cjk_spacing_typed_and_whole_document() {
         let mut c = doc("<title>T</title><p>用</p><pre lang=\"go\"><code>中a</code></pre>");

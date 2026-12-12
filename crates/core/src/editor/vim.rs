@@ -2324,16 +2324,19 @@ fn indent_code_lines(core: &mut Core, a: Pos, b: Pos, indent: bool) {
     // A range running past the code block (`>j` on its last line) indents to the block's end.
     let le = if b.block == a.block { line_bounds(&t, b.offset.min(t.len())).1 } else { t.len() }.max(ls);
     let slice = &t[ls..le];
-    // Four spaces a level; empty lines stay empty (as Vim's `>`), `<` takes a tab too.
+    // A level as 设置 › 编辑 › 代码缩进 says (four spaces unless set); empty lines stay empty (as
+    // Vim's `>`), `<` takes a tab or up to a level of spaces.
+    let unit = core.typing.indent();
+    let w = unit.len().max(2);
     let out: String = slice
         .split('\n')
         .map(|line| {
             if indent {
-                if line.is_empty() { String::new() } else { format!("    {line}") }
+                if line.is_empty() { String::new() } else { format!("{unit}{line}") }
             } else if let Some(rest) = line.strip_prefix('\t') {
                 rest.to_string()
             } else {
-                let n = line.chars().take(4).take_while(|c| *c == ' ').count();
+                let n = line.chars().take(if unit == "\t" { 4 } else { w }).take_while(|c| *c == ' ').count();
                 line[n..].to_string()
             }
         })

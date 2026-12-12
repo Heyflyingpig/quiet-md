@@ -84,6 +84,8 @@ pub(crate) enum Pending {
     Purge { top: String, id: String, title: String },
     /// Settings › 文档库 of top-level folder `top`.
     Settings { top: String, trash_days: Option<u64>, history_limit: Option<u32> },
+    /// Settings › 编辑 (and the like): fields of the app's preferences.json, `quiet settings --set`.
+    Prefs(Vec<(&'static str, Value)>),
     Version { id: String, what: VersionOp },
     /// 清理未使用的资源 of `top`: these files out of its `.assets/`.
     CleanAssets { top: String, names: Vec<String> },
@@ -1267,6 +1269,10 @@ impl Session {
                     self.lib(&top)?.purge(&id).map_err(|e| fail("io", format!("{title}: {e:#}")))?;
                     report.push(json!({ "path": self.full_path(&top, &title), "action": "deleted for good", "id": id }));
                 }
+                Pending::Prefs(set) => {
+                    crate::library::write_prefs(&set).map_err(|e| fail("io", format!("preferences: {e:#}")))?;
+                    report.push(json!({ "path": "preferences", "action": "settings saved", "changes": set.iter().map(|(k, v)| format!("{k} {v}")).collect::<Vec<_>>() }));
+                }
                 Pending::Settings { top, trash_days, history_limit } => {
                     let store = self.lib(&top)?;
                     let mut st = store.settings();
@@ -1369,6 +1375,7 @@ impl Session {
             Pending::ImportGuides { top, chinese } => json!({ "path": self.full_path(top, fdl_core::guides::folder_name(*chinese)), "action": "would import the guide" }),
             Pending::RestoreTable { id, version } => json!({ "path": rel(id), "action": "would restore version", "to": version }),
             Pending::Purge { top, title, .. } => json!({ "path": self.full_path(top, title), "action": "would delete for good" }),
+            Pending::Prefs(set) => json!({ "path": "preferences", "action": "would save settings", "changes": set.iter().map(|(k, v)| format!("{k} {v}")).collect::<Vec<_>>() }),
             Pending::Settings { top, trash_days, history_limit } => json!({ "path": self.top_name(top), "action": "would save settings", "changes": ([trash_days.map(|d| format!("trash days {d}")), history_limit.map(|n| format!("versions kept {n}"))].into_iter().flatten().collect::<Vec<_>>()) }),
             Pending::Version { id, what } => match what {
                 VersionOp::Save(l) => json!({ "path": rel(id), "action": "would save a version", "to": l }),
