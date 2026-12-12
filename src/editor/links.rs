@@ -87,6 +87,7 @@ pub struct Links {
     /// The library, the open document included.
     pub docs: Rc<Vec<DocRef>>,
     pub me: String,
+    pub can_have_children: bool,
     pub backlinks: Vec<Backlink>,
     /// 子文档: the pages under this one in the sidebar, in its order.
     pub children: Vec<Child>,

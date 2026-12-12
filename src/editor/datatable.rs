@@ -150,6 +150,12 @@ impl Editor {
         (true, live, link)
     }
 
+    pub(super) fn can_show_table_in_sidebar(&self, id: BlockId) -> bool {
+        !self.markdown && !self.read_only && !self.table_file && self.links.can_have_children
+            && self.table_block_ref(id).is_some_and(|t| t.doc_id.is_none() && fdl_core::paths::parts(&t.src).next() == Some(crate::store::ASSETS))
+            && self.datatables.sources.contains_key(&id)
+    }
+
     pub(super) fn can_embed_mention(&self, at: Pos) -> bool {
         !self.markdown && !self.read_only && self.core.doc_link_at(at).is_some_and(|link| self.links.docs.iter().any(|d| d.id == link.id && d.table))
     }

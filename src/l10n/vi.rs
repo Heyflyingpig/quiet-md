@@ -10,6 +10,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("数据库在回收站", "Cơ sở dữ liệu nằm trong thùng rác"),
     ("找不到数据库", "Không tìm thấy cơ sở dữ liệu"),
     ("还有 {} 个页面引用要删除的数据表。", "Có {} trang tham chiếu đến các bảng dữ liệu sắp xóa."),
+    ("无法在侧栏中显示数据库：{}", "Không thể hiện cơ sở dữ liệu trong thanh bên: {}"),
     ("关于 Quiet", "Giới thiệu về Quiet"),
     ("检查更新…", "Kiểm tra cập nhật…"),
     ("设置…", "Cài đặt…"),

@@ -38,6 +38,7 @@ pub enum EditorEvent {
     /// A 子页面列表 item or an @文档 link was clicked.
     OpenDoc(String),
     RestoreTable(String),
+    PromoteTable { page: String, block: BlockId },
     OpenRelative(String),
     /// An attachment Quiet edits itself (`local_files::opens_here`): in a window of its own.
     OpenFile(std::path::PathBuf),
@@ -3564,6 +3565,10 @@ impl Editor {
             BlockAct::ChangeTableSource => return self.pick_table_source(block, window, cx),
             BlockAct::OpenSourceTable => return self.open_source_table(block, cx),
             BlockAct::TableToLink => return self.datatable_to_link(block, window, cx),
+            BlockAct::ShowTableInSidebar => {
+                if self.can_show_table_in_sidebar(block) { cx.emit(EditorEvent::PromoteTable { page: self.links.me.clone(), block }); }
+                return cx.notify();
+            }
             BlockAct::Cut => {
                 self.core.menu_targets(block);
                 self.copy_selection(cx);
@@ -3731,6 +3736,7 @@ pub enum BlockAct {
     ChangeTableSource,
     OpenSourceTable,
     TableToLink,
+    ShowTableInSidebar,
     Cut,
     Copy,
     /// An attachment's 下载 (the web's handle menu).

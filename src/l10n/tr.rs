@@ -10,6 +10,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("数据库在回收站", "Veritabanı çöp kutusunda"),
     ("找不到数据库", "Veritabanı bulunamadı"),
     ("还有 {} 个页面引用要删除的数据表。", "Silinecek veri tablolarına başvuran {} sayfa var."),
+    ("无法在侧栏中显示数据库：{}", "Veritabanı kenar çubuğunda gösterilemedi: {}"),
     ("关于 Quiet", "Quiet Hakkında"),
     ("检查更新…", "Güncellemeleri Denetle…"),
     ("设置…", "Ayarlar…"),

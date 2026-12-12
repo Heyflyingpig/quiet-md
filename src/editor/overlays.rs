@@ -951,6 +951,7 @@ impl Editor {
                 m.when(pick, |m| m.child(row("bm-change-table-source", "refresh-cw", crate::settings::tr("更换数据源…", "Change data source…"), false, false).on_mouse_move(set_sub(None)).on_mouse_down(MouseButton::Left, act(BlockAct::ChangeTableSource))))
                     .when(open, |m| m.child(row("bm-open-table", "external-link", crate::settings::tr("打开数据表", "Open data table"), false, false).on_mouse_move(set_sub(None)).on_mouse_down(MouseButton::Left, act(BlockAct::OpenSourceTable))))
                     .when(link, |m| m.child(row("bm-table-to-link", "link", crate::settings::tr("转为链接", "Turn into link"), false, false).on_mouse_move(set_sub(None)).on_mouse_down(MouseButton::Left, act(BlockAct::TableToLink))))
+                    .when(self.can_show_table_in_sidebar(block), |m| m.child(row("bm-table-sidebar", "folder", crate::settings::tr("在侧栏中显示", "Show in sidebar"), false, false).on_mouse_move(set_sub(None)).on_mouse_down(MouseButton::Left, act(BlockAct::ShowTableInSidebar))))
             })
             .child(row("bm-del", "trash-2", crate::settings::text("删除"), false, false).on_mouse_move(set_sub(None)).on_mouse_down(MouseButton::Left, act(BlockAct::Delete)))
             .child(separator_h().on_mouse_move(set_sub(None)))
@@ -1027,7 +1028,7 @@ impl Editor {
         // 格式化 JSON / 压缩 JSON) sit between two separators.
         let rows = 4. + if menu_downloads(&b.kind) { 1. } else { 0. } + if menu_json(&b.kind) { 2. } else { 0. };
         let (pick, open, link) = self.datatable_actions(block);
-        let rows = rows + [pick, open, link].into_iter().filter(|&on| on).count() as f32;
+        let rows = rows + [pick, open, link, self.can_show_table_in_sidebar(block)].into_iter().filter(|&on| on).count() as f32;
         let tail = SEP_H + ROW_H * rows + SEP_H;
         if matches!(b.kind, BlockKind::Table(_)) {
             return PAD + ROW_H + tail + ROW_H * 3. + SEP_H;

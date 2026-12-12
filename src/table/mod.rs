@@ -369,6 +369,13 @@ fn others_follow(me: EntityId, dir: &Path, cx: &mut App) {
     for s in open { if s.read(cx).folder.is_some() && real(&s.read(cx).path) == dir { s.update(cx, |s, cx| s.follow_folder(cx)); } }
 }
 
+/// Follow an embedded table's move before its views are rebound to the document.
+pub fn move_open_file(from: &Path, to: &Path, cx: &mut App) {
+    if let Some(s) = cx.default_global::<Hub>().0.get(from).and_then(|w| w.upgrade()) {
+        s.update(cx, |s, cx| { s.moved(to, cx); s.refresh(cx); });
+    }
+}
+
 /// The file at `path` was replaced (a version restored): an open view reads it again.
 pub fn reload(path: &Path, cx: &mut App) {
     if let Some(s) = cx.default_global::<Hub>().0.get(path).and_then(|w| w.upgrade()) { s.update(cx, |s, cx| s.refresh(cx)); }

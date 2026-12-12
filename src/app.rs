@@ -1350,6 +1350,10 @@ impl Workspace {
                 let id = id.clone();
                 cx.defer_in(window, move |w, _, cx| w.restore_doc(&id, cx));
             }
+            EditorEvent::PromoteTable { page, block } => {
+                let (page, block) = (page.clone(), *block);
+                cx.defer_in(window, move |w, window, cx| w.promote_table_asset(&page, block, window, cx));
+            }
             EditorEvent::OpenDocAt(id, ordinal) => this.open_at(id, *ordinal, window, cx),
             EditorEvent::HideRefs => this.ask_refs(false, cx),
             // from inside the editor's own update: leave once that finishes
@@ -1476,6 +1480,56 @@ impl Workspace {
     }
 
     /// Ask before 删除: a confirmation, then the 回收站.
+    /// Move the SQLite file itself, then give every open copy of the page its new reference.
+    fn promote_table_asset(&mut self, page: &str, block: crate::model::BlockId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.current.as_deref() != Some(page) || self.preview.is_some() { return }
+        let later = page.to_owned();
+        if self.after_tree_writes(move |w, window, cx| w.promote_table_asset(&later, block, window, cx)) { return }
+        let later = page.to_owned();
+        if !self.save_before(cx, move |w, window, cx| w.promote_table_asset(&later, block, window, cx)) { return }
+        let Some(editor) = self.editor.clone() else { return };
+        let mut peers = self.document_peers(page, window, cx);
+        for peer in &peers { peer.update(cx, |e, cx| e.commit_tables(cx)); }
+        crate::table::flush_all(cx);
+        let before = &editor.read(cx).core.doc;
+        let Some(crate::model::BlockKind::DataTable(table)) = editor.read(cx).core.kind_of(block) else { return };
+        let source = &table.src;
+        let result = self.store.with(Some(page), |s| {
+            let src = fdl_core::paths::resolve(source, s.top_dir());
+            let (table, updated) = s.promote_table_asset(page, before, block)?;
+            Ok((s.file_path(&table), table, src, updated))
+        });
+        match result {
+            Ok((new, table, src, doc)) => {
+                if let Some(new) = new { crate::table::move_open_file(&src, &new, cx); }
+                let core = crate::editor::core::Core::new(doc);
+                peers.push(editor);
+                for ed in peers {
+                    ed.update(cx, |e, cx| {
+                        e.reset_tables();
+                        e.receive_document(&core, cx);
+                    });
+                }
+                self.entries.set(self.store.list());
+                self.sort();
+                if let Some(folder) = self.entries.iter().find(|e| e.id == table).and_then(|e| e.meta.parent.clone()) {
+                    self.expanded.insert(folder.clone());
+                    self.reveal_in_tree(&folder);
+                    self.schedule_view_state(cx);
+                }
+                self.sync_sub_pages(cx);
+                self.sync_peers(cx, &self.entries.shared(), None);
+                self.show_store_warnings(cx);
+                crate::disk_watch::look_again();
+            }
+            Err(e) => {
+                let text = crate::localized_format!("无法在侧栏中显示数据库：{}", "Couldn't show the database in the sidebar: {}", crate::settings::diagnostic(&e.to_string()));
+                self.show_toast_kind(ToastKind::Error, &text, cx);
+            }
+        }
+        cx.notify();
+    }
+
     pub fn ask_delete(&mut self, id: &str, cx: &mut Context<Self>) {
         crate::phone::haptic(crate::phone::Haptic::Warning);
         self.row_menu = None;
@@ -2224,7 +2278,11 @@ impl Workspace {
             crate::tree::Tree::with_overrides(&self.entries, Some(self.folder_page.order()), Some(self.folder_page.overrides())).doc_children(&id).iter().map(|e| crate::tree::child_ref(e)).collect()
         } else { vec![] };
         let hidden = self.entries.iter().find(|e| e.id == id).is_some_and(|e| e.meta.refs_hidden);
-        ed.update(cx, |e, cx| e.set_links(id, docs, backlinks, children, hidden, cx));
+        let can_have_children = self.store.can_have_children(&id);
+        ed.update(cx, |e, cx| {
+            e.set_links(id, docs, backlinks, children, hidden, cx);
+            e.links.can_have_children = can_have_children;
+        });
     }
 
     /// A 反向引用 line: open that document at its `ordinal`th block.
